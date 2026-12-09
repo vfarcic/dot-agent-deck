@@ -69,7 +69,8 @@ struct Running {
 /// each piece holds room for its bytes until the PTY writer wrote them.
 #[derive(Clone)]
 pub struct Input {
-    tx: std_mpsc::Sender<Piece>,
+    /// `None` tells the writer the generation ended.
+    tx: std_mpsc::Sender<Option<Piece>>,
     room: Arc<tokio::sync::Semaphore>,
     ledger: Arc<GenInput>,
 }
@@ -101,6 +102,11 @@ impl GenInput {
         }
         state.0 += n;
         true
+    }
+
+    /// Whether the generation ended.
+    fn ended(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).1
     }
 
     /// `n` queued bytes were written.
@@ -161,7 +167,7 @@ impl Input {
                 bytes: piece.to_vec(),
                 room,
             };
-            if self.tx.send(piece).is_err() {
+            if self.tx.send(Some(piece)).is_err() {
                 // The writer ended, and with it the generation's count.
                 self.ledger.end();
                 self.ledger.link.add_input_done(left);
@@ -180,11 +186,21 @@ impl Input {
             .0
     }
 
-    /// The generation ended: its queued keystrokes are done with, and a
-    /// sender waiting for room is told so.
+    /// The generation ended: its queued keystrokes are done with, a sender
+    /// waiting for room is told so, and the PTY writer stops, letting go of
+    /// the PTY, whether or not anything was queued for it.
     fn end(&self) {
         self.ledger.end();
         self.room.close();
+        let _ = self.tx.send(None);
+    }
+
+    /// Whether everything holding this generation's keystroke count let go
+    /// of it: its writer thread among them.
+    #[cfg(test)]
+    pub(crate) fn released(&self) -> impl Fn() -> bool + use<> {
+        let ledger = Arc::downgrade(&self.ledger);
+        move || ledger.strong_count() == 0
     }
 }
 
@@ -422,15 +438,18 @@ fn prepare_dirs(host: &Host) -> Result<(), String> {
     Ok(())
 }
 
-/// Make `dir` a directory owned by `uid`, as root, without a path the agent
-/// can redirect between a check and the change: the parent (the host's
-/// choice, such as `/deck`) loses its group and other write bits first, so
-/// nothing the agent runs can rename an entry of it afterwards; then `dir`
-/// is made with `mkdirat` and opened with `O_DIRECTORY | O_NOFOLLOW`
-/// relative to the parent, and the open descriptor is `fchown`ed. A symlink
-/// or a non-directory at `dir` is refused. What the agent renamed into the
-/// parent before it was locked is a directory that the agent could already
-/// rename, and that is the directory this hands over.
+/// Make `dir` a directory owned by `uid`, as root, changing only what it
+/// opened: the parent (the host's choice, `/deck` in the actor template) is
+/// opened with `O_NOFOLLOW`, so a symlink in its place is refused (its own
+/// ancestors are the host's paths, resolved as they are); `dir` is made with
+/// `mkdirat` and opened with `O_DIRECTORY | O_NOFOLLOW` relative to the
+/// parent, so a symlink or a non-directory at `dir` is refused; and the open
+/// descriptor is `fchown`ed. The parent also loses its group and other write
+/// bits first. That keeps the agent from renaming the parent's entries only
+/// when the parent belongs to another user (the template's `/deck` is
+/// root's): one the agent owns, it can open up again, and then what this
+/// hands over is whatever directory the agent put at the name, which it
+/// could rename already.
 fn give_dir(dir: &std::path::Path, uid: u32) -> Result<(), String> {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
@@ -457,11 +476,13 @@ fn give_dir(dir: &std::path::Path, uid: u32) -> Result<(), String> {
     let raw = unsafe {
         libc::open(
             c_parent.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     };
     if raw < 0 {
-        return Err(fail("cannot open its parent"));
+        return Err(fail(
+            "cannot open its parent (a symlink there is not followed)",
+        ));
     }
     // SAFETY: `raw` is a descriptor this function just opened.
     let parent_fd = unsafe { OwnedFd::from_raw_fd(raw) };
@@ -582,7 +603,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     let generation = spec.generation;
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    let (input_tx, input_rx) = std_mpsc::channel::<Piece>();
+    let (input_tx, input_rx) = std_mpsc::channel::<Option<Piece>>();
     let input = Input {
         tx: input_tx,
         room: Arc::new(tokio::sync::Semaphore::new(INPUT_BYTES)),
@@ -591,25 +612,31 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
             state: Mutex::new((0, false)),
         }),
     };
-    let writer_input = input.clone();
+    // The writer holds the count and the room, never a sender of its own
+    // channel: it ends when the generation does ([`Input::end`] sends it
+    // `None`), or when every sender is gone.
+    let (writer_ledger, writer_room) = (Arc::clone(&input.ledger), Arc::clone(&input.room));
     std::thread::spawn(move || {
-        // In small chunks, each giving its room back once written.
-        'pieces: while let Ok(Piece { bytes, mut room }) = input_rx.recv() {
+        // In small chunks, each counted and then giving its room back once
+        // written, so the count never runs ahead of the room.
+        'pieces: while let Ok(Some(Piece { bytes, mut room })) = input_rx.recv() {
             for chunk in bytes.chunks(PTY_WRITE_CHUNK) {
-                if writer
-                    .write_all(chunk)
-                    .and_then(|()| writer.flush())
-                    .is_err()
+                if writer_ledger.ended()
+                    || writer
+                        .write_all(chunk)
+                        .and_then(|()| writer.flush())
+                        .is_err()
                 {
                     break 'pieces;
                 }
+                writer_ledger.written(chunk.len() as u64);
                 drop(room.split(chunk.len()));
-                writer_input.ledger.written(chunk.len() as u64);
             }
         }
-        // The PTY is gone: what is queued is done with, and a sender
-        // waiting for room is told so.
-        writer_input.end();
+        // The generation or its PTY is gone: what is queued is done with,
+        // and a sender waiting for room is told so.
+        writer_ledger.end();
+        writer_room.close();
     });
 
     let (drained_tx, drained_rx) = std_mpsc::channel::<()>();
@@ -738,8 +765,8 @@ mod tests {
     }
 
     /// A directory is given over through its descriptor: its parent stops
-    /// being writable by others first, and a symlink or a file in its place
-    /// is refused, its target untouched.
+    /// being writable by others first, and a symlink or a file in its place,
+    /// or a symlink in its parent's, is refused, its target untouched.
     #[test]
     fn a_directory_is_given_over_only_when_it_is_one() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -764,6 +791,12 @@ mod tests {
         let err = give_dir(&parent.join("file"), me).unwrap_err();
         assert!(err.contains("not a directory"), "{err}");
         assert_eq!(std::fs::metadata(&target).unwrap().uid(), me);
+
+        // A parent that is itself a symlink is not followed.
+        std::os::unix::fs::symlink(&target, scratch.path().join("linked")).unwrap();
+        let err = give_dir(&scratch.path().join("linked").join("home"), me).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert!(!target.join("home").exists());
     }
 
     /// A generation that writes and exits at once still reaches the log as

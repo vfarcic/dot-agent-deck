@@ -801,8 +801,7 @@ fn start_command(command: &str) -> RemoteStart {
 
 /// A paste larger than the host's 1 MiB of room, typed while the agent is
 /// not reading, waits in the pane's writer rather than being dropped, and
-/// once the agent reads it arrives byte for byte; the daemon never had more
-/// than its window outstanding.
+/// once the agent reads it arrives byte for byte.
 #[test]
 fn a_large_paste_to_a_slow_reader_arrives_whole() {
     let served = serve_host();
@@ -931,6 +930,59 @@ fn the_first_attach_limit_holds_against_an_attempt_that_hangs() {
     assert_eq!(launch.link_state(), super::LinkState::Failed);
 }
 
+/// A transport whose first dial fails with a reason, and whose later
+/// attempts hang past the session's first-attach limit.
+#[derive(Debug, Default)]
+struct FailsThenHangs(std::sync::atomic::AtomicUsize);
+
+impl crate::agent_link::transport::LinkTransport for FailsThenHangs {
+    fn before_dial(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first {
+                return Ok(());
+            }
+            std::future::pending().await
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(async { Err(std::io::Error::other("refused-for-a-reason")) })
+    }
+
+    fn describe(&self) -> String {
+        "fails then hangs".into()
+    }
+}
+
+/// When the first attach runs out while an attempt hangs, the pane says
+/// why an earlier attempt failed, not only that the last one had not
+/// finished.
+#[test]
+fn a_cut_off_attempt_keeps_the_earlier_reason() {
+    let launch = RemoteLaunch::new(
+        Arc::new(FailsThenHangs::default()),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let mut pty = launch.start(start_command("true")).unwrap();
+    let deadline = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(5);
+    while pty.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the session never gave up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut rest = Vec::new();
+    pty.reader.read_to_end(&mut rest).unwrap();
+    let rest = String::from_utf8_lossy(&rest);
+    assert!(rest.contains("refused-for-a-reason"), "{rest}");
+}
+
 /// Tests that need the `e2e` build, whose host can hold its link down.
 #[cfg(feature = "e2e")]
 mod e2e_only {
@@ -994,4 +1046,212 @@ fn a_field_the_owner_lacks_is_not_relayed() {
     assert_eq!(line["pane_id"], "p");
     assert!(line.get("agent_id").is_none(), "{line}");
     assert!(line.get("token").is_none(), "{line}");
+}
+
+/// A transport whose `before_dial` leaves a cleanup in the background that
+/// takes `stall` (an identity request's delete against a slow API server),
+/// then dials a real host.
+#[derive(Debug)]
+struct StalledRequestDelete {
+    inner: DirectTransport,
+    stall: Duration,
+}
+
+impl crate::agent_link::transport::LinkTransport for StalledRequestDelete {
+    fn before_dial(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        let stall = self.stall;
+        Box::pin(async move {
+            crate::agent_link::spawn_cleanup(&tokio::runtime::Handle::current(), async move {
+                tokio::time::sleep(stall).await;
+            });
+            Ok(())
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        "stalled request delete".into()
+    }
+}
+
+/// A session that ends while a cleanup it left in the background is stuck
+/// (deleting an identity request) still runs the launch's cleanup (for
+/// Substrate, deleting the actor) at once, well within a daemon stop's few
+/// seconds, rather than after that cleanup settles; the shutdown wait then
+/// sees both finish.
+#[test]
+fn a_stalled_request_delete_does_not_hold_up_the_actor_delete() {
+    let served = serve_host();
+    let cleaned_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let flag = Arc::clone(&cleaned_at);
+    let stall = Duration::from_secs(6);
+    let launch = RemoteLaunch::new(
+        Arc::new(StalledRequestDelete {
+            inner: DirectTransport::Unix(served.socket.clone()),
+            stall,
+        }),
+        false,
+        None,
+        Box::new(move || *flag.lock().unwrap() = Some(Instant::now())),
+    );
+    let pty = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        master,
+        writer,
+        mut reader,
+        process_group,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    let ended = Instant::now();
+    drop((child, master, writer, reader, launch));
+    // A daemon stop gives the cleanups less than five seconds.
+    let stop_budget = Duration::from_secs(4);
+    while cleaned_at.lock().unwrap().is_none() {
+        assert!(
+            ended.elapsed() < stop_budget,
+            "the actor's delete waited for the stalled request delete"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let deadline = Instant::now() + stall + Duration::from_secs(10);
+    assert_eq!(super::wait_for_cleanups(deadline), 0);
+}
+
+/// A session's thread waits long enough for the slowest background cleanup
+/// it can be left with, an identity request whose create was never
+/// confirmed, before dropping the runtime that cleanup runs on.
+#[test]
+fn the_settle_limit_covers_an_unconfirmed_requests_reconciliation() {
+    use crate::substrate::cluster::{DELETE_TIMEOUT, RECONCILE_LIMIT};
+    assert!(super::CLEANUP_SETTLE_LIMIT >= RECONCILE_LIMIT + DELETE_TIMEOUT);
+}
+
+/// A host speaking only link version 1: it greets, acknowledges every
+/// sequenced frame at once, counts the keystroke bytes it receives, and
+/// never sends `INPUT_DONE`.
+fn serve_version_one_host() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use crate::agent_link::frame::{Frame, Hello, HostState, Sequenced};
+    use crate::agent_link::session;
+    let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let socket = dir.path().join("v1.sock");
+    let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (bound_tx, bound_rx) = std::sync::mpsc::channel();
+    let (path, counted) = (socket.clone(), Arc::clone(&received));
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            bound_tx.send(()).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let counted = Arc::clone(&counted);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(
+                        crate::agent_link::transport::Metered::new(stream),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let Ok(Frame::Attach(_)) = session::recv(&mut ws).await else {
+                        return;
+                    };
+                    let hello = Frame::Hello(Hello {
+                        link: 1,
+                        min_link: 1,
+                        host_version: "old".into(),
+                        boot_id: "v1-boot".into(),
+                        state: HostState::Empty,
+                        generation: 0,
+                        out_head: 0,
+                        out_tail: 0,
+                        in_applied: 0,
+                    });
+                    if session::send(&mut ws, &hello).await.is_err() {
+                        return;
+                    }
+                    while let Ok(frame) = session::recv(&mut ws).await {
+                        if let Frame::Seq(seq, body) = frame {
+                            if let Sequenced::In(bytes) = &body {
+                                counted.fetch_add(bytes.len(), Ordering::SeqCst);
+                            }
+                            if session::send(&mut ws, &Frame::Ack(seq)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    });
+    bound_rx.recv().unwrap();
+    (dir, socket, received)
+}
+
+/// This daemon attached to a host that speaks only link version 1: no
+/// window applies, so keystrokes well past [`super::IN_WINDOW`] reach the
+/// host without waiting for an `INPUT_DONE` it never sends.
+#[test]
+fn a_version_one_host_gets_keystrokes_past_the_window() {
+    let (_dir, socket, received) = serve_version_one_host();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(socket)),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let pty = launch.start(start_command("exec cat")).expect("starts");
+    let crate::agent_pty::AgentPty {
+        child, mut writer, ..
+    } = pty;
+    let total = (super::IN_WINDOW as usize) * 4;
+    let chunk = vec![b'k'; super::IN_CHUNK];
+    let started = Instant::now();
+    let mut sent = 0;
+    while sent < total {
+        // A version-1 host's full log refuses a write rather than waiting
+        // (its acks free it): try again.
+        match writer.write(&chunk) {
+            Ok(n) => sent += n,
+            Err(e) => {
+                assert!(e.to_string().contains("reconnecting"), "{e}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{sent} of {total} written: the writer waited for a window"
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while received.load(Ordering::SeqCst) < total {
+        assert!(
+            Instant::now() < deadline,
+            "{} arrived",
+            received.load(Ordering::SeqCst)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop((child, writer));
 }

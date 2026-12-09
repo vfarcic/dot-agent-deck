@@ -189,22 +189,19 @@ fn write_listen_addr(host: &Host, value: &str) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-async fn serve_conn<S>(host: Arc<Host>, stream: S)
+pub(super) async fn serve_conn<S>(host: Arc<Host>, stream: S)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let slot = host.admission.admit();
     let evicted = Arc::clone(&slot.evicted);
-    // The slot moves to the link when the connection upgrades; from then on
-    // the link watches the eviction, and this connection no longer does.
+    // Watched for as long as this connection is served, the pending upgrade
+    // included: an upgrade takes the slot when it answers `101`, but this
+    // future runs until hyper has flushed that answer and handed the
+    // connection over, so a peer that never reads the `101` is still
+    // evicted. Once handed over, the link watches the slot it was given.
     let slot = Arc::new(Mutex::new(Some(slot)));
-    let held = Arc::clone(&slot);
-    let watch = async move {
-        evicted.wait().await;
-        if held.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-            std::future::pending::<()>().await;
-        }
-    };
+    let watch = async move { evicted.wait().await };
     let service =
         hyper::service::service_fn(move |req| route(Arc::clone(&host), Arc::clone(&slot), req));
     let conn = hyper::server::conn::http1::Builder::new()
@@ -266,7 +263,20 @@ fn upgrade(host: Arc<Host>, slot: Slot, mut req: Request<Incoming>) -> Response<
     let on_upgrade = hyper::upgrade::on(&mut req);
     let pre_auth = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
     tokio::spawn(async move {
-        match on_upgrade.await {
+        let upgraded = match &pre_auth {
+            // Evicted before the handoff: the connection is dropped by
+            // `serve_conn`, and this task ends with it rather than waiting
+            // on an upgrade that will not come.
+            Some(slot) => tokio::select! {
+                upgraded = on_upgrade => upgraded,
+                () = slot.evicted() => {
+                    tracing::debug!("agent host: evicted a connection while it upgraded");
+                    return;
+                }
+            },
+            None => on_upgrade.await,
+        };
+        match upgraded {
             Ok(upgraded) => {
                 let ws = WebSocketStream::from_raw_socket(
                     Metered::new(TokioIo::new(upgraded)),

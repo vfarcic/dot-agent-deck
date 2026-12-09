@@ -20,7 +20,10 @@ pub const HOST_LOG_BYTES: usize = 8 << 20;
 pub const HOST_LOG_HOOKS: usize = 4096;
 
 /// The daemon's outbound log (keystrokes, starts, signals) keeps this many
-/// bytes; past it, a write fails rather than the log growing.
+/// bytes; past it, a write fails rather than the log growing. Keystrokes
+/// take at most half of it, by the log's own weights
+/// ([`Sequenced::weight`]), so the other half is left to starts and
+/// signals however many small keystroke frames wait for the host.
 pub const DAEMON_LOG_BYTES: usize = 256 << 10;
 
 /// What a log does when it is full.
@@ -31,7 +34,8 @@ pub enum Bound {
     /// say so with a gap. A hook event that alone weighs more than
     /// `max_bytes` is refused.
     DropOldestOutput { max_bytes: usize, max_hooks: usize },
-    /// The daemon's: refuse the new entry.
+    /// The daemon's: refuse the new entry, and an `IN` entry already when
+    /// the `IN` entries kept would weigh more than half of `max_bytes`.
     Refuse { max_bytes: usize },
 }
 
@@ -63,6 +67,8 @@ pub struct OutLog {
     /// The newest `seq` the peer acknowledged.
     acked: u64,
     bytes: usize,
+    /// What the kept `IN` entries weigh.
+    in_bytes: usize,
     hooks: usize,
     bound: Bound,
 }
@@ -74,6 +80,7 @@ impl OutLog {
             tail: 0,
             acked: 0,
             bytes: 0,
+            in_bytes: 0,
             hooks: 0,
             bound,
         }
@@ -88,7 +95,11 @@ impl OutLog {
         let weight = body.weight();
         match self.bound {
             Bound::Refuse { max_bytes } => {
-                if !self.entries.is_empty() && self.bytes + weight > max_bytes {
+                let keystrokes = matches!(body, Sequenced::In(_));
+                if !self.entries.is_empty()
+                    && (self.bytes + weight > max_bytes
+                        || (keystrokes && self.in_bytes + weight > max_bytes / 2))
+                {
                     return Err(LogFull { bytes: self.bytes });
                 }
             }
@@ -108,6 +119,9 @@ impl OutLog {
     fn append(&mut self, body: Sequenced) -> u64 {
         self.tail += 1;
         self.bytes += body.weight();
+        if matches!(body, Sequenced::In(_)) {
+            self.in_bytes += body.weight();
+        }
         if is_hook(&body) {
             self.hooks += 1;
         }
@@ -173,6 +187,9 @@ impl OutLog {
 
     fn forget(&mut self, body: &Sequenced) {
         self.bytes -= body.weight();
+        if matches!(body, Sequenced::In(_)) {
+            self.in_bytes -= body.weight();
+        }
         if is_hook(body) {
             self.hooks -= 1;
         }
@@ -256,6 +273,44 @@ impl Applied {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many one-byte keystroke frames waiting for an ack (the link down)
+    /// weigh far more than their bytes; they fill only their half of the
+    /// daemon's log, and a signal and a start pushed after them still fit.
+    #[test]
+    fn small_keystrokes_leave_room_for_a_signal_and_a_start() {
+        let mut log = OutLog::new(Bound::DAEMON);
+        let mut pushed = 0usize;
+        while log.push(Sequenced::In(vec![b'x'])).is_ok() {
+            pushed += 1;
+        }
+        assert!(pushed > 0);
+        assert!(log.bytes() <= DAEMON_LOG_BYTES / 2, "{}", log.bytes());
+        assert!(
+            pushed < (DAEMON_LOG_BYTES / 2) / 16,
+            "the per-frame weight is counted: {pushed}"
+        );
+        log.push(Sequenced::Signal {
+            generation: 1,
+            signo: 15,
+        })
+        .expect("a signal fits");
+        log.push(Sequenced::Start(super::super::frame::StartSpec {
+            generation: 2,
+            agent_type: None,
+            command: None,
+            shell: None,
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+        }))
+        .expect("a start fits");
+        // Once acked, keystrokes fit again.
+        log.ack(log.tail());
+        log.push(Sequenced::In(vec![b'y'])).expect("room again");
+    }
 
     fn out(n: usize) -> Sequenced {
         Sequenced::Out {

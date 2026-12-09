@@ -680,3 +680,167 @@ async fn a_refusal_to_a_peer_that_does_not_read_is_bounded() {
         "{took:?}"
     );
 }
+
+/// A connection whose `101` cannot be flushed, because its peer sent the
+/// upgrade and never reads, is still evicted: the HTTP connection and the
+/// task waiting for its upgrade both end, instead of escaping the bound
+/// between the slot moving to the upgrade and the upgrade completing.
+#[tokio::test]
+async fn an_upgrade_whose_answer_is_never_read_is_still_evicted() {
+    let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let (host, _inbound) = super::Host::new(HostOptions {
+        listen: Listen::Unix(dir.path().join("l.sock")),
+        state: dir.path().join("state"),
+        hook_socket: dir.path().join("h.sock"),
+        home: dir.path().join("home"),
+        work: dir.path().join("work"),
+        agent_uid: None,
+        exe: std::env::current_exe().unwrap(),
+        exit_with_parent: false,
+        claim_file: None,
+    });
+    // Smaller than the `101`, and never read: hyper cannot flush it.
+    let (mut client, server) = tokio::io::duplex(16);
+    let served = tokio::spawn(super::server::serve_conn(Arc::clone(&host), server));
+    client
+        .write_all(
+            b"GET /v1/link HTTP/1.1\r\nHost: agent\r\nConnection: Upgrade\r\n\
+              Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    // Let the request reach the upgrade, which takes the slot.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!served.is_finished(), "the upgrade is pending, not done");
+    let newer: Vec<_> = (0..super::server::PRE_AUTH_CONNECTIONS)
+        .map(|_| host.admission.admit())
+        .collect();
+    tokio::time::timeout(Duration::from_secs(2), served)
+        .await
+        .expect("the evicted connection ends while its upgrade is pending")
+        .unwrap();
+    // The upgrade's task held the host; it ended too.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while Arc::strong_count(&host) > 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the task waiting for the upgrade ended"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(host.admission.held(), newer.len());
+    drop(client);
+}
+
+/// Generations replaced one after another while idle, nothing queued for
+/// them, each let go of everything they held, their PTY writer threads
+/// included: none waits on its own keystroke queue for the life of the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_generations_replaced_in_turn_release_their_writers() {
+    let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let (host, _inbound) = super::Host::new(HostOptions {
+        listen: Listen::Unix(dir.path().join("l.sock")),
+        state: dir.path().join("state"),
+        hook_socket: dir.path().join("h.sock"),
+        home: dir.path().join("home"),
+        work: dir.path().join("work"),
+        agent_uid: None,
+        exe: std::env::current_exe().unwrap(),
+        exit_with_parent: false,
+        claim_file: None,
+    });
+    let mut released = Vec::new();
+    for generation in 1..=4 {
+        let Sequenced::Start(spec) = start(generation, "exec cat") else {
+            unreachable!()
+        };
+        host.agent.start(&host, spec);
+        let input = host.agent.input().expect("the generation runs");
+        released.push(input.released());
+    }
+    // The last one is the slot's own until another replaces it.
+    let last = released.pop();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !released.iter().all(|r| r()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "released: {:?}",
+            released.iter().map(|r| r()).collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(last.is_some_and(|r| !r()));
+    host.agent.kill_all();
+}
+
+/// A daemon that speaks link version 1 attached to this host: the link
+/// runs at version 1, the agent's output arrives, and the `INPUT_DONE`
+/// frames this host still sends are marked optional, so a version-1
+/// decoder, which does not know their type, drops them rather than failing
+/// the link.
+#[tokio::test]
+async fn a_version_one_daemon_can_drop_every_input_done() {
+    use futures_util::StreamExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+    let served = serve_host().await;
+    let io = DirectTransport::Unix(served.socket.clone())
+        .dial()
+        .await
+        .expect("dials");
+    let mut ws = open_link(io).await.expect("upgrades");
+    session::send(
+        &mut ws,
+        &Frame::Attach(Attach {
+            link: 1,
+            min_link: 1,
+            daemon_version: "old".into(),
+            session_key: "b".repeat(64),
+            out_acked: 0,
+        }),
+    )
+    .await
+    .unwrap();
+    let Frame::Hello(hello) = session::recv(&mut ws).await.expect("a hello") else {
+        panic!("not a hello")
+    };
+    assert!(hello.min_link <= 1, "{hello:?}");
+    session::send(&mut ws, &Frame::Seq(1, start(1, "exec cat")))
+        .await
+        .unwrap();
+    session::send(
+        &mut ws,
+        &Frame::Seq(2, Sequenced::In(b"typed-by-v1\n".to_vec())),
+    )
+    .await
+    .unwrap();
+    let (mut echoed, mut input_done) = (String::new(), 0usize);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !(echoed.contains("typed-by-v1") && input_done > 0) {
+        let message = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .unwrap_or_else(|_| panic!("output {echoed:?}, {input_done} INPUT_DONE"))
+            .expect("the link is up")
+            .expect("reads");
+        let Message::Binary(bytes) = message else {
+            continue;
+        };
+        match Frame::decode(&bytes).expect("a frame") {
+            Some(Frame::InputDone(_)) => {
+                assert_eq!(
+                    bytes[1] & crate::agent_link::frame::FLAG_OPTIONAL,
+                    crate::agent_link::frame::FLAG_OPTIONAL
+                );
+                // What a version-1 decoder sees: a type it does not know.
+                let mut unknown = bytes.to_vec();
+                unknown[0] = 200;
+                assert_eq!(Frame::decode(&unknown), Ok(None));
+                input_done += 1;
+            }
+            Some(Frame::Seq(_, Sequenced::Out { bytes, .. })) => {
+                echoed.push_str(&String::from_utf8_lossy(&bytes))
+            }
+            _ => {}
+        }
+    }
+}

@@ -99,9 +99,11 @@ pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(4);
 /// writer waits, as it waits on a local terminal whose agent is not reading.
 /// Smaller than the host's own room for them
 /// ([`crate::agent_host::agent::INPUT_BYTES`]), so the host never waits for
-/// them and a signal behind them is applied at once; and at most half the
-/// daemon's log ([`super::log::DAEMON_LOG_BYTES`]), so a start or a signal
-/// always fits in it.
+/// them and a signal behind them is applied at once. Room for starts and
+/// signals in the daemon's log is kept by the log itself, which gives
+/// keystroke frames at most half of it by its own weights
+/// ([`super::log::DAEMON_LOG_BYTES`]); a writer that meets that half full
+/// waits too.
 pub const IN_WINDOW: u64 = 128 << 10;
 
 /// The most of one write sent as one `IN` frame.
@@ -109,13 +111,20 @@ pub const IN_CHUNK: usize = 16 << 10;
 
 /// How long a session's thread waits for the cleanups its run left in the
 /// background before dropping its runtime: each is bounded by its own
-/// limit (the Substrate identity request's delete, 10 s), and this bounds
-/// them all.
-const CLEANUP_SETTLE_LIMIT: Duration = Duration::from_secs(15);
+/// limit, and this bounds them all. The longest is the Substrate identity
+/// request's, whose create was never confirmed: looked for until
+/// [`crate::substrate::cluster::RECONCILE_LIMIT`] past its create, then
+/// deleted within [`crate::substrate::cluster::DELETE_TIMEOUT`]. The actor's
+/// own delete does not wait for this.
+const CLEANUP_SETTLE_LIMIT: Duration = Duration::from_secs(100);
 
 /// How often a writer waiting for room looks again at whether its
 /// generation or the session ended.
 const IN_WAIT_TICK: Duration = Duration::from_millis(250);
+
+/// Why the first attach failed when its last attempt was cut off at
+/// [`FIRST_ATTACH_LIMIT`] and no earlier attempt said more.
+const UNFINISHED_ATTEMPT: &str = "the last attempt to connect had not finished";
 
 /// How many output chunks wait for the pane's reader at most. One chunk is
 /// one `OUT` frame, at most the host's 32 KiB read.
@@ -504,21 +513,38 @@ impl LinkSession {
             .name("agent-link".into())
             .spawn(move || {
                 runtime.block_on(thread_core.clone().run());
-                // A cleanup the run left in the background (deleting an
-                // identity request it gave up waiting on) finishes first:
-                // dropping the runtime would abort it.
-                runtime.block_on(super::settle_cleanups(CLEANUP_SETTLE_LIMIT));
-                // Whatever else the run left (a pending relay), the session
-                // is over.
-                drop(runtime);
-                if let Some(cleanup) = thread_core
+                let cleanup = thread_core
                     .cleanup
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                {
-                    cleanup();
-                }
+                    .take();
+                // The launch's cleanup (for Substrate, deleting the actor)
+                // starts at once, on a thread of its own (it runs its own
+                // runtime), while this one settles the cleanups the run left
+                // in the background (deleting an identity request it gave up
+                // waiting on): dropping the runtime would abort them, and a
+                // slow one must not hold up the actor's delete, which a
+                // daemon stop gives only a few seconds.
+                let cleanup = Mutex::new(cleanup);
+                let run_cleanup = || {
+                    if let Some(run) = cleanup.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        run();
+                    }
+                };
+                std::thread::scope(|scope| {
+                    let spawned = std::thread::Builder::new()
+                        .name("agent-link-cleanup".into())
+                        .spawn_scoped(scope, run_cleanup);
+                    runtime.block_on(super::settle_cleanups(CLEANUP_SETTLE_LIMIT));
+                    if let Err(e) = spawned {
+                        tracing::warn!(error = %e, "agent link: no thread for the cleanup");
+                    }
+                });
+                // Run here if no thread could be given to it.
+                run_cleanup();
+                // Whatever else the run left (a pending relay), the session
+                // is over.
+                drop(runtime);
                 cleanup_finished();
             });
         if let Err(e) = spawned {
@@ -780,11 +806,7 @@ impl Core {
                 }
                 tokio::time::timeout_at(first_attach_by, self.attempt())
                     .await
-                    .unwrap_or_else(|_| {
-                        Err(ConnectError::Retry(
-                            "the last attempt to connect had not finished".to_string(),
-                        ))
-                    })
+                    .unwrap_or_else(|_| Err(ConnectError::Retry(UNFINISHED_ATTEMPT.to_string())))
             };
             let connected = tokio::select! {
                 connected = attempt => connected,
@@ -812,7 +834,11 @@ impl Core {
                 }
                 Err(ConnectError::Retry(why)) => {
                     tracing::debug!(why, host = %self.transport.describe(), "agent link: cannot connect");
-                    last_error = why;
+                    // An attempt cut off at the limit says less than why an
+                    // earlier one failed: that reason stays.
+                    if why != UNFINISHED_ATTEMPT || last_error.is_empty() {
+                        last_error = why;
+                    }
                 }
             }
             if !attached_once && tokio::time::Instant::now() >= first_attach_by {
@@ -1427,7 +1453,9 @@ impl Write for RemoteWriter {
                             "the agent is reconnecting; the keystrokes were not sent",
                         ));
                     }
-                    // Starts and signals fill the rest of the log: wait.
+                    // The keystrokes' half of the log is full of frames the
+                    // host has not acknowledged yet (the link is down):
+                    // wait, as for the window.
                     Err(_) => {}
                 }
             }

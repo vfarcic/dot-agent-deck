@@ -96,8 +96,9 @@ pub struct LinkEnd {
     input_done: AtomicU64,
     input_done_grew: Notify,
     /// The count the peer reported of this end's keystrokes (the daemon's
-    /// view of the host's), and its waiters.
-    peer_input_done: std::sync::Mutex<u64>,
+    /// view of the host's), and how many times its waiters were woken to
+    /// look again ([`Self::wake_input_waiters`]); and the waiters.
+    peer_input_done: std::sync::Mutex<(u64, u64)>,
     peer_input_done_grew: std::sync::Condvar,
 }
 
@@ -112,7 +113,7 @@ impl LinkEnd {
             control_rx: tokio::sync::Mutex::new(control_rx),
             input_done: AtomicU64::new(0),
             input_done_grew: Notify::new(),
-            peer_input_done: std::sync::Mutex::new(0),
+            peer_input_done: std::sync::Mutex::new((0, 0)),
             peer_input_done_grew: std::sync::Condvar::new(),
         }
     }
@@ -135,10 +136,10 @@ impl LinkEnd {
 
     /// How many of this end's keystroke bytes the peer reported done.
     pub fn peer_input_done(&self) -> u64 {
-        *self
-            .peer_input_done
+        self.peer_input_done
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .0
     }
 
     fn note_peer_input_done(&self, done: u64) {
@@ -146,33 +147,37 @@ impl LinkEnd {
             .peer_input_done
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if done > *seen {
-            *seen = done;
+        if done > seen.0 {
+            seen.0 = done;
             self.peer_input_done_grew.notify_all();
         }
     }
 
     /// Block until the peer reports more than `past` done, or `timeout`
-    /// passes, or [`Self::wake_input_waiters`]; what it reports then.
+    /// passes, or [`Self::wake_input_waiters`] is called; what it reports
+    /// then.
     pub fn wait_peer_input_done(&self, past: u64, timeout: Duration) -> u64 {
         let seen = self
             .peer_input_done
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let woken = seen.1;
         let (seen, _) = self
             .peer_input_done_grew
-            .wait_timeout_while(seen, timeout, |seen| *seen <= past)
+            .wait_timeout_while(seen, timeout, |seen| seen.0 <= past && seen.1 == woken)
             .unwrap_or_else(|e| e.into_inner());
-        *seen
+        seen.0
     }
 
-    /// Wake every writer waiting in [`Self::wait_peer_input_done`], to look
-    /// again at why it waits.
+    /// Wake every writer waiting in [`Self::wait_peer_input_done`] at once,
+    /// to look again at why it waits (its generation exited, the session
+    /// ended, the host's link version changed).
     pub fn wake_input_waiters(&self) {
-        let _seen = self
+        let mut seen = self
             .peer_input_done
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        seen.1 = seen.1.wrapping_add(1);
         self.peer_input_done_grew.notify_all();
     }
 
@@ -599,6 +604,99 @@ mod tests {
         (attach.out_acked, hello.in_applied)
     }
 
+    /// A writer waiting for the peer's count is woken at once by
+    /// [`LinkEnd::wake_input_waiters`], not at the end of its wait.
+    #[test]
+    fn waking_the_input_waiters_ends_their_wait_at_once() {
+        let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let waiter = Arc::clone(&end);
+        let started = std::time::Instant::now();
+        let waiting = std::thread::spawn(move || {
+            waiter.wait_peer_input_done(0, Duration::from_secs(30));
+            started.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        end.wake_input_waiters();
+        let waited = waiting.join().unwrap();
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    /// The host's `INPUT_DONE` lost with a connection that broke before the
+    /// daemon read it is sent again on the next connection, and the count
+    /// goes on growing from there.
+    #[tokio::test]
+    async fn an_input_done_lost_at_a_reconnect_is_sent_again() {
+        let daemon = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let host = Arc::new(LinkEnd::new(Bound::HOST));
+        let (to_daemon, _daemon_rx) = deliver_queue();
+        let (to_host, _host_rx) = deliver_queue();
+        host.add_input_done(100);
+
+        // The host sends its count; the daemon's side never reads it.
+        let (mut d_ws, mut h_ws) = ws_pair().await;
+        let (host_peer_applied, _) = greet(&mut d_ws, &mut h_ws, &daemon, &host).await;
+        let h_end = Arc::clone(&host);
+        let h_tx = to_host.clone();
+        let lost = tokio::spawn(async move {
+            pump(
+                h_ws,
+                &h_end,
+                host_peer_applied,
+                &h_tx,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(d_ws);
+        let _ = tokio::time::timeout(Duration::from_secs(5), lost).await;
+        assert_eq!(daemon.peer_input_done(), 0, "the count was lost");
+
+        let (mut d_ws, mut h_ws) = ws_pair().await;
+        let (host_peer_applied, daemon_peer_applied) =
+            greet(&mut d_ws, &mut h_ws, &daemon, &host).await;
+        let (d_end, h_end) = (Arc::clone(&daemon), Arc::clone(&host));
+        let d_task = tokio::spawn(async move {
+            pump(
+                d_ws,
+                &d_end,
+                daemon_peer_applied,
+                &to_daemon,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        let h_task = tokio::spawn(async move {
+            pump(
+                h_ws,
+                &h_end,
+                host_peer_applied,
+                &to_host,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        let until = |want: u64| {
+            let daemon = Arc::clone(&daemon);
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while daemon.peer_input_done() < want {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "{} of {want}",
+                        daemon.peer_input_done()
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        until(100).await;
+        host.add_input_done(50);
+        until(150).await;
+        d_task.abort();
+        h_task.abort();
+    }
+
     fn out_bytes(inbound: Inbound) -> Vec<u8> {
         match inbound {
             Inbound::Seq(Sequenced::Out { bytes, .. }) => bytes,
@@ -958,7 +1056,9 @@ mod tests {
             // The peer: open, never read.
             let _peer = b;
             let end = Arc::new(LinkEnd::new(Bound::DAEMON));
-            for _ in 0..16 {
+            // Far more than the stream holds, within the keystrokes' half
+            // of the daemon's log.
+            for _ in 0..15 {
                 end.push(Sequenced::In(vec![b'x'; 8 << 10])).unwrap();
             }
             let (tx, _rx) = deliver_queue();
@@ -972,7 +1072,7 @@ mod tests {
             assert!(matches!(ended, PumpEnd::Stalled), "{ended:?}");
             assert!(started.elapsed() >= WRITE_LIMIT, "{:?}", started.elapsed());
             assert!(
-                end.out_range().1 == 16,
+                end.out_range().1 == 15,
                 "the frames stay in the log for the next connection to replay"
             );
         }

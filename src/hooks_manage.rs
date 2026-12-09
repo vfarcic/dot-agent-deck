@@ -528,7 +528,7 @@ struct ProbeTree;
 /// Observe the probe's exit without reaping its Unix leader, keeping its pid
 /// reserved until the remaining process group has been signalled.
 #[cfg(unix)]
-fn probe_leader_exited(child: &mut std::process::Child) -> io::Result<bool> {
+pub(crate) fn probe_leader_exited(child: &mut std::process::Child) -> io::Result<bool> {
     loop {
         // SAFETY: a zeroed siginfo_t is a valid waitid out-parameter. WNOWAIT
         // leaves this child waitable; WNOHANG leaves si_pid zero while it runs.
@@ -554,7 +554,7 @@ fn probe_leader_exited(child: &mut std::process::Child) -> io::Result<bool> {
 
 /// Windows retains the Job Object independently of the leader's exit status.
 #[cfg(not(unix))]
-fn probe_leader_exited(child: &mut std::process::Child) -> io::Result<bool> {
+pub(crate) fn probe_leader_exited(child: &mut std::process::Child) -> io::Result<bool> {
     child.try_wait().map(|status| status.is_some())
 }
 
@@ -1810,23 +1810,30 @@ fn try_auto_install_to_gated(
     Ok(Some(pin))
 }
 
-/// PRD #2662 M2: install the deck's hooks into the Claude Code settings
-/// file at `settings` (an agent's home in Substrate, seeded by the agent
-/// host), naming `binary_path`, for the hook types the installed Claude Code
-/// accepts. Prints nothing; equal settings are not rewritten.
-pub fn install_at(settings: &Path, binary_path: &str) -> Result<(), String> {
+/// PRD #2662 M2: the deck's hooks installed into `current`, the bytes of a
+/// Claude Code settings file (an agent's home in Substrate, seeded by the
+/// agent host; `None` when there is none), naming `binary_path`, for the hook
+/// types the installed Claude Code accepts. Returns the new file's bytes, or
+/// `None` when nothing changed. It touches no file: the caller read
+/// `current` and writes the result, so it decides how both are done. Bytes
+/// that are not JSON are refused, not replaced.
+pub fn install_into(current: Option<&[u8]>, binary_path: &str) -> Result<Option<Vec<u8>>, String> {
     crate::agent_hook_config::ensure_hook_path_is_shell_safe(binary_path)
         .map_err(|e| e.to_string())?;
+    let mut value = match current {
+        Some(bytes) => serde_json::from_slice::<Value>(bytes)
+            .map_err(|e| format!("the settings are not valid JSON (left unchanged): {e}"))?,
+        None => json!({}),
+    };
     let (gates, _) = installed_claude_hook_gates();
-    let _guard = lock_settings_for_install(settings).map_err(|e| e.to_string())?;
-    let mut value = load_settings_or_refuse(settings).map_err(|e| e.to_string())?;
     let before = value.clone();
     install_impl_gated(&mut value, binary_path, gates);
-    if value != before {
-        write_settings(settings, &value)
-            .map_err(|e| format!("writing {}: {e}", settings.display()))?;
+    if value == before {
+        return Ok(None);
     }
-    Ok(())
+    serde_json::to_vec_pretty(&value)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 /// `dot-agent-deck hooks install --agent claude-code` — the explicit, chatty

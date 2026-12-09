@@ -282,6 +282,22 @@ struct Ours {
     sent_at: Instant,
 }
 
+/// One request of [`delete_ours`], unanswered within [`DELETE_TIMEOUT`]
+/// counted as unreachable: each request has its own bound, apart from how
+/// long the reconciliation as a whole may look.
+async fn bounded<T>(
+    request: impl std::future::Future<Output = Result<T, KubeError>>,
+) -> Result<T, KubeError> {
+    tokio::time::timeout(DELETE_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| {
+            Err(KubeError::Unreachable(format!(
+                "no answer within {}s",
+                DELETE_TIMEOUT.as_secs()
+            )))
+        })
+}
+
 /// Delete the check's request and nothing else. Every delete carries the
 /// request's UID as a precondition, so a delete retried after an earlier
 /// one committed cannot delete a replacement under the same name (409, which
@@ -294,10 +310,7 @@ async fn delete_ours(kube: &KubeClient, ours: &Ours) -> Result<(), KubeError> {
     let uid = match &ours.uid {
         Some(uid) => uid.clone(),
         None => loop {
-            match kube
-                .get(&ours.item, "looking for the PodCertificateRequest")
-                .await
-            {
+            match bounded(kube.get(&ours.item, "looking for the PodCertificateRequest")).await {
                 Ok(found) if found["spec"]["podUID"].as_str() == Some(ours.pod_uid.as_str()) => {
                     match found["metadata"]["uid"].as_str() {
                         Some(uid) => break uid.to_string(),
@@ -328,9 +341,7 @@ async fn delete_ours(kube: &KubeClient, ours: &Ours) -> Result<(), KubeError> {
             }
         },
     };
-    match kube
-        .delete_if_uid(&ours.item, &uid, "deleting the PodCertificateRequest")
-        .await
+    match bounded(kube.delete_if_uid(&ours.item, &uid, "deleting the PodCertificateRequest")).await
     {
         Ok(_) | Err(KubeError::NotFound(_)) | Err(KubeError::Conflict(_)) => Ok(()),
         Err(error) => Err(error),
@@ -340,11 +351,15 @@ async fn delete_ours(kube: &KubeClient, ours: &Ours) -> Result<(), KubeError> {
 /// Deletes the check's request ([`delete_ours`]) when dropped before
 /// [`Self::delete`] finished — the check was cancelled while it waited for
 /// the signer, or while its own cleanup was still in flight — on a task of
-/// its own ([`crate::agent_link::spawn_cleanup`]), bounded by
-/// [`DELETE_TIMEOUT`]. A link session waits for it before dropping its
-/// runtime ([`crate::agent_link::settle_cleanups`]); a runtime dropped
-/// without that wait aborts it. A background cleanup that fails or runs out
-/// of time is logged with the request's name.
+/// its own ([`crate::agent_link::spawn_cleanup`]). Each of its requests is
+/// bounded by [`DELETE_TIMEOUT`], and the whole of it by that past the
+/// reconciliation a create that was never confirmed gets
+/// ([`RECONCILE_LIMIT`] from the create). A link session waits for it,
+/// within its own bound, before dropping its runtime
+/// ([`crate::agent_link::settle_cleanups`]); a runtime dropped first aborts
+/// it. A background cleanup that fails, runs out of time or is aborted is
+/// logged with the request's name and how to delete it by hand, and so is
+/// one still running when the daemon stops ([`warn_unfinished_deletes`]).
 struct DeleteOnDrop {
     kube: Option<KubeClient>,
     ours: Ours,
@@ -378,29 +393,107 @@ impl Drop for DeleteOnDrop {
         {
             let ours = self.ours.clone();
             let outstanding = self.outstanding.clone();
+            // A request whose create was confirmed is deleted by one request;
+            // one whose create was not is looked for until
+            // [`RECONCILE_LIMIT`] has passed since the create was sent, as
+            // [`delete_ours`] does, with room for the delete after it.
+            let until = match &ours.uid {
+                Some(_) => Instant::now() + DELETE_TIMEOUT,
+                None => (ours.sent_at + RECONCILE_LIMIT).max(Instant::now()) + DELETE_TIMEOUT,
+            };
+            let unfinished = BackgroundDelete::start(&ours.item);
             crate::agent_link::spawn_cleanup(&handle, async move {
-                let deleted = tokio::time::timeout(DELETE_TIMEOUT, delete_ours(&kube, &ours))
+                let deleted = tokio::time::timeout_at(until, delete_ours(&kube, &ours))
                     .await
                     .unwrap_or_else(|_| {
-                        Err(KubeError::Unreachable(format!(
-                            "no answer within {}s",
-                            DELETE_TIMEOUT.as_secs()
-                        )))
+                        Err(KubeError::Unreachable(
+                            "its deletion was not confirmed in time".into(),
+                        ))
                     });
                 match deleted {
                     Ok(()) => outstanding.set(None),
-                    Err(error) => {
-                        let name = ours.item.rsplit('/').next().unwrap_or(&ours.item);
-                        tracing::warn!(
-                            request = name,
-                            namespace = SYSTEM_NAMESPACE,
-                            "the Substrate check's PodCertificateRequest could not be deleted in the background: {error}; if `kubectl -n {SYSTEM_NAMESPACE} get podcertificaterequest {name}` finds it, delete it with `kubectl -n {SYSTEM_NAMESPACE} delete podcertificaterequest {name}`"
-                        );
-                    }
+                    Err(error) => tracing::warn!(
+                        request = unfinished.name.as_str(),
+                        namespace = SYSTEM_NAMESPACE,
+                        "the Substrate check's PodCertificateRequest could not be deleted in the background: {error}; {}",
+                        manual_delete(&unfinished.name)
+                    ),
                 }
+                unfinished.finished.set(true);
             });
         }
     }
+}
+
+/// How a person deletes the request `name` by hand.
+fn manual_delete(name: &str) -> String {
+    format!(
+        "if `kubectl -n {SYSTEM_NAMESPACE} get podcertificaterequest {name}` finds it, delete it with `kubectl -n {SYSTEM_NAMESPACE} delete podcertificaterequest {name}`"
+    )
+}
+
+/// The requests whose background delete ([`DeleteOnDrop`]) has not ended.
+static BACKGROUND_DELETES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// One background delete, listed in [`BACKGROUND_DELETES`] while it runs.
+/// Dropped before it finished (its runtime dropped first, which aborts it),
+/// it says which request may be left and how to delete it.
+struct BackgroundDelete {
+    name: String,
+    finished: std::cell::Cell<bool>,
+}
+
+impl BackgroundDelete {
+    fn start(item: &str) -> Self {
+        let name = item.rsplit('/').next().unwrap_or(item).to_string();
+        BACKGROUND_DELETES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(name.clone());
+        Self {
+            name,
+            finished: std::cell::Cell::new(false),
+        }
+    }
+}
+
+impl Drop for BackgroundDelete {
+    fn drop(&mut self) {
+        let mut running = BACKGROUND_DELETES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = running.iter().position(|n| *n == self.name) {
+            running.swap_remove(i);
+        }
+        drop(running);
+        if !self.finished.get() {
+            tracing::warn!(
+                request = self.name.as_str(),
+                namespace = SYSTEM_NAMESPACE,
+                "the Substrate check's PodCertificateRequest was still being deleted when its session ended; {}",
+                manual_delete(&self.name)
+            );
+        }
+    }
+}
+
+/// Name, in a warning each, the requests whose background delete is still
+/// running: what a daemon stop calls when it stops waiting for its agents'
+/// cleanups. It does not wait out a reconciliation (which can take up to
+/// [`RECONCILE_LIMIT`]), so a request still being looked for or deleted then
+/// is left for a person, and the warning says how. Returns how many.
+pub fn warn_unfinished_deletes() -> usize {
+    let running = BACKGROUND_DELETES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for name in &running {
+        tracing::warn!(
+            request = name.as_str(),
+            namespace = SYSTEM_NAMESPACE,
+            "shutdown: the Substrate check's PodCertificateRequest is still being deleted and the deck is stopping; {}",
+            manual_delete(name)
+        );
+    }
+    running.len()
 }
 
 /// Request a router identity, giving the create and the signer `timeout` in
@@ -801,6 +894,71 @@ mod tests {
         session.block_on(crate::agent_link::settle_cleanups(DELETE_TIMEOUT));
         drop(session);
         assert_eq!(api.count("DELETE", ITEM), 1);
+    }
+
+    /// A guard dropped while its create was never confirmed goes on
+    /// looking for the request in the background past [`DELETE_TIMEOUT`]:
+    /// one the API server stores only after that is still found, proved the
+    /// check's and deleted by its UID, and the daemon's shutdown list no
+    /// longer names it.
+    #[test]
+    fn a_request_stored_after_the_delete_timeout_is_still_reconciled() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dropped = std::time::Instant::now();
+        let stored_after = DELETE_TIMEOUT + Duration::from_secs(1);
+        let api = runtime.block_on(FakeApi::start(move |method, _, _, _| match method {
+            "GET" if dropped.elapsed() >= stored_after => Some((
+                200,
+                serde_json::json!({
+                    "metadata": {"name": "r", "uid": "stored-late"},
+                    "spec": {"podUID": "pod-uid-of-the-check"},
+                }),
+            )),
+            "GET" => status(404, "not found"),
+            "DELETE" => status(200, "deleted"),
+            _ => status(404, "not found"),
+        }));
+        runtime.block_on(async {
+            let mut late = guard(&api.kube);
+            late.ours.uid = None;
+            drop(late);
+        });
+        assert!(
+            BACKGROUND_DELETES
+                .lock()
+                .unwrap()
+                .contains(&"r".to_string())
+        );
+        let deadline = std::time::Instant::now() + stored_after + Duration::from_secs(10);
+        while api.count("DELETE", ITEM) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the late request was never deleted"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(dropped.elapsed() >= stored_after);
+        let bodies = api.bodies.lock().unwrap().clone();
+        assert!(
+            bodies
+                .iter()
+                .any(|b| precondition(b).as_deref() == Some("stored-late")),
+            "{bodies:?}"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while BACKGROUND_DELETES
+            .lock()
+            .unwrap()
+            .contains(&"r".to_string())
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(warn_unfinished_deletes(), 0);
     }
 
     /// A request that is already gone when the check deletes it counts as

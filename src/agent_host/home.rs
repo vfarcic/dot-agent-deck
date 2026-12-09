@@ -16,9 +16,12 @@
 //!
 //! The seed merges into files that are already there and is idempotent, so
 //! an actor resumed with its home keeps what the agent wrote since. When the
-//! host runs as root, it runs with the agent's own rights, in a child that is
-//! killed after [`SEED_LIMIT`]; it never writes through a symlink, and reads
-//! only regular files of at most [`MAX_SEED_READ`] bytes ([`seed`]).
+//! host runs as root, the seed runs with the agent's own rights, in a child
+//! given at most [`SEED_LIMIT`]: that is what bounds what it can do in the
+//! home. On top of that, each file is read once through a descriptor that is
+//! checked to be a regular file and read no further than [`MAX_SEED_READ`]
+//! bytes, and written through a fresh temporary file renamed over its name
+//! ([`seed_here`]).
 
 use std::path::Path;
 use std::time::Duration;
@@ -104,12 +107,14 @@ pub struct SeedRequest {
 /// needs anything.
 ///
 /// The home belongs to the agent, which may have planted anything in it
-/// since its last start, so the seed never writes there with more rights
-/// than the agent has: when the host runs as root with an agent `uid`, it
-/// runs in a child that `setpriv` drops to that uid ([`seed_as`]), within
-/// [`SEED_LIMIT`]; otherwise it runs here, as the host's own user. Either way
-/// [`seed_here`] refuses a symlink where it finds one, never writes through
-/// one, and reads only regular files.
+/// since its last start. When the host runs as root with an agent `uid`, the
+/// seed runs with the agent's rights, in a child that `setpriv` drops to that
+/// uid ([`seed_as`]), within [`SEED_LIMIT`]; otherwise it runs here, as the
+/// host's own user. Either way [`seed_here`] refuses a symlink at the home,
+/// at `~/.claude` and at each file it reads, reads each file once through
+/// [`read_regular`], and writes through [`replace_file`]. The directories
+/// above those names are resolved by path, so these checks narrow what a
+/// planted path can do; the agent's rights are what bound it.
 pub fn seed(
     home: &Path,
     cwd: &str,
@@ -154,16 +159,27 @@ fn seed_as(uid: u32, request: &SeedRequest) -> Result<(), String> {
         .map_err(|e| format!("seeding the home as uid {uid}: {e}"))
 }
 
-/// Run `command` with `request` as JSON on its stdin, and wait for it at
-/// most `limit`: past it the child's process group is killed. Its stderr
-/// (the first 64 KiB) is the error when it fails, and a child that exits
-/// without reading its stdin is still waited for.
+/// How long the seed's stderr is still read after its child exited: a
+/// process the child left behind holding the pipe does not hold the seed.
+const STDERR_AFTER_EXIT: Duration = Duration::from_secs(1);
+
+/// The most of the seeding child's stderr kept for its error.
+const STDERR_KEPT: usize = 64 << 10;
+
+/// Run `command` with `request` as JSON on its stdin, and return within
+/// `limit`: its pipes are served on this thread, by `poll(2)` on descriptors
+/// it owns, and closed when it returns. Past `limit` the seed fails; however
+/// it ends, the child's process group is killed before the child is reaped,
+/// so nothing it started keeps running. Its stderr (the first 64 KiB, read
+/// for at most [`STDERR_AFTER_EXIT`] after it exits) is the error when it
+/// fails, and a child that exits without reading its stdin is still waited
+/// for.
 pub(crate) fn run_seed_child(
     mut command: std::process::Command,
     request: &SeedRequest,
     limit: Duration,
 ) -> Result<(), String> {
-    use std::io::{Read as _, Write as _};
+    use std::os::fd::{AsRawFd as _, OwnedFd};
     use std::os::unix::process::CommandExt as _;
     let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     let mut child = command
@@ -175,52 +191,123 @@ pub(crate) fn run_seed_child(
         .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot start the seed: {e}"))?;
-    // Both pipes on threads of their own, so neither a child that does not
-    // read nor one that writes much can hold this one past `limit`.
-    let stdin = child.stdin.take();
-    let writer = std::thread::spawn(move || {
-        if let Some(mut stdin) = stdin {
-            // A child that exited first breaks the pipe: its exit and its
-            // stderr say why.
-            let _ = stdin.write_all(&body);
-        }
-    });
-    let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        if let Some(stderr) = stderr {
-            let _ = stderr.take(64 << 10).read_to_end(&mut text);
-        }
-        text
-    });
     let deadline = std::time::Instant::now() + limit;
-    let waited = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                break Err(format!(
-                    "the seed did not finish within {}s",
-                    limit.as_secs_f32()
-                ));
+    let nonblocking = |fd: OwnedFd| {
+        // SAFETY: `fcntl(2)` on a descriptor `fd` owns.
+        unsafe {
+            let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        fd
+    };
+    let mut stdin = child.stdin.take().map(OwnedFd::from).map(nonblocking);
+    let mut stderr = child.stderr.take().map(OwnedFd::from).map(nonblocking);
+    let mut written = 0;
+    let mut text = Vec::new();
+    // When the child exited, how long its stderr is still read.
+    let mut drain_by: Option<std::time::Instant> = None;
+    let finished: Result<(), String> = loop {
+        if drain_by.is_none() {
+            match crate::hooks_manage::probe_leader_exited(&mut child) {
+                Ok(true) => {
+                    drain_by = Some(deadline.min(std::time::Instant::now() + STDERR_AFTER_EXIT));
+                    // A child that exited reads nothing more.
+                    stdin = None;
+                }
+                Ok(false) => {}
+                Err(e) => break Err(format!("the seed could not be waited for: {e}")),
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => break Err(format!("the seed could not be waited for: {e}")),
+        }
+        let now = std::time::Instant::now();
+        if drain_by.is_some() && stderr.is_none() {
+            break Ok(());
+        }
+        if drain_by.is_some_and(|by| now >= by) {
+            // Exited, but something it left holds stderr: what was read
+            // is what is kept.
+            break Ok(());
+        }
+        if now >= deadline {
+            break Err(format!(
+                "the seed did not finish within {}s",
+                limit.as_secs_f32()
+            ));
+        }
+        let mut fds = Vec::with_capacity(2);
+        if let Some(fd) = &stdin {
+            fds.push(libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            });
+        }
+        if let Some(fd) = &stderr {
+            fds.push(libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        // Short, so the child's exit is noticed without a pipe event.
+        let wait = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(10));
+        let timeout = libc::c_int::try_from(wait.as_millis().max(1)).unwrap_or(10);
+        if !fds.is_empty() {
+            // SAFETY: `fds` is a valid array of `fds.len()` `pollfd`s on
+            // descriptors this function owns for the call's duration.
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        } else {
+            std::thread::sleep(wait);
+        }
+        if let Some(fd) = &stdin {
+            let rest = &body[written..];
+            // SAFETY: `write(2)` of `rest`, a live slice, to a descriptor
+            // `stdin` owns; non-blocking, so it never waits.
+            let n = unsafe { libc::write(fd.as_raw_fd(), rest.as_ptr().cast(), rest.len()) };
+            if n >= 0 {
+                written += n as usize;
+                if written == body.len() {
+                    // Closed, so the child reads the end of its request.
+                    stdin = None;
+                }
+            } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock {
+                // A child that exited first breaks the pipe: its exit and
+                // its stderr say why.
+                stdin = None;
+            }
+        }
+        if let Some(fd) = &stderr {
+            let mut chunk = [0u8; 4096];
+            // SAFETY: `read(2)` into `chunk`, from a descriptor `stderr`
+            // owns; non-blocking, so it never waits.
+            let n = unsafe { libc::read(fd.as_raw_fd(), chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n > 0 {
+                text.extend_from_slice(&chunk[..n as usize]);
+                if text.len() >= STDERR_KEPT {
+                    text.truncate(STDERR_KEPT);
+                    // Enough to say why: no more is read.
+                    stderr = None;
+                }
+            } else if n == 0
+                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock
+            {
+                stderr = None;
+            }
         }
     };
-    if waited.is_err() {
-        // SAFETY: `killpg(2)` on the child's own process group, which
-        // `process_group(0)` made it the leader of.
-        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let _ = writer.join();
-    let stderr = reader.join().unwrap_or_default();
-    let status = waited?;
+    drop((stdin, stderr));
+    // SAFETY: `killpg(2)` on the child's own process group, which
+    // `process_group(0)` made it the leader of. The child is not reaped yet
+    // (it was only observed, with `WNOWAIT`), so that id is still its group's.
+    unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+    let status = child.wait();
+    finished?;
+    let status = status.map_err(|e| format!("the seed could not be waited for: {e}"))?;
     if status.success() {
         return Ok(());
     }
-    let why = String::from_utf8_lossy(&stderr);
+    let why = String::from_utf8_lossy(&text);
     let why = why.trim();
     Err(if why.is_empty() {
         format!("the seed exited with {status}")
@@ -241,17 +328,6 @@ pub fn seed_from_stdin() -> Result<(), String> {
     let request: SeedRequest =
         serde_json::from_slice(&body).map_err(|e| format!("not a seed request: {e}"))?;
     seed_here(&request)
-}
-
-/// Refuse `path` when it is there and is not a regular file of at most
-/// [`MAX_SEED_READ`] bytes: a FIFO, a socket or a device would hold the
-/// seed's read, and a symlink would take its write elsewhere.
-fn refuse_unless_regular(path: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-        Ok(meta) => regular_and_small(path, &meta),
-    }
 }
 
 fn regular_and_small(path: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
@@ -281,6 +357,12 @@ fn regular_and_small(path: &Path, meta: &std::fs::Metadata) -> Result<(), String
 /// symlink or waiting on a FIFO, and read only when it is a regular file of
 /// at most [`MAX_SEED_READ`] bytes.
 fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_regular_then(path, || {})
+}
+
+/// [`read_regular`], running `after_check` between the descriptor's check
+/// and its read: where a test changes the file under the reader.
+fn read_regular_then(path: &Path, after_check: impl FnOnce()) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     let file = match std::fs::OpenOptions::new()
@@ -302,6 +384,7 @@ fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, String> {
         .metadata()
         .map_err(|e| format!("{}: {e}", path.display()))?;
     regular_and_small(path, &meta)?;
+    after_check();
     let mut bytes = Vec::new();
     file.take(MAX_SEED_READ + 1)
         .read_to_end(&mut bytes)
@@ -328,7 +411,40 @@ fn refuse_symlink(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Replace `path` with `bytes`: written to a fresh temporary file beside it
+/// and renamed over it, so neither a link at `path` nor one at the temporary
+/// name is written through.
+fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".dad-seed");
+    let tmp = std::path::PathBuf::from(tmp);
+    // Whatever is there (a file, a planted symlink) goes; `create_new` then
+    // refuses anything that appears in its place.
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", tmp.display())),
+    }
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    }
+    // `rename(2)` replaces the name itself, never what a link names.
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Seed Claude Code's files in `request.home`, as the user running this.
+/// Each file is read once, through [`read_regular`], and written with
+/// [`replace_file`].
 pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
     let home = request.home.as_path();
     refuse_symlink(home)?;
@@ -338,11 +454,13 @@ pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
     std::fs::create_dir_all(&settings_dir)
         .map_err(|e| format!("{}: {e}", settings_dir.display()))?;
     refuse_symlink(&settings_dir)?;
-    // The hook installer reads the file itself: it is checked first. What
-    // the agent swaps in after the check is read with the agent's rights
-    // when the host is root, and within [`SEED_LIMIT`].
-    refuse_unless_regular(&settings)?;
-    crate::hooks_manage::install_at(&settings, &request.exe.to_string_lossy())?;
+    let current = read_regular(&settings)?;
+    if let Some(bytes) =
+        crate::hooks_manage::install_into(current.as_deref(), &request.exe.to_string_lossy())
+            .map_err(|e| format!("{}: {e}", settings.display()))?
+    {
+        replace_file(&settings, &bytes)?;
+    }
 
     let path = home.join(".claude.json");
     let current = match read_regular(&path)? {
@@ -351,30 +469,8 @@ pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
     };
     let seeded = claude_json(current.clone(), &request.cwd, request.api_key.as_deref());
     if seeded != current {
-        let tmp = home.join(".claude.json.dad-seed");
-        // Whatever is there (a file, a planted symlink) goes; `create_new`
-        // then refuses anything that appears in its place.
-        match std::fs::remove_file(&tmp) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", tmp.display())),
-        }
         let bytes = serde_json::to_vec_pretty(&seeded).map_err(|e| e.to_string())?;
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&tmp)
-                .map_err(|e| format!("{}: {e}", tmp.display()))?;
-            file.write_all(&bytes)
-                .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        }
-        // `rename(2)` replaces the name itself, never what a link names.
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+        replace_file(&path, &bytes)?;
     }
     Ok(())
 }
@@ -560,6 +656,51 @@ mod tests {
         assert!(err.contains("larger than"), "{err}");
     }
 
+    /// What the seed reads is what it checked: a file that grows past
+    /// [`MAX_SEED_READ`] after its check is refused, not read whole, and one
+    /// swapped for a FIFO after its check is still read from the file that
+    /// was checked, without waiting. The settings file is read this way too,
+    /// so a planted large one is refused.
+    #[test]
+    fn a_file_changed_after_its_check_is_read_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{}").unwrap();
+        let err = read_regular_then(&path, || {
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(4 * MAX_SEED_READ).unwrap();
+        })
+        .unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+
+        std::fs::write(&path, "{\"checked\":1}").unwrap();
+        let started = std::time::Instant::now();
+        let read = read_regular_then(&path, || {
+            let fifo = dir.path().join("fifo");
+            let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: `mkfifo(3)` on a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            std::fs::rename(&fifo, &path).unwrap();
+        })
+        .unwrap();
+        assert_eq!(read.as_deref(), Some(&b"{\"checked\":1}"[..]));
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".claude")).unwrap();
+        let big = std::fs::File::create(home.path().join(".claude/settings.json")).unwrap();
+        big.set_len(MAX_SEED_READ + 1).unwrap();
+        let err = seed(
+            home.path(),
+            "/deck/work",
+            Path::new("/usr/local/bin/dot-agent-deck"),
+            None,
+            &claude_spec(),
+        )
+        .unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+    }
+
     fn request(home: &Path) -> SeedRequest {
         SeedRequest {
             home: home.to_path_buf(),
@@ -613,6 +754,60 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("refused-by-the-child"), "{err}");
+    }
+
+    /// A child that exits while a process it started keeps its stderr
+    /// open: the whole call returns soon after the child exits, its error
+    /// kept, and the process it left is killed with its group.
+    #[test]
+    fn a_child_whose_helper_keeps_stderr_open_is_bounded() {
+        let home = tempfile::tempdir().unwrap();
+        let pid_file = home.path().join("helper.pid");
+        let started = std::time::Instant::now();
+        let err = run_seed_child(
+            sh(&format!(
+                "sleep 60 & echo $! > '{}'; echo failed-in-the-child >&2; exit 4",
+                pid_file.display()
+            )),
+            &request(home.path()),
+            Duration::from_secs(20),
+        )
+        .unwrap_err();
+        assert!(err.contains("failed-in-the-child"), "{err}");
+        assert!(
+            started.elapsed() < STDERR_AFTER_EXIT + Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        let helper: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // SAFETY: `kill(2)` with signal 0 only checks the pid.
+        while unsafe { libc::kill(helper, 0) } == 0 {
+            let stat = std::fs::read_to_string(format!("/proc/{helper}/stat")).unwrap_or_default();
+            if stat.split_whitespace().nth(2) == Some("Z") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the helper is killed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // The same, exiting successfully: it succeeds as promptly.
+        let started = std::time::Instant::now();
+        run_seed_child(
+            sh("sleep 60 & exit 0"),
+            &request(home.path()),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < STDERR_AFTER_EXIT + Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
