@@ -524,7 +524,9 @@ impl LinkSession {
                 // in the background (deleting an identity request it gave up
                 // waiting on): dropping the runtime would abort them, and a
                 // slow one must not hold up the actor's delete, which a
-                // daemon stop gives only a few seconds.
+                // daemon stop gives only a few seconds. This runtime is
+                // driven until the cleanup is done too: the cleanup may reuse
+                // a connection the run opened, whose tasks run here.
                 let cleanup = Mutex::new(cleanup);
                 let run_cleanup = || {
                     if let Some(run) = cleanup.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -532,19 +534,29 @@ impl LinkSession {
                     }
                 };
                 std::thread::scope(|scope| {
+                    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
                     let spawned = std::thread::Builder::new()
                         .name("agent-link-cleanup".into())
-                        .spawn_scoped(scope, run_cleanup);
-                    runtime.block_on(super::settle_cleanups(CLEANUP_SETTLE_LIMIT));
-                    if let Err(e) = spawned {
+                        .spawn_scoped(scope, move || {
+                            run_cleanup();
+                            let _ = done_tx.send(());
+                        });
+                    if let Err(e) = &spawned {
                         tracing::warn!(error = %e, "agent link: no thread for the cleanup");
                     }
+                    // A thread that was not spawned dropped `done_tx`, which
+                    // ends this wait at once.
+                    runtime.block_on(async {
+                        let ((), _done) =
+                            tokio::join!(super::settle_cleanups(CLEANUP_SETTLE_LIMIT), done_rx);
+                    });
                 });
-                // Run here if no thread could be given to it.
-                run_cleanup();
                 // Whatever else the run left (a pending relay), the session
                 // is over.
                 drop(runtime);
+                // Run here if no thread could be given to it, as before the
+                // runtime it no longer has.
+                run_cleanup();
                 cleanup_finished();
             });
         if let Err(e) = spawned {

@@ -1255,3 +1255,102 @@ fn a_version_one_host_gets_keystrokes_past_the_window() {
     }
     drop((child, writer));
 }
+
+/// Requests to a task spawned on the session's runtime: a stand-in for a
+/// connection the run opened (Substrate's control API channel) that the
+/// launch's cleanup reuses.
+type Asks = tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>;
+
+/// A transport whose `before_dial` starts, on the session's runtime, a task
+/// that answers [`Asks`], then dials a real host.
+#[derive(Debug)]
+struct ServesOnTheSessionRuntime {
+    inner: DirectTransport,
+    asks: Arc<std::sync::Mutex<Option<Asks>>>,
+}
+
+impl crate::agent_link::transport::LinkTransport for ServesOnTheSessionRuntime {
+    fn before_dial(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let (tx, mut rx) =
+                tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
+            tokio::spawn(async move {
+                while let Some(reply) = rx.recv().await {
+                    let _ = reply.send(());
+                }
+            });
+            *self.asks.lock().unwrap() = Some(tx);
+            Ok(())
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        "serves on the session runtime".into()
+    }
+}
+
+/// The launch's cleanup can still use what the run left on the session's
+/// runtime (a connection's tasks): that runtime keeps running until the
+/// cleanup is done, so the cleanup's request is answered.
+#[test]
+fn the_cleanup_can_use_what_the_run_left_on_its_runtime() {
+    let served = serve_host();
+    let asks = Arc::new(std::sync::Mutex::new(None::<Asks>));
+    let answered = Arc::new(std::sync::Mutex::new(None::<bool>));
+    let (cleanup_asks, cleanup_answered) = (Arc::clone(&asks), Arc::clone(&answered));
+    let launch = RemoteLaunch::new(
+        Arc::new(ServesOnTheSessionRuntime {
+            inner: DirectTransport::Unix(served.socket.clone()),
+            asks: Arc::clone(&asks),
+        }),
+        false,
+        None,
+        Box::new(move || {
+            // As Substrate's cleanup does: a runtime of its own.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let ask = cleanup_asks.lock().unwrap().clone();
+            let got = runtime.block_on(async move {
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                ask.expect("the run started its task").send(reply).is_ok()
+                    && tokio::time::timeout(Duration::from_secs(3), answer)
+                        .await
+                        .is_ok_and(|a| a.is_ok())
+            });
+            *cleanup_answered.lock().unwrap() = Some(got);
+        }),
+    );
+    let pty = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        master,
+        writer,
+        mut reader,
+        process_group,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    drop((child, master, writer, reader, launch));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    assert_eq!(super::wait_for_cleanups(deadline), 0);
+    assert_eq!(
+        *answered.lock().unwrap(),
+        Some(true),
+        "the cleanup's request to the session's runtime was answered"
+    );
+}
