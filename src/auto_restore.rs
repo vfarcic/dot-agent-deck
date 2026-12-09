@@ -1757,7 +1757,7 @@ fn plan(
     let mut count = 0usize;
     for item in items {
         let mut agents = Vec::new();
-        for agent in &item.agents {
+        for (at, agent) in item.agents.iter().enumerate() {
             let run = agent.attempt.run();
             if rebooted.contains(run) || carried_rebooted.contains(agent.attempt.as_str()) {
                 if automatic_action(agent.restore, agent.agent_type.as_ref()).is_some() {
@@ -1773,9 +1773,12 @@ fn plan(
                 continue;
             }
             let Some(resume) = automatic_action(agent.restore, agent.agent_type.as_ref()) else {
-                // Review R12: excluded while planning, and why.
+                // Review R12: excluded while planning, and why. Issue #2751:
+                // named for the agents a reply of the item lists, the
+                // interrupted ones first, so an item's finished attempts do
+                // not each add an outcome when the read is incomplete.
                 let reason = agent.restore.reason();
-                if reported_left(reason) {
+                if reported_left(reason) && at < crate::interrupted_work::MAX_ITEM_AGENTS {
                     status
                         .outcomes
                         .push(left_for(agent, reason.unwrap_or(RestoreReason::Unknown)));
@@ -2890,6 +2893,7 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     fn file(phase: AutoRestorePhase) -> RunFile {
         RunFile {
@@ -4208,9 +4212,9 @@ mod tests {
 
     /// Scenario: A dead daemon run left one dispatched unit with seventeen agent attempts: sixteen finished, and the newest interrupted by the shutdown with its Claude conversation recorded. The stop gate forecasts that agent back with its conversation, and the next start's plan claims it to resume, though a reply of the item lists only sixteen agents (issue #2751).
     #[cfg(unix)]
-    #[spec::spec("journal/restore/286")]
+    #[spec("journal/restore/286")]
     #[test]
-    fn an_interrupted_agent_past_the_lists_cut_is_planned_as_forecast() {
+    fn journal_restore_286_an_interrupted_agent_past_the_lists_cut_is_planned_as_forecast() {
         use crate::deck_identity::DeckId;
         use crate::work_journal::{EndCause, EndHow, Launch, Refs, WorkJournal};
         let state = crate::test_temp::tempdir().unwrap();

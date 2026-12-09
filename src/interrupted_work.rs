@@ -138,9 +138,9 @@ pub struct InterruptedItem {
     pub git: Option<GitFacts>,
     /// PRD #1790 stage 3: the agents that served the item, one per distinct
     /// attempt, each with whether it can be restored. Empty from a daemon
-    /// before stage 3. A reply carries at most [`MAX_ITEM_AGENTS`], the
-    /// interrupted ones kept ahead of those the restart did not stop
-    /// ([`fit_agents`], issue #2751).
+    /// before stage 3. Issue #2751: the interrupted ones not yet brought
+    /// back come first, in the order they started, then the others, newest
+    /// first; a reply carries at most [`MAX_ITEM_AGENTS`] ([`fit_agents`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<ItemAgent>,
     /// The item's agents a reply left out of [`Self::agents`] past
@@ -153,42 +153,18 @@ pub struct InterruptedItem {
 /// ([`fit_agents`]).
 pub const MAX_ITEM_AGENTS: usize = 16;
 
-/// Issue #2751: how much a person needs to see `verdict` in a cut list,
-/// lowest first: an agent that can come back, then one that was interrupted
-/// and cannot, then one already brought back, then one the restart did not
-/// stop.
-fn shown_rank(verdict: RestoreVerdict) -> u8 {
-    match verdict {
-        RestoreVerdict::Resume | RestoreVerdict::StartOver { .. } => 0,
-        RestoreVerdict::NotRestorable {
-            reason: RestoreReason::Restored,
-        } => 2,
-        RestoreVerdict::NotRestorable {
-            reason: RestoreReason::NotInterrupted,
-        } => 3,
-        RestoreVerdict::NotRestorable { .. } | RestoreVerdict::Unknown => 1,
-    }
-}
-
 /// Issue #2751: cut `item`'s agents to [`MAX_ITEM_AGENTS`] for a reply,
-/// counting the rest in [`InterruptedItem::agents_omitted`]. The ones kept
-/// are those a person needs most ([`shown_rank`]), the newest first within a
-/// rank, and they stay in the item's order. So an interrupted agent is never
-/// left out while one the restart did not stop is shown.
+/// counting the rest in [`InterruptedItem::agents_omitted`]. The derivation
+/// orders them so the first are the ones a person needs most (`Index::agents`):
+/// the interrupted agents not yet brought back, then the others, newest
+/// first. So an interrupted agent is never left out while one the restart did
+/// not stop is shown.
 pub fn fit_agents(item: &mut InterruptedItem) {
     let total = item.agents.len();
-    if total <= MAX_ITEM_AGENTS {
-        return;
+    if total > MAX_ITEM_AGENTS {
+        item.agents.truncate(MAX_ITEM_AGENTS);
+        item.agents_omitted += total - MAX_ITEM_AGENTS;
     }
-    let mut order: Vec<usize> = (0..total).collect();
-    order.sort_by_key(|at| (shown_rank(item.agents[*at].restore), std::cmp::Reverse(*at)));
-    let mut keep = vec![false; total];
-    for at in order.into_iter().take(MAX_ITEM_AGENTS) {
-        keep[at] = true;
-    }
-    let mut kept = keep.into_iter();
-    item.agents.retain(|_| kept.next().unwrap_or(false));
-    item.agents_omitted += total - MAX_ITEM_AGENTS;
 }
 
 /// PRD #1790 stage 3: one agent of an interrupted item.
@@ -2865,6 +2841,9 @@ struct Index<'a> {
     successors: HashSet<&'a AttemptId>,
     /// The work each attempt's first `attempt_started` names: its own.
     first_work: HashMap<&'a AttemptId, &'a WorkId>,
+    /// Issue #2751: the index in the read of each attempt's first
+    /// `attempt_started`, across all of its works.
+    first_started: HashMap<&'a AttemptId, usize>,
     /// PR #2646 review Q7: attempts the daemon started over on its own, and
     /// the agent each became. A dispatched unit's is closed only once a
     /// person sent that agent its saved task, so until then this is what
@@ -2912,6 +2891,7 @@ impl<'a> Index<'a> {
             restored: HashSet::new(),
             successors: HashSet::new(),
             first_work: HashMap::new(),
+            first_started: HashMap::new(),
             auto_started_over: HashMap::new(),
             exited: HashSet::new(),
             stand_ins: HashSet::new(),
@@ -2950,6 +2930,7 @@ impl<'a> Index<'a> {
                     }
                     works_of.entry(attempt).or_default().insert(work);
                     index.first_work.entry(attempt).or_insert(work);
+                    index.first_started.entry(attempt).or_insert(at);
                     if let Some(role) = role {
                         index.role_of.entry(attempt).or_insert(role);
                         let roles = index.roles_of.entry(work).or_default();
@@ -3413,14 +3394,18 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// PRD #1790 stage 3: the item's agents, one per distinct attempt in the
-    /// order its works (`ordered`, root first) name them. Each verdict comes
-    /// from the journal and the launch records alone.
+    /// PRD #1790 stage 3: the item's agents, one per distinct attempt of its
+    /// works (`ordered`, root first). Each verdict comes from the journal and
+    /// the launch records alone.
     ///
     /// Issue #2751: every agent, uncut. The automatic restore's plan, the
     /// stop gate's forecast and a restore all read this list, so a cut here
     /// left an interrupted agent past it out of the plan while the forecast
-    /// promised it back. Only a reply is cut ([`fit_agents`]).
+    /// promised it back. Only a reply is cut ([`fit_agents`]), so they are
+    /// ordered for it: the interrupted agents not yet brought back first, in
+    /// the order they started, then the others, newest first. The order comes
+    /// from the attempts' journal state, not their verdicts, which an
+    /// incomplete read or an older record can give before that state is read.
     fn agents(&self, ordered: &[&'a WorkId], incomplete: bool) -> Vec<ItemAgent> {
         let mut attempts: Vec<&'a AttemptId> = Vec::new();
         let mut seen: HashSet<&'a AttemptId> = HashSet::new();
@@ -3452,6 +3437,26 @@ impl<'a> Index<'a> {
                 };
             }
         }
+        let key = |attempt: &AttemptId| {
+            let interrupted = matches!(
+                self.attempt_state.get(attempt),
+                Some(
+                    AttemptState::Ended { interrupted: true } | AttemptState::Open { live: false }
+                )
+            );
+            let back = self.restored.contains(attempt) && !self.successor_exited(attempt);
+            let started = self
+                .first_started
+                .get(attempt)
+                .copied()
+                .unwrap_or(usize::MAX);
+            match (interrupted, back) {
+                (true, false) => (0, started),
+                (true, true) => (1, usize::MAX - started),
+                (false, _) => (2, usize::MAX - started),
+            }
+        };
+        agents.sort_by_cached_key(|agent| key(&agent.attempt));
         agents
     }
 

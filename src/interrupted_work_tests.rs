@@ -131,7 +131,7 @@ fn journal_restore_001_agent_lists_are_bounded_with_an_omitted_count() {
     assert_eq!(attempts.len(), 16, "distinct attempts, not duplicate rows");
 }
 
-/// Scenario: List an interrupted plain agent whose pane ran seventeen attempts, each in a conversation of its own except the seventeenth, which is in the first one's conversation. Neither the first nor the seventeenth is offered a resume, and a reply that lists only sixteen of them, leaving the first out, still shows the seventeenth as ambiguous.
+/// Scenario: List an interrupted plain agent whose pane ran seventeen attempts, each in a conversation of its own except the seventeenth, which is in the first one's conversation. Neither the first nor the seventeenth is offered a resume, and a reply that lists only the first sixteen still shows the first as ambiguous, because the agent left out of it shares its conversation.
 #[spec("journal/restore/037")]
 #[test]
 fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conversation_ambiguous() {
@@ -170,22 +170,21 @@ fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conver
     let item = &list.items[0];
     assert_eq!(item.agents.len(), MAX_ITEM_AGENTS);
     assert_eq!(item.agents_omitted, 1);
-    // The cut keeps the newer of the two that cannot come back.
+    // All seventeen were interrupted: listed in the order they started.
     assert_eq!(
-        item.agents.last().unwrap().attempt.to_string(),
-        attempt(OLD, MAX_ITEM_AGENTS as u64 + 1).to_string()
+        item.agents[0].attempt.to_string(),
+        attempt(OLD, 1).to_string()
     );
     assert_eq!(
-        item.agents.last().unwrap().restore,
-        ambiguous,
+        item.agents[0].restore, ambiguous,
         "the omitted agent shares its conversation"
     );
-    for agent in &item.agents[..MAX_ITEM_AGENTS - 1] {
+    for agent in &item.agents[1..] {
         assert_eq!(agent.restore, RestoreVerdict::Resume, "{}", agent.attempt);
     }
 }
 
-/// Scenario: List an interrupted unit whose team ran twenty agents: sixteen finished before the restart, then four were interrupted by it with their conversations recorded. The reply the clients get keeps all four interrupted agents, each offered a resume, leaves four finished ones out, and says "4 more agents are not shown." rather than calling them older.
+/// Scenario: List an interrupted unit whose team ran twenty agents: sixteen finished before the restart, then four were interrupted by it with their conversations recorded. The reply the clients get lists the four interrupted agents first, each offered a resume, then the newest finished ones, leaves the four oldest finished ones out, and says "4 more agents are not shown." rather than calling them older; it does the same when the read is incomplete, and keeps a finished agent of the unit's own work that is newer than its delegation's.
 #[spec("journal/restore/285")]
 #[test]
 fn journal_restore_285_a_cut_agent_list_keeps_the_interrupted_agents() {
@@ -207,42 +206,84 @@ fn journal_restore_285_a_cut_agent_list_keeps_the_interrupted_agents() {
         }
         records.push(restore_record(&w, &a, AgentType::ClaudeCode));
     }
-    let mut list = derive_in(&j, records, &[]);
+    let shown = |item: &InterruptedItem| -> Vec<String> {
+        item.agents.iter().map(|a| a.attempt.to_string()).collect()
+    };
+    // The interrupted ones in the order they started, then the finished
+    // ones, newest first.
+    let expected: Vec<String> = (finished + 1..=finished + 4)
+        .chain((5..=finished).rev())
+        .map(|n| attempt(OLD, n).to_string())
+        .collect();
+    let mut list = derive_in(&j, records.clone(), &[]);
     fit_list(&mut list, MAX_REPLY_BYTES, 0);
     let item = &list.items[0];
     assert_eq!(item.agents.len(), MAX_ITEM_AGENTS);
     assert_eq!(item.agents_omitted, 4);
-    let resumed: Vec<String> = item
-        .agents
-        .iter()
-        .filter(|agent| agent.restore == RestoreVerdict::Resume)
-        .map(|agent| agent.attempt.to_string())
-        .collect();
-    let interrupted: Vec<String> = (finished + 1..=finished + 4)
-        .map(|n| attempt(OLD, n).to_string())
-        .collect();
-    assert_eq!(resumed, interrupted, "every interrupted agent is listed");
-    // The finished ones kept are the newest, in the item's order.
-    assert_eq!(
-        item.agents[0].attempt.to_string(),
-        attempt(OLD, 5).to_string()
-    );
+    assert_eq!(shown(item), expected);
+    for agent in &item.agents[..4] {
+        assert_eq!(agent.restore, RestoreVerdict::Resume, "{}", agent.attempt);
+    }
+    // Review (Qodo #3): an incomplete read gives every agent the same
+    // verdict, and the interrupted ones still come first.
+    let mut incomplete = launches(records.clone());
+    incomplete.truncated = true;
+    let mut list = derive_with_home(&j.read(), &incomplete, live_only, &[], &home());
+    fit_list(&mut list, MAX_REPLY_BYTES, 0);
+    assert_eq!(shown(&list.items[0]), expected);
     assert_eq!(
         agents_omitted_sentence(item.agents_omitted),
         "4 more agents are not shown."
     );
     assert_eq!(agents_omitted_sentence(1), "1 more agent is not shown.");
-    // A show cuts the item the same way.
-    let derived = derive_in(&j, Vec::new(), &[]);
-    let shown = fit_show(
+    // Review (Qodo #7): a show keeps the same agents as the list.
+    let derived = derive_in(&j, records, &[]);
+    let show = fit_show(
         derived.items[0].clone(),
         &[],
         false,
         MAX_REPLY_BYTES,
         |_| unreachable!("no report is read"),
     );
-    assert_eq!(shown.item.agents.len(), MAX_ITEM_AGENTS);
-    assert_eq!(shown.item.agents_omitted, 4);
+    assert_eq!(shown(&show.item), expected);
+    assert_eq!(show.item.agents_omitted, 4);
+
+    // Review (Qodo #4): newest by when each attempt started, across the
+    // item's works. A delegation's seventeen finished attempts started first,
+    // then the unit's own finished one and an interrupted one: the unit's
+    // finished attempt is the newest, so it is kept and the delegation's
+    // oldest is left out.
+    let mut j = Journal::default();
+    let (unit, task) = (work(2), work(3));
+    j.opened(&unit, Launch::Dispatch, None, Refs::default(), None);
+    j.opened(
+        &task,
+        Launch::Delegation,
+        Some(&unit),
+        Refs::default(),
+        None,
+    );
+    for n in 1..=finished + 1 {
+        let a = attempt(OLD, n);
+        j.started(&task, &a).ended(&task, &a, EndHow::Exited);
+    }
+    let newest = attempt(OLD, finished + 2);
+    j.started(&unit, &newest)
+        .ended(&unit, &newest, EndHow::Exited);
+    let stopped = attempt(OLD, finished + 3);
+    j.started(&unit, &stopped)
+        .ended(&unit, &stopped, EndHow::Interrupted);
+    let mut list = derive_in(&j, Vec::new(), &[]);
+    fit_list(&mut list, MAX_REPLY_BYTES, 0);
+    let item = &list.items[0];
+    assert_eq!(item.agents_omitted, 3);
+    assert_eq!(item.agents[0].attempt, stopped);
+    assert_eq!(item.agents[1].attempt, newest);
+    assert_eq!(
+        item.agents.last().unwrap().attempt,
+        attempt(OLD, 4),
+        "the delegation's three oldest are left out"
+    );
 }
 
 /// Scenario: List an interrupted Pi and an interrupted OpenCode, each with the conversation id the agent itself reported. Both offer resume by that id; an OpenCode line an older deck wrote, without the mark that its id is OpenCode's own, offers Start over because its id may name an older conversation, and an id of the wrong syntax offers Start over as invalid.
@@ -2010,11 +2051,14 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
     let list = derive_in(&j, records.clone(), &[]);
     assert_eq!(list.items.len(), 1, "still listed: {list:?}");
     let agents = &list.items[0].agents;
+    // Issue #2751: the one still to bring back is listed first.
+    assert_eq!(agents[0].attempt, second);
+    assert_eq!(agents[0].restore, RestoreVerdict::Resume);
+    assert_eq!(agents[1].attempt, first);
     assert_eq!(
-        restore_verdict(&agents[0]),
+        restore_verdict(&agents[1]),
         serde_json::json!({"kind": "none", "reason": "restored"})
     );
-    assert_eq!(agents[1].restore, RestoreVerdict::Resume);
     assert!(
         !every_interrupted_attempt_restored(&j.read(), &w, live_only),
         "the second is still interrupted"
