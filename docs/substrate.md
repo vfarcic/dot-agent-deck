@@ -53,7 +53,7 @@ dot-agent-deck substrate test                     # the connection check
 
 Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
 
-The Substrate settings are for a person: run from an agent's pane, `substrate show`, `substrate set` and `substrate test` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes, such as a machine where the deck cannot tell which pane a connection comes from. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster, where these commands cannot reach the deck.
+The Substrate settings are for a person: run from an agent's pane, `substrate show`, `substrate set` and `substrate test` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes, such as a machine where the deck cannot tell which pane a connection comes from. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster as an agent's pane, where they are refused too.
 
 ## The settings
 
@@ -138,7 +138,7 @@ The agent's card and its pane's border carry a badge that says where it runs:
 
 - Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
 - Delegation, mail and the doorbell between agents, so an orchestration's roles run on the deck's machine.
-- Commands an agent in Substrate sends to the deck: `dot-agent-deck dispatch`, `delegate`, `work-done`, the inbox, cards and schedules are refused when they come from it, and only its status reaches the deck. They arrive in a later release.
+- `dispatch --dir`, `dispatch --list-targets --dir` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
 - Suspending an idle agent to free the cluster.
 - Choosing where each role of an orchestration runs.
 - Agents other than Claude Code: another agent starts, but the deck does not set it up to report its status or reach its model.

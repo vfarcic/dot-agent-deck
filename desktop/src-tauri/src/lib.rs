@@ -6856,6 +6856,8 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::NoDaemonRunning) => Ok("No daemon was running.".into()),
         Ok(StopOutcome::Stopped { pid }) => Ok(format!("Daemon stopped gracefully (pid {pid}).")),
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
+        // Returned only to an agent in a Substrate actor, never to this app.
+        Ok(StopOutcome::Requested) => Ok("The daemon accepted the stop.".into()),
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }

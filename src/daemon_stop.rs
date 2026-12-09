@@ -67,8 +67,16 @@ pub const STOP_FORCE_KILL_TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopOutcome {
     NoDaemonRunning,
-    Stopped { pid: u32 },
-    ForceKilled { pid: u32 },
+    Stopped {
+        pid: u32,
+    },
+    ForceKilled {
+        pid: u32,
+    },
+    /// PRD #2662 M3: from an agent in a Substrate actor, the deck accepted
+    /// the stop over the wire. Nothing on this machine is the deck's, so its
+    /// going is not watched from here.
+    Requested,
 }
 
 #[derive(Debug)]
@@ -286,6 +294,13 @@ pub async fn run_daemon_stop(
     endpoint: &LocalEndpoint,
     force: bool,
 ) -> Result<StopOutcome, StopError> {
+    // PRD #2662 M3: in a Substrate actor the endpoint is the agent host's
+    // socket, whose peer is the host, not the deck: no pid is signalled and
+    // none is watched. The stop goes over the wire, where the deck decides it
+    // as an agent's (the one-time confirmation), whatever `--force` says.
+    if crate::agent_link::in_agent_host() {
+        return stop_from_agent_host(endpoint, force).await;
+    }
     let asked = if force {
         // PRD #1886 (design 7.4): `--force` asks too, so an agent in a deck
         // pane is sent the daemon's own guarded stop rather than a signal,
@@ -581,6 +596,23 @@ async fn stop_over_local_wire(
         Ok(StopOutcome::Stopped { pid })
     } else {
         Err(StopError::TimedOut { pid })
+    }
+}
+
+/// [`run_daemon_stop`] from an agent in a Substrate actor: `StopDaemon` over
+/// the agent host's attach socket, and the deck's answer, with no signal and
+/// no wait for a process to go.
+async fn stop_from_agent_host(
+    endpoint: &LocalEndpoint,
+    force: bool,
+) -> Result<StopOutcome, StopError> {
+    let Some(stream) = connect_daemon(endpoint.path()).await? else {
+        return Ok(StopOutcome::NoDaemonRunning);
+    };
+    match request_wire_stop(stream, force, WIRE_STOP_REQUEST_TIMEOUT).await {
+        Ok(()) => Ok(StopOutcome::Requested),
+        Err(StopError::Refused(refusal)) => Err(local_refusal(endpoint, *refusal).await),
+        Err(e) => Err(e),
     }
 }
 

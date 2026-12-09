@@ -1842,9 +1842,25 @@ fn send_signal_and_report_ack(json: &str, verb: &str, subject: &str) -> ExitCode
             eprintln!("Failed to send {verb} signal to daemon socket.");
             ExitCode::FAILURE
         }
+        // PRD #2662 M3: see `delegate`'s arm for why no answer is a failure
+        // from a Substrate actor.
+        SocketReply::NoReply if dot_agent_deck::agent_link::in_agent_host() => {
+            eprintln!("{}", unconfirmed_from_actor(subject));
+            ExitCode::FAILURE
+        }
         SocketReply::NoReply => ExitCode::SUCCESS,
         SocketReply::Line(line) => report_signal_ack_line(&line, subject),
     }
+}
+
+/// PRD #2662 M3: what a command from a Substrate actor says when the deck did
+/// not answer it: it may or may not have arrived.
+fn unconfirmed_from_actor(what: &str) -> String {
+    format!(
+        "Error: the deck did not confirm this {what}. This agent runs in a Substrate actor, and \
+         its link to the deck may be down. It may or may not have arrived: check before sending \
+         it again."
+    )
 }
 
 /// What a signal's acknowledgement line means for the exit status: only a
@@ -2376,6 +2392,18 @@ fn main() -> ExitCode {
                 // double-dispatches the worker. Exit 0 with no output is the
                 // "do not resend" signal; the record of the broken write is
                 // the `warn!` `request_from_socket_at_detailed` logs.
+                // PRD #2662 M3: from a Substrate actor, an answer is always
+                // owed (the deck carrying the actor's commands answers this
+                // verb), so none means the deck could not be reached through
+                // the agent host's link in time. That is not a success; it is
+                // not a proven failure either, and the words say both.
+                SocketReply::NoReply if dot_agent_deck::agent_link::in_agent_host() => {
+                    eprintln!(
+                        "{}",
+                        unconfirmed_from_actor(&format!("delegate to {}", signal_roles.join(", ")))
+                    );
+                    return ExitCode::FAILURE;
+                }
                 SocketReply::NoReply => return ExitCode::SUCCESS,
                 SocketReply::Line(line) => line,
             };
@@ -2416,6 +2444,17 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // PRD #2662 M3: `--dir` names a folder on the daemon's machine,
+            // which an agent in a Substrate actor has no view of: refused here,
+            // before anything is sent (the daemon refuses it from an actor too).
+            if dir.is_some() && dot_agent_deck::agent_link::in_agent_host() {
+                eprintln!(
+                    "Error: --dir names a folder on the deck's machine, and this agent runs in a \
+                     Substrate actor, which cannot use one. Run `dispatch` without --dir: the \
+                     deck dispatches from this pane's own project."
+                );
+                return ExitCode::FAILURE;
+            }
             // PRD #468: `--dir` is resolved HERE, against this process's own
             // directory, because that is what a path typed at this shell
             // means (`--dir .` is where the caller stands). The daemon gets an
@@ -5229,6 +5268,10 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
             println!("daemon force-killed via SIGKILL (pid {pid})");
             ExitCode::SUCCESS
         }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
+            println!("the deck accepted the stop");
+            ExitCode::SUCCESS
+        }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
             eprint!(
                 "{}",
@@ -5277,6 +5320,10 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
             println!(
                 "daemon force-killed via SIGKILL (pid {pid}); next invocation will spawn a fresh daemon"
             );
+            ExitCode::SUCCESS
+        }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
+            println!("the deck accepted the stop");
             ExitCode::SUCCESS
         }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
@@ -5489,6 +5536,18 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         _ => {}
+    }
+
+    // PRD #2662 M3: a schedule is the deck's, kept on the deck's machine; an
+    // agent in a Substrate actor would only write a file in its own actor,
+    // which no deck reads. Refused before anything is read or written.
+    if dot_agent_deck::agent_link::in_agent_host() {
+        eprintln!(
+            "Error: this agent runs in a Substrate actor, and schedules are kept on the deck's \
+             machine: a schedule cannot be added, changed or removed from here. Ask the person \
+             running the deck to do it."
+        );
+        return ExitCode::FAILURE;
     }
 
     // Mutating subcommands: load → apply → atomic write → reload trigger.
