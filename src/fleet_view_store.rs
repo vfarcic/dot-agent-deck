@@ -1020,7 +1020,16 @@ fn compute(
                     Some(
                         crate::typed_delivery::Route::Typed | crate::typed_delivery::Route::Native,
                     ) => {
-                        if let Some(typed) = registry.typed_deliveries().get(&d.message_id) {
+                        let typed = registry.typed_deliveries().get(&d.message_id);
+                        if let Some(typed) = &typed
+                            && let Some(inbox_id) = typed.inbox_id.as_ref()
+                            && typed.route == crate::typed_delivery::Route::Inbox
+                        {
+                            // Issue #2736 (second review, reviewer B2.1): a
+                            // press the deck posted to the inbox is the inbox
+                            // message's from then on, never "delivered".
+                            follow_to_inbox(d, inbox_id, typed.ledger(), states);
+                        } else if let Some(typed) = typed {
                             d.typed = typed.ledger();
                             let failed = typed.fail_reason.and_then(|r| {
                                 serde_json::to_value(r)
@@ -1092,6 +1101,25 @@ fn unit_panes(deck: &Deck, dispatcher: &LiveAgent) -> Vec<String> {
         })
         .map(|a| a.pane_id.clone())
         .collect()
+}
+
+/// Issue #2736 (second review, reviewer B2.1): ledger record `d` of a typed
+/// press the deck posted to the agent's inbox as `inbox_id`: it follows the
+/// inbox message, in the inbox message's state (`states`), queued while
+/// that is not known. [`move_typed_to_inbox`] makes the same move first;
+/// this covers a reader that meets the press already ended.
+fn follow_to_inbox(
+    d: &mut Delivery,
+    inbox_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+    states: &HashMap<String, (String, Option<String>)>,
+) {
+    d.message_id = inbox_id.to_string();
+    d.typed = typed;
+    d.last = states
+        .get(inbox_id)
+        .cloned()
+        .unwrap_or_else(|| ("queued".to_string(), None));
 }
 
 /// The inbox states of every delivery the store tracks, by message id.
@@ -1628,7 +1656,13 @@ pub(crate) fn record_typed(
 /// Issue #2736: typed press `delivery_id` to `agent_id` in `pane_id` was
 /// posted to the agent's inbox as `inbox_id` instead: its record in the
 /// dispatcher's ledger follows the inbox message from now on, with `typed`
-/// ([`crate::typed_delivery::TypedLedger::inbox`]) saying why.
+/// ([`crate::typed_delivery::TypedLedger::inbox`]) saying why. Whether a
+/// record moved.
+///
+/// Second review, reviewer B1: only the slot `agent_id` itself holds is
+/// looked in. A pane the store holds no slot for (an agent card's press to a
+/// worker, which is no dispatcher) gets none, and a slot a newer dispatcher
+/// generation holds in the pane is left as it is.
 pub(crate) fn move_typed_to_inbox(
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
@@ -1636,16 +1670,19 @@ pub(crate) fn move_typed_to_inbox(
     delivery_id: &str,
     inbox_id: &str,
     typed: crate::typed_delivery::TypedLedger,
-) {
+) -> bool {
     let moved = {
         let store = registry.fleet_views();
         let mut inner = store.lock();
-        let slot = inner.slot(pane_id, agent_id);
-        match slot
-            .deliveries
-            .iter_mut()
-            .find(|d| d.message_id == delivery_id)
-        {
+        match inner
+            .slots
+            .get_mut(pane_id)
+            .filter(|slot| slot.agent_id == agent_id)
+            .and_then(|slot| {
+                slot.deliveries
+                    .iter_mut()
+                    .find(|d| d.message_id == delivery_id)
+            }) {
             Some(record) => {
                 record.message_id = inbox_id.to_string();
                 record.typed = typed;
@@ -1658,6 +1695,70 @@ pub(crate) fn move_typed_to_inbox(
     if moved {
         ring(registry, pane_id, Some(agent_id), CHANGE_STATE);
     }
+    moved
+}
+
+/// Issue #2736 (second review, auditor B2): why [`with_view_current`] did
+/// not run its step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewCheck {
+    /// The dispatcher stored another view since the press was made in
+    /// `view_id`, or holds none now.
+    Replaced,
+    /// The store's turn did not come within [`TURN_DEADLINE`]; nothing ran.
+    Busy,
+}
+
+/// Issue #2736 (second review, auditor B2): run `step` only while `view_id`
+/// is still the view `agent_id` last stored in `pane_id`, in the store's
+/// turn, the one a publication ([`store`]) takes too, so no view is stored
+/// between the comparison and the end of `step`. With no `view_id` (a
+/// message, a card press: not bound to a view) `step` runs at once.
+pub(crate) async fn with_view_current<R>(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+    view_id: Option<&str>,
+    step: impl FnOnce() -> R,
+) -> Result<R, ViewCheck> {
+    let Some(view_id) = view_id else {
+        return Ok(step());
+    };
+    let store = registry.fleet_views();
+    let (_turn, _) = typed_turn(store).await.map_err(|_| ViewCheck::Busy)?;
+    if current_view_id(registry, pane_id, agent_id).as_deref() != Some(view_id) {
+        return Err(ViewCheck::Replaced);
+    }
+    Ok(step())
+}
+
+/// Store the dispatcher fixture's view as `agent_id`'s in `pane_id`, as a
+/// publication would, for a test: the new view's id.
+#[cfg(test)]
+pub(crate) fn publish_for_test(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+) -> String {
+    let deck = Deck {
+        agents: vec![LiveAgent {
+            pane_id: pane_id.into(),
+            agent_id: agent_id.into(),
+            name: "dispatcher".into(),
+            status: "idle".into(),
+            cwd: None,
+            dispatcher: true,
+            orchestration_id: None,
+        }],
+        units: Vec::new(),
+    };
+    let view = crate::fleet_view::validate_view(include_bytes!(
+        "../tests/fixtures/fleet_view/dispatcher_view.json"
+    ))
+    .unwrap();
+    let mut inner = registry.fleet_views().lock();
+    inner.publish(&deck, pane_id, agent_id, view).unwrap();
+    inner.slots[pane_id].view.as_ref().unwrap().view_id.clone()
 }
 
 /// Issue #2620: the id of the view `agent_id` last stored in `pane_id`, the
@@ -2570,6 +2671,173 @@ mod tests {
         assert!(
             inner.slots.values().all(|slot| slot.deliveries.is_empty()),
             "nothing was posted for the refused press"
+        );
+    }
+
+    /// A Fleet ledger record of typed press `delivery_id`, on the typed route.
+    fn typed_record(delivery_id: &str) -> Delivery {
+        Delivery {
+            request_id: "press-1".into(),
+            source_component_id: "go".into(),
+            text: "hi".into(),
+            sent_at: Utc::now(),
+            message_id: delivery_id.into(),
+            revision: 1,
+            last: ("queued".into(), None),
+            typed: crate::typed_delivery::TypedLedger {
+                route: Some(crate::typed_delivery::Route::Typed),
+                typed_state: Some(crate::typed_delivery::TypedState::Waiting),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn inbox_ledger() -> crate::typed_delivery::TypedLedger {
+        crate::typed_delivery::TypedLedger::inbox(Some(
+            crate::typed_delivery::InboxReason::CannotCheckInput,
+        ))
+    }
+
+    /// Scenario: The deck posts a typed press to the inbox and moves its Fleet record, for a pane the store holds no dispatcher slot for (a worker's card press) and for a pane a newer dispatcher generation has since taken. No slot is created for the unknown pane, the newer dispatcher's slot keeps its view, revision and records, and only the generation's own slot has its record moved (issue #2736, second review: reviewer B1).
+    #[test]
+    fn typed_delivery_moving_a_press_to_the_inbox_never_creates_or_replaces_a_slot() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        assert!(!move_typed_to_inbox(
+            &registry,
+            "worker",
+            "w-1",
+            "t-1",
+            "m-1",
+            inbox_ledger()
+        ));
+        assert!(
+            !registry.fleet_views().lock().slots.contains_key("worker"),
+            "no slot for a pane that holds none"
+        );
+        let view_id = publish_for_test(&registry, "p", "B");
+        registry
+            .fleet_views()
+            .lock()
+            .slots
+            .get_mut("p")
+            .unwrap()
+            .deliveries
+            .push_back(typed_record("t-1"));
+        assert!(!move_typed_to_inbox(
+            &registry,
+            "p",
+            "A",
+            "t-1",
+            "m-1",
+            inbox_ledger()
+        ));
+        {
+            let inner = registry.fleet_views().lock();
+            let slot = &inner.slots["p"];
+            assert_eq!(slot.agent_id, "B");
+            assert_eq!(slot.revision, 1);
+            assert_eq!(slot.view.as_ref().unwrap().view_id, view_id);
+            assert_eq!(slot.deliveries[0].message_id, "t-1", "B's record untouched");
+        }
+        assert!(move_typed_to_inbox(
+            &registry,
+            "p",
+            "B",
+            "t-1",
+            "m-1",
+            inbox_ledger()
+        ));
+        let inner = registry.fleet_views().lock();
+        let record = &inner.slots["p"].deliveries[0];
+        assert_eq!(record.message_id, "m-1");
+        assert_eq!(record.typed, inbox_ledger());
+        assert_eq!(record.last.0, "queued");
+    }
+
+    /// Scenario: A Fleet control's press is due for the inbox. While its view is still current, the step that claims and posts it runs inside the store's turn, so a publication cannot land in between; once the dispatcher has published a replacement view, the step does not run and the answer is that the view was replaced; while another operation holds the turn past its deadline, nothing runs (issue #2736, second review: auditor B2).
+    #[tokio::test(start_paused = true)]
+    async fn typed_delivery_an_inbox_handoff_runs_only_on_the_current_view_in_the_turn() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let first = publish_for_test(&registry, "p", "D");
+        let ran = with_view_current(&registry, "p", "D", Some(&first), || {
+            registry.fleet_views().serial.try_lock().is_err()
+        })
+        .await;
+        assert_eq!(
+            ran,
+            Ok(true),
+            "the step runs in the turn a publication takes"
+        );
+        let second = publish_for_test(&registry, "p", "D");
+        assert_ne!(first, second);
+        let mut stepped = false;
+        let replaced =
+            with_view_current(&registry, "p", "D", Some(&first), || stepped = true).await;
+        assert_eq!(replaced, Err(ViewCheck::Replaced));
+        assert!(!stepped, "a replaced view runs nothing");
+        assert_eq!(
+            with_view_current(&registry, "p", "E", Some(&second), || ()).await,
+            Err(ViewCheck::Replaced),
+            "another generation's view is not the press's"
+        );
+        assert_eq!(
+            with_view_current(&registry, "p", "D", None, || 7).await,
+            Ok(7),
+            "a press bound to no view runs at once"
+        );
+        let held = registry.fleet_views().serial.lock().await;
+        let busy = with_view_current(&registry, "p", "D", Some(&second), || stepped = true).await;
+        assert_eq!(busy, Err(ViewCheck::Busy));
+        assert!(!stepped);
+        drop(held);
+    }
+
+    /// Scenario: A typed press the deck claimed for the inbox, and then posted, is read by a Fleet listing while its ledger record still names the typed press. While claimed it reads queued; once the typed store has ended it on the inbox route the listing never reads it as delivered: the record follows the inbox message, queued until the inbox reports a state (issue #2736, second review: reviewer B2.1).
+    #[test]
+    fn typed_delivery_a_listing_never_reads_an_inbox_handoff_as_delivered() {
+        use crate::typed_delivery::{InboxPost, Route, WaitReason};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let typed = registry.typed_deliveries();
+        let d = typed.enqueue("p", "D", "hi".into(), None).unwrap();
+        typed.set_inbox_post(
+            &d.id,
+            InboxPost {
+                reason: "fleet-view-message",
+                subject: "fleet view message".into(),
+                body: "hi".into(),
+            },
+        );
+        typed.set_waiting("p", "D", WaitReason::CannotCheckInput);
+        let overdue = typed.get(&d.id).unwrap().cannot_check_since.unwrap()
+            + crate::typed_delivery::CANNOT_CHECK_INBOX_AFTER;
+        let deck = Deck {
+            agents: vec![dispatcher_agent("p", "D")],
+            units: Vec::new(),
+        };
+        let mut inner = Inner::default();
+        inner
+            .slot("p", "D")
+            .deliveries
+            .push_back(typed_record(&d.id));
+        let listed = |inner: &mut Inner, states: &HashMap<String, (String, Option<String>)>| {
+            let list = compute(&registry, &deck, inner, states);
+            list.dispatchers[0].deliveries[0].clone()
+        };
+        assert!(typed.claim_inbox_post(&d.id, overdue).is_some());
+        let claimed = listed(&mut inner, &HashMap::new());
+        assert_eq!(claimed.state, "queued", "claimed, not delivered");
+        // The typed store ends the press before the record moved.
+        assert!(typed.sent_to_inbox(&d.id, "m-inbox".into()));
+        let moved = listed(&mut inner, &HashMap::new());
+        assert_eq!(moved.state, "queued");
+        assert_eq!(moved.message_id, "m-inbox");
+        assert_eq!(moved.typed.route, Some(Route::Inbox));
+        assert_eq!(moved.request_id, "press-1", "the receipt still matches");
+        let states = HashMap::from([("m-inbox".to_string(), ("delivered".to_string(), None))]);
+        assert_eq!(
+            listed(&mut inner, &states).state,
+            "delivered",
+            "the inbox message's own state, once it has one"
         );
     }
 

@@ -1453,6 +1453,15 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
   const latest = useRef(ctx);
   latest.current = ctx;
+  /* A refusal of an early press ("still waiting for the deck's answer", "was not confirmed") describes the earlier press's state: once that press stops sending or stops being uncertain, the refusal is stale and goes. */
+  const pressState = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
+  const sending = pressState?.sending === true;
+  const uncertain = pressState?.uncertain === true;
+  const was = useRef({ sending, uncertain });
+  useEffect(() => {
+    if ((was.current.sending && !sending) || (was.current.uncertain && !uncertain)) latest.current.setPageRefused?.(node.id, undefined);
+    was.current = { sending, uncertain };
+  }, [sending, uncertain, node.id]);
   /* Attached as the frame is committed, before its page can post: a page whose bridge runs at once (nothing of its own to wait for) is heard from its first message. */
   useLayoutEffect(() => {
     const listen = (event: MessageEvent) => {

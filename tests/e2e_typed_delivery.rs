@@ -352,7 +352,7 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
     }
 }
 
-/// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, then have a human type into its box and erase it again, so the deck genuinely cannot check that the box is empty. A Fleet message waits as cannot_check_input with nothing typed, and once the daemon's shortened bound has passed it reaches the dispatcher's inbox, with its Fleet record following the inbox message (issue #2736).
+/// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, then have a human type into its box and erase it again, so the deck genuinely cannot check that the box is empty. A Fleet message waits as cannot_check_input with nothing typed, and once the daemon's shortened bound has passed it reaches the dispatcher's inbox, with its Fleet record following the inbox message and a status lookup of the press agreeing with that record (issue #2736).
 #[test]
 #[spec("fleet-view/typed/025")]
 fn typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound() {
@@ -419,17 +419,50 @@ fn typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound() {
         1,
         "posted to the inbox once"
     );
-    let record = fleet(&f)["deliveries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["route"] == "inbox" && d["inbox_reason"] == "cannot_check_input")
-        .cloned()
-        .unwrap_or(Value::Null);
+    // The inbox post lands before the Fleet record moves onto it, so poll.
+    let moved = || {
+        fleet(&f)["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| {
+                d["request_id"] == "typed-cannot-check-inbox"
+                    && d["route"] == "inbox"
+                    && d["inbox_reason"] == "cannot_check_input"
+                    && d["message_id"] != typed_id.as_str()
+            })
+            .cloned()
+    };
     assert!(
-        record.is_object() && record["message_id"] != typed_id.as_str(),
+        common::wait_until(WAIT, || moved().is_some()),
         "the Fleet record follows the inbox message: {}",
         fleet(&f)
+    );
+    let record = moved().unwrap();
+    assert_ne!(
+        record["state"], "delivered",
+        "queued in the inbox: {record}"
+    );
+    let status = inbox::attach(
+        &f.daemon,
+        json!({"op":"typed-press-status","request_id":"typed-cannot-check-inbox"}),
+    );
+    assert_eq!(status["ok"], true, "typed-press-status: {status}");
+    let status = &status["typed_press"];
+    assert_eq!(
+        (
+            &status["outcome"],
+            &status["route"],
+            &status["inbox_reason"],
+            &status["delivery_id"]
+        ),
+        (
+            &json!("accepted"),
+            &json!("inbox"),
+            &json!("cannot_check_input"),
+            &record["message_id"]
+        ),
+        "typed-press-status agrees with the Fleet record: {status}; record {record}"
     );
     f.stable(&human_bytes);
     assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));

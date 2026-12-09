@@ -50,9 +50,11 @@ const FLEET_PAGE_MAX_TEXT = 8192;
 export const FLEET_PAGE_MAX_BYTES = 131072;
 
 /**
- * The bridge the deck adds to every page. Constant text: its SHA-256 is in the
- * app's content security policy, so a change here needs that hash changed too
- * (`fleetPage.test.ts` says which).
+ * The bridge the deck adds to every page. Constant text: its SHA-256 is
+ * `FLEET_PAGE_BRIDGE_HASH`, which the page's own policy (`FLEET_PAGE_POLICY`)
+ * and both of the app's content security policies name, so a change here
+ * needs that constant and both app policies changed too (`fleetPage.test.ts`
+ * says which).
  */
 export const FLEET_PAGE_BRIDGE = `(function () {
   "use strict";
@@ -217,9 +219,10 @@ export function fleetPageTooLarge(html: string): boolean {
 }
 
 /**
- * The document a page's frame shows: the dispatcher's HTML, its own CSS
- * untouched, with the deck's theme, each button's exact text as its hover
- * title, and the bridge.
+ * The document a page's frame shows: the dispatcher's HTML with its own CSS,
+ * after the page's content security policy, a reset that holds `html` and
+ * `body` at their content's height (`style[data-deck="base"]`), the deck's
+ * theme, each button's exact text as its hover title, and the bridge.
  */
 export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetPageTheme): string {
   const page = new DOMParser().parseFromString(html, "text/html");

@@ -1162,8 +1162,11 @@ async fn drive_one(
         if store.set_waiting(&pane, &agent, reason) {
             ring_ledgers(registry, &pane, &agent);
         }
-        if let Some(post) = store.inbox_post_due(&first.id, std::time::Instant::now()) {
-            send_to_inbox(registry, state, first.clone(), post).await;
+        if store
+            .inbox_post_due(&first.id, std::time::Instant::now())
+            .is_some()
+        {
+            send_to_inbox(registry, state, first.clone()).await;
         }
         return;
     }
@@ -1243,31 +1246,75 @@ async fn drive_one(
 /// Issue #2736: typed press `first` waited
 /// [`crate::typed_delivery::CANNOT_CHECK_INBOX_AFTER`] because the deck
 /// can't check that its agent's input box is empty: post it to the agent's
-/// inbox as the inbox verb it replaces would have (`post`), end it, and move
-/// the Fleet row's and the card's record of it onto the inbox message, so
-/// both clients show it on the inbox route from now on. The inbox does not
-/// type into a box the deck can't check either: the doorbell keeps its own
-/// holds (PRD #1666's Q35-16 and Q35-21), and the agent's hooks hand the
-/// message over at its next turn's start or end. A post the inbox refuses
-/// ends the press failed.
+/// inbox as the inbox verb it replaces would have, end it, and move the
+/// Fleet row's and the card's record of it onto the inbox message, so both
+/// clients show it on the inbox route from now on. The inbox does not type
+/// into a box the deck can't check either: the doorbell keeps its own holds
+/// (PRD #1666's Q35-16 and Q35-21), and the agent's hooks hand the message
+/// over at its next turn's start or end. A post the inbox refuses ends the
+/// press failed.
+///
+/// Second review of PRD #2737, in this order:
+/// - the press is claimed in the typed store before anything is posted
+///   ([`crate::typed_delivery::TypedDeliveryStore::claim_inbox_post`]), so a
+///   cancel that came first means nothing is posted, and a cancel that comes
+///   after is refused as no longer waiting (auditor B1, reviewer B2.2);
+/// - a Fleet control is compared with the dispatcher's current view, and
+///   claimed and posted, in the Fleet store's turn, which a publication takes
+///   too: a control whose view was replaced fails
+///   [`FailReason::ViewReplaced`] and is never posted (auditor B2);
+/// - the Fleet and card records move onto the inbox message before the
+///   typed store ends the press, so no reader sees the press ended while a
+///   record still names it (reviewer B2.1).
 async fn send_to_inbox(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     first: Delivery,
-    post: crate::typed_delivery::InboxPost,
 ) {
     let store = registry.typed_deliveries();
-    let posted = crate::agent_cards::post_card_message(
+    let ledger = TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
+    let handed = crate::fleet_view_store::with_view_current(
         registry,
         &first.pane_id,
         &first.agent_id,
-        post.reason,
-        post.subject,
-        post.body,
-    );
-    let inbox_id = match posted {
-        Ok(inbox_id) => inbox_id,
-        Err(why) => {
+        first.view_id.as_deref(),
+        || {
+            let post = store.claim_inbox_post(&first.id, std::time::Instant::now())?;
+            let posted = crate::agent_cards::post_card_message(
+                registry,
+                &first.pane_id,
+                &first.agent_id,
+                post.reason,
+                post.subject,
+                post.body,
+            );
+            if let Ok(inbox_id) = &posted {
+                crate::fleet_view_store::move_typed_to_inbox(
+                    registry,
+                    &first.pane_id,
+                    &first.agent_id,
+                    &first.id,
+                    inbox_id,
+                    ledger.clone(),
+                );
+            }
+            Some(posted)
+        },
+    )
+    .await;
+    let inbox_id = match handed {
+        // Busy: the press still waits, and the next tick tries again.
+        Err(crate::fleet_view_store::ViewCheck::Busy) => return,
+        Err(crate::fleet_view_store::ViewCheck::Replaced) => {
+            // "A press acts only on the view you made it in."
+            store.fail_waiting_one(&first.id, FailReason::ViewReplaced);
+            ring_ledgers(registry, &first.pane_id, &first.agent_id);
+            return;
+        }
+        // Cancelled, or no longer due, before the claim: nothing was posted.
+        Ok(None) => return,
+        Ok(Some(Ok(inbox_id))) => inbox_id,
+        Ok(Some(Err(why))) => {
             tracing::warn!(
                 target: "doorbell",
                 pane_id = %first.pane_id,
@@ -1283,21 +1330,14 @@ async fn send_to_inbox(
             } else {
                 FailReason::NotTaken
             };
-            store.fail_waiting_one(&first.id, fail);
+            store.fail_inbox_claim(&first.id, fail);
             ring_ledgers(registry, &first.pane_id, &first.agent_id);
             return;
         }
     };
-    if !store.sent_to_inbox(&first.id, inbox_id.clone()) {
-        // Cancelled or taken up since: the inbox message stays, as an inbox
-        // verb's would once posted.
-        tracing::warn!(
-            target: "doorbell",
-            delivery_id = %first.id,
-            message_id = %inbox_id,
-            "typed press: posted to the inbox, but it had stopped waiting meanwhile"
-        );
-    }
+    crate::agent_cards::move_typed_press_to_inbox(registry, state, &first.id, &inbox_id, ledger)
+        .await;
+    store.sent_to_inbox(&first.id, inbox_id.clone());
     tracing::info!(
         target: "doorbell",
         pane_id = %first.pane_id,
@@ -1306,17 +1346,6 @@ async fn send_to_inbox(
         message_id = %inbox_id,
         "typed press: sent to the inbox after the deck could not check the box"
     );
-    let ledger = TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
-    crate::fleet_view_store::move_typed_to_inbox(
-        registry,
-        &first.pane_id,
-        &first.agent_id,
-        &first.id,
-        &inbox_id,
-        ledger.clone(),
-    );
-    crate::agent_cards::move_typed_press_to_inbox(registry, state, &first.id, &inbox_id, ledger)
-        .await;
     ring_ledgers(registry, &first.pane_id, &first.agent_id);
 }
 
@@ -1558,6 +1587,108 @@ async fn settle_native(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id
 mod tests {
     use super::{screen_settled_unrecognised, screen_unrecognised};
     use crate::doorbell_activation::NoGo;
+
+    /// A registry, an empty deck state, and a typed press to pane `p`, agent
+    /// `D`, made in `view_id`, that has waited past the inbox bound because
+    /// the deck can't check its box. No agent runs in the pane.
+    fn overdue_press(
+        view_id: Option<String>,
+    ) -> (
+        std::sync::Arc<crate::agent_pty::AgentPtyRegistry>,
+        crate::state::SharedState,
+        crate::typed_delivery::Delivery,
+    ) {
+        use crate::typed_delivery::{CANNOT_CHECK_INBOX_AFTER, InboxPost, WaitReason};
+        let registry = std::sync::Arc::new(crate::agent_pty::AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let store = registry.typed_deliveries();
+        let d = store
+            .enqueue("p", "D", "Merge #41.".into(), view_id)
+            .unwrap();
+        store.set_inbox_post(
+            &d.id,
+            InboxPost {
+                reason: "fleet-control",
+                subject: "fleet view control".into(),
+                body: "Merge #41.".into(),
+            },
+        );
+        store.set_waiting("p", "D", WaitReason::CannotCheckInput);
+        store.backdate_cannot_check(&d.id, CANNOT_CHECK_INBOX_AFTER);
+        assert!(
+            store
+                .inbox_post_due(&d.id, std::time::Instant::now())
+                .is_some()
+        );
+        let d = store.get(&d.id).unwrap();
+        (registry, state, d)
+    }
+
+    /// Scenario: The user cancels a typed press that has waited past the inbox bound, after the driver saw it was due and before it was handed to the inbox. The handoff claims nothing and posts nothing, and the press stays cancelled rather than failing or moving to the inbox (issue #2736, second review: auditor B1, reviewer B2.2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn typed_delivery_a_press_cancelled_before_the_inbox_handoff_is_not_posted() {
+        use crate::typed_delivery::TypedState;
+        let (registry, state, d) = overdue_press(None);
+        assert!(registry.typed_deliveries().cancel(&d.id).is_ok());
+        super::send_to_inbox(&registry, &state, d.clone()).await;
+        let after = registry.typed_deliveries().get(&d.id).unwrap();
+        assert_eq!(
+            (after.state, after.fail_reason, after.inbox_id),
+            (TypedState::Cancelled, None, None)
+        );
+    }
+
+    /// Scenario: A Fleet control pressed in one view waits past the inbox bound, and the dispatcher publishes a replacement view after the press was admitted and before it is handed to the inbox. The handoff fails the control as view replaced and posts nothing (issue #2736, second review: auditor B2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn typed_delivery_a_control_whose_view_was_replaced_is_not_posted_to_the_inbox() {
+        use crate::typed_delivery::{FailReason, TypedState};
+        let registry = std::sync::Arc::new(crate::agent_pty::AgentPtyRegistry::new());
+        let made_in = crate::fleet_view_store::publish_for_test(&registry, "p", "D");
+        let state: crate::state::SharedState =
+            std::sync::Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let store = registry.typed_deliveries();
+        let d = store
+            .enqueue("p", "D", "Merge #41.".into(), Some(made_in))
+            .unwrap();
+        store.set_inbox_post(
+            &d.id,
+            crate::typed_delivery::InboxPost {
+                reason: "fleet-control",
+                subject: "fleet view control".into(),
+                body: "Merge #41.".into(),
+            },
+        );
+        store.set_waiting(
+            "p",
+            "D",
+            crate::typed_delivery::WaitReason::CannotCheckInput,
+        );
+        store.backdate_cannot_check(&d.id, crate::typed_delivery::CANNOT_CHECK_INBOX_AFTER);
+        let d = store.get(&d.id).unwrap();
+        // The replacement lands between admission and the handoff.
+        crate::fleet_view_store::publish_for_test(&registry, "p", "D");
+        super::send_to_inbox(&registry, &state, d.clone()).await;
+        let after = store.get(&d.id).unwrap();
+        assert_eq!(
+            (after.state, after.fail_reason, after.inbox_id),
+            (TypedState::Failed, Some(FailReason::ViewReplaced), None)
+        );
+    }
+
+    /// Scenario: A typed press waits past the inbox bound for an agent that is no longer in its pane, so the inbox refuses the post. The press the handoff claimed ends failed because the agent is gone, with no inbox message (issue #2736, second review: auditor B1).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn typed_delivery_a_refused_inbox_handoff_fails_the_claimed_press() {
+        use crate::typed_delivery::{FailReason, TypedState};
+        let (registry, state, d) = overdue_press(None);
+        super::send_to_inbox(&registry, &state, d.clone()).await;
+        let after = registry.typed_deliveries().get(&d.id).unwrap();
+        assert_eq!(
+            (after.state, after.fail_reason, after.inbox_id),
+            (TypedState::Failed, Some(FailReason::AgentGone), None)
+        );
+        assert!(!registry.typed_deliveries().has_open("p", "D"));
+    }
 
     /// Scenario: Ask a typed press's admission check while the deck's state is write-locked, and, for a Fleet control, while the Fleet view store is locked (review R8). Each read answers contended at once rather than waiting for the lock, so it never holds the PTY writer or a runtime worker; with nothing locked it reads the admission as it is (issue #2620).
     #[tokio::test(flavor = "multi_thread")]

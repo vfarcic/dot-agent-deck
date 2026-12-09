@@ -3428,6 +3428,14 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
     };
     for id in typed_ids {
         if let Some(delivery) = registry.typed_deliveries().get(&id) {
+            if delivery.route == crate::typed_delivery::Route::Inbox {
+                // Issue #2736 (second review, reviewer B2.1): posted to the
+                // inbox, so the inbox message's from then on, and never
+                // "delivered" under the typed press's id: the record keeps
+                // what it shows until `move_typed_press_to_inbox` moves it
+                // onto the inbox message.
+                continue;
+            }
             let fail = delivery.fail_reason.and_then(|r| {
                 serde_json::to_value(r)
                     .ok()
@@ -5039,6 +5047,68 @@ pub(crate) fn post_card_message(
 mod tests {
     use super::*;
     use crate::card_catalog::resolve;
+
+    /// Scenario: An agent card's typed press waits past the inbox bound; the deck claims it, and the typed store ends it on the inbox route before the card's record has moved onto the inbox message. The card's delivery states never read it as delivered under the typed press's id, while claimed or after, and the move then puts the record on the inbox message, queued (issue #2736, second review: reviewer B2.1).
+    #[test]
+    fn typed_delivery_a_card_never_reads_an_inbox_handoff_as_delivered() {
+        use crate::typed_delivery::{InboxPost, InboxReason, Route, TypedLedger, WaitReason};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let typed = registry.typed_deliveries();
+        let d = typed.enqueue("p1", "1", "Go.".into(), None).unwrap();
+        typed.set_inbox_post(
+            &d.id,
+            InboxPost {
+                reason: "card-action",
+                subject: "card action".into(),
+                body: "Go.".into(),
+            },
+        );
+        typed.set_waiting("p1", "1", WaitReason::CannotCheckInput);
+        let overdue = typed.get(&d.id).unwrap().cannot_check_since.unwrap()
+            + crate::typed_delivery::CANNOT_CHECK_INBOX_AFTER;
+        let store = registry.agent_cards();
+        store.record_delivery(
+            &entry_key("p1", "1"),
+            CardDeliveryRecord {
+                action_id: "go".into(),
+                label: "Go".into(),
+                text: "Go.".into(),
+                token: "t".into(),
+                outcome: "sent".into(),
+                message_id: d.id.clone(),
+                state: "queued".into(),
+                detail: None,
+                at: Utc::now(),
+                typed: TypedLedger {
+                    route: Some(Route::Typed),
+                    ..TypedLedger::default()
+                },
+            },
+        );
+        assert!(typed.claim_inbox_post(&d.id, overdue).is_some());
+        let claimed = delivery_states(&registry);
+        assert_eq!(claimed.get(&d.id).map(|(s, _)| s.as_str()), Some("queued"));
+        assert!(typed.sent_to_inbox(&d.id, "m-inbox".into()));
+        let ended = delivery_states(&registry);
+        assert!(
+            ended
+                .get(&d.id)
+                .is_none_or(|(state, _)| state != "delivered"),
+            "{ended:?}"
+        );
+        let inbox = TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
+        assert!(store.move_delivery(&d.id, "m-inbox", &inbox));
+        let inner = store.lock();
+        let record = &inner.slots[&entry_key("p1", "1")].deliveries[0];
+        assert_eq!(
+            (
+                record.message_id.as_str(),
+                record.state.as_str(),
+                &record.typed
+            ),
+            ("m-inbox", DELIVERY_QUEUED, &inbox)
+        );
+    }
 
     fn report(json: &str) -> AgentReport {
         AgentReport::parse_json(json).unwrap()

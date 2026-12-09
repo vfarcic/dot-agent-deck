@@ -109,6 +109,25 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     if (stage === "sending") await act(async () => { finish({ messageId: "t-a" }); });
   });
 
+  /// Scenario: press page button A, then B while A is still sending or after A's answer was lost, so the dock shows B's early refusal. Once A's send answers, or the user clears A's unconfirmed press, the refusal leaves the dock instead of lingering over A's receipt.
+  it.each(["sending", "uncertain"])("desktop/fleet-view/041: an early page press refusal goes once the earlier press is no longer %s", async (stage) => {
+    const { runtime } = draw(twoButtonPage("Button A", "Button B"));
+    let finish!: (value: { messageId: string }) => void;
+    if (stage === "sending") runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    else runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the answer was lost", false));
+    const press = async (text: string) => {
+      const iframe = dispatcher().querySelector("iframe")!;
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: text === "Button A" ? "a" : "b", kind: "prompt", text } })); });
+    };
+    await press("Button A");
+    await press("Button B");
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("fleet-view-page-refused-page"), "B's early refusal is shown first").not.toBeNull();
+    if (stage === "sending") await act(async () => { finish({ messageId: "t-a" }); });
+    else await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: /I checked, clear this/i })); });
+    await waitFor(() => expect(screen.queryByTestId("fleet-view-page-refused-page"), "the refusal described A's earlier state and goes with it").toBeNull());
+  });
+
   /// Scenario: press the page's declared prompt through the injected iframe bridge while the deck's answer is pending. The frame immediately shows Sending and the exact text, then the real waiting reason or delivered receipt; a lost answer offers Check again, and an unknown press offers an explicit new press or dismissal without automatically sending twice.
   it.each(["waiting", "delivered", "no-answer"] as const)("desktop/fleet-view/038: an HTML page press shows sending then %s in the frame", async (outcome) => {
     const views = htmlPageViews();
