@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import words from "../../../tests/fixtures/inbox-display.json";
 import { AgentTile } from "./AgentTile";
 import { mapDesktopSnapshot, type DesktopSnapshotDto } from "../lib/bridge";
-import { INBOX_WORDS } from "../lib/inboxWords";
+import { INBOX_ATTENTION_TUI_HINT, INBOX_WORDS } from "../lib/inboxWords";
 import type { AgentSession } from "../types";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>terminal</pre> }));
@@ -121,6 +121,16 @@ describe("deck messages that need a decision (PRD #1666 §6)", () => {
       attention: [item(first, "held_long"), item(second, "not_started")],
     })).agents[0];
     expect(tile(agent).getByTestId("inbox-notice-7")).toHaveTextContent(words.notStartedReason);
+  });
+
+  /// Scenario: A message whose delivery is uncertain is listed on the agent; under the list the tile says to retry or cancel it from the TUI, since the desktop app has no Retry or Cancel. An agent with nothing listed shows no such line.
+  it("says where to retry or cancel a listed message", () => {
+    const listed = tile(mapDesktopSnapshot(snapshot({ attention: [item(first, "uncertain")] })).agents[0]);
+    expect(listed.getByTestId("inbox-attention-tui-7")).toHaveTextContent(INBOX_ATTENTION_TUI_HINT);
+    expect(listed.queryByRole("button", { name: /retry|cancel/i })).toBeNull();
+    document.body.innerHTML = "";
+    const quiet = tile(mapDesktopSnapshot(snapshot({})).agents[0]);
+    expect(quiet.queryByTestId("inbox-attention-tui-7")).toBeNull();
   });
 
   /// Scenario: The desktop's copy of the words is the shared fixture, the copy the TUI's words are checked against too.

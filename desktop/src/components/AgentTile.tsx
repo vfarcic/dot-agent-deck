@@ -28,7 +28,7 @@ import type {
 import { terminalInputState, type AgentRecordFreshness, type NoTerminalState } from "../lib/terminalInput";
 import { blockedReasonText } from "../lib/blockedReason";
 import { restoreWarningText } from "../lib/restoreWarning";
-import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_WORDS } from "../lib/inboxWords";
+import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_ATTENTION_TUI_HINT, INBOX_WORDS } from "../lib/inboxWords";
 import { displayBackgroundWork, displayUptime } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
@@ -689,6 +689,9 @@ export function AgentTile({
                   <InboxAttentionRow key={item.messageId} item={item} />
                 ))}
               </ul>
+            )}
+            {attention.length > 0 && !held && (
+              <p className="agent-inbox-notice" data-testid={`inbox-attention-tui-${agent.id}`}>{INBOX_ATTENTION_TUI_HINT}</p>
             )}
             {/* PRD #1790 PR C: the deck saw this agent start outside its
                 launcher, so a restart will not bring it back. Display only:

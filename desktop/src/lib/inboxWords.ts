@@ -7,6 +7,13 @@ import { agentTitle } from "./agentNames";
  * `src/inbox_display.rs`, and `tests/fixtures/inbox-display.json` pins the two
  * to each other: change a word here and there together.
  */
+/**
+ * Desktop only, so not in the glossary the TUI shares: the desktop app lists
+ * the messages that need a decision but has no Retry or Cancel of its own
+ * (issue #1308 removed the Daemons screen's buttons), so it says where they are.
+ */
+export const INBOX_ATTENTION_TUI_HINT = "To retry or cancel these, open the agent's card in the TUI and press i.";
+
 export const INBOX_WORDS = {
   /** Prefixes the card's pending count (`✉2`) and a deck message's prompt line. */
   glyph: "✉",

@@ -163,3 +163,9 @@ Setup and recognition problems are in [Voice Control → When it does not work](
 | "no daemon matches …" | Say the daemon's name as the **Daemon** selector shows it, or its number. |
 | "Select daemon 13" says no daemon shows 13 | Name the list the number is on, such as "directory 13". |
 | "is on page 2: say “next page”" | Turn the page, or narrow a directory list with "filter …". |
+
+## Sections that moved to other pages
+
+### Retrying or cancelling a deck message
+
+Voice no longer retries or cancels a deck message, and the desktop app has no buttons for it: do it from the TUI, as [Retry or cancel a message](../orchestration-delivery.md#retry-or-cancel-a-message) describes.

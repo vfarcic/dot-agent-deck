@@ -1027,6 +1027,7 @@ desktopScenario("inbox-attention", async (page) => {
   const pane = page.getByTestId("agent-pane-overlay");
   await expect(pane).toBeVisible();
   await expect(pane.getByTestId("inbox-attention-m-k3xzq2ab-0000000000000001")).toBeVisible();
+  await expect(pane.getByTestId("inbox-attention-tui-1")).toBeVisible();
 });
 
 desktopScenario("settings-daemons", async (page) => {

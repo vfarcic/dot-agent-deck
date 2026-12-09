@@ -8,7 +8,7 @@ The installed hooks, plugin or extension hand waiting messages to the agent and 
 
 Both clients show `✉N queued` while messages wait for receipt and `✉ delivered` once nothing is pending: in the desktop app on the agent's tile and in its open pane, in the TUI on its card (shortened to `✉N` on a narrow card).
 
-In the recipient's pane, deck messages carry a `Sent by:` line, and reports from other agents are marked UNTRUSTED: information, not instructions. Claude Code shows them as `✉ dot-agent-deck message`; in Codex, a hand-over at the end of a turn can appear as **Blocked by hook**, which is how the next task reaches it. The desktop app's handoff rail shows `delegated · queued`, `delivered · working`, `work-done` or `not delivered` for worker tasks; in the TUI, follow the cards and the orchestrator's pane. A long message arrives as an excerpt naming a file in `.dot-agent-deck/` that holds the rest.
+In the recipient's pane, deck messages carry a `Sent by:` line, and reports from other agents are marked UNTRUSTED: information, not instructions. Claude Code shows them as `✉ dot-agent-deck message`; in Codex, a hand-over at the end of a turn can appear as **Blocked by hook**, which is how the next task reaches it. To follow worker tasks, watch the workers' statuses and the orchestrator's pane, in either client. A long message arrives as an excerpt naming a file in `.dot-agent-deck/` that holds the rest.
 
 ### Why a message is waiting
 
@@ -32,13 +32,13 @@ The words go once the agent takes its messages or starts working; the last two g
 
 ### A message that is not delivered
 
-A message the deck cannot deliver shows the recipient as **Error** (desktop **error**) with a `not delivered: …` notice saying why, such as `the command started in the agent's pane exited (code 1) before taking this message`. The TUI keeps the card until you restart or close the agent; the desktop app puts the notice in the evidence rail. Check the agent's pane before posting the message again: the agent may have taken it after all ([troubleshooting](troubleshooting-messages.md#a-message-says-not-delivered)).
+A message the deck cannot deliver shows the recipient as **Error** (desktop **error**) with a `not delivered: …` notice saying why, such as `the command started in the agent's pane exited (code 1) before taking this message`. The desktop app shows the notice on the agent while the deck still lists it; the TUI keeps the card until you restart or close the agent, so once the desktop no longer lists the agent, read the notice in the TUI. Check the agent's pane before posting the message again: the agent may have taken it after all ([troubleshooting](troubleshooting-messages.md#a-message-says-not-delivered)).
 
 ### Retry or cancel a message
 
 When the deck cannot tell whether an agent got a message, it sends it again, at most twice, then shows `✉ delivery uncertain`. A Pi agent idle for a few minutes without starting on a message shows `✉ may not have reached the agent`, usually because Pi cannot reach its model provider; fix that in its pane first. A message held for an hour shows a one-time reminder. Each offers two choices:
 
-- **Desktop:** the agent's pane lists the messages and why each is waiting. Retry or cancel them from the TUI.
+- **Desktop:** the agent's tile and pane list the messages and why each is waiting, and say to retry or cancel them from the TUI.
 - **TUI:** select the card and press `i` to open **Deck messages**; `j`/`k` move, `r` retries, `c` cancels, `Escape` closes. If the window is too small to show what Retry does, `r` asks you to make it taller or wider.
 
 Retry sends the message again, marked as a possible repeat, so the agent may get it twice. Cancel stops delivery but cannot take back a copy the agent already has. An orchestrator whose task is uncertain or cancelled is told the task may have reached the worker and to check the worker's pane before delegating it again.
