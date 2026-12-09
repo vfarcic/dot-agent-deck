@@ -1548,19 +1548,20 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
  * PRD #2737 (PR #2759 review) — a link to a part of a page was followed: the
  * frame is as tall as its page, so the view the frame is in scrolls to put
  * that part, `top` pixels below the top of what the frame shows, at its top.
- * The sandboxed page cannot scroll it itself in WebKit.
+ * The sandboxed page cannot scroll it itself in WebKit. Only the dashboard's
+ * own scroll region moves: with no such region around the frame, or one with
+ * nothing to scroll, a page's link scrolls nothing, never the window and
+ * never another container.
  */
 function scrollFrameTo(frame: HTMLElement, top: number) {
+  const region = frame.closest<HTMLElement>(FLEET_SCROLL_REGION);
+  if (region === null || region.scrollHeight <= region.clientHeight) return;
   const offset = Math.min(top, frame.clientHeight);
-  for (let at = frame.parentElement; at !== null; at = at.parentElement) {
-    const overflow = getComputedStyle(at).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && at.scrollHeight > at.clientHeight) {
-      at.scrollTop += frame.getBoundingClientRect().top + offset - at.getBoundingClientRect().top;
-      return;
-    }
-  }
-  window.scrollBy(0, frame.getBoundingClientRect().top + offset);
+  region.scrollTop += frame.getBoundingClientRect().top + offset - region.getBoundingClientRect().top;
 }
+
+/** The dashboard's scroll region, between the top bar and the voice row, that the Fleet view is drawn in (`AgentOverview`). */
+const FLEET_SCROLL_REGION = ".overview-body";
 
 /** How soon after an input method's composition ends an Enter is still its confirmation rather than a send (issue #2735, PR #2759 review). */
 const FLEET_COMPOSITION_ENTER_MS = 100;

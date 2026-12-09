@@ -778,3 +778,69 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(within(article()).queryByRole("status")).toBeNull();
   });
 });
+
+/** Gives `el` a scroll geometry jsdom has none of, and records every write to its `scrollTop`. */
+function geometry(el: HTMLElement, { top, height, content = height, overflowY }: { top: number; height: number; content?: number; overflowY?: string }) {
+  const writes: number[] = [];
+  let at = 0;
+  if (overflowY !== undefined) el.style.overflowY = overflowY;
+  Object.defineProperties(el, {
+    scrollTop: { configurable: true, get: () => at, set: (value: number) => { at = value; writes.push(value); } },
+    scrollHeight: { configurable: true, get: () => content },
+    clientHeight: { configurable: true, get: () => height },
+    getBoundingClientRect: { configurable: true, value: () => ({ top, bottom: top + height, left: 0, right: 800, width: 800, height, x: 0, y: top, toJSON: () => ({}) }) },
+  });
+  return { writes, set: (value: number) => { at = value; } };
+}
+
+function postScroll(iframe: HTMLIFrameElement, top: number) {
+  act(() => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-scroll", componentId: "page", top } })); });
+}
+
+describe("desktop/fleet-view — a page's section links scroll only the dashboard's region (PR #2759 review)", () => {
+  function twoPages() {
+    const views = htmlPageViews();
+    views.dispatchers.push({ ...structuredClone(views.dispatchers[0]), dispatcherPaneId: "second-page-pane", agentId: "second-page", name: "Second dispatcher" });
+    render(<AgentOverview runtime={fleetRuntime(views)} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const region = document.querySelector<HTMLElement>(".overview-body")!;
+    const first = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const second = screen.getByTestId("fleet-view-dispatcher-second-page-pane");
+    const windowScrolls = [vi.spyOn(window, "scrollBy").mockImplementation(() => undefined), vi.spyOn(window, "scrollTo").mockImplementation(() => undefined)];
+    return { region, first, second, frames: [first.querySelector("iframe")!, second.querySelector("iframe")!] as const, windowScrolls };
+  }
+
+  /// Scenario: a page's link to one of its sections reports where the section is, while the dashboard's region has nothing to scroll and a nearer box around the frame could. Nothing scrolls: not that box, not the region, and never the window.
+  it("desktop/fleet-view/044: a region with nothing to scroll is not scrolled, and neither is the window", () => {
+    const { region, first, frames: [frame], windowScrolls } = twoPages();
+    expect(region, "the Fleet view is drawn in the dashboard's scroll region").toContainElement(frame);
+    const shared = geometry(region, { top: 100, height: 600 });
+    const nearer = geometry(first, { top: 100, height: 400, content: 2000, overflowY: "auto" });
+    geometry(frame, { top: 160, height: 1200 });
+    postScroll(frame, 450);
+    expect(shared.writes, "a region that does not overflow is not scrolled").toEqual([]);
+    expect(nearer.writes, "only the dashboard's region may scroll, never another box around the frame").toEqual([]);
+    for (const spy of windowScrolls) expect(spy, "a page's link never scrolls the window").not.toHaveBeenCalled();
+  });
+
+  /// Scenario: two dispatchers each show a page, and a section link is followed in the first. The dashboard's shared region alone scrolls, to put that section of the first frame at its top, with the jump capped at the frame's height; the second frame and the window are never touched.
+  it("desktop/fleet-view/044: a jump in one frame moves only the shared region to that frame's target", () => {
+    const { region, first, second, frames: [frame, other], windowScrolls } = twoPages();
+    const shared = geometry(region, { top: 100, height: 600, content: 5000 });
+    const nearer = geometry(first, { top: 400, height: 400, content: 2000, overflowY: "auto" });
+    const otherArticle = geometry(second, { top: 2000, height: 1300, content: 3000, overflowY: "auto" });
+    const otherFrame = geometry(other, { top: 2100, height: 1200 });
+    const otherWindow = [vi.spyOn(other.contentWindow!, "scrollTo").mockImplementation(() => undefined), vi.spyOn(other.contentWindow!, "scrollBy").mockImplementation(() => undefined)];
+    geometry(frame, { top: 700, height: 1200 });
+    shared.set(300);
+    postScroll(frame, 450);
+    expect(shared.writes, "the region scrolls by where the frame is plus the section's place in it").toEqual([300 + 700 + 450 - 100]);
+    shared.set(300);
+    postScroll(frame, 1e9);
+    expect(shared.writes.at(-1), "a jump never goes past the frame's own height").toBe(300 + 700 + 1200 - 100);
+    expect(nearer.writes, "a box nearer the frame is not the region").toEqual([]);
+    expect(otherArticle.writes, "the other dispatcher's frame is never touched").toEqual([]);
+    expect(otherFrame.writes).toEqual([]);
+    for (const spy of [...otherWindow, ...windowScrolls]) expect(spy).not.toHaveBeenCalled();
+  });
+});
