@@ -1,0 +1,733 @@
+//! PRD #2662 M3: the daemon's end of the logical connections an agent on an
+//! agent host makes to the deck ([`crate::agent_host::conns`]).
+//!
+//! Each connection is handed to the same server a local agent's reaches:
+//!
+//! - a [`ConnKind::Hook`] connection to this daemon's own hook socket, as a
+//!   local agent's hook command connects to it, so the request gate and the
+//!   handlers are the ones every hook message goes through. Between the two,
+//!   [`LineFilter`] reads it line by line: a status event goes as in M2
+//!   ([`super::relayable_as`]), bound to the link's pane; a command on
+//!   [`COMMANDS`] goes once its pane and hook capability are the link's own
+//!   (filled in when absent, refused when they name another) and it names no
+//!   folder on this machine; anything else is refused (one speaking for
+//!   another pane with no answer at all). A refused line ends
+//!   what the connection sends: what the daemon answered before it is
+//!   delivered, then the refusal's answer, then the end.
+//! - a [`ConnKind::Attach`] connection to the daemon's AGENT attach endpoint
+//!   ([`AgentAttachService`]), on a connection bound to the link's pane
+//!   ([`crate::control_plane::Connection::bound_agent`]): an agent's caller,
+//!   never a person's, whose request claiming another caller is refused.
+//!
+//! A connection opens only for the generation the daemon started and while
+//! it runs; when the generation ends, its connections end too.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
+
+use super::{Core, RELAYS, StatusOwner};
+use crate::agent_link::frame::{CONN_CHUNK, ConnKind, MAX_HOOK_BYTES, Sequenced};
+use crate::control_plane::BoundCaller;
+
+/// The daemon's AGENT attach endpoint as a service: serve the attach
+/// connection at the far end of the stream, bound to the caller.
+pub type AgentAttachService =
+    Arc<dyn Fn(std::os::unix::net::UnixStream, BoundCaller) + Send + Sync>;
+
+/// How many logical connections one pane holds open at once.
+pub const CONNS_PER_PANE: usize = 16;
+
+/// How many of the host's frames wait for one connection's relay; past it
+/// the connection is closed rather than allowed to hold the link back.
+pub const CONN_QUEUE: usize = 256;
+
+/// The longest one connection lasts.
+pub const CONN_LIFETIME: Duration = crate::agent_host::conns::CONN_LIFETIME;
+
+/// How long ending a connection waits for room in the log to say so.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// The hook messages an agent on an agent host may send the deck: the
+/// orchestration commands, its report and its card. The rest — the inbox's
+/// receiver verbs, acknowledgements, the input mode, the composer, the seed,
+/// the fleet view — are refused for now.
+pub const COMMANDS: &[&str] = &[
+    "delegate",
+    "work_done",
+    "work_done_task",
+    "hook_capabilities",
+    "dispatch",
+    "list_targets",
+    "restart_role",
+    "spawn_role",
+    "card_publish",
+];
+
+/// What a refusal of a request naming a folder says.
+pub const LOCAL_PATH_REFUSED: &str = "refused: --dir names a folder on the deck's machine, which an agent in a Substrate actor cannot use";
+
+/// What a refusal of a message an agent in an actor may not send says.
+pub const NOT_FROM_ACTOR: &str =
+    "refused: an agent in a Substrate actor cannot send this message to the deck";
+
+/// What the host sends one connection.
+#[derive(Debug)]
+pub(super) enum FromHost {
+    Data(Vec<u8>),
+    Eof,
+}
+
+/// One open connection, as the session's table keeps it.
+pub(super) struct OpenConn {
+    generation: u32,
+    tx: mpsc::Sender<FromHost>,
+    handle: Arc<ConnHandle>,
+}
+
+/// What ends a connection's relay from outside it.
+#[derive(Default)]
+pub(super) struct ConnHandle {
+    cancel: Notify,
+    /// The host ended it: the relay does not tell it so.
+    by_host: AtomicBool,
+}
+
+impl Core {
+    /// The host's [`Sequenced::ConnOpen`].
+    pub(super) fn open_conn(self: &Arc<Self>, conn: u32, kind: ConnKind, generation: u32) {
+        let refuse = |why: &str| {
+            tracing::warn!(
+                conn,
+                ?kind,
+                generation,
+                why,
+                "agent link: refused a connection from an agent in Substrate"
+            );
+            self.tell_closed(conn);
+        };
+        let live = self
+            .lock_gens()
+            .get(&generation)
+            .is_some_and(|g| g.exit.is_none());
+        if !live {
+            return refuse("its generation is not running");
+        }
+        if self.lock_conns().len() >= CONNS_PER_PANE {
+            return refuse("the pane holds as many connections as it may");
+        }
+        let owner = self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(pane_id) = owner.pane_id.clone() else {
+            return refuse("the link knows no pane");
+        };
+        let Ok(permit) = Arc::clone(&RELAYS).try_acquire_owned() else {
+            return refuse("every hook relay is busy");
+        };
+        let local = match kind {
+            ConnKind::Hook => match self.hook_socket.clone() {
+                Some(socket) => Local::Hook(socket),
+                None => return refuse("this daemon has no hook socket"),
+            },
+            ConnKind::Attach => {
+                let service = self
+                    .attach_service
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let Some(service) = service else {
+                    return refuse("this daemon serves no agent endpoint");
+                };
+                let (ours, theirs) = match std::os::unix::net::UnixStream::pair() {
+                    Ok(pair) => pair,
+                    Err(_) => return refuse("no socket pair"),
+                };
+                service(
+                    theirs,
+                    BoundCaller {
+                        pane_id,
+                        token: owner.token.clone(),
+                    },
+                );
+                Local::Attach(ours)
+            }
+        };
+        let (tx, rx) = mpsc::channel(CONN_QUEUE);
+        let handle = Arc::new(ConnHandle::default());
+        self.lock_conns().insert(
+            conn,
+            OpenConn {
+                generation,
+                tx,
+                handle: Arc::clone(&handle),
+            },
+        );
+        let agent_type = self
+            .agent_type
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let filter = (kind == ConnKind::Hook).then(|| LineFilter::new(owner, agent_type));
+        tokio::spawn(relay(
+            Arc::clone(self),
+            conn,
+            local,
+            filter,
+            rx,
+            handle,
+            permit,
+        ));
+    }
+
+    /// The host's bytes or half-close for `conn`. Never waits: a relay too
+    /// far behind has its connection closed.
+    pub(super) fn to_conn(&self, conn: u32, item: FromHost) {
+        let conns = self.lock_conns();
+        let Some(open) = conns.get(&conn) else {
+            return;
+        };
+        if let Err(mpsc::error::TrySendError::Full(_)) = open.tx.try_send(item) {
+            tracing::warn!(
+                conn,
+                "agent link: a connection from an agent in Substrate sent more than its relay holds; closed it"
+            );
+            open.handle.cancel.notify_one();
+        }
+    }
+
+    /// The host's [`Sequenced::ConnClose`].
+    pub(super) fn closed_by_host(&self, conn: u32) {
+        if let Some(open) = self.lock_conns().remove(&conn) {
+            open.handle.by_host.store(true, Ordering::SeqCst);
+            open.handle.cancel.notify_one();
+        }
+    }
+
+    /// End every connection of `generation`: it has exited.
+    pub(super) fn close_conns_of(&self, generation: u32) {
+        for open in self.lock_conns().values() {
+            if open.generation == generation {
+                open.handle.cancel.notify_one();
+            }
+        }
+    }
+
+    fn lock_conns(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u32, OpenConn>> {
+        self.conns.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tell the host `conn` is over, in the background, waiting a moment for
+    /// room in the log.
+    fn tell_closed(self: &Arc<Self>, conn: u32) {
+        let core = Arc::clone(self);
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+            if core
+                .end
+                .push_waiting(Sequenced::ConnClose { conn }, deadline)
+                .await
+                .is_none()
+            {
+                tracing::debug!(conn, "agent link: no room to close a connection");
+            }
+        });
+    }
+}
+
+/// Where a connection goes in the daemon.
+enum Local {
+    Hook(std::path::PathBuf),
+    Attach(std::os::unix::net::UnixStream),
+}
+
+impl Local {
+    async fn connect(self) -> std::io::Result<tokio::net::UnixStream> {
+        match self {
+            Local::Hook(socket) => tokio::net::UnixStream::connect(socket).await,
+            Local::Attach(stream) => {
+                stream.set_nonblocking(true)?;
+                tokio::net::UnixStream::from_std(stream)
+            }
+        }
+    }
+}
+
+/// Carry one connection between the host and `local` until both sides
+/// have half-closed, either ends it, or [`CONN_LIFETIME`] passes. A hook
+/// connection reaches the daemon's socket only once a line goes to it, so
+/// one whose first line is refused never does, and is answered at once.
+async fn relay(
+    core: Arc<Core>,
+    conn: u32,
+    local: Local,
+    mut filter: Option<LineFilter>,
+    mut rx: mpsc::Receiver<FromHost>,
+    handle: Arc<ConnHandle>,
+    _permit: OwnedSemaphorePermit,
+) {
+    let deadline = tokio::time::Instant::now() + CONN_LIFETIME;
+    let ran = tokio::time::timeout_at(deadline, async {
+        let mut local = Some(local);
+        let mut halves = None;
+        if filter.is_none() {
+            let stream = local.take().expect("not taken yet").connect().await;
+            halves = Some(stream.map_err(|e| e.to_string())?.into_split());
+        }
+        let mut host_done = false;
+        let mut local_done = false;
+        // Once a line is refused, the rest of what the host sends is read
+        // and dropped, and this is delivered after the daemon's answers.
+        let mut refusal: Option<Vec<u8>> = None;
+        let mut refused = false;
+        let mut buf = vec![0u8; CONN_CHUNK];
+        while !(host_done && local_done) {
+            let reading = async {
+                match halves.as_mut() {
+                    Some((read, _)) => read.read(&mut buf).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                item = rx.recv(), if !host_done => {
+                    let (bytes, last) = match item {
+                        Some(FromHost::Data(bytes)) => (bytes, false),
+                        Some(FromHost::Eof) => (Vec::new(), true),
+                        None => return Err("the connection was closed".to_string()),
+                    };
+                    if !refused {
+                        let out = match filter.as_mut() {
+                            Some(filter) => filter.feed(&bytes, last),
+                            None => Filtered { forward: bytes, refusal: None },
+                        };
+                        if !out.forward.is_empty() {
+                            if halves.is_none() {
+                                let local = local.take().expect("connected once");
+                                let stream = local.connect().await.map_err(|e| e.to_string())?;
+                                halves = Some(stream.into_split());
+                            }
+                            let (_, write) = halves.as_mut().expect("connected");
+                            write.write_all(&out.forward).await.map_err(|e| e.to_string())?;
+                        }
+                        if let Some(reply) = out.refusal {
+                            refused = true;
+                            refusal = Some(reply);
+                        }
+                    }
+                    if last {
+                        host_done = true;
+                    }
+                    if refused || last {
+                        match halves.as_mut() {
+                            Some((_, write)) => {
+                                let _ = write.shutdown().await;
+                            }
+                            // Nothing went to the daemon: nothing to wait for.
+                            None if !local_done => {
+                                local_done = true;
+                                finish(&core, conn, refusal.take(), deadline).await?;
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                read = reading, if !local_done => match read {
+                    Ok(0) => {
+                        local_done = true;
+                        finish(&core, conn, refusal.take(), deadline).await?;
+                    }
+                    Ok(n) => {
+                        push(&core, Sequenced::ConnData { conn, bytes: buf[..n].to_vec() }, deadline).await?;
+                    }
+                    Err(e) => return Err(e.to_string()),
+                },
+                () = handle.cancel.notified() => return Err("ended".to_string()),
+            }
+        }
+        Ok(())
+    })
+    .await;
+    match ran {
+        Ok(Ok(())) => tracing::debug!(conn, "agent link: a connection ended"),
+        Ok(Err(why)) => tracing::debug!(conn, why, "agent link: a connection ended early"),
+        Err(_) => tracing::warn!(conn, "agent link: a connection outlived its limit"),
+    }
+    {
+        let mut conns = core.lock_conns();
+        if conns
+            .get(&conn)
+            .is_some_and(|open| Arc::ptr_eq(&open.handle, &handle))
+        {
+            conns.remove(&conn);
+        }
+    }
+    if !handle.by_host.load(Ordering::SeqCst) {
+        core.tell_closed(conn);
+    }
+}
+
+/// The daemon's side is done: the refusal's answer, if any, then the
+/// half-close.
+async fn finish(
+    core: &Core,
+    conn: u32,
+    refusal: Option<Vec<u8>>,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    if let Some(reply) = refusal.filter(|r| !r.is_empty()) {
+        push(core, Sequenced::ConnData { conn, bytes: reply }, deadline).await?;
+    }
+    push(core, Sequenced::ConnEof { conn }, deadline).await
+}
+
+async fn push(core: &Core, body: Sequenced, deadline: tokio::time::Instant) -> Result<(), String> {
+    core.end
+        .push_waiting(body, deadline)
+        .await
+        .map(|_| ())
+        .ok_or_else(|| "no room in the log".to_string())
+}
+
+/// What [`LineFilter::feed`] lets through, and the answer that ends the
+/// connection when a line was refused.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Filtered {
+    pub forward: Vec<u8>,
+    /// Some once a line was refused: the answer for it (empty when there is
+    /// none to give).
+    pub refusal: Option<Vec<u8>>,
+}
+
+/// Reads a hook connection line by line ([`classify_line`]).
+pub(crate) struct LineFilter {
+    owner: StatusOwner,
+    agent_type: Option<String>,
+    partial: Vec<u8>,
+}
+
+impl LineFilter {
+    pub(crate) fn new(owner: StatusOwner, agent_type: Option<String>) -> Self {
+        Self {
+            owner,
+            agent_type,
+            partial: Vec::new(),
+        }
+    }
+
+    /// Take `bytes`; `last` when the host half-closed, so an unterminated
+    /// last line counts too. Stops at the first refused line.
+    pub(crate) fn feed(&mut self, bytes: &[u8], last: bool) -> Filtered {
+        self.partial.extend_from_slice(bytes);
+        let mut out = Filtered::default();
+        loop {
+            let line = match self.partial.iter().position(|b| *b == b'\n') {
+                Some(at) => {
+                    let rest = self.partial.split_off(at + 1);
+                    std::mem::replace(&mut self.partial, rest)
+                }
+                None if last && !self.partial.is_empty() => std::mem::take(&mut self.partial),
+                None => {
+                    if self.partial.len() > MAX_HOOK_BYTES {
+                        tracing::warn!(
+                            limit = MAX_HOOK_BYTES,
+                            "agent link: refused a hook line longer than the deck reads"
+                        );
+                        out.refusal = Some(Vec::new());
+                    }
+                    return out;
+                }
+            };
+            match classify_line(&line, &self.owner, self.agent_type.as_deref()) {
+                Line::Skip => {}
+                Line::Forward(bytes) => out.forward.extend_from_slice(&bytes),
+                Line::Drop(why) => tracing::warn!(
+                    refused = %why,
+                    "agent link: dropped a status event from an agent in Substrate"
+                ),
+                Line::Refuse { reply, why } => {
+                    tracing::warn!(
+                        refused = %why,
+                        "agent link: refused a hook message from an agent in Substrate"
+                    );
+                    out.refusal = Some(reply.unwrap_or_default());
+                    return out;
+                }
+            }
+        }
+    }
+}
+
+/// What becomes of one line of a hook connection.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Line {
+    /// Blank.
+    Skip,
+    /// Goes to the daemon as these bytes, newline-terminated.
+    Forward(Vec<u8>),
+    /// A status event that does not go; the connection goes on.
+    Drop(String),
+    /// A message that does not go, and ends the connection; `reply` is the
+    /// typed answer the sender reads, when the message parses as one.
+    Refuse { reply: Option<Vec<u8>>, why: String },
+}
+
+/// Sort one line of a hook connection from an agent on an agent host.
+pub(crate) fn classify_line(line: &[u8], owner: &StatusOwner, agent_type: Option<&str>) -> Line {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Line::Skip;
+    }
+    let mut value = match serde_json::from_slice::<serde_json::Value>(line) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => {
+            return Line::Refuse {
+                reply: None,
+                why: "not a JSON object".into(),
+            };
+        }
+    };
+    let kind = match value.get("message_type") {
+        None => None,
+        Some(serde_json::Value::String(kind)) if kind == "question" => None,
+        Some(serde_json::Value::String(kind)) => Some(kind.clone()),
+        Some(_) => {
+            return Line::Refuse {
+                reply: None,
+                why: "a malformed message_type".into(),
+            };
+        }
+    };
+    let Some(kind) = kind else {
+        // A status event, or the status a question carries: as in M2.
+        let out = super::relayable_as(line, owner, agent_type);
+        return match out.refused.into_iter().next() {
+            Some(why) if out.lines.is_empty() => Line::Drop(why),
+            _ => Line::Forward(out.lines),
+        };
+    };
+    let refuse = |value: &serde_json::Map<String, serde_json::Value>, why: String, text: &str| {
+        let reply = serde_json::from_value::<crate::event::DaemonMessage>(
+            serde_json::Value::Object(value.clone()),
+        )
+        .ok()
+        .and_then(|message| message.provenance_refusal_reply("refused-from-substrate", text))
+        .map(|mut reply| {
+            reply.push('\n');
+            reply.into_bytes()
+        });
+        Line::Refuse { reply, why }
+    };
+    if !COMMANDS.contains(&kind.as_str()) {
+        return refuse(
+            &value,
+            format!("message_type {}", super::short_name(&kind)),
+            NOT_FROM_ACTOR,
+        );
+    }
+    // A message speaking for another pane is closed with no answer, as M2
+    // closed every message: the sender learns nothing about that pane.
+    if let Err(why) = bind_command(&mut value, owner) {
+        return Line::Refuse {
+            reply: None,
+            why: why.to_string(),
+        };
+    }
+    let message = match serde_json::from_value::<crate::event::DaemonMessage>(
+        serde_json::Value::Object(value.clone()),
+    ) {
+        Ok(message) => message,
+        Err(_) => {
+            return Line::Refuse {
+                reply: None,
+                why: format!("a malformed {}", super::short_name(&kind)),
+            };
+        }
+    };
+    let names_local_path = match &message {
+        crate::event::DaemonMessage::Dispatch(signal) => signal.dir.is_some(),
+        crate::event::DaemonMessage::ListTargets(request) => request.dir.is_some(),
+        _ => false,
+    };
+    if names_local_path {
+        let reply = match &message {
+            crate::event::DaemonMessage::ListTargets(_) => {
+                serde_json::to_string(&crate::event::ListTargetsResponse {
+                    rendered: format!("{LOCAL_PATH_REFUSED}\n"),
+                    orchestrations: Vec::new(),
+                    error: Some(LOCAL_PATH_REFUSED.to_string()),
+                })
+                .ok()
+            }
+            _ => message.provenance_refusal_reply("local-path-from-substrate", LOCAL_PATH_REFUSED),
+        };
+        return Line::Refuse {
+            reply: reply.map(|mut r| {
+                r.push('\n');
+                r.into_bytes()
+            }),
+            why: format!("{} naming a folder on the deck's machine", message.verb()),
+        };
+    }
+    match serde_json::to_vec(&serde_json::Value::Object(value)) {
+        Ok(mut bytes) => {
+            bytes.push(b'\n');
+            Line::Forward(bytes)
+        }
+        Err(_) => Line::Refuse {
+            reply: None,
+            why: "not serializable".into(),
+        },
+    }
+}
+
+/// Bind a command to `owner`: its pane and hook capability must be the
+/// owner's or absent (an absent one becomes the owner's), and an agent it
+/// names must be the owner's.
+fn bind_command(
+    value: &mut serde_json::Map<String, serde_json::Value>,
+    owner: &StatusOwner,
+) -> Result<(), &'static str> {
+    let Some(pane) = owner.pane_id.as_ref() else {
+        return Err("no pane to bind it to");
+    };
+    for (field, want, refusal) in [
+        ("pane_id", Some(pane), "a message for another pane"),
+        (
+            "token",
+            owner.token.as_ref(),
+            "a message with another capability",
+        ),
+    ] {
+        match (value.get(field), want) {
+            (None | Some(serde_json::Value::Null), Some(want)) => {
+                value.insert(field.to_string(), serde_json::Value::String(want.clone()));
+            }
+            (None | Some(serde_json::Value::Null), None) => {}
+            (Some(serde_json::Value::String(have)), Some(want))
+                if crate::agent_link::keys_match(have, want) => {}
+            _ => return Err(refusal),
+        }
+    }
+    match value.get("agent_id") {
+        None | Some(serde_json::Value::Null) => Ok(()),
+        Some(serde_json::Value::String(have)) if owner.agent_id.as_deref() == Some(have) => Ok(()),
+        Some(_) => Err("a message for another agent"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner() -> StatusOwner {
+        StatusOwner {
+            pane_id: Some("p".into()),
+            agent_id: Some("a".into()),
+            token: Some("t".into()),
+        }
+    }
+
+    fn forwarded(line: &Line) -> serde_json::Value {
+        let Line::Forward(bytes) = line else {
+            panic!("not forwarded: {line:?}");
+        };
+        serde_json::from_slice(bytes).unwrap()
+    }
+
+    fn list_targets(extra: serde_json::Value) -> Vec<u8> {
+        let mut line = serde_json::json!({"message_type": "list_targets"});
+        for (k, v) in extra.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        serde_json::to_vec(&line).unwrap()
+    }
+
+    /// Scenario: Classify hook lines an agent in an actor sends. A command
+    /// with no pane or capability gets the link's; one naming another pane,
+    /// another capability or another agent is refused with no answer; a
+    /// `--dir` request is refused with a typed answer; a message off the
+    /// command list is refused; and a status line is relayed as in M2.
+    #[test]
+    fn a_command_line_is_bound_to_the_links_own_pane() {
+        let owner = owner();
+        let bare = classify_line(&list_targets(serde_json::json!({})), &owner, None);
+        let bound = forwarded(&bare);
+        assert_eq!(bound["pane_id"], "p");
+        assert_eq!(bound["token"], "t");
+        let own = classify_line(
+            &list_targets(serde_json::json!({"pane_id": "p", "token": "t"})),
+            &owner,
+            None,
+        );
+        forwarded(&own);
+        for foreign in [
+            serde_json::json!({"pane_id": "q"}),
+            serde_json::json!({"token": "other"}),
+            serde_json::json!({"agent_id": "b"}),
+            serde_json::json!({"pane_id": 7}),
+        ] {
+            assert!(
+                matches!(
+                    classify_line(&list_targets(foreign.clone()), &owner, None),
+                    Line::Refuse { reply: None, .. }
+                ),
+                "{foreign}"
+            );
+        }
+        let Line::Refuse {
+            reply: Some(reply), ..
+        } = classify_line(
+            &list_targets(serde_json::json!({"dir": "/home/someone/repo"})),
+            &owner,
+            None,
+        )
+        else {
+            panic!("a --dir request is refused with an answer");
+        };
+        let reply: crate::event::ListTargetsResponse = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(reply.error.as_deref(), Some(LOCAL_PATH_REFUSED));
+        assert!(reply.rendered.contains("Substrate"));
+        assert!(matches!(
+            classify_line(
+                br#"{"message_type":"inbox_announce","pane_id":"p"}"#,
+                &owner,
+                None
+            ),
+            Line::Refuse { .. }
+        ));
+        assert!(matches!(
+            classify_line(b"not json", &owner, None),
+            Line::Refuse { reply: None, .. }
+        ));
+        assert_eq!(classify_line(b"  ", &owner, None), Line::Skip);
+        let status = br#"{"session_id":"s","agent_type":"claude_code","event_type":"thinking","timestamp":"2026-12-08T00:00:00Z"}"#;
+        assert_eq!(
+            forwarded(&classify_line(status, &owner, None))["pane_id"],
+            "p"
+        );
+    }
+
+    /// Scenario: Feed a hook connection's bytes in pieces: lines split across
+    /// chunks go whole, an unterminated last line counts at the half-close,
+    /// and after a refused line nothing more goes.
+    #[test]
+    fn the_filter_reads_lines_across_chunks_and_stops_at_a_refusal() {
+        let mut filter = LineFilter::new(owner(), None);
+        let line = list_targets(serde_json::json!({}));
+        let (a, b) = line.split_at(10);
+        assert_eq!(filter.feed(a, false), Filtered::default());
+        let out = filter.feed(b, true);
+        assert!(out.refusal.is_none());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.forward).unwrap()["pane_id"],
+            "p"
+        );
+        let mut filter = LineFilter::new(owner(), None);
+        let mut input = b"not json\n".to_vec();
+        input.extend_from_slice(&line);
+        input.push(b'\n');
+        let out = filter.feed(&input, false);
+        assert!(out.forward.is_empty());
+        assert_eq!(out.refusal, Some(Vec::new()));
+    }
+}

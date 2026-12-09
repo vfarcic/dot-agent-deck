@@ -21,6 +21,20 @@
 //! apart from the TUI↔daemon `PROTOCOL_VERSION`:
 //! `docs/develop/agent-link.md` documents it.
 
+/// Set (to `1`) in the environment of an agent an agent host runs, by the
+/// host ([`crate::agent_host`]): the deck's commands read it to know that
+/// they run beside the agent, not on the daemon's machine, and refuse what
+/// would act on that machine's files (`dispatch --dir`, schedule authoring)
+/// before sending anything. The daemon makes its own decision for every
+/// request it is sent; this only lets the command say why at once.
+pub const IN_AGENT_HOST_ENV: &str = "DOT_AGENT_DECK_IN_AGENT_HOST";
+
+/// Whether this process runs beside an agent an agent host started
+/// ([`IN_AGENT_HOST_ENV`]).
+pub fn in_agent_host() -> bool {
+    std::env::var_os(IN_AGENT_HOST_ENV).is_some_and(|v| v == "1")
+}
+
 #[cfg(all(unix, feature = "e2e"))]
 pub mod direct;
 pub mod frame;

@@ -27,16 +27,25 @@ pub const HOST_LOG_HOOKS: usize = 4096;
 /// exception is the first entry of an empty log ([`Bound::Refuse`]).
 pub const DAEMON_LOG_BYTES: usize = 256 << 10;
 
+/// The host's outbound log keeps at most this many bytes of logical
+/// connection frames ([`Sequenced::is_conn`]) waiting for the daemon. They
+/// are never shed: past it, the host stops reading the agent's connections
+/// until the daemon has caught up.
+pub const HOST_CONN_BYTES: usize = 4 << 20;
+
 /// What a log does when it is full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
     /// The host's: drop the oldest output, then the oldest hook events
-    /// (also past `max_hooks` of them), never a `started` or `exited`, and
-    /// say so with a gap. A hook event that alone weighs more than
+    /// (also past `max_hooks` of them), never a `started` or `exited` nor a
+    /// logical connection's frame (the host bounds those itself, at
+    /// [`HOST_CONN_BYTES`]), and say so with a gap. A hook event that alone weighs more than
     /// `max_bytes` is refused.
     DropOldestOutput { max_bytes: usize, max_hooks: usize },
-    /// The daemon's: refuse the new entry, and an `IN` entry already when
-    /// the `IN` entries kept would weigh more than half of `max_bytes`.
+    /// The daemon's: refuse the new entry, an `IN` entry already when the
+    /// `IN` entries kept would weigh more than half of `max_bytes`, and a
+    /// logical connection's entry when those kept would weigh more than a
+    /// quarter of it, so starts and signals always keep room.
     /// Neither cap applies to an empty log, which takes any one entry, so an
     /// entry heavier than its cap is not refused forever; an `IN` entry
     /// heavier than half of `max_bytes` can then fill more than its half.
@@ -75,6 +84,8 @@ pub struct OutLog {
     bytes: usize,
     /// What the kept `IN` entries weigh.
     in_bytes: usize,
+    /// What the kept logical connection entries weigh.
+    conn_bytes: usize,
     hooks: usize,
     bound: Bound,
 }
@@ -87,6 +98,7 @@ impl OutLog {
             acked: 0,
             bytes: 0,
             in_bytes: 0,
+            conn_bytes: 0,
             hooks: 0,
             bound,
         }
@@ -97,15 +109,26 @@ impl OutLog {
     /// Under [`Bound::DropOldestOutput`] the room is made *before* `body`
     /// goes in, so the gap that reports what went comes ahead of it: a gap
     /// never follows the `exited` that ends a generation.
+    /// Whether a [`Bound::Refuse`] log has room for `body` now; a
+    /// [`Bound::DropOldestOutput`] log makes room instead, so it always
+    /// does.
+    pub fn fits(&self, body: &Sequenced) -> bool {
+        let Bound::Refuse { max_bytes } = self.bound else {
+            return true;
+        };
+        let weight = body.weight();
+        let keystrokes = matches!(body, Sequenced::In(_));
+        self.entries.is_empty()
+            || !(self.bytes + weight > max_bytes
+                || (keystrokes && self.in_bytes + weight > max_bytes / 2)
+                || (body.is_conn() && self.conn_bytes + weight > max_bytes / 4))
+    }
+
     pub fn push(&mut self, body: Sequenced) -> Result<u64, LogFull> {
         let weight = body.weight();
         match self.bound {
-            Bound::Refuse { max_bytes } => {
-                let keystrokes = matches!(body, Sequenced::In(_));
-                if !self.entries.is_empty()
-                    && (self.bytes + weight > max_bytes
-                        || (keystrokes && self.in_bytes + weight > max_bytes / 2))
-                {
+            Bound::Refuse { .. } => {
+                if !self.fits(&body) {
                     return Err(LogFull { bytes: self.bytes });
                 }
             }
@@ -127,6 +150,9 @@ impl OutLog {
         self.bytes += body.weight();
         if matches!(body, Sequenced::In(_)) {
             self.in_bytes += body.weight();
+        }
+        if body.is_conn() {
+            self.conn_bytes += body.weight();
         }
         if is_hook(&body) {
             self.hooks += 1;
@@ -196,6 +222,9 @@ impl OutLog {
         if matches!(body, Sequenced::In(_)) {
             self.in_bytes -= body.weight();
         }
+        if body.is_conn() {
+            self.conn_bytes -= body.weight();
+        }
         if is_hook(body) {
             self.hooks -= 1;
         }
@@ -240,6 +269,11 @@ impl OutLog {
     /// The bytes the kept entries weigh.
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// The bytes the kept logical connection entries weigh.
+    pub fn conn_bytes(&self) -> usize {
+        self.conn_bytes
     }
 
     /// How many entries are kept.

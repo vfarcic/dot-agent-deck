@@ -21,10 +21,19 @@ use serde::{Deserialize, Serialize};
 ///   ([`Frame::InputDone`]), and the daemon keeps at most a window of them
 ///   outstanding. A version-1 peer drops the frame (it is optional) and the
 ///   daemon sends without the window.
-pub const LINK_VERSION: u32 = 2;
+/// - 3: the host carries the agent's own connections to the deck — its hook
+///   socket's and its agent attach endpoint's — as logical connections
+///   ([`Sequenced::ConnOpen`] and the frames after it), full duplex, so the
+///   deck's commands work from inside the host. A version-2 peer's hooks
+///   still travel as [`Event::Hook`], status only.
+pub const LINK_VERSION: u32 = 3;
 
 /// The first link version whose host sends [`Frame::InputDone`].
 pub const INPUT_DONE_LINK_VERSION: u32 = 2;
+
+/// The first link version that carries logical connections
+/// ([`Sequenced::ConnOpen`]): the deck's commands from inside the host.
+pub const COMMANDS_LINK_VERSION: u32 = 3;
 
 /// The oldest link version this build still speaks.
 pub const MIN_LINK_VERSION: u32 = 1;
@@ -57,6 +66,34 @@ const T_PROCS: u8 = 11;
 const T_PROCS_REPLY: u8 = 12;
 const T_ERROR: u8 = 13;
 const T_INPUT_DONE: u8 = 14;
+const T_CONN_OPEN: u8 = 15;
+const T_CONN_DATA: u8 = 16;
+const T_CONN_EOF: u8 = 17;
+const T_CONN_CLOSE: u8 = 18;
+
+/// The most of a logical connection's bytes one [`Sequenced::ConnData`]
+/// carries.
+pub const CONN_CHUNK: usize = 32 << 10;
+
+/// What a logical connection is the far end of, inside the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ConnKind {
+    /// The host's hook socket: newline-delimited hook messages.
+    Hook = 1,
+    /// The host's agent attach endpoint: the attach protocol's frames.
+    Attach = 2,
+}
+
+impl ConnKind {
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(ConnKind::Hook),
+            2 => Some(ConnKind::Attach),
+            _ => None,
+        }
+    }
+}
 
 /// One frame of the link, either direction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +144,23 @@ pub enum Sequenced {
     Out { generation: u32, bytes: Vec<u8> },
     /// Everything else the host reports, in order with the output.
     Event(Event),
+    /// Host→daemon, link version 3 and up: while generation `generation`
+    /// ran and a daemon was attached, the agent opened connection `conn`
+    /// (numbered by the host, once per host process) to the host's `kind`
+    /// endpoint.
+    ConnOpen {
+        conn: u32,
+        kind: ConnKind,
+        generation: u32,
+    },
+    /// Either way: bytes of connection `conn`, in order.
+    ConnData { conn: u32, bytes: Vec<u8> },
+    /// Either way: the sender sends no more on `conn` (a half-close); it
+    /// still reads.
+    ConnEof { conn: u32 },
+    /// Either way: `conn` is over, whatever was in flight (a cancel, a
+    /// refusal, a connection that ended without its half-closes).
+    ConnClose { conn: u32 },
 }
 
 impl Sequenced {
@@ -115,8 +169,20 @@ impl Sequenced {
         match self {
             Sequenced::In(bytes) | Sequenced::Out { bytes, .. } => bytes.len() + 16,
             Sequenced::Event(Event::Hook { data, .. }) => data.len() + 32,
+            Sequenced::ConnData { bytes, .. } => bytes.len() + 16,
             _ => 64,
         }
+    }
+
+    /// Whether this entry is part of a logical connection.
+    pub fn is_conn(&self) -> bool {
+        matches!(
+            self,
+            Sequenced::ConnOpen { .. }
+                | Sequenced::ConnData { .. }
+                | Sequenced::ConnEof { .. }
+                | Sequenced::ConnClose { .. }
+        )
     }
 }
 
@@ -327,6 +393,10 @@ impl Frame {
                     Sequenced::Signal { .. } => T_SIGNAL,
                     Sequenced::Out { .. } => T_OUT,
                     Sequenced::Event(_) => T_EVENT,
+                    Sequenced::ConnOpen { .. } => T_CONN_OPEN,
+                    Sequenced::ConnData { .. } => T_CONN_DATA,
+                    Sequenced::ConnEof { .. } => T_CONN_EOF,
+                    Sequenced::ConnClose { .. } => T_CONN_CLOSE,
                 };
                 out.extend_from_slice(&[ty, 0]);
                 out.extend_from_slice(&seq.to_be_bytes());
@@ -345,6 +415,22 @@ impl Frame {
                     }
                     Sequenced::Event(event) => {
                         out.extend_from_slice(&serde_json::to_vec(event).expect("event serializes"))
+                    }
+                    Sequenced::ConnOpen {
+                        conn,
+                        kind,
+                        generation,
+                    } => {
+                        out.extend_from_slice(&conn.to_be_bytes());
+                        out.push(*kind as u8);
+                        out.extend_from_slice(&generation.to_be_bytes());
+                    }
+                    Sequenced::ConnData { conn, bytes } => {
+                        out.extend_from_slice(&conn.to_be_bytes());
+                        out.extend_from_slice(bytes);
+                    }
+                    Sequenced::ConnEof { conn } | Sequenced::ConnClose { conn } => {
+                        out.extend_from_slice(&conn.to_be_bytes());
                     }
                 }
             }
@@ -395,7 +481,8 @@ impl Frame {
         let frame = match ty {
             T_HELLO => Frame::Hello(json_body(ty, body)?),
             T_ATTACH => Frame::Attach(json_body(ty, body)?),
-            T_START | T_IN | T_SIGNAL | T_OUT | T_EVENT => {
+            T_START | T_IN | T_SIGNAL | T_OUT | T_EVENT | T_CONN_OPEN | T_CONN_DATA
+            | T_CONN_EOF | T_CONN_CLOSE => {
                 let (seq, rest) = split_u64(ty, body)?;
                 let seq_body = match ty {
                     T_START => Sequenced::Start(json_body(ty, rest)?),
@@ -414,6 +501,40 @@ impl Frame {
                         Sequenced::Out {
                             generation,
                             bytes: rest.to_vec(),
+                        }
+                    }
+                    T_CONN_OPEN => {
+                        let (conn, rest) = split_u32(ty, rest)?;
+                        let [kind, rest @ ..] = rest else {
+                            return Err(FrameError::Truncated(ty));
+                        };
+                        let kind = ConnKind::from_u8(*kind).ok_or_else(|| FrameError::BadBody {
+                            ty,
+                            why: format!("unknown connection kind {kind}"),
+                        })?;
+                        let generation: [u8; 4] =
+                            rest.try_into().map_err(|_| FrameError::Truncated(ty))?;
+                        Sequenced::ConnOpen {
+                            conn,
+                            kind,
+                            generation: u32::from_be_bytes(generation),
+                        }
+                    }
+                    T_CONN_DATA => {
+                        let (conn, rest) = split_u32(ty, rest)?;
+                        Sequenced::ConnData {
+                            conn,
+                            bytes: rest.to_vec(),
+                        }
+                    }
+                    T_CONN_EOF | T_CONN_CLOSE => {
+                        let conn: [u8; 4] =
+                            rest.try_into().map_err(|_| FrameError::Truncated(ty))?;
+                        let conn = u32::from_be_bytes(conn);
+                        if ty == T_CONN_EOF {
+                            Sequenced::ConnEof { conn }
+                        } else {
+                            Sequenced::ConnClose { conn }
                         }
                     }
                     _ => Sequenced::Event(json_body(ty, rest)?),
@@ -600,6 +721,23 @@ mod tests {
             }),
             Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
             Frame::InputDone(1 << 40),
+            Frame::Seq(
+                7,
+                Sequenced::ConnOpen {
+                    conn: 3,
+                    kind: ConnKind::Attach,
+                    generation: 2,
+                },
+            ),
+            Frame::Seq(
+                8,
+                Sequenced::ConnData {
+                    conn: 3,
+                    bytes: vec![0, 1, 255, b'\n'],
+                },
+            ),
+            Frame::Seq(9, Sequenced::ConnEof { conn: 3 }),
+            Frame::Seq(10, Sequenced::ConnClose { conn: u32::MAX }),
         ]
     }
 

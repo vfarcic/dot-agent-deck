@@ -202,6 +202,68 @@ impl CallerClass {
 pub struct Connection {
     pub endpoint: EndpointClass,
     pub caller: CallerClass,
+    /// PRD #2662 M3: the pane and hook capability the connection is bound
+    /// to by whoever opened it, when that is not the process table: a
+    /// connection an agent in a Substrate actor made, carried over its
+    /// pane's agent link ([`Connection::bound_agent`]). A request on it that
+    /// claims another caller is refused ([`Connection::claim_refusal`]).
+    pub bound: Option<BoundCaller>,
+}
+
+/// PRD #2662 M3: the pane an attach connection carried over an agent link is
+/// bound to: the pane the daemon started the link's agent in, and the hook
+/// capability it started that agent with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BoundCaller {
+    pub pane_id: String,
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for BoundCaller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundCaller")
+            .field("pane_id", &self.pane_id)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// What a bound connection ([`Connection::bound`]) answers a request that
+/// claims another caller with.
+pub const FOREIGN_CLAIM_REFUSED: &str =
+    "refused: this connection belongs to its own agent's pane, and the request claims another";
+
+impl Connection {
+    /// An agent endpoint connection bound to `bound`: an agent's pane,
+    /// whatever its process table would say, and never a person's.
+    pub fn bound_agent(bound: BoundCaller) -> Self {
+        Self {
+            endpoint: EndpointClass::Agent,
+            caller: CallerClass::AgentPane {
+                pane_id: Some(bound.pane_id.clone()),
+            },
+            bound: Some(bound),
+        }
+    }
+
+    /// Why `request` (an attach request's JSON) is refused on this
+    /// connection, or `None`: on a bound connection, a `caller` claim that
+    /// names another pane or presents another capability than the bound
+    /// one, or one that is not a claim at all.
+    pub fn claim_refusal(&self, request: &serde_json::Value) -> Option<&'static str> {
+        let bound = self.bound.as_ref()?;
+        let claim = match request.get("caller") {
+            None | Some(serde_json::Value::Null) => return None,
+            Some(serde_json::Value::Object(claim)) => claim,
+            Some(_) => return Some(FOREIGN_CLAIM_REFUSED),
+        };
+        let pane_ok = claim.get("pane_id").and_then(|v| v.as_str()) == Some(&bound.pane_id);
+        let token_ok = match (claim.get("token").and_then(|v| v.as_str()), &bound.token) {
+            (Some(have), Some(want)) => crate::agent_link::keys_match(have, want),
+            _ => false,
+        };
+        (!(pane_ok && token_ok)).then_some(FOREIGN_CLAIM_REFUSED)
+    }
 }
 
 /// What an agent caller may ask (design 3.1).
@@ -605,6 +667,57 @@ pub const NO_OPEN_PERMISSION_QUESTION: &str =
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    /// PRD #2662 M3: a connection bound to an agent's pane is that pane's
+    /// agent, and a request claiming any other caller is refused: another
+    /// pane, another capability, a claim with no capability, or a value that
+    /// is not a claim. A request with no claim, or the pane's own, passes.
+    #[test]
+    fn a_bound_connection_refuses_any_other_callers_claim() {
+        let conn = Connection::bound_agent(BoundCaller {
+            pane_id: "p".into(),
+            token: Some("t".into()),
+        });
+        assert_eq!(
+            conn.caller,
+            CallerClass::AgentPane {
+                pane_id: Some("p".into())
+            }
+        );
+        assert!(conn.caller.is_agent());
+        let claim = |caller: serde_json::Value| {
+            conn.claim_refusal(&serde_json::json!({"op": "addressed-message", "caller": caller}))
+        };
+        assert_eq!(
+            conn.claim_refusal(&serde_json::json!({"op": "hello"})),
+            None
+        );
+        assert_eq!(claim(serde_json::Value::Null), None);
+        assert_eq!(
+            claim(serde_json::json!({"pane_id": "p", "token": "t"})),
+            None
+        );
+        for foreign in [
+            serde_json::json!({"pane_id": "q", "token": "t"}),
+            serde_json::json!({"pane_id": "p", "token": "u"}),
+            serde_json::json!({"pane_id": "p"}),
+            serde_json::json!("p"),
+        ] {
+            assert_eq!(
+                claim(foreign.clone()),
+                Some(FOREIGN_CLAIM_REFUSED),
+                "{foreign}"
+            );
+        }
+        let unbound = Connection {
+            bound: None,
+            ..conn.clone()
+        };
+        assert_eq!(
+            unbound.claim_refusal(&serde_json::json!({"caller": {"pane_id": "q"}})),
+            None
+        );
+    }
 
     fn full_record() -> AgentRecord {
         serde_json::from_value(json!({

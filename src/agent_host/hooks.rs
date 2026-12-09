@@ -1,19 +1,25 @@
-//! PRD #2662 M2: the hook socket inside the host.
+//! PRD #2662 M2: the hook socket inside the host, and (M3) the agent attach
+//! socket beside it.
 //!
 //! The agent's hooks run `dot-agent-deck` with `DOT_AGENT_DECK_SOCKET`
-//! pointing here, exactly as on the daemon's machine. Each connection is
-//! one relayed hook connection, numbered `conn`: the host reads it until its
-//! EOF (or its cap, or a deadline), appends one `EVENT{hook}` with what it
-//! read to the outbound log, and — while a daemon is attached — keeps the
-//! connection open up to [`crate::hook::SIGNAL_ACK_TIMEOUT`] for the
-//! daemon's `HOOK_REPLY`, which it writes back. With no daemon attached it
-//! closes at once: the event is delivered when the link returns, and the
-//! fire-and-forget senders already take a bare EOF as done.
+//! pointing here, exactly as on the daemon's machine. While a daemon on link
+//! version [`crate::agent_link::frame::COMMANDS_LINK_VERSION`] or later is
+//! attached and the agent runs, each connection is carried to it whole, both
+//! ways, as a logical connection ([`super::conns`]), and the daemon's own
+//! hook socket answers it. Otherwise (no daemon attached, or an older one)
+//! each connection is one relayed hook connection, numbered `conn`, as in
+//! M2: the host reads it until its EOF (or its cap, or a deadline), appends
+//! one `EVENT{hook}` with what it read to the outbound log, and — while a
+//! daemon is attached — keeps the connection open up to
+//! [`crate::hook::SIGNAL_ACK_TIMEOUT`] for the daemon's `HOOK_REPLY`, which
+//! it writes back. With no daemon attached it closes at once: the event is
+//! delivered when the link returns (the daemon relays only its status events
+//! then), and the fire-and-forget senders already take a bare EOF as done.
 //!
-//! The socket's directory is `0700` and the socket `0600`, both owned by the
-//! agent's uid, and every peer must run as that uid. A connection longer
-//! than [`MAX_HOOK_BYTES`] is refused whole, and at most
-//! [`HOOK_CONNECTIONS`] are read at once.
+//! Each socket's directory is `0700` and the socket `0600`, both owned by
+//! the agent's uid, and every peer must run as that uid. A relayed hook
+//! connection longer than [`MAX_HOOK_BYTES`] is refused whole, and at most
+//! [`HOOK_CONNECTIONS`] connections per socket are served at once.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -23,7 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use super::Host;
-use crate::agent_link::frame::{Event, MAX_HOOK_BYTES, Sequenced};
+use crate::agent_link::frame::{ConnKind, Event, MAX_HOOK_BYTES, Sequenced};
 
 /// A relayed connection's reply chunks: `(fin, bytes)`.
 type ReplyTx = mpsc::UnboundedSender<(bool, Vec<u8>)>;
@@ -77,11 +83,25 @@ pub const HOOK_CONNECTIONS: usize = 32;
 /// exception for root. Called while the process has one thread, so nothing
 /// else runs as the agent meanwhile.
 pub fn bind(options: &super::HostOptions) -> std::io::Result<std::os::unix::net::UnixListener> {
+    bind_socket(options, &options.hook_socket)
+}
+
+/// Bind the agent attach socket ([`super::HostOptions::attach_socket`]) as
+/// [`bind`] binds the hook socket.
+pub fn bind_attach(
+    options: &super::HostOptions,
+) -> std::io::Result<std::os::unix::net::UnixListener> {
+    bind_socket(options, &options.attach_socket())
+}
+
+fn bind_socket(
+    options: &super::HostOptions,
+    path: &std::path::Path,
+) -> std::io::Result<std::os::unix::net::UnixListener> {
     use std::os::unix::fs::PermissionsExt as _;
-    let path = &options.hook_socket;
     let dir = path
         .parent()
-        .ok_or_else(|| std::io::Error::other("the hook socket has no directory"))?;
+        .ok_or_else(|| std::io::Error::other("the socket has no directory"))?;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     if let Some(uid) = options.agent_uid {
@@ -141,6 +161,27 @@ fn as_uid<T>(uid: u32, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Resul
 
 /// Serve the hook socket `listener` ([`bind`]).
 pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> std::io::Result<()> {
+    accept_loop(host, listener, "hook", |host, stream| async move {
+        if let Err(super::conns::NotCarried(stream)) =
+            super::conns::serve(&host, stream, ConnKind::Hook).await
+        {
+            serve_conn(host, stream).await;
+        }
+    })
+}
+
+/// Accept on `listener`, at most [`HOOK_CONNECTIONS`] at once, admitting
+/// only the agent's uid, and run `serve` on each connection.
+pub(crate) fn accept_loop<F, Fut>(
+    host: &Arc<Host>,
+    listener: std::os::unix::net::UnixListener,
+    what: &'static str,
+    serve: F,
+) -> std::io::Result<()>
+where
+    F: Fn(Arc<Host>, tokio::net::UnixStream) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
     listener.set_nonblocking(true)?;
     let listener = tokio::net::UnixListener::from_std(listener)?;
     let allowed = host
@@ -159,7 +200,7 @@ pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> s
             let stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
                 Err(e) => {
-                    tracing::warn!(error = %e, "agent host: hook accept failed");
+                    tracing::warn!(error = %e, what, "agent host: accept failed");
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     continue;
                 }
@@ -167,12 +208,12 @@ pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> s
             let uid =
                 crate::platform::peercred::peer_uid_raw(std::os::fd::AsRawFd::as_raw_fd(&stream));
             if uid.as_ref().ok() != Some(&allowed) {
-                tracing::warn!(?uid, allowed, "agent host: refused a hook peer");
+                tracing::warn!(?uid, allowed, what, "agent host: refused a peer");
                 continue;
             }
-            let host = Arc::clone(&host);
+            let served = serve(Arc::clone(&host), stream);
             tokio::spawn(async move {
-                serve_conn(host, stream).await;
+                served.await;
                 drop(slot);
             });
         }

@@ -89,6 +89,9 @@ pub fn deliver_queue() -> (mpsc::Sender<Inbound>, mpsc::Receiver<Inbound>) {
 pub struct LinkEnd {
     out: std::sync::Mutex<OutLog>,
     pushed: Notify,
+    /// Notified each time the peer acknowledges entries, which frees room
+    /// in the outbound log ([`Self::push_waiting`]).
+    acked: Notify,
     applied: AtomicU64,
     control_tx: mpsc::Sender<Frame>,
     control_rx: tokio::sync::Mutex<mpsc::Receiver<Frame>>,
@@ -108,6 +111,7 @@ impl LinkEnd {
         Self {
             out: std::sync::Mutex::new(OutLog::new(bound)),
             pushed: Notify::new(),
+            acked: Notify::new(),
             applied: AtomicU64::new(0),
             control_tx,
             control_rx: tokio::sync::Mutex::new(control_rx),
@@ -187,6 +191,54 @@ impl LinkEnd {
         let seq = self.lock_out().push(body)?;
         self.pushed.notify_one();
         Ok(seq)
+    }
+
+    /// [`Self::push`], waiting for room while the log refuses the entry
+    /// (the daemon's bound, [`crate::agent_link::log::Bound::Refuse`]),
+    /// until `deadline`. `None` when the deadline passes first.
+    pub async fn push_waiting(
+        &self,
+        body: Sequenced,
+        deadline: tokio::time::Instant,
+    ) -> Option<u64> {
+        loop {
+            let acked = self.acked.notified();
+            tokio::pin!(acked);
+            acked.as_mut().enable();
+            {
+                let mut out = self.lock_out();
+                if out.fits(&body) {
+                    let seq = out.push(body).expect("checked that it fits");
+                    drop(out);
+                    self.pushed.notify_one();
+                    return Some(seq);
+                }
+            }
+            if tokio::time::timeout_at(deadline, acked).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    /// Wait until the outbound log's logical connection entries weigh at
+    /// most `limit`, or until `deadline`; whether they do.
+    pub async fn wait_conn_room(&self, limit: usize, deadline: tokio::time::Instant) -> bool {
+        loop {
+            let acked = self.acked.notified();
+            tokio::pin!(acked);
+            acked.as_mut().enable();
+            if self.lock_out().conn_bytes() <= limit {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, acked).await.is_err() {
+                return false;
+            }
+        }
+    }
+
+    fn note_acked(&self, seq: u64) {
+        self.lock_out().ack(seq);
+        self.acked.notify_waiters();
     }
 
     /// Queue an unsequenced frame for the live connection, or the next one.
@@ -356,7 +408,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     // Whatever the peer applied, it no longer needs.
-    end.lock_out().ack(peer_applied);
+    end.note_acked(peer_applied);
     let mut control = end.control_rx.lock().await;
     let written = ws.get_ref().written();
     let (mut sink, mut stream) = ws.split();
@@ -410,7 +462,7 @@ where
                         }
                     }
                 }
-                Frame::Ack(seq) => end.lock_out().ack(seq),
+                Frame::Ack(seq) => end.note_acked(seq),
                 Frame::InputDone(done) => end.note_peer_input_done(done),
                 Frame::Error(error) => {
                     let why = format!("{}: {}", error.code, error.message);

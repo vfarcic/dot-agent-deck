@@ -26,20 +26,28 @@
 //! any end of the connection reconnects with backoff (100 ms doubling to
 //! 5 s, with jitter), one connection attempt per wait.
 //!
-//! Hook connections the agent made inside the host carry its **status**
+//! The connections the agent makes inside the host to its hook socket and
+//! its agent attach socket reach this daemon two ways. From a host on link
+//! version [`COMMANDS_LINK_VERSION`] or later, while the link is up, each is
+//! a logical connection ([`conns`]) handed to this daemon's own hook socket
+//! or AGENT attach endpoint, bound to the pane the daemon started the agent
+//! in: the deck's commands work from the actor, through the same request
+//! gate and handlers as a local agent's, and nothing in them may speak for
+//! another pane or name a folder on this machine. Otherwise — an older host,
+//! or a hook the host took while no daemon was attached — a hook connection
+//! arrives whole as an `EVENT{hook}`, and carries the agent's **status**
 //! only: the relay hands this daemon's own hook socket the bare status
-//! events a connection holds ([`relayable`]) and refuses every other
-//! message — a dispatch, a delegation, a work-done, the inbox, cards,
-//! schedules — with a warning, so an agent in a sandbox cannot ask the
-//! daemon to act on the daemon's machine. Agent commands from an agent in
-//! Substrate are for a later milestone (PRD #1886's caller scoping). The
-//! socket's reply goes back as `HOOK_REPLY`.
+//! events it holds ([`relayable`]) and refuses every other message with a
+//! warning. The socket's reply goes back as `HOOK_REPLY`. An agent whose
+//! role needs the deck's commands is refused before it starts by a host that
+//! cannot carry them.
 //!
 //! What a remote pane may hold of the daemon's memory is bounded: the pump
 //! hands its consumer at most [`session::DELIVER_QUEUE`] frames, the reader
 //! queue holds at most [`OUT_QUEUE`] output chunks, a pane relays at most
-//! [`RELAYS_PER_PANE`] hook connections at once and every pane together at
-//! most [`crate::daemon::MAX_CONCURRENT_HOOK_CONNECTIONS`]. A full queue
+//! [`RELAYS_PER_PANE`] hook connections and [`conns::CONNS_PER_PANE`]
+//! logical connections at once, and every pane together at most
+//! [`crate::daemon::MAX_CONCURRENT_HOOK_CONNECTIONS`] of either. A full queue
 //! stops the pump reading the connection, which holds the host back instead.
 
 use std::collections::HashMap;
@@ -54,13 +62,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::frame::{
-    Attach, Event, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError, MIN_LINK_VERSION,
-    Sequenced, StartSpec, negotiate,
+    Attach, COMMANDS_LINK_VERSION, Event, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError,
+    MIN_LINK_VERSION, Sequenced, StartSpec, negotiate,
 };
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
 use super::transport::{LinkTransport, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
+
+mod conns;
+pub use conns::AgentAttachService;
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
 /// generation is ended without it.
@@ -203,6 +214,9 @@ pub struct RemoteLaunch {
     /// The session key the host was told to expect ([`Self::with_session_key`]);
     /// a fresh one otherwise.
     session_key: Option<String>,
+    /// The daemon's AGENT attach endpoint, for the agent's attach
+    /// connections ([`Self::serve_attach_with`]).
+    attach_service: Mutex<Option<AgentAttachService>>,
 }
 
 /// Told each change of a pane's link state.
@@ -250,7 +264,18 @@ impl RemoteLaunch {
             session: Mutex::new(std::sync::Weak::new()),
             watcher: Arc::new(Mutex::new(None)),
             session_key: None,
+            attach_service: Mutex::new(None),
         }
+    }
+
+    /// Hand the agent's attach connections to `service`, the daemon's AGENT
+    /// attach endpoint. Without it they are refused. Set before
+    /// [`Self::start`].
+    pub fn serve_attach_with(&self, service: AgentAttachService) {
+        *self
+            .attach_service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(service);
     }
 
     /// Attach with `key`: the key whose [`super::claim_commitment`] the host
@@ -311,6 +336,10 @@ impl RemoteLaunch {
         let session = LinkSession::open(
             Arc::clone(&self.transport),
             self.hook_socket.clone(),
+            self.attach_service
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             cleanup,
             (start.rows, start.cols),
             Arc::clone(&self.watcher),
@@ -440,6 +469,14 @@ struct Core {
     input_window: AtomicBool,
     /// The keystroke bytes pushed to the log since the session opened.
     in_sent: Mutex<u64>,
+    /// The daemon's AGENT attach endpoint, for the agent's attach
+    /// connections.
+    attach_service: Mutex<Option<AgentAttachService>>,
+    /// The logical connections open now, by the host's number.
+    conns: Mutex<HashMap<u32, conns::OpenConn>>,
+    /// Whether the agent needs the deck's commands (it holds a role): a host
+    /// that cannot carry them is refused before the agent starts.
+    needs_commands: AtomicBool,
 }
 
 /// The pane and spawn a link's relayed status events are bound to, read
@@ -476,9 +513,11 @@ struct Gen {
 }
 
 impl LinkSession {
+    #[allow(clippy::too_many_arguments)]
     fn open(
         transport: Arc<dyn LinkTransport>,
         hook_socket: Option<PathBuf>,
+        attach_service: Option<AgentAttachService>,
         cleanup: Box<dyn FnOnce() + Send>,
         size: (u16, u16),
         watcher: Arc<Mutex<Option<LinkWatcher>>>,
@@ -508,6 +547,9 @@ impl LinkSession {
             agent_type: Mutex::new(None),
             input_window: AtomicBool::new(true),
             in_sent: Mutex::new(0),
+            attach_service: Mutex::new(attach_service),
+            conns: Mutex::new(HashMap::new()),
+            needs_commands: AtomicBool::new(false),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -583,6 +625,9 @@ impl LinkSession {
             .agent_type
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = spec.agent_type.clone();
+        if spec.role.is_some() {
+            self.core.needs_commands.store(true, Ordering::SeqCst);
+        }
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
         self.core.lock_gens().insert(
             spec.generation,
@@ -735,6 +780,7 @@ impl Core {
     /// End generation `generation`: a last line when there is one, then
     /// the reader's EOF, then the exit for `try_wait`/`wait`.
     fn finish(&self, generation: u32, status: ExitStatus, last_line: Option<String>) {
+        let number = generation;
         let mut gens = self.lock_gens();
         let Some(generation) = gens.get_mut(&generation) else {
             return;
@@ -750,6 +796,7 @@ impl Core {
         generation.out = None;
         generation.exit = Some(status);
         drop(gens);
+        self.close_conns_of(number);
         self.exited.notify_all();
         self.end.wake_input_waiters();
     }
@@ -978,6 +1025,12 @@ impl Core {
                         hello.link,
                     )));
                 };
+                if link < COMMANDS_LINK_VERSION && self.needs_commands.load(Ordering::SeqCst) {
+                    return Err(ConnectError::Fatal(format!(
+                        "this agent's role needs the deck's commands, which the agent image's dot-agent-deck (link protocol {}..={}) cannot carry: rebuild the agent image",
+                        hello.min_link, hello.link
+                    )));
+                }
                 self.input_window
                     .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
                 self.end.wake_input_waiters();
@@ -1122,6 +1175,18 @@ impl Core {
                         (own, shared),
                     ));
                 }
+                Inbound::Seq(Sequenced::ConnOpen {
+                    conn,
+                    kind,
+                    generation,
+                }) => self.open_conn(conn, kind, generation),
+                Inbound::Seq(Sequenced::ConnData { conn, bytes }) => {
+                    self.to_conn(conn, conns::FromHost::Data(bytes))
+                }
+                Inbound::Seq(Sequenced::ConnEof { conn }) => {
+                    self.to_conn(conn, conns::FromHost::Eof)
+                }
+                Inbound::Seq(Sequenced::ConnClose { conn }) => self.closed_by_host(conn),
                 Inbound::Seq(Sequenced::Event(Event::Gap { lost_from, lost_to })) => {
                     tracing::warn!(lost_from, lost_to, "agent link: the host's log overflowed");
                     let open: Vec<mpsc::Sender<Vec<u8>>> = self

@@ -73,6 +73,19 @@ async fn attach(
     crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>,
     Frame,
 ) {
+    attach_as(socket, key, out_acked, LINK_VERSION).await
+}
+
+/// [`attach`] as a daemon whose newest link version is `link`.
+async fn attach_as(
+    socket: &std::path::Path,
+    key: &str,
+    out_acked: u64,
+    link: u32,
+) -> (
+    crate::agent_link::transport::LinkSocket<Box<dyn crate::agent_link::transport::LinkIo>>,
+    Frame,
+) {
     let io = DirectTransport::Unix(socket.to_path_buf())
         .dial()
         .await
@@ -81,7 +94,7 @@ async fn attach(
     session::send(
         &mut ws,
         &Frame::Attach(Attach {
-            link: LINK_VERSION,
+            link,
             min_link: MIN_LINK_VERSION,
             daemon_version: "test".into(),
             session_key: key.into(),
@@ -209,8 +222,17 @@ async fn the_first_attach_starts_and_a_second_resumes() {
         "{refused:?}"
     );
 
-    // The same key replaces the connection and finds the agent running.
-    let (ws, hello) = attach(&served.socket, &key, end.applied()).await;
+    // The same key replaces the connection and finds the agent running. This
+    // daemon speaks link version 2, whose hooks arrive as hook events (from
+    // version 3 the host carries them as logical connections:
+    // `a_hook_and_an_attach_connection_are_carried_whole`).
+    let (ws, hello) = attach_as(
+        &served.socket,
+        &key,
+        end.applied(),
+        crate::agent_link::frame::INPUT_DONE_LINK_VERSION,
+    )
+    .await;
     let Frame::Hello(hello) = hello else {
         panic!("hello: {hello:?}")
     };
@@ -275,6 +297,100 @@ async fn the_first_attach_starts_and_a_second_resumes() {
     })
     .await;
     second.abort();
+}
+
+/// The next logical connection frame for anyone, skipping output and
+/// events.
+async fn next_conn_frame(rx: &mut mpsc::Receiver<Inbound>) -> Sequenced {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let next = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("a connection frame in time")
+            .expect("pump alive");
+        if let Inbound::Seq(body) = next
+            && body.is_conn()
+        {
+            return body;
+        }
+    }
+}
+
+/// PRD #2662 M3: to a daemon on link version 3, while the agent runs, a
+/// connection to the host's hook socket and one to its agent attach socket
+/// each arrive as a logical connection: opened for the running generation,
+/// their bytes in order, their half-close; and the daemon's bytes and
+/// half-close reach the agent's connection.
+#[tokio::test]
+async fn a_hook_and_an_attach_connection_are_carried_whole() {
+    use crate::agent_link::frame::ConnKind;
+    let served = serve_host().await;
+    let (ws, hello) = attach(&served.socket, &"f".repeat(64), 0).await;
+    let Frame::Hello(hello) = hello else {
+        panic!("hello: {hello:?}")
+    };
+    let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+    let (tx, mut rx) = session::deliver_queue();
+    end.push(start(1, "echo ready; exec cat")).unwrap();
+    let pump_end = Arc::clone(&end);
+    let pump = tokio::spawn(async move {
+        session::pump(
+            ws,
+            &pump_end,
+            hello.in_applied,
+            &tx,
+            PumpOptions { ping_every: None },
+        )
+        .await
+    });
+    let (mut seen, mut events) = (String::new(), Vec::new());
+    output_until(&mut rx, &mut seen, &mut events, |s, _| s.contains("ready")).await;
+
+    let attach_socket = served.hook_socket.with_file_name(super::ATTACH_SOCKET_NAME);
+    for (socket, kind) in [
+        (served.hook_socket.clone(), ConnKind::Hook),
+        (attach_socket, ConnKind::Attach),
+    ] {
+        let agent = tokio::spawn(async move {
+            let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+            stream.write_all(b"request\n").await.unwrap();
+            stream.shutdown().await.unwrap();
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).await.unwrap();
+            reply
+        });
+        let Sequenced::ConnOpen {
+            conn,
+            kind: opened,
+            generation,
+        } = next_conn_frame(&mut rx).await
+        else {
+            panic!("no CONN_OPEN first");
+        };
+        assert_eq!((opened, generation), (kind, 1));
+        let mut bytes = Vec::new();
+        loop {
+            match next_conn_frame(&mut rx).await {
+                Sequenced::ConnData { conn: c, bytes: b } if c == conn => bytes.extend(b),
+                Sequenced::ConnEof { conn: c } if c == conn => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(bytes, b"request\n");
+        end.push(Sequenced::ConnData {
+            conn,
+            bytes: b"answer\n".to_vec(),
+        })
+        .unwrap();
+        end.push(Sequenced::ConnEof { conn }).unwrap();
+        assert_eq!(agent.await.unwrap(), b"answer\n", "{kind:?}");
+        assert_eq!(
+            next_conn_frame(&mut rx).await,
+            Sequenced::ConnClose { conn },
+            "the host says the connection is over"
+        );
+    }
+    pump.abort();
 }
 
 /// A hook connection longer than one link frame carries is refused whole,

@@ -9947,6 +9947,12 @@ pub struct AgentPtyRegistry {
     /// registry with no owning daemon (in-process unit tests), in which case
     /// no injection happens and children resolve the endpoint the old way.
     hook_socket: Mutex<Option<PathBuf>>,
+    /// PRD #2662 M3: the daemon's AGENT attach endpoint as a service, for
+    /// the connections an agent on an agent host makes to it over its link
+    /// ([`Self::set_agent_attach_service`]). `None` until the daemon serves
+    /// that endpoint.
+    #[cfg(unix)]
+    agent_attach_service: Mutex<Option<crate::agent_link::remote_pty::AgentAttachService>>,
     /// Issue #1965: where an orchestration role's exit is announced
     /// ([`crate::event::BroadcastMsg::RoleEnded`]). `None` for a registry with
     /// no owning daemon (in-process unit tests), where nothing is announced.
@@ -12639,6 +12645,8 @@ impl AgentPtyRegistry {
                     .unwrap_or(REPAINT_NUDGE_GAP.as_millis() as u64),
             ),
             hook_socket: Mutex::new(None),
+            #[cfg(unix)]
+            agent_attach_service: Mutex::new(None),
             ended_role_broadcast: Mutex::new(None),
             attach_endpoint: Mutex::new(AttachEndpoint::NotConfigured),
             dispatched_units: crate::lock_rank::RankedMutex::new(
@@ -13113,6 +13121,17 @@ impl AgentPtyRegistry {
     /// socket for its lifetime, so a second call would carry the same path.
     pub fn set_hook_socket(&self, path: PathBuf) {
         *self.hook_socket.lock().unwrap() = Some(path);
+    }
+
+    /// PRD #2662 M3: install the daemon's AGENT attach endpoint as a
+    /// service: each agent link started after this hands it the attach
+    /// connections its agent makes, bound to that agent's pane.
+    #[cfg(unix)]
+    pub fn set_agent_attach_service(
+        &self,
+        service: crate::agent_link::remote_pty::AgentAttachService,
+    ) {
+        *self.agent_attach_service.lock().unwrap() = Some(service);
     }
 
     /// The hook-ingestion socket set by [`Self::set_hook_socket`], if any.
@@ -16663,9 +16682,10 @@ impl AgentPtyRegistry {
         // said, as a dispatch or a schedule fire is: the kind is forced here,
         // before anything is started, for every path that places one. Its
         // actor is handed neither of the daemon's endpoints (`remote_pane_env`
-        // strips the pin below and the hook socket, and the host sets
-        // `UNREACHABLE_ATTACH_SOCKET`); its `DOT_AGENT_DECK_SOCKET` is the
-        // actor-local hook relay, which carries status events only.
+        // strips the pin below and the hook socket); the host sets its own
+        // actor-local hook and agent attach sockets, whose connections reach
+        // this daemon over the pane's link bound to this pane (PRD #2662 M3,
+        // `agent_link::remote_pty::conns`).
         if remote {
             opts.pane_kind = Some(crate::control_plane::PaneKind::Agent);
         }
@@ -17312,6 +17332,9 @@ impl AgentPtyRegistry {
             #[cfg(unix)]
             Some(launch) => {
                 let start = remote_start(&opts, tab_membership.as_ref());
+                if let Some(service) = self.agent_attach_service.lock().unwrap().clone() {
+                    launch.serve_attach_with(service);
+                }
                 let pty = launch.start(start)?;
                 // From here the host may run the command.
                 forked.set(true);

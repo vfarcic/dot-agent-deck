@@ -12,13 +12,17 @@
 //!
 //! - [`server`]: `/readyz` and the `/v1/link` upgrade (hyper).
 //! - [`agent`]: one generation of the agent on its PTY.
-//! - [`hooks`]: the hook socket the agent's hooks connect to.
+//! - [`hooks`]: the hook socket the agent's hooks connect to, and the agent
+//!   attach socket beside it.
+//! - [`conns`]: the agent's connections to the deck, carried over the link
+//!   (M3).
 //! - [`procs`]: the process list `PROCS` answers with.
 //!
 //! Unix only: the agent's process group is signalled with `killpg`, and the
 //! hook socket is a Unix socket checked by its peer's uid.
 
 pub mod agent;
+pub mod conns;
 pub mod home;
 pub mod hooks;
 #[cfg(test)]
@@ -35,8 +39,8 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 
 use crate::agent_link::frame::{
-    Attach, Frame, Hello, HostState, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced,
-    negotiate,
+    Attach, COMMANDS_LINK_VERSION, Frame, Hello, HostState, LINK_VERSION, LinkError,
+    MIN_LINK_VERSION, Sequenced, negotiate,
 };
 use crate::agent_link::log::Bound;
 use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
@@ -128,6 +132,18 @@ pub struct HostOptions {
     pub claim_file: Option<PathBuf>,
 }
 
+/// The agent attach socket's file name, beside the hook socket.
+pub const ATTACH_SOCKET_NAME: &str = "attach.sock";
+
+impl HostOptions {
+    /// The agent attach socket the agent's `DOT_AGENT_DECK_ATTACH_SOCKET`
+    /// names: [`ATTACH_SOCKET_NAME`] in the hook socket's directory, which
+    /// [`hooks::bind`] keeps the agent's alone.
+    pub fn attach_socket(&self) -> PathBuf {
+        self.hook_socket.with_file_name(ATTACH_SOCKET_NAME)
+    }
+}
+
 /// The host's state, shared by the server, the hook socket and the agent.
 pub struct Host {
     pub options: HostOptions,
@@ -146,6 +162,9 @@ pub struct Host {
     attaches: AtomicU32,
     agent: agent::AgentSlot,
     hooks: hooks::Pending,
+    conns: conns::Conns,
+    /// The link version agreed with the attached daemon.
+    link_version: AtomicU32,
     next_conn: AtomicU32,
     /// The connections not yet past their `ATTACH` ([`server::Admission`]).
     pub(crate) admission: Arc<server::Admission>,
@@ -167,6 +186,8 @@ impl Host {
             attaches: AtomicU32::new(0),
             agent: agent::AgentSlot::default(),
             hooks: hooks::Pending::default(),
+            conns: conns::Conns::default(),
+            link_version: AtomicU32::new(0),
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
         });
@@ -176,6 +197,13 @@ impl Host {
     /// Whether a daemon is attached right now.
     pub fn attached(&self) -> bool {
         self.attached.load(Ordering::SeqCst)
+    }
+
+    /// Whether the agent's connections are carried to the daemon whole
+    /// ([`conns`]): a daemon is attached, on link version
+    /// [`COMMANDS_LINK_VERSION`] or later.
+    pub fn carries_conns(&self) -> bool {
+        self.attached() && self.link_version.load(Ordering::SeqCst) >= COMMANDS_LINK_VERSION
     }
 
     /// Append to the outbound log.
@@ -252,6 +280,8 @@ impl Host {
             refuse(&mut ws, pre_auth.as_ref(), code, message).await;
             return;
         }
+        let link_version =
+            negotiate(LINK_VERSION, MIN_LINK_VERSION, attach.link, attach.min_link).unwrap_or(0);
         // Past its `ATTACH`: no longer one of the connections the admission
         // bound counts.
         drop(pre_auth);
@@ -292,6 +322,7 @@ impl Host {
                 // A newer attach replaced this one while it greeted.
                 return;
             }
+            self.link_version.store(link_version, Ordering::SeqCst);
             self.attached.store(true, Ordering::SeqCst);
         }
         self.attaches.fetch_add(1, Ordering::SeqCst);
@@ -425,6 +456,15 @@ impl Host {
                 Inbound::Seq(Sequenced::Signal { generation, signo }) => {
                     self.agent.signal(generation, signo)
                 }
+                Inbound::Seq(
+                    body @ (Sequenced::ConnData { .. }
+                    | Sequenced::ConnEof { .. }
+                    | Sequenced::ConnClose { .. }),
+                ) => {
+                    if let Some(conn) = self.conns.deliver(body) {
+                        self.push(Sequenced::ConnClose { conn });
+                    }
+                }
                 Inbound::Seq(other) => {
                     tracing::warn!(
                         ?other,
@@ -514,10 +554,10 @@ pub(crate) async fn refuse<S>(
 pub fn run(options: HostOptions) -> std::process::ExitCode {
     // Before the runtime's threads exist: [`hooks::bind`] runs as the agent
     // for a moment.
-    let hook_listener = match hooks::bind(&options) {
-        Ok(listener) => listener,
+    let listeners = match Listeners::bind(&options) {
+        Ok(listeners) => listeners,
         Err(e) => {
-            eprintln!("dot-agent-deck agent-host: cannot bind the hook socket: {e}");
+            eprintln!("dot-agent-deck agent-host: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -531,7 +571,7 @@ pub fn run(options: HostOptions) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(serve_bound(options, hook_listener)) {
+    match runtime.block_on(serve_bound(options, listeners)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("dot-agent-deck agent-host: {e}");
@@ -540,23 +580,42 @@ pub fn run(options: HostOptions) -> std::process::ExitCode {
     }
 }
 
-/// Serve the host: the hook socket, the HTTP listener, and the inbound
-/// consumer. Returns only on a setup error. Binds the hook socket itself,
-/// for a host that does not run its agent as another uid (the tests').
-pub async fn serve(options: HostOptions) -> std::io::Result<()> {
-    let hook_listener = hooks::bind(&options)?;
-    serve_bound(options, hook_listener).await
+/// The agent's sockets, bound ([`Listeners::bind`]).
+pub struct Listeners {
+    hook: std::os::unix::net::UnixListener,
+    attach: std::os::unix::net::UnixListener,
 }
 
-/// [`serve`] with the hook socket already bound ([`hooks::bind`]).
-pub async fn serve_bound(
-    options: HostOptions,
-    hook_listener: std::os::unix::net::UnixListener,
-) -> std::io::Result<()> {
+impl Listeners {
+    /// Bind the hook socket and the agent attach socket ([`hooks::bind`],
+    /// [`hooks::bind_attach`]).
+    pub fn bind(options: &HostOptions) -> std::io::Result<Self> {
+        let hook = hooks::bind(options).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("cannot bind the hook socket: {e}"))
+        })?;
+        let attach = hooks::bind_attach(options).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("cannot bind the attach socket: {e}"))
+        })?;
+        Ok(Self { hook, attach })
+    }
+}
+
+/// Serve the host: the agent's sockets, the HTTP listener, and the inbound
+/// consumer. Returns only on a setup error. Binds the agent's sockets
+/// itself, for a host that does not run its agent as another uid (the
+/// tests').
+pub async fn serve(options: HostOptions) -> std::io::Result<()> {
+    let listeners = Listeners::bind(&options)?;
+    serve_bound(options, listeners).await
+}
+
+/// [`serve`] with the agent's sockets already bound ([`Listeners::bind`]).
+pub async fn serve_bound(options: HostOptions, listeners: Listeners) -> std::io::Result<()> {
     std::fs::create_dir_all(&options.state)?;
     let exit_with_parent = options.exit_with_parent;
     let (host, inbound) = Host::new(options);
-    hooks::listen(&host, hook_listener)?;
+    hooks::listen(&host, listeners.hook)?;
+    conns::listen_attach(&host, listeners.attach)?;
     tokio::spawn(Arc::clone(&host).run_inbound(inbound));
     tokio::spawn(exit_on_terminate(Arc::clone(&host), exit_with_parent));
     #[cfg(feature = "e2e")]

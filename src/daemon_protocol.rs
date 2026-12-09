@@ -6229,6 +6229,68 @@ pub async fn serve_attach_classified(
     // PRD #1258: one host sample per attach server, shared by every connection
     // so a cache hit holds across clients and reconnects.
     let host_metrics = Arc::new(crate::host_metrics::HostMetricsCache::new());
+    // PRD #2662 M3: the AGENT endpoint is also what an agent on an agent host
+    // reaches, over its pane's link: each such connection is served here, by
+    // `handle_connection`, as an agent caller bound to that pane.
+    #[cfg(unix)]
+    if endpoint == crate::control_plane::EndpointClass::Agent {
+        let runtime = tokio::runtime::Handle::current();
+        let weak_registry = Arc::downgrade(&registry);
+        let event_tx = event_tx.clone();
+        let state = state.clone();
+        let shutdown = shutdown.clone();
+        let scheduler = Arc::downgrade(&scheduler);
+        let reuse_registry = reuse_registry.clone();
+        let worktree_registry = worktree_registry.clone();
+        let restart = Arc::downgrade(&restart);
+        let host_metrics = host_metrics.clone();
+        let service: crate::agent_link::remote_pty::AgentAttachService = Arc::new(
+            move |stream, bound| {
+                let (Some(registry), Some(scheduler), Some(restart)) = (
+                    weak_registry.upgrade(),
+                    scheduler.upgrade(),
+                    restart.upgrade(),
+                ) else {
+                    return;
+                };
+                let event_tx = event_tx.clone();
+                let state = state.clone();
+                let shutdown = shutdown.clone();
+                let reuse_registry = reuse_registry.clone();
+                let worktree_registry = worktree_registry.clone();
+                let host_metrics = host_metrics.clone();
+                runtime.spawn(async move {
+                    let stream = match IpcStream::from_std(stream) {
+                        Ok(stream) => stream,
+                        Err(e) => {
+                            warn!(error = %e, "an agent link's attach connection could not be served");
+                            return;
+                        }
+                    };
+                    let conn = crate::control_plane::Connection::bound_agent(bound);
+                    if let Err(e) = handle_connection(
+                        stream,
+                        registry,
+                        event_tx,
+                        state,
+                        shutdown,
+                        scheduler,
+                        reuse_registry,
+                        worktree_registry,
+                        restart,
+                        host_metrics,
+                        None,
+                        conn,
+                    )
+                    .await
+                    {
+                        tracing::debug!(error = %e, "an agent link's attach connection ended with an error");
+                    }
+                });
+            },
+        );
+        registry.set_agent_attach_service(service);
+    }
     // Issue #1794: an accept error that concerns one connection or a passing
     // shortage (EMFILE, ECONNABORTED, ...) is retried after a capped delay;
     // only an error about the listener itself ends the server.
@@ -8408,6 +8470,16 @@ async fn handle_connection(
             return Ok(());
         }
     };
+    // PRD #2662 M3: a connection an agent in an actor made, carried over its
+    // pane's link, is bound to that pane: a request claiming another caller
+    // is refused before anything else looks at it.
+    if conn.bound.is_some()
+        && let Some(text) = serde_json::from_slice::<serde_json::Value>(&frame.1)
+            .ok()
+            .and_then(|request| conn.claim_refusal(&request))
+    {
+        return refuse_agent_caller_with(stream, &conn, "foreign-caller-claim", text).await;
+    }
     // PRD #1886 (design 3.1): an agent caller gets the agent set and nothing
     // else, decided by the class stored when the connection was accepted.
     if conn.caller.is_agent() {
