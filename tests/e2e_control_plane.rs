@@ -10,6 +10,9 @@ mod inbox;
 mod inbox_view;
 #[path = "support/work_journal.rs"]
 mod journal;
+#[path = "support/substrate_agent.rs"]
+#[allow(dead_code)] // This target uses only the shared link-cut helpers.
+mod substrate;
 
 use dot_agent_deck::daemon_protocol::{
     AttachRequest, KIND_REQ, KIND_RESP, KIND_SHUTDOWN, KIND_STREAM_IN, PROTOCOL_VERSION,
@@ -163,6 +166,37 @@ impl Plane {
             "stand-in {pane} did not start"
         );
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn placed(&self, pane: &str, runs_in: &str, membership: Option<Value>) -> Value {
+        let mut request = json!({"op":"start-agent", "command":self.command,
+            "cwd":self.repo, "display_name":pane, "agent_type":"claude_code",
+            "rows":50, "cols":220,
+            "env":[["DOT_AGENT_DECK_PANE_ID",pane],["DOT_AGENT_DECK_E2E_RUNS_IN",runs_in]]});
+        // The direct provisioner's test-only placement switch lets these
+        // command tests exercise roles before the public mode-placement
+        // selector is enabled. The record below proves it really is remote.
+        if let Some(mut membership) = membership {
+            membership["orchestration_cwd"] = json!(self.repo);
+            request["tab_membership"] = membership;
+        }
+        let reply = self.person(request);
+        assert_eq!(reply["ok"], true, "{runs_in} start: {reply}");
+        let ready = self.ready(pane);
+        let record = self
+            .records()
+            .into_iter()
+            .find(|r| r["pane_id_env"] == pane)
+            .expect("placed pane is listed");
+        if runs_in == "substrate" {
+            assert_eq!(record["placement"]["runs_in"], runs_in, "{record}");
+        } else {
+            assert!(
+                record["placement"].is_null() || record["placement"]["runs_in"] == "local",
+                "{record}"
+            );
+        }
+        ready
     }
 
     fn person(&self, request: Value) -> Value {
@@ -835,6 +869,366 @@ fn team_role(name: &str, index: usize) -> Value {
         "role_name":name,"is_start_role":index == 0,"orchestration_id":"control-team-instance"})
 }
 
+fn direct_plane() -> Plane {
+    Plane::with_client(
+        |_| "client.sock".into(),
+        &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
+    )
+}
+
+fn placed_team(plane: &Plane, orchestrator_in: &str, worker_in: &str) {
+    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname = 'control-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\nclear = false\ncommand = {}\n[[orchestrations.roles]]\nname = 'worker'\nclear = false\ncommand = {}\n",
+        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone()))).unwrap();
+    plane.daemon.approve_project_trust(&plane.repo);
+    plane.placed(
+        "orchestrator",
+        orchestrator_in,
+        Some(team_role("orchestrator", 0)),
+    );
+    plane.placed("worker", worker_in, Some(team_role("worker", 1)));
+    assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
+}
+
+fn pane_messages(plane: &Plane, pane: &str) -> Vec<Value> {
+    plane.person(json!({"op":"list-inbox","pane_id":pane,"bodies":true}))["inbox_messages"]
+        .as_array()
+        .expect("inbox listing")
+        .clone()
+}
+
+/// Scenario: A local orchestrator delegates to a worker, first locally and then on a direct agent host. The worker runs the real task-scoped work-done CLI, which confirms the task and sends one correlated report to its orchestrator, allowing a follow-up delegation.
+#[spec("orchestration/work-done/033")]
+#[test]
+fn work_done_033_substrate_worker_reports_its_delegated_task() {
+    for placement in ["local", "substrate"] {
+        let plane = direct_plane();
+        placed_team(&plane, "local", placement);
+        let delegated = plane.cli(
+            "orchestrator",
+            &["delegate", "--to", "worker", "--task", "ACTOR-TASK-2662"],
+            false,
+            false,
+        );
+        ok_cli(&delegated);
+        let task = RefCell::new(None);
+        assert!(
+            common::wait_until(common::child_boot_budget(), || {
+                *task.borrow_mut() = pane_messages(&plane, "worker")
+                    .into_iter()
+                    .find(|m| m.to_string().contains("ACTOR-TASK-2662"));
+                task.borrow().is_some()
+            }),
+            "delegation must reach the {placement} worker: {delegated}"
+        );
+        let task = task.into_inner().unwrap();
+        let id = task["id"].as_str().expect("delegated task id");
+        let reported = plane.cli(
+            "worker",
+            &["work-done", "--task-id", id, "--task", "ACTOR-REPORT-2662"],
+            false,
+            false,
+        );
+        assert_eq!(
+            reported["code"], 0,
+            "{placement} task-scoped report must succeed: {reported}"
+        );
+        assert_eq!(
+            reported["stdout"],
+            format!("Reported task {id} to the orchestrator.\n")
+        );
+        let reports: Vec<_> = pane_messages(&plane, "orchestrator")
+            .into_iter()
+            .filter(|m| m["provenance"]["task_id"] == id)
+            .collect();
+        assert_eq!(
+            reports.len(),
+            1,
+            "exactly one correlated report: {reports:?}"
+        );
+        assert_eq!(reports[0]["provenance"]["kind"], "task");
+        assert!(reports[0].to_string().contains("ACTOR-REPORT-2662"));
+        ok_cli(&plane.cli(
+            "orchestrator",
+            &["delegate", "--to", "worker", "--task", "FOLLOW-UP-2662"],
+            false,
+            false,
+        ));
+        assert!(
+            pane_messages(&plane, "worker")
+                .iter()
+                .any(|m| m.to_string().contains("FOLLOW-UP-2662")),
+            "accepted report must release the worker's commission"
+        );
+    }
+}
+
+/// Scenario: An orchestrator runs the real delegate CLI first in a local pane and then in a direct agent host. Each successful CLI response must correspond to exactly one task in the local worker's inbox, attributed to that orchestrator.
+#[spec("orchestration/delegate/001")]
+#[test]
+fn delegate_001_substrate_orchestrator_reaches_a_local_worker() {
+    for placement in ["local", "substrate"] {
+        let plane = direct_plane();
+        placed_team(&plane, placement, "local");
+        let reply = plane.cli(
+            "orchestrator",
+            &[
+                "delegate",
+                "--to",
+                "worker",
+                "--task",
+                "ACTOR-DELEGATE-2662",
+            ],
+            false,
+            false,
+        );
+        ok_cli(&reply);
+        let messages = RefCell::new(Vec::new());
+        assert!(
+            common::wait_until(common::child_boot_budget(), || {
+                *messages.borrow_mut() = pane_messages(&plane, "worker")
+                    .into_iter()
+                    .filter(|m| m.to_string().contains("ACTOR-DELEGATE-2662"))
+                    .collect();
+                !messages.borrow().is_empty()
+            }),
+            "{placement} delegate reported success but reached no worker: {reply}"
+        );
+        let messages = messages.into_inner();
+        assert_eq!(messages.len(), 1, "one task: {messages:?}");
+        assert_eq!(
+            messages[0]["from"]["pane_id"], "orchestrator",
+            "{messages:?}"
+        );
+    }
+}
+
+/// Scenario: A pane on a direct agent host sends addressed requests claiming a local sibling's pane, its token, or both, including after a follow-on Hello. The daemon must return a refusal and leave the recipient's inbox unchanged; the sibling's own CLI remains able to send.
+#[spec("control-plane/origin/004")]
+#[test]
+fn control_plane_origin_004_actor_cannot_claim_a_siblings_identity() {
+    let plane = direct_plane();
+    let sibling = plane.start("sibling", false);
+    let actor = plane.placed("actor-sender", "substrate", None);
+    for ready in [&sibling, &actor] {
+        assert!(
+            ready["capability"].as_str().is_some_and(|s| !s.is_empty()),
+            "the identity control needs a real fixture token"
+        );
+    }
+    plane.start("recipient", false);
+    ok_cli(&plane.cli(
+        "sibling",
+        &[
+            "inbox",
+            "send",
+            "--pane",
+            "recipient",
+            "--text",
+            "SIBLING-CONTROL-2662",
+        ],
+        false,
+        false,
+    ));
+    let before = pane_messages(&plane, "recipient");
+    for (pane, token) in [
+        ("sibling", &actor["capability"]),
+        ("actor-sender", &sibling["capability"]),
+        ("sibling", &sibling["capability"]),
+    ] {
+        for follow_on in [false, true] {
+            let mut probe = json!({"kind":KIND_REQ,"response_kind":KIND_RESP,
+                "body":{"op":"addressed-message","address":{"pane":"recipient"},
+                "caller":{"pane_id":pane,"token":token},"body":"FORGED-ACTOR-MESSAGE-2662"}});
+            if follow_on {
+                probe["hello"] =
+                    json!({"op":"hello","client_version":PROTOCOL_VERSION,"follow_on":true});
+            }
+            let reply = plane.probe("actor-sender", probe);
+            assert_eq!(
+                reply["body"]["ok"], false,
+                "foreign actor identity must receive an explicit refusal, follow_on={follow_on}: {reply}"
+            );
+            assert!(
+                reply["body"]["error"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
+                "clear refusal: {reply}"
+            );
+            let after = pane_messages(&plane, "recipient");
+            assert_eq!(
+                after.iter().map(|m| &m["id"]).collect::<Vec<_>>(),
+                before.iter().map(|m| &m["id"]).collect::<Vec<_>>(),
+                "a refused actor command changes no mail"
+            );
+        }
+    }
+}
+
+/// Scenario: An agent on a direct host tries dispatch and target discovery with a daemon-local directory, then tries to author a schedule. Each CLI must fail with an actor-specific explanation, leaving that repository's configuration and the daemon's agent list unchanged.
+#[spec("control-plane/refuse/001")]
+#[test]
+fn control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused() {
+    let plane = direct_plane();
+    plane.placed("actor-sender", "substrate", None);
+    let config = plane.repo.join(".dot-agent-deck.toml");
+    std::fs::write(&config, "# daemon-local sentinel\n").unwrap();
+    let actor_home = PathBuf::from(
+        std::fs::read_to_string(plane.root.path().join("state/sd/actor-sender.current")).unwrap(),
+    )
+    .join("home");
+    let actor_schedules = actor_home.join(".config/dot-agent-deck/schedules.toml");
+    assert!(!actor_schedules.exists(), "schedule fixture starts empty");
+    let before = plane.records();
+    let requests = [
+        vec![
+            "dispatch",
+            "actor-path-2662",
+            "--single",
+            "--dir",
+            plane.repo.to_str().unwrap(),
+            "--task",
+            "must not run",
+        ],
+        vec![
+            "dispatch",
+            "--list-targets",
+            "--dir",
+            plane.repo.to_str().unwrap(),
+        ],
+        vec![
+            "schedule",
+            "add",
+            "--name",
+            "actor-schedule-2662",
+            "--command",
+            "cat",
+            "--cron",
+            "0 0 0 1 1 * 2099",
+            "--working-dir",
+            plane.repo.to_str().unwrap(),
+            "--prompt",
+            "must not run",
+            "--enabled",
+            "true",
+        ],
+    ];
+    let mut failures = Vec::new();
+    for args in requests {
+        let reply = plane.cli("actor-sender", &args, false, false);
+        let explanation = format!("{} {}", reply["stdout"], reply["stderr"]).to_lowercase();
+        if !reply["code"].as_i64().is_some_and(|c| c != 0)
+            || !(explanation.contains("substrate") || explanation.contains("actor"))
+            || !explanation.contains(if args[0] == "schedule" {
+                "schedule"
+            } else {
+                "--dir"
+            })
+        {
+            failures.push(format!("{args:?}: {reply}"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "# daemon-local sentinel\n",
+            "actor authoring must not write daemon-local config"
+        );
+        assert_eq!(
+            plane.records().len(),
+            before.len(),
+            "refused paths start no unit"
+        );
+        assert!(
+            !actor_schedules.exists(),
+            "refused actor schedule authoring must create no schedule file; CLI: {reply}"
+        );
+    }
+    assert!(
+        failures.is_empty(),
+        "actor-only restrictions need explicit CLI refusals:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Scenario: A direct-host agent runs daemon stop --force before the person has granted consent. It must fail with the pending-consent message, register the question under that remote pane, and leave the isolated daemon and agent alive.
+#[spec("control-plane/refuse/002")]
+#[test]
+fn control_plane_refuse_002_actor_stop_asks_the_person_without_signalling() {
+    let plane = direct_plane();
+    let actor = plane.placed("actor-stopper", "substrate", None);
+    let reply = plane.cli(
+        "actor-stopper",
+        &["daemon", "stop", "--force"],
+        false,
+        false,
+    );
+    assert!(
+        reply["code"].as_i64().is_some_and(|c| c != 0),
+        "stop needs consent: {reply}"
+    );
+    assert!(
+        reply["stderr"]
+            .as_str()
+            .is_some_and(|s| s.contains(STOP_PENDING_UNATTACHED)),
+        "the actor must take the consent path: {reply}"
+    );
+    let pending = stop_pending(&plane);
+    assert_eq!(
+        pending["pane_id"], actor["pane"],
+        "the consent asker is the link's pane"
+    );
+    assert_eq!(
+        plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
+        true
+    );
+    assert!(
+        plane.present(&actor),
+        "a pending stop leaves the actor running"
+    );
+}
+
+/// Scenario: Cut an orchestrator's direct-host link and run its delegate CLI while the daemon cannot be reached. The command must finish within a bounded wait with a nonzero result and no success claim, and the worker must have no task at that point.
+#[spec("substrate/commands/001")]
+#[test]
+fn commands_001_disconnected_actor_delegate_never_reports_success() {
+    let plane = direct_plane();
+    placed_team(&plane, "substrate", "local");
+    let pointer = plane.root.path().join("state/sd/orchestrator.current");
+    let host = PathBuf::from(std::fs::read_to_string(pointer).unwrap());
+    substrate::cut(&host);
+    let began = std::time::Instant::now();
+    let reply = plane.cli(
+        "orchestrator",
+        &[
+            "delegate",
+            "--to",
+            "worker",
+            "--task",
+            "UNREACHABLE-DELEGATE-2662",
+        ],
+        false,
+        false,
+    );
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(30),
+        "an unreachable command must have a bounded wait: {reply}"
+    );
+    assert!(
+        reply["code"].as_i64().is_some_and(|c| c != 0),
+        "an unreachable actor command must exit nonzero, never claim delivery: {reply}"
+    );
+    assert!(
+        !format!("{} {}", reply["stdout"], reply["stderr"])
+            .to_lowercase()
+            .contains("delegated"),
+        "an unreachable delegate must not claim delivery: {reply}"
+    );
+    assert!(
+        !pane_messages(&plane, "worker")
+            .iter()
+            .any(|m| m.to_string().contains("UNREACHABLE-DELEGATE-2662"))
+    );
+}
+
 fn assert_directory_keys(reply: &Value) {
     let response_keys = ["ok", "error", "agent_records", "orchestration_roles"];
     for (key, value) in reply.as_object().unwrap() {
@@ -1433,7 +1827,7 @@ fn launch_record_with(plane: &Plane, marker: &str) -> Option<Value> {
     })
 }
 
-/// Scenario: With the lane-1 direct agent host standing in for Substrate, a person starts a plain `sh` command with Run in: Substrate, and the same command locally. The Substrate pane's agent is handed no attach endpoint of this deck (the registry fixes the pane as an agent's, which `a_pane_on_an_agent_host_is_spawned_as_an_agent_pane` pins, and a Substrate pane writes no launch record); the local one is recorded as a person's shell pane and keeps the client endpoint.
+/// Scenario: With the lane-1 direct agent host standing in for Substrate, a person starts a plain sh command with Run in: Substrate and the same command locally. The Substrate pane receives a working actor-local endpoint that refuses client-only requests, while the local person's shell keeps the daemon's client endpoint.
 #[spec("control-plane/kind/001")]
 #[test]
 fn control_plane_kind_001_substrate_shell_is_forced_agent() {
@@ -1484,10 +1878,24 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
         placed["placement"]["runs_in"], "substrate",
         "the control must really run on the agent host: {placed}"
     );
-    assert_eq!(
+    assert_ne!(
         substrate_attach.as_str(),
         dot_agent_deck::agent_pty::UNREACHABLE_ATTACH_SOCKET,
-        "an actor's agent is handed neither of this deck's attach endpoints"
+        "an actor's agent needs a working actor-local agent endpoint"
+    );
+    assert_ne!(Path::new(substrate_attach), plane.daemon.attach_socket);
+    assert_ne!(
+        Path::new(substrate_attach),
+        agent_socket(&plane.daemon.attach_socket)
+    );
+    let remote_read =
+        common::attach_request_on(Path::new(substrate_attach), &AttachRequest::ListOutcomes)
+            .expect("the actor-local attach endpoint must answer");
+    assert!(!remote_read.ok);
+    assert_eq!(
+        remote_read.error.as_deref(),
+        Some(REFUSED),
+        "actor-local endpoints retain agent authority"
     );
     assert_eq!(
         local["pane_kind"], "person-shell",
@@ -2033,48 +2441,61 @@ fn control_plane_origin_002_force_stop_never_signals_from_either_agent_address()
     );
 }
 
-/// Scenario: A pane sends a message by folder to a standalone pane through both endpoints. The recipient's inbox must show that message after the real CLI resolves its directory fields and reports success.
+/// Scenario: Local panes on both endpoints and a pane on a direct agent host send a message to a standalone pane. The recipient's inbox must show the message attributed to the actual sending pane after its real CLI reports success.
 #[spec("orchestration/address/006")]
 #[test]
 fn orchestration_address_006_agent_endpoint_inbox_send_keeps_working() {
-    let plane = Plane::new();
+    let plane = direct_plane();
     plane.start("verb-sender", false);
     let folder = plane.root.path().join("addressed-folder");
     std::fs::create_dir(&folder).unwrap();
     plane.start_in("verb-recipient", false, &folder);
-    for via_agent in [false, true] {
+    plane.placed("actor-sender", "substrate", None);
+    for (sender, via_agent) in [
+        ("verb-sender", false),
+        ("verb-sender", true),
+        ("actor-sender", false),
+    ] {
+        let body = format!("CONTROL-PLANE-MESSAGE-1886-{sender}-{via_agent}");
+        let address = if sender == "actor-sender" {
+            ["--pane", "verb-recipient"]
+        } else {
+            ["--folder", folder.to_str().unwrap()]
+        };
         let reply = plane.cli(
-            "verb-sender",
-            &[
-                "inbox",
-                "send",
-                "--folder",
-                folder.to_str().unwrap(),
-                "--text",
-                "CONTROL-PLANE-MESSAGE-1886",
-            ],
+            sender,
+            &["inbox", "send", address[0], address[1], "--text", &body],
             via_agent,
             false,
         );
         ok_cli(&reply);
-        let messages =
-            plane.person(json!({"op":"list-inbox","pane_id":"verb-recipient","bodies":true}));
-        assert!(
-            messages.to_string().contains("CONTROL-PLANE-MESSAGE-1886"),
-            "{messages}"
+        let messages = pane_messages(&plane, "verb-recipient");
+        let message = messages
+            .iter()
+            .find(|m| m.to_string().contains(&body))
+            .unwrap_or_else(|| panic!("sent message must reach recipient: {reply}; {messages:?}"));
+        assert_eq!(message["from"]["type"], "agent", "{message}");
+        assert_eq!(
+            message["from"]["pane_id"], sender,
+            "the daemon must bind the link's caller: {message}"
         );
     }
 }
 
-/// Scenario: A pane publishes a numeric catalog field through the agent endpoint. The card must contain a numeric value, which requires the real CLI's catalog lookup to succeed before it publishes through the hook socket.
+/// Scenario: A local pane on both attach endpoints and a pane on a direct agent host publish a numeric catalog field. Each sender's own card must contain its report and a numeric value, requiring the real CLI's catalog lookup and hook publication to succeed.
 #[spec("agent-report/cli/001")]
 #[test]
 fn agent_report_cli_001_agent_endpoint_catalog_lookup_keeps_working() {
-    let plane = Plane::new();
+    let plane = direct_plane();
     plane.start("verb-sender", false);
-    for via_agent in [false, true] {
+    plane.placed("actor-sender", "substrate", None);
+    for (sender, via_agent) in [
+        ("verb-sender", false),
+        ("verb-sender", true),
+        ("actor-sender", false),
+    ] {
         let reply = plane.cli(
-            "verb-sender",
+            sender,
             &[
                 "card",
                 "publish",
@@ -2095,9 +2516,9 @@ fn agent_report_cli_001_agent_endpoint_catalog_lookup_keeps_working() {
             .as_array()
             .expect("card entries");
         assert!(
-            entries
-                .iter()
-                .any(|e| e["fields"].as_array().is_some_and(|fields| fields
+            entries.iter().any(|e| e["pane_id"] == sender
+                && e["report"]["summary"] == "endpoint-catalog"
+                && e["fields"].as_array().is_some_and(|fields| fields
                     .iter()
                     .any(|f| f["name"] == "control-count" && f["value"].as_f64() == Some(1886.0)))),
             "catalog lookup must publish a number, not fallback text: {cards}"

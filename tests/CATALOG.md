@@ -24,6 +24,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 #### control-plane/refuse
 
 ##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
+- **Direct-host extension:** `control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused` runs the real CLI in a Substrate-placed pane, refuses `dispatch --dir`, `dispatch --list-targets --dir` and schedule authoring with an actor-specific explanation, and preserves daemon-local config and agent count.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
 - **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing, RunNow fires nothing and SetSubstrateSetting writes nothing, though it carries a router address the handler would store (PRD #2662's three Substrate verbs, the read included, are in the table). Representative client reads, GetSubstrateSettings among them, still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
@@ -31,6 +32,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Platform coverage:** mac+linux.
 
 ##### control-plane/refuse/002 — An agent cannot stop its deck before the person answers.
+- **Direct-host extension:** `control_plane_refuse_002_actor_stop_asks_the_person_without_signalling` runs the real `daemon stop --force` inside the host; the nonzero CLI carries the pending-consent refusal, the question names the remote pane, and daemon and agent remain running.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane; no real agent.
 - **Asserts:** StopDaemon with force and binary KIND_SHUTDOWN from an agent's real process tree return the exact pending refusal and expose one stop-deck question in client Hello; a fresh client Hello succeeds and the original pane remains running.
@@ -85,6 +87,13 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** descriptor transfer, pid reuse, real-agent resumption or the shared client-only refusal (the interrupted-work verbs have their own refusal).
 - **Platform coverage:** mac+linux.
 
+##### control-plane/origin/004 — An actor cannot claim a sibling pane's caller identity.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes on a direct agent host and locally; no real agent or cluster.
+- **Asserts:** an addressed message claiming another pane, its token or both receives an explicit refusal, directly and after follow-on Hello, and changes no recipient mail; that sibling's own CLI can send.
+- **Does not assert:** retired-link generations (the remote PTY unit tests cover retirement), real actors, or hostile processes outside the fixture.
+- **Platform coverage:** mac+linux.
+
 #### control-plane/lifecycle
 
 ##### control-plane/lifecycle/001 — Collisions refuse without replacing live listener sockets.
@@ -120,7 +129,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/kind/001 — Forced agent spawn paths stay restricted with shell commands.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** sh commands wrapping the synthetic Python probe, without agent hooks; dispatch explicitly declares its synthetic Claude type.
-- **Asserts:** dispatch, RestartRole, SpawnRole, dispatcher authoring and a schedule fire create panes which refuse a client-only read from their real ancestry and receive the agent endpoint. RestartRole replaces the generation before the probe runs. PRD #2662: a person's plain `sh` started with Run in: Substrate (on the lane-1 direct agent host, `DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT=1`) is listed as placed in Substrate, writes no launch record and sees `UNREACHABLE_ATTACH_SOCKET` as its attach endpoint, while the same command started locally is recorded `person-shell` and sees the client endpoint. That the Substrate pane's kind is `Agent` is pinned in the fast tier (`agent_link::remote_pty::tests::a_pane_on_an_agent_host_is_spawned_as_an_agent_pane`), since nothing outside the daemon shows it.
+- **Asserts:** dispatch, RestartRole, SpawnRole, dispatcher authoring and a schedule fire create panes which refuse a client-only read from their real ancestry and receive the agent endpoint. RestartRole replaces the generation before the probe runs. PRD #2662: a person's plain `sh` started with Run in: Substrate (on the lane-1 direct agent host, `DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT=1`) is listed as placed in Substrate, writes no launch record and receives a working actor-local attach endpoint, distinct from either daemon endpoint, that refuses a client-only read. The same command started locally is recorded `person-shell` and sees the client endpoint. That the Substrate pane's kind is `Agent` is also pinned in the fast tier (`agent_link::remote_pty::tests::a_pane_on_an_agent_host_is_spawned_as_an_agent_pane`).
 - **Does not assert:** a bare interactive sh dispatch (the existing dispatch policy refuses it), the TUI's full orchestration launch, real agents, persisted kind migration, or a real Substrate actor (`substrate/kind/001`).
 - **Platform coverage:** mac+linux.
 
@@ -7533,6 +7542,7 @@ without depending on the config struct API.
 #### orchestration/delegate
 
 ##### orchestration/delegate/001 — An attested orchestrator delegates a multiline task to a synthetic worker. One bound inbox message and a task file without an ack-first header must result; the worker fetches the framed task after the token-led doorbell, without receiving task bytes on stdin.
+- **Direct-host extension:** `delegate_001_substrate_orchestrator_reaches_a_local_worker` (`tests/e2e_control_plane.rs`, L2 lane 1) runs the real delegate CLI first in a local orchestrator, then in a direct host; success must correspond to one worker task attributed to that orchestrator.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
 - **Asserts:** An attested orchestrator delegates a multiline task to a synthetic worker. One bound inbox message and a task file without an ack-first header must result; the worker fetches the framed task after the token-led doorbell, without receiving task bytes on stdin.
@@ -8018,6 +8028,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/work-done/033 — The real `work-done --task-id` reports the task its instructions name.
+- **Direct-host extension:** `work_done_033_substrate_worker_reports_its_delegated_task` (`tests/e2e_control_plane.rs`, L2 lane 1) compares local and direct-host workers: the real CLI confirms the delegated id, one correlated report reaches the orchestrator and a follow-up delegation succeeds.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
 - **Asserts:** the worker's fetched task names its id after `--task-id`; the real CLI with that id prints `Reported task <id> to the orchestrator.`; the orchestrator's inbox lists one report whose provenance is that task; a plain follow-up delegate to the worker is accepted.
@@ -9160,6 +9171,7 @@ without depending on the config struct API.
 - **Does not assert:** agent model parity, reply delivery or concurrent real-agent routing isolation.
 
 ##### orchestration/address/006 — `--name` and `--pane` reach one of two standalone agents in a folder; the reply names its sender.
+- **Direct-host extension:** the control-plane test also runs inbox send inside a Substrate-placed pane, addresses the recipient by pane, and checks its inbox identifies the actual sending agent pane.
 - **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real inbox send CLI, launched as the pane's descendant on each attach endpoint, resolves a standalone recipient by its folder and delivers the message.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_inbox_send_by_name.rs`, `orchestration_address_006_name_and_pane_reach_one_of_two_standalone_agents`).
 - **Agent:** none; identity-recording Python probes that emit a synthetic Claude SessionStart hook and wait in cat.
@@ -17327,6 +17339,7 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 #### agent-report/cli
 
 ##### agent-report/cli/001 — An agent's published card is listed with what the deck computed.
+- **Direct-host extension:** the control-plane test also publishes inside a Substrate-placed pane; the report summary and resolved numeric catalog value must appear on that sender's own card.
 - **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. A real in-pane card publish --field uses the agent endpoint's catalog to publish a number rather than fallback text.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** two synthetic routing stand-ins; no real agent.
@@ -20909,6 +20922,15 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** `dot-agent-deck agent-host-seed` reads its seed request from stdin and writes the deck's hooks into `~/.claude/settings.json` and Claude Code's onboarding, the working directory's trust and the key's approval into `~/.claude.json`; with a FIFO at `~/.claude.json` it exits non-zero within seconds, naming the file as not a regular file.
 - **Does not assert:** `setpriv` dropping to the agent's uid (it needs root; `run_seed_child`'s unit test covers the child's timeout and reaping), or a real actor (`substrate/kind/001`).
+- **Platform coverage:** mac+linux.
+
+#### substrate/commands
+
+##### substrate/commands/001 — An unreachable actor delegate fails within a bounded wait.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python orchestrator in a direct host and local worker; no real agent or cluster.
+- **Asserts:** with the host's link cut and held down, delegate exits nonzero within 30 seconds, makes no delivery claim and leaves no task in the worker's inbox at that point.
+- **Does not assert:** the final fate of a request after the link returns, or lost-reply deduplication.
 - **Platform coverage:** mac+linux.
 
 #### substrate/pane

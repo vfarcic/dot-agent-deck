@@ -142,6 +142,7 @@ if not os.environ.get("CONTROL_PLANE_NO_HOOK"):
     hook("UserPromptSubmit", prompt="CONTROL-PLANE-PRIVATE-PROMPT-1886")
 write_json("ready", {"agent": os.environ["DOT_AGENT_DECK_AGENT_ID"],
                      "pane": pane, "pid": os.getpid(),
+                     "capability": os.environ.get("DOT_AGENT_DECK_PANE_CAPABILITY"),
                      "session": session, "argv": sys.argv[3:],
                      "attach": os.environ.get("DOT_AGENT_DECK_ATTACH_SOCKET")})
 tty.setraw(0)

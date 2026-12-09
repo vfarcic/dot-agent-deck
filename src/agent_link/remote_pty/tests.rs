@@ -633,8 +633,7 @@ fn relayed_status_is_bound_to_the_links_own_pane() {
     );
 }
 
-/// Once the link's generation has exited, a late hook from its host is
-/// dropped rather than relayed: a retired agent reports nothing more.
+/// Scenario: End one host's generation, then start a successor with the same pane id on another host. The successor's status reaches the daemon, but late statuses and delegate commands from the retired host, including claims carrying the successor's token, cause no daemon-side effect.
 #[test]
 fn a_hook_after_the_generation_exited_is_not_relayed() {
     let served = serve_host();
@@ -653,7 +652,7 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
     let launch = RemoteLaunch::new(
         Arc::new(DirectTransport::Unix(served.socket.clone())),
         false,
-        Some(daemon_hooks),
+        Some(daemon_hooks.clone()),
         Box::new(|| {}),
     );
     let pty = launch
@@ -662,7 +661,13 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
             command: Some("echo ready; exec cat".into()),
             shell: Some("/bin/sh".into()),
             cwd: None,
-            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "remote-4".into())],
+            env: vec![
+                ("DOT_AGENT_DECK_PANE_ID".into(), "remote-4".into()),
+                (
+                    "DOT_AGENT_DECK_PANE_CAPABILITY".into(),
+                    "retired-token".into(),
+                ),
+            ],
             rows: 24,
             cols: 80,
             role: None,
@@ -679,14 +684,53 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
     crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
     assert!(child.try_wait().unwrap().is_some(), "exited");
 
+    let successor_host = serve_host();
+    let successor = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(successor_host.socket.clone())),
+        false,
+        Some(daemon_hooks),
+        Box::new(|| {}),
+    );
+    let mut start = start_command("echo SUCCESSOR; exec cat");
+    start.env = vec![
+        ("DOT_AGENT_DECK_PANE_ID".into(), "remote-4".into()),
+        ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), "t".into()),
+    ];
+    let mut successor_pty = successor.start(start).unwrap();
+    read_until(&mut *successor_pty.reader, &mut String::new(), "SUCCESSOR");
+    let mut current =
+        std::os::unix::net::UnixStream::connect(successor_host.dir.path().join("run/h.sock"))
+            .unwrap();
+    writeln!(current, "{}", status_line("remote-4")).unwrap();
+    current.shutdown(std::net::Shutdown::Write).unwrap();
+    current.read_to_end(&mut Vec::new()).unwrap();
+    assert_eq!(
+        received.lock().unwrap().len(),
+        1,
+        "the successor's positive control must reach the daemon"
+    );
+    received.lock().unwrap().clear();
+
     let host_hook = served.dir.path().join("run").join("h.sock");
     let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
-    hook.write_all(format!("{}\n", status_line("remote-4")).as_bytes())
-        .unwrap();
+    let command = |token| {
+        serde_json::json!({"message_type":"delegate",
+        "pane_id":"remote-4", "token":token, "to":["worker"],
+        "task":"RETIRED-LINK-MUST-NOT-DELEGATE", "timestamp":chrono::Utc::now()})
+    };
+    hook.write_all(
+        format!(
+            "{}\n{}\n{}\n",
+            status_line("remote-4"),
+            command("retired-token"),
+            command("t")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
     hook.shutdown(std::net::Shutdown::Write).unwrap();
     let mut answer = String::new();
     hook.read_to_string(&mut answer).unwrap();
-    assert_eq!(answer, "", "closed with no answer");
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         received.lock().unwrap().is_empty(),
@@ -1009,6 +1053,131 @@ fn a_cut_off_attempt_keeps_the_earlier_reason() {
 mod e2e_only {
     use super::*;
 
+    /// Scenario: A daemon-side handler applies a delegate, then the host link is held down before its reply is written. Restoring the link must return that same reply to the waiting connection without applying the delegate a second time.
+    #[test]
+    fn a_delegate_reply_survives_a_cut_without_reapplying_the_command() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+
+        let served = serve_host();
+        let daemon_hook = served.dir.path().join("daemon-hook.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&daemon_hook).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let applied = Arc::new(AtomicUsize::new(0));
+        let effects = Arc::clone(&applied);
+        let (committed, did_commit) = mpsc::channel();
+        let (answer, may_answer) = mpsc::channel();
+        let (answered, did_answer) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finish = Arc::clone(&finished);
+        let handler = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut may_answer = Some(may_answer);
+            while Instant::now() < deadline && !finish.load(Ordering::SeqCst) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => return,
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = String::new();
+                stream.read_to_string(&mut request).unwrap();
+                let request: crate::event::DaemonMessage =
+                    serde_json::from_str(request.trim()).unwrap();
+                assert!(matches!(request, crate::event::DaemonMessage::Delegate(_)));
+                effects.fetch_add(1, Ordering::SeqCst);
+                let _ = committed.send(());
+                if let Some(wait) = may_answer.take()
+                    && wait.recv_timeout(Duration::from_secs(10)).is_err()
+                {
+                    return;
+                }
+                let reply = crate::event::DelegateResponse {
+                    delivered: vec!["worker".into()],
+                    message_ids: vec!["m-kept-command-result".into()],
+                    ..Default::default()
+                };
+                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+                let _ = answered.send(());
+            }
+        });
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(served.socket.clone())),
+            false,
+            Some(daemon_hook),
+            Box::new(|| {}),
+        );
+        let mut start = start_command("echo READY; exec cat");
+        start.env = vec![
+            ("DOT_AGENT_DECK_PANE_ID".into(), "remote-command".into()),
+            (
+                "DOT_AGENT_DECK_PANE_CAPABILITY".into(),
+                "synthetic-token".into(),
+            ),
+        ];
+        let mut pty = launch.start(start).unwrap();
+        read_until(&mut *pty.reader, &mut String::new(), "READY");
+        let mut command =
+            std::os::unix::net::UnixStream::connect(served.dir.path().join("run/h.sock")).unwrap();
+        command
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let request = serde_json::json!({"message_type":"delegate",
+            "pane_id":"remote-command", "token":"synthetic-token", "to":["worker"],
+            "task":"APPLY-ONCE-2662", "timestamp":chrono::Utc::now()});
+        // Validate the existing CLI wire shape before exercising transport.
+        serde_json::from_value::<crate::event::DaemonMessage>(request.clone()).unwrap();
+        writeln!(command, "{request}").unwrap();
+        command.shutdown(std::net::Shutdown::Write).unwrap();
+        let reached = did_commit.recv_timeout(Duration::from_secs(10));
+        if reached.is_err() {
+            finished.store(true, Ordering::SeqCst);
+            handler.join().unwrap();
+            panic!(
+                "a valid actor delegate must reach its daemon handler before testing lost replies; applied={}",
+                applied.load(Ordering::SeqCst)
+            );
+        }
+        let cut = served
+            .dir
+            .path()
+            .join("state")
+            .join(crate::agent_host::E2E_DROP_LINK_FILE);
+        std::fs::write(&cut, "hold reply").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while launch.link_state() != super::super::LinkState::Reconnecting {
+            assert!(Instant::now() < deadline, "the cut must precede the reply");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        answer.send(()).unwrap();
+        did_answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Let the relay consume the EOF while its link is still held down.
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::remove_file(cut).unwrap();
+        let mut reply = String::new();
+        command.read_to_string(&mut reply).unwrap();
+        finished.store(true, Ordering::SeqCst);
+        handler.join().unwrap();
+        assert_eq!(
+            applied.load(Ordering::SeqCst),
+            1,
+            "a lost reply must not apply a delegate twice"
+        );
+        let reply: crate::event::DelegateResponse = serde_json::from_str(reply.trim())
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the retained command reply must reach the waiting actor: {reply:?}: {error}"
+                )
+            });
+        assert_eq!(reply.delivered, ["worker"]);
+        assert_eq!(reply.message_ids, ["m-kept-command-result"]);
+    }
+
     /// A pane that attached once and then lost its host reads `reconnecting`.
     /// Needs the `e2e` build, whose host can hold its link down.
     #[test]
@@ -1168,14 +1337,17 @@ fn serve_version_one_host() -> (
     tempfile::TempDir,
     std::path::PathBuf,
     Arc<std::sync::atomic::AtomicUsize>,
+    Arc<std::sync::atomic::AtomicUsize>,
 ) {
     use crate::agent_link::frame::{Frame, Hello, HostState, Sequenced};
     use crate::agent_link::session;
     let dir = crate::test_temp::tempdir().expect("a scratch dir");
     let socket = dir.path().join("v1.sock");
     let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (bound_tx, bound_rx) = std::sync::mpsc::channel();
     let (path, counted) = (socket.clone(), Arc::clone(&received));
+    let started = Arc::clone(&starts);
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1187,6 +1359,7 @@ fn serve_version_one_host() -> (
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let counted = Arc::clone(&counted);
+                let started = Arc::clone(&started);
                 tokio::spawn(async move {
                     let Ok(mut ws) = tokio_tungstenite::accept_async(
                         crate::agent_link::transport::Metered::new(stream),
@@ -1214,6 +1387,9 @@ fn serve_version_one_host() -> (
                     }
                     while let Ok(frame) = session::recv(&mut ws).await {
                         if let Frame::Seq(seq, body) = frame {
+                            if matches!(&body, Sequenced::Start(_)) {
+                                started.fetch_add(1, Ordering::SeqCst);
+                            }
                             if let Sequenced::In(bytes) = &body {
                                 counted.fetch_add(bytes.len(), Ordering::SeqCst);
                             }
@@ -1227,15 +1403,13 @@ fn serve_version_one_host() -> (
         });
     });
     bound_rx.recv().unwrap();
-    (dir, socket, received)
+    (dir, socket, received, starts)
 }
 
-/// This daemon attached to a host that speaks only link version 1: no
-/// window applies, so keystrokes well past [`super::IN_WINDOW`] reach the
-/// host without waiting for an `INPUT_DONE` it never sends.
+/// Scenario: Attach a terminal-only pane to a version-1 host and write more than the modern input window. The legacy host receives all keystrokes without waiting for an INPUT_DONE message it cannot send.
 #[test]
 fn a_version_one_host_gets_keystrokes_past_the_window() {
-    let (_dir, socket, received) = serve_version_one_host();
+    let (_dir, socket, received, _starts) = serve_version_one_host();
     let launch = RemoteLaunch::new(
         Arc::new(DirectTransport::Unix(socket)),
         false,
@@ -1275,6 +1449,63 @@ fn a_version_one_host_gets_keystrokes_past_the_window() {
         std::thread::sleep(Duration::from_millis(10));
     }
     drop((child, writer));
+}
+
+/// Scenario: Start an orchestration role against a host which advertises only the terminal-era link version. The role must fail with an instruction to rebuild the agent image before the old host receives a start command.
+#[test]
+fn an_old_host_refuses_a_command_capable_role_before_starting_it() {
+    let (_dir, socket, _received, starts) = serve_version_one_host();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(socket)),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let result = launch.start(RemoteStart {
+        agent_type: Some("claude_code".into()),
+        command: Some("must-not-start".into()),
+        shell: Some("/bin/sh".into()),
+        cwd: None,
+        env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "old-role".into())],
+        rows: 24,
+        cols: 80,
+        role: Some(
+            serde_json::json!({"kind":"orchestration", "name":"old-team",
+            "role_name":"orchestrator", "role_index":0, "is_start_role":true}),
+        ),
+    });
+    let explanation = match result {
+        Err(error) => error.to_string(),
+        Ok(mut pty) => {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while pty.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                pty.child.try_wait().unwrap().is_some(),
+                "an old image must refuse the role before start, not keep it running; link={:?}, starts={}",
+                launch.link_state(),
+                starts.load(Ordering::SeqCst)
+            );
+            assert!(
+                !pty.child.try_wait().unwrap().unwrap().success(),
+                "a refused old-image role must exit nonzero"
+            );
+            let mut output = String::new();
+            pty.reader.read_to_string(&mut output).unwrap();
+            output
+        }
+    };
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        0,
+        "version refusal must precede START"
+    );
+    let explanation = explanation.to_lowercase();
+    assert!(
+        explanation.contains("rebuild") && explanation.contains("image"),
+        "old images need an actionable rebuild refusal: {explanation}"
+    );
 }
 
 /// Requests to a task spawned on the session's runtime: a stand-in for a
