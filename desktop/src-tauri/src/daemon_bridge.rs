@@ -78,6 +78,9 @@ pub(crate) struct HandshakeInfo {
     /// Issue #2330: the daemon's pending in-deck approval requests, from the
     /// same reply.
     pub(crate) trust_requests: Vec<crate::dto::TrustRequestDto>,
+    /// PRD #1886 part B: the deck's one-time "Let agents stop the deck?"
+    /// state, from the same reply. `None` from a deck that does not ask it.
+    pub(crate) agent_permissions: Option<crate::dto::AgentPermissionsDto>,
 }
 
 /// An established link to one deck: the handshake that classified it, and a
@@ -1366,7 +1369,20 @@ fn classify_handshake(
                 .supports(dot_agent_deck::daemon_protocol::CAP_STOP_DAEMON),
         hook_binary_notices: hook_binary_notices(response),
         trust_requests: trust_requests(response),
+        agent_permissions: agent_permissions(response),
     }
+}
+
+/// PRD #1886 part B: the one-time stop question's state a `Hello` reply
+/// carries, for the webview. None from a refused handshake, or from a daemon
+/// that does not advertise `agent-permissions` (`agent_permissions_of`
+/// decides, and bounds every label again, finding 7).
+fn agent_permissions(response: &AttachResponse) -> Option<crate::dto::AgentPermissionsDto> {
+    if !response.ok {
+        return None;
+    }
+    dot_agent_deck::daemon_client::agent_permissions_of(response)
+        .map(|state| crate::dto::AgentPermissionsDto::new(&state))
 }
 
 /// Issue #2330: the pending approval requests a `Hello` reply carries, for the
@@ -1484,6 +1500,7 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
         disconnected_reason: None,
         hook_binary_notices: handshake.hook_binary_notices,
         trust_requests: handshake.trust_requests,
+        agent_permissions: handshake.agent_permissions,
         // A handshake lists nothing; `connected_snapshot` names the process
         // whose listing the snapshot carries.
         incarnation: dot_agent_deck::daemon_client::Incarnation::default(),
@@ -4388,6 +4405,7 @@ mod tests {
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),
+                    agent_permissions: None,
                 },
             );
             assert_eq!(connection.daemon_version.as_deref(), daemon_version);
@@ -4582,6 +4600,7 @@ mod tests {
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),
+                    agent_permissions: None,
                 },
             ),
             _transport: tokio::runtime::Runtime::new()

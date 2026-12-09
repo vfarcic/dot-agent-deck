@@ -80,12 +80,18 @@ struct Fixture {
 /// left untouched — the precondition the crashed-vs-live refusal message
 /// targets.
 async fn fixture(coder_command: &str) -> Fixture {
-    let daemon = common::spawn_inprocess_daemon().await;
     let dir = common::race_safe_tempdir();
     std::fs::write(dir.path().join(".dot-agent-deck.toml"), config())
         .expect("write orchestration config");
     // PRD #1885: spawning a role runs only an approved orchestration.
+    // Socket binding temporarily sets the process umask to 0177. Creating
+    // project-trust during that window leaves it at 0600, so approvals.lock
+    // cannot be opened inside it. Complete the first approval before ANY
+    // fixture starts a daemon; later approvals reuse the existing directory.
+    static APPROVALS_READY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    APPROVALS_READY.get_or_init(|| common::approve_project_fixture(dir.path()));
     common::approve_project_fixture(dir.path());
+    let daemon = common::spawn_inprocess_daemon().await;
     let cwd = dir.path().to_string_lossy().into_owned();
 
     daemon

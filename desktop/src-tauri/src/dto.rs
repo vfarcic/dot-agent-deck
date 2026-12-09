@@ -544,6 +544,11 @@ pub struct DesktopConnection {
     /// Only from a daemon that advertises `trust-requests`. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trust_requests: Vec<TrustRequestDto>,
+    /// PRD #1886 part B: the deck's one-time "Let agents stop the deck?"
+    /// question and its stored answer, from the daemon's `Hello` reply. Only
+    /// from a daemon that advertises `agent-permissions`; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_permissions: Option<AgentPermissionsDto>,
     /// PRD #1666 part 2 (G-fix7c): on a connected snapshot, the daemon process
     /// whose `ListAgents` reply its agents are — the same value each
     /// [`DesktopAgent::incarnation`] carries, stated once for the deck so that
@@ -668,6 +673,62 @@ impl TrustRequestDto {
             digest: request.digest.clone(),
             asked_by: escape(&request.asked_by),
         })
+    }
+}
+
+/// PRD #1886 part B: one pending "Let agents stop the deck?" question as the
+/// webview reads it. `pane_name` and `folder` come from an agent's pane and
+/// were bounded by the daemon; they are bounded again here
+/// (`AgentPermissionRequest::sanitized`, finding 7) and the webview bounds them
+/// a third time, rendering them as text nodes only. `request_id` is sent back
+/// with the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPermissionRequestDto {
+    pub request_id: String,
+    pub key: &'static str,
+    pub pane_id: String,
+    pub pane_name: String,
+    pub folder: String,
+    pub asked_at: String,
+}
+
+/// PRD #1886 part B: the deck's question state, as the webview reads it.
+/// `revision` moves on every agent's attempt and every answer, so a dialog
+/// the person dismissed opens again when an agent asks again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPermissionsDto {
+    pub revision: u64,
+    pub requests: Vec<AgentPermissionRequestDto>,
+    /// The stored answer for `stop-deck`; `None` while unanswered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_deck_allowed: Option<bool>,
+}
+
+impl AgentPermissionsDto {
+    pub(crate) fn new(state: &dot_agent_deck::agent_permissions::AgentPermissionState) -> Self {
+        let state = state.clone().sanitized();
+        Self {
+            revision: state.revision,
+            requests: state
+                .requests
+                .into_iter()
+                .map(|r| AgentPermissionRequestDto {
+                    request_id: r.request_id,
+                    key: r.key.as_str(),
+                    pane_id: r.pane_id,
+                    pane_name: r.pane_name,
+                    folder: r.folder,
+                    asked_at: r.asked_at,
+                })
+                .collect(),
+            stop_deck_allowed: state
+                .permissions
+                .iter()
+                .find(|p| p.key.as_str() == "stop-deck")
+                .map(|p| p.allowed),
+        }
     }
 }
 
@@ -4444,6 +4505,7 @@ pub(crate) fn disconnected_snapshot(
             disconnected_reason: None,
             hook_binary_notices: Vec::new(),
             trust_requests: Vec::new(),
+            agent_permissions: None,
             incarnation: Incarnation::default(),
         },
         agents: Vec::new(),

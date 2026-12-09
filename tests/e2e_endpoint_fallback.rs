@@ -639,8 +639,14 @@ fn socket_014_a_foreign_owned_uid_directory_relocates_instead_of_wedging() {
         .args(["--dev-bind", "/", "/", "--ro-bind"])
         .arg(&squat_source)
         .arg(&paths.dir)
+        // The pid namespace gets its own `/proc`, as a real container's does:
+        // the daemon places each attach caller by walking its peer pid's
+        // ancestry there (PRD #1886), and the host's `/proc` would name a
+        // namespaced pid as some unrelated host process, or as gone.
         .args([
             "--unshare-pid",
+            "--proc",
+            "/proc",
             "--die-with-parent",
             "--",
             "/bin/sh",
@@ -780,4 +786,175 @@ fn socket_014_a_foreign_owned_uid_directory_relocates_instead_of_wedging() {
         "a foreign-owned per-uid directory still wedged or misrouted startup:\n{}\n\n{context}",
         failures.join("\n")
     );
+}
+
+/// A `daemon serve` running inside a bubblewrap namespace, stopped (and its
+/// namespace with it) when dropped, so a failed assertion leaves nothing
+/// behind.
+struct NamespacedDaemon(std::cell::RefCell<std::process::Child>);
+
+impl NamespacedDaemon {
+    /// The exit status, once bwrap (and so the daemon) has exited.
+    fn exited(&self) -> Option<std::process::ExitStatus> {
+        self.0.borrow_mut().try_wait().ok().flatten()
+    }
+}
+
+impl Drop for NamespacedDaemon {
+    fn drop(&mut self) {
+        // `--die-with-parent` SIGKILLs the daemon once bwrap is gone.
+        let child = self.0.get_mut();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Scenario: Inside a bubblewrap namespace, bind a root-owned directory over the isolated `TMPDIR`'s `dot-agent-deck-<uid>` name so it reads as another user's, then start the real `daemon serve` on an explicit client socket path in a directory of the test's own that is exactly as long as a socket address can be, so its `-agent` sibling would not fit. The deck must start, an agent pane it spawns must be handed an agent endpoint in the deck's own relocated `dot-agent-deck-<uid>.<16 hex>` directory rather than in the taken one, and that endpoint must answer as the agent endpoint.
+#[spec("error/socket/015")]
+#[test]
+fn socket_015_a_near_limit_client_path_still_starts_when_the_per_uid_directory_is_taken() {
+    let scratch = common::harness_tempdir().expect("create the scenario's scratch root");
+    let Some(squat_source) = bwrap_squat_source(scratch.path()) else {
+        return;
+    };
+    let temp = common::harness_tempdir().expect("create fallback TMPDIR");
+    let paths = EndpointPaths::under(temp.path());
+    fs::create_dir(&paths.dir).expect("create the mountpoint the squat is bound over");
+    let home = scratch.path().join("home");
+    let out = scratch.path().join("out");
+    let client_dir = scratch.path().join("c");
+    for dir in [&home, &out, &client_dir, &scratch.path().join("locks")] {
+        fs::create_dir(dir).expect("create a scenario directory");
+    }
+    // `sun_path` less its NUL: 107 bytes on Linux (bubblewrap is Linux-only).
+    let limit = 107;
+    let room = limit - client_dir.as_os_str().len() - 1 - ".sock".len();
+    let client = client_dir.join(format!("{}.sock", "c".repeat(room)));
+    assert_eq!(client.as_os_str().len(), limit, "{}", client.display());
+    let hook = scratch.path().join("hook.sock");
+    let log = scratch.path().join("deck.log");
+    let serve_err = scratch.path().join("serve.err");
+
+    let daemon = NamespacedDaemon(std::cell::RefCell::new(
+        Command::new("bwrap")
+            .args(["--dev-bind", "/", "/", "--ro-bind"])
+            .arg(&squat_source)
+            .arg(&paths.dir)
+            // No pid namespace: the test process drives the daemon from
+            // outside the namespace, and the daemon places each attach caller
+            // by its peer pid's ancestry in `/proc` (PRD #1886).
+            .args(["--die-with-parent", "--"])
+            .arg(env!("CARGO_BIN_EXE_dot-agent-deck"))
+            .args(["daemon", "serve"])
+            .current_dir(scratch.path())
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("TERM", "xterm-256color")
+            .env("HOME", &home)
+            .env("TMPDIR", temp.path())
+            .env("DOT_AGENT_DECK_SOCKET", &hook)
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", &client)
+            .env("DOT_AGENT_DECK_STATE_DIR", scratch.path().join("state"))
+            .env("DOT_AGENT_DECK_LOCK_DIR", scratch.path().join("locks"))
+            .env("DOT_AGENT_DECK_AUTO_RESTORE", "off")
+            .env("DOT_AGENT_DECK_LOG", &log)
+            .env("DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS", "0")
+            .env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "60")
+            .env("DOT_AGENT_DECK_EXPERIMENTAL", "0")
+            .stdout(std::process::Stdio::null())
+            .stderr(fs::File::create(&serve_err).expect("create the daemon's stderr file"))
+            .spawn()
+            .expect("run daemon serve under bwrap"),
+    ));
+    let hello: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op": "hello",
+            "client_version": dot_agent_deck::daemon_protocol::PROTOCOL_VERSION}))
+        .expect("a hello request");
+    let started = common::wait_until(
+        dot_agent_deck::daemon_attach::DAEMON_START_POLL_TIMEOUT,
+        || {
+            daemon.exited().is_some()
+                || common::attach_request_on(&client, &hello).is_ok_and(|reply| reply.ok)
+        },
+    );
+    let exited = daemon.exited();
+    assert!(
+        started && exited.is_none(),
+        "the deck did not start on a near-limit client path with the per-uid directory taken \
+         (exit {exited:?}):\nstderr:\n{}\nlog:\n{}",
+        fs::read_to_string(&serve_err).unwrap_or_default(),
+        fs::read_to_string(&log).unwrap_or_default()
+    );
+
+    // An agent pane reports the attach endpoint it was handed.
+    let report = out.join("attach.txt");
+    let command = format!(
+        "sh -c 'printf \"%s\" \"${{DOT_AGENT_DECK_ATTACH_SOCKET:-<unset>}}\" > {}; sleep 60'",
+        report.display()
+    );
+    let start: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op": "start-agent", "command": command,
+            "cwd": scratch.path(), "display_name": "long-path", "agent_type": "claude_code",
+            "env": [["DOT_AGENT_DECK_PANE_ID", "long-path"]], "rows": 24, "cols": 80}))
+        .expect("a start-agent request");
+    let reply = common::attach_request_on(&client, &start).expect("send start-agent");
+    assert!(reply.ok, "start-agent refused: {:?}", reply.error);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || fs::read_to_string(&report)
+            .is_ok_and(|text| !text.is_empty())),
+        "the agent pane never reported its attach endpoint"
+    );
+    let endpoint = PathBuf::from(fs::read_to_string(&report).unwrap());
+
+    let uid = current_uid();
+    let prefix = format!("dot-agent-deck-{uid}.");
+    let parent = endpoint.parent().map(Path::to_path_buf).unwrap_or_default();
+    let relocated = parent.parent() == Some(temp.path())
+        && parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(&prefix))
+            .is_some_and(|digits| {
+                digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+    assert!(
+        relocated,
+        "the agent endpoint {} is not in the deck's relocated per-user directory",
+        endpoint.display()
+    );
+    assert!(
+        endpoint.as_os_str().len() <= limit,
+        "{}",
+        endpoint.display()
+    );
+    let refused = common::attach_request_on(
+        &endpoint,
+        &dot_agent_deck::daemon_protocol::AttachRequest::ListOutcomes,
+    )
+    .expect("the agent endpoint answers");
+    assert_eq!(
+        refused.error.as_deref(),
+        Some(dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT),
+        "the endpoint the pane was handed serves the agent set"
+    );
+    match fs::read_dir(&paths.dir).map(|entries| entries.count()) {
+        Ok(0) => {}
+        other => panic!(
+            "the taken per-uid directory {} gained entries or vanished: {other:?}",
+            paths.dir.display()
+        ),
+    }
+    // `--force`: the stand-in pane is still running.
+    let _ = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["daemon", "stop", "--force"])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", &home)
+        .env("TMPDIR", temp.path())
+        .env("DOT_AGENT_DECK_SOCKET", &hook)
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &client)
+        .env("DOT_AGENT_DECK_STATE_DIR", scratch.path().join("state"))
+        .env("DOT_AGENT_DECK_LOCK_DIR", scratch.path().join("locks"))
+        .output();
+    let _ = common::wait_until(common::child_boot_budget(), || daemon.exited().is_some());
 }

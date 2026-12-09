@@ -137,14 +137,158 @@ pub const RESTART_WINDOW: Duration = Duration::from_secs(60);
 /// run like an error does rather than ending supervision. That task is aborted
 /// when this future is dropped, so aborting supervision stops the listener too.
 ///
-/// `state_dir` holds `spawn.lock`, which a rebind takes (see
-/// [`bind_under_spawn_lock`]).
+/// `state_dir` holds `spawn.lock` and the endpoint's lock, which a rebind
+/// takes (see [`bind_under_spawn_lock`]).
 pub async fn supervise<S, F, L, LF>(
+    path: PathBuf,
+    state_dir: PathBuf,
+    listener: IpcListener,
+    serve: S,
+    lost: L,
+) where
+    S: FnMut(IpcListener) -> F,
+    F: Future<Output = io::Result<()>> + Send + 'static,
+    L: FnOnce() -> LF,
+    LF: Future<Output = ()>,
+{
+    // With no daemon's lock directory to follow, the endpoint lock lives in
+    // `state_dir`, beside `spawn.lock`. The daemon itself calls
+    // [`supervise_endpoint`] with the lock its startup bound under.
+    let endpoint = SupervisedEndpoint::new(&path, Some(&state_dir));
+    supervise_endpoint(path, state_dir, listener, serve, lost, endpoint).await;
+}
+
+/// PRD #1886 review R9 / audit A6: what a daemon shares with the supervision
+/// of one of its attach endpoints.
+///
+/// - `bound` is the device and inode the endpoint's path names while this
+///   daemon listens there, updated on every rebind, so the exit removes the
+///   path when it still names this daemon's socket at the check
+///   ([`unlink_if_ours`]), the recovery's socket included.
+/// - `lock_file` is the endpoint's lock as startup took it, with the daemon's
+///   lock-directory override, so a rebind serialises with the lock that
+///   another daemon using the same lock directory takes for that path.
+/// - [`Self::stop`] asks supervision to close its listener and return; the
+///   supervising task ends once the listener is closed, so a successor's
+///   probe of the path does not find this daemon answering.
+/// - [`Self::binds_settled`] waits for a rebind's blocking job, which outlives
+///   an aborted supervision (auditor P2), to finish and let its locks go.
+#[derive(Clone)]
+pub struct SupervisedEndpoint {
+    bound: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
+    lock_file: PathBuf,
+    stop: tokio::sync::watch::Sender<bool>,
+    binding: tokio::sync::watch::Sender<usize>,
+}
+
+impl SupervisedEndpoint {
+    /// The endpoint at `path`, as just bound, with its lock in the root
+    /// `lock_override` names (the default root when `None`). Its inode is read
+    /// now; a bind that read it under the endpoint's lock hands it to
+    /// [`Self::bound_as`] instead.
+    pub fn new(path: &Path, lock_override: Option<&Path>) -> Self {
+        Self::bound_as(path, endpoint_identity(path), lock_override)
+    }
+
+    /// The endpoint at `path`, bound as `identity` (the device and inode its
+    /// bind read while it held the endpoint's lock, PR #2733 review R3), with
+    /// its lock in the root `lock_override` names.
+    pub fn bound_as(
+        path: &Path,
+        identity: Option<(u64, u64)>,
+        lock_override: Option<&Path>,
+    ) -> Self {
+        Self {
+            bound: Arc::new(std::sync::Mutex::new(identity)),
+            lock_file: crate::daemon::endpoint_lock_path(path, lock_override),
+            stop: tokio::sync::watch::channel(false).0,
+            binding: tokio::sync::watch::channel(0).0,
+        }
+    }
+
+    /// PRD #1886 auditor P2: wait at most `wait` until no rebind's blocking
+    /// job is running for this endpoint, and say whether none is. A job runs
+    /// to its end even when the supervision that started it is aborted, with
+    /// the endpoint's locks held; one whose supervision is gone closes what it
+    /// bound and unlinks only its own inode before letting the locks go
+    /// ([`bind_holding`]). Its probe is bounded
+    /// ([`crate::daemon_protocol::ENDPOINT_PROBE_TIMEOUT`]), so a job ends
+    /// within about that long unless the filesystem itself stalls.
+    pub async fn binds_settled(&self, wait: Duration) -> bool {
+        let mut binding = self.binding.subscribe();
+        tokio::time::timeout(wait, binding.wait_for(|running| *running == 0))
+            .await
+            .is_ok_and(|settled| settled.is_ok())
+    }
+
+    /// Count one blocking bind job as running until the guard is dropped.
+    fn bind_started(&self) -> BindInFlight {
+        self.binding.send_modify(|running| *running += 1);
+        BindInFlight(self.binding.clone())
+    }
+
+    /// The inode this daemon listens on at the path now.
+    pub fn bound(&self) -> Option<(u64, u64)> {
+        *self.bound.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_bound(&self, bound: Option<(u64, u64)>) {
+        *self.bound.lock().unwrap_or_else(|e| e.into_inner()) = bound;
+    }
+
+    /// Ask supervision to close its listener and return. Await the supervising
+    /// task afterwards: it ends only once the server task, and with it the
+    /// listener, is gone.
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    async fn stopped(&self) {
+        let mut stop = self.stop.subscribe();
+        let _ = stop.wait_for(|stopped| *stopped).await;
+    }
+
+    /// Whether [`Self::stop`] has been asked for.
+    fn is_stopped(&self) -> bool {
+        *self.stop.borrow()
+    }
+
+    /// PRD #1886 review (Qodo 7 and 10): remove the endpoint at `path` while
+    /// it names the inode this daemon bound there, holding the endpoint's lock
+    /// across the check and the removal, so a successor that binds the path
+    /// under the same lock cannot have its socket removed between them. When
+    /// the lock is not free within [`EXIT_UNLINK_LOCK_WAIT`] the path is left
+    /// alone: a later start's probe finds a socket nothing listens on stale.
+    pub async fn unlink_if_ours_locked(&self, path: &Path) {
+        if self.bound().is_none() {
+            return;
+        }
+        match endpoint_lock_within(&self.lock_file, EXIT_UNLINK_LOCK_WAIT).await {
+            Ok(lock) => {
+                unlink_if_ours(path, self.bound());
+                drop(lock);
+            }
+            Err(e) => warn!(
+                "leaving the attach endpoint {} in place: its lock was not free ({e})",
+                path.display()
+            ),
+        }
+    }
+}
+
+/// How long [`SupervisedEndpoint::unlink_if_ours_locked`] waits for the
+/// endpoint's lock: past a bind's bounded probe
+/// ([`crate::daemon_protocol::ENDPOINT_PROBE_TIMEOUT`]) with room to spare.
+const EXIT_UNLINK_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// [`supervise`], sharing `endpoint` with the daemon (review R9, audit A6).
+pub async fn supervise_endpoint<S, F, L, LF>(
     path: PathBuf,
     state_dir: PathBuf,
     listener: IpcListener,
     mut serve: S,
     lost: L,
+    endpoint: SupervisedEndpoint,
 ) where
     S: FnMut(IpcListener) -> F,
     F: Future<Output = io::Result<()>> + Send + 'static,
@@ -154,11 +298,31 @@ pub async fn supervise<S, F, L, LF>(
     let mut listener = listener;
     let mut restarts: Vec<Instant> = Vec::new();
     loop {
+        // PRD #1886 (design 4.6): the inode this listener was bound to, so a
+        // path that is removed or replaced under a live server is noticed and
+        // listened on again, with the class the `serve` closure carries. Read
+        // where the listener was bound (startup's bind, under its lock,
+        // or just after a rebind), not here: a path removed before this task
+        // first runs would otherwise read as nothing to watch.
+        let bound = endpoint.bound();
         let mut server = AbortOnDrop(tokio::spawn(serve(listener)));
-        match (&mut server.0).await {
-            Ok(Ok(())) => error!("attach protocol server stopped"),
-            Ok(Err(e)) => error!("attach protocol server error: {e}"),
-            Err(e) => error!("attach protocol server failed: {e}"),
+        tokio::select! {
+            ended = &mut server.0 => match ended {
+                Ok(Ok(())) => error!("attach protocol server stopped"),
+                Ok(Err(e)) => error!("attach protocol server error: {e}"),
+                Err(e) => error!("attach protocol server failed: {e}"),
+            },
+            () = endpoint_lost(&path, bound) => {
+                warn!(
+                    "the attach endpoint {} was removed or replaced; listening there again",
+                    path.display()
+                );
+                server.close().await;
+            }
+            () = endpoint.stopped() => {
+                server.close().await;
+                return;
+            }
         }
         let now = Instant::now();
         restarts.retain(|at| now.duration_since(*at) < RESTART_WINDOW);
@@ -172,9 +336,20 @@ pub async fn supervise<S, F, L, LF>(
             return;
         }
         restarts.push(now);
-        match rebind(&path, &state_dir).await {
-            Some(fresh) => listener = fresh,
-            None => {
+        // Nothing listens here now; the path is no longer this daemon's.
+        endpoint.set_bound(None);
+        // PRD #1886 re-review N2: not cancelled by a stop. A stop ends the
+        // waits between attempts and for the locks, but a bind under way runs
+        // to its end with its locks held, so supervision reports the endpoint
+        // closed only once nothing of this daemon's is being bound there.
+        let exclusive: ExclusiveBind = Arc::new(crate::daemon_protocol::bind_endpoint_exclusive);
+        match rebind(&path, &state_dir, &endpoint, exclusive).await {
+            Rebound::Listening(fresh, identity) => {
+                endpoint.set_bound(identity);
+                listener = fresh;
+            }
+            Rebound::Stopped => return,
+            Rebound::Failed => {
                 lost().await;
                 return;
             }
@@ -182,7 +357,77 @@ pub async fn supervise<S, F, L, LF>(
     }
 }
 
+/// How often a supervised endpoint's path is checked against the inode it was
+/// bound to.
+const ENDPOINT_CHECK_EVERY: Duration = Duration::from_millis(250);
+
+/// PRD #1886 (design 4.6): at exit, remove the endpoint at `path` only when
+/// it is still the inode `bound` this daemon bound there, so a daemon exiting
+/// late leaves a successor's socket alone.
+pub fn unlink_if_ours(path: &Path, bound: Option<(u64, u64)>) {
+    if bound.is_some()
+        && endpoint_identity(path) == bound
+        && let Err(e) = std::fs::remove_file(path)
+    {
+        warn!(
+            "could not remove the attach endpoint {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// The device and inode at `path`, where it is a filesystem endpoint.
+#[cfg(unix)]
+pub(crate) fn endpoint_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// A pipe name has no inode to lose.
+#[cfg(not(unix))]
+pub(crate) fn endpoint_identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Resolves once `path` no longer names the inode `bound` (removed, or
+/// replaced by another); never when the bind's inode was not read.
+async fn endpoint_lost(path: &Path, bound: Option<(u64, u64)>) {
+    let Some(bound) = bound else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(ENDPOINT_CHECK_EVERY).await;
+        if endpoint_identity(path) != Some(bound) {
+            return;
+        }
+    }
+}
+
+/// One rebind job counted in [`SupervisedEndpoint::binds_settled`] while it
+/// lives; dropped last in the job, after its listener and locks.
+struct BindInFlight(tokio::sync::watch::Sender<usize>);
+
+impl Drop for BindInFlight {
+    fn drop(&mut self) {
+        self.0
+            .send_modify(|running| *running = running.saturating_sub(1));
+    }
+}
+
 struct AbortOnDrop(tokio::task::JoinHandle<io::Result<()>>);
+
+impl AbortOnDrop {
+    /// Abort the server and wait until its task is gone, so the listener it
+    /// held is closed before the caller binds the path again or exits (review
+    /// R9: an abort alone only asks, and the listener could still answer a
+    /// successor's probe).
+    async fn close(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -190,17 +435,47 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn rebind(path: &Path, state_dir: &Path) -> Option<IpcListener> {
+/// How a locked rebind binds over a stale inode: the probe, unlink and bind
+/// that startup uses. A test stands in one that pauses after the probe.
+type ExclusiveBind = Arc<dyn Fn(&Path) -> io::Result<IpcListener> + Send + Sync>;
+
+/// How [`rebind`] ended.
+enum Rebound {
+    /// A fresh listener, with the device and inode it was bound to.
+    Listening(IpcListener, Option<(u64, u64)>),
+    /// Supervision was stopped; nothing of this daemon's listens at the path.
+    Stopped,
+    /// Every attempt failed.
+    Failed,
+}
+
+/// One attempt of [`bind_under_spawn_lock`].
+enum Attempt {
+    Bound(IpcListener, Option<(u64, u64)>),
+    Stopped,
+    Failed(io::Error),
+}
+
+async fn rebind(
+    path: &Path,
+    state_dir: &Path,
+    endpoint: &SupervisedEndpoint,
+    exclusive: ExclusiveBind,
+) -> Rebound {
     for delay in REBIND_DELAYS {
-        tokio::time::sleep(delay).await;
-        match bind_under_spawn_lock(path, state_dir).await {
-            Ok(listener) => {
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = endpoint.stopped() => return Rebound::Stopped,
+        }
+        match bind_under_spawn_lock(path, state_dir, endpoint, exclusive.clone()).await {
+            Attempt::Bound(listener, identity) => {
                 // Not the startup line `Attach protocol listening on`, which the
                 // cross-version harness counts to tell one daemon from two.
                 warn!("attach listener re-established on {}", path.display());
-                return Some(listener);
+                return Rebound::Listening(listener, identity);
             }
-            Err(e) => warn!("could not listen on {} again: {e}", path.display()),
+            Attempt::Stopped => return Rebound::Stopped,
+            Attempt::Failed(e) => warn!("could not listen on {} again: {e}", path.display()),
         }
     }
     error!(
@@ -208,7 +483,7 @@ async fn rebind(path: &Path, state_dir: &Path) -> Option<IpcListener> {
         "could not listen on {} again; no client can reach this daemon",
         path.display()
     );
-    None
+    Rebound::Failed
 }
 
 /// Bind a fresh attach listener at `path` while holding `spawn.lock` in
@@ -220,32 +495,142 @@ async fn rebind(path: &Path, state_dir: &Path) -> Option<IpcListener> {
 /// the lock cannot be taken, the bind goes ahead without it. On Unix a wait
 /// that runs out leaves nothing waiting for the lock
 /// ([`crate::platform::lock::acquire_spawn_lock_within`]).
-async fn bind_under_spawn_lock(path: &Path, state_dir: &Path) -> io::Result<IpcListener> {
+///
+/// PRD #1886 audit A6: the endpoint's own lock, the one startup bound it
+/// under (with the daemon's lock-directory override, carried in `endpoint`),
+/// so a rebind and another daemon's bind of the path serialise on one lock.
+/// Without that lock the rebind never unlinks: it binds only where nothing is
+/// at the path, and otherwise fails this attempt, for [`rebind`] to try again.
+///
+/// PRD #1886 re-review N2: a stop ends the waits for the locks, but once the
+/// bind has begun it runs to its end with both locks held, in the blocking
+/// job itself, so a caller dropped mid-bind cannot let another binder in
+/// between this bind's probe and its unlink. A listener bound after the stop
+/// is closed, and the path unlinked only while it names that listener's own
+/// inode, before the locks are let go.
+async fn bind_under_spawn_lock(
+    path: &Path,
+    state_dir: &Path,
+    endpoint: &SupervisedEndpoint,
+    exclusive: ExclusiveBind,
+) -> Attempt {
     use crate::platform::lock::LockWaitError;
     let wait = crate::daemon_attach::daemon_start_poll_timeout() + SPAWN_LOCK_EXTRA_WAIT;
-    let lock = match crate::platform::fsperm::ensure_owner_only_dir(state_dir) {
-        Ok(()) => {
-            crate::platform::lock::acquire_spawn_lock_within(&state_dir.join("spawn.lock"), wait)
-                .await
-                .map_err(|e| match e {
-                    LockWaitError::Busy => {
-                        io::Error::new(io::ErrorKind::TimedOut, "waited too long")
-                    }
-                    LockWaitError::Failed(e) => e,
-                })
-        }
-        Err(e) => Err(e),
+    let spawn_lock = async {
+        crate::platform::fsperm::ensure_owner_only_dir(state_dir)?;
+        crate::platform::lock::acquire_spawn_lock_within(&state_dir.join("spawn.lock"), wait)
+            .await
+            .map_err(|e| match e {
+                LockWaitError::Busy => io::Error::new(io::ErrorKind::TimedOut, "waited too long"),
+                LockWaitError::Failed(e) => e,
+            })
+    };
+    let lock = tokio::select! {
+        lock = spawn_lock => lock,
+        () = endpoint.stopped() => return Attempt::Stopped,
     };
     if let Err(e) = &lock {
         warn!("binding the attach listener without the spawn lock: {e}");
     }
+    // PRD #1886 (design 4.6): the endpoint's own lock, then the same
+    // probe-before-unlink rule startup binds with, so a recovery does
+    // not replace a live listener of a daemon that shares its lock directory.
+    let endpoint_lock = tokio::select! {
+        endpoint_lock = endpoint_lock_within(&endpoint.lock_file, wait) => endpoint_lock,
+        () = endpoint.stopped() => return Attempt::Stopped,
+    };
+    if let Err(e) = &endpoint_lock {
+        warn!(
+            "binding the attach listener without its endpoint lock ({e}), so only where nothing is at {}",
+            path.display()
+        );
+    }
+    let held = (lock.ok(), endpoint_lock.ok());
+    let (bound, held) = match bind_holding(path, held, exclusive, endpoint.bind_started()).await {
+        Ok(done) => done,
+        Err(e) => return Attempt::Failed(e),
+    };
+    let attempt = match bound {
+        Ok((listener, identity)) if endpoint.is_stopped() => {
+            drop(listener);
+            unlink_if_ours(path, identity);
+            Attempt::Stopped
+        }
+        Ok((listener, identity)) => Attempt::Bound(listener, identity),
+        Err(e) => Attempt::Failed(e),
+    };
+    drop(held);
+    attempt
+}
+
+/// The endpoint lock in `lock_file`, waiting at most `wait`.
+async fn endpoint_lock_within(
+    lock_file: &Path,
+    wait: Duration,
+) -> io::Result<crate::platform::lock::SpawnLock> {
+    use crate::platform::lock::LockWaitError;
+    if let Some(parent) = lock_file.parent() {
+        crate::platform::fsperm::ensure_owner_only_dir(parent)?;
+    }
+    crate::platform::lock::acquire_spawn_lock_within(lock_file, wait)
+        .await
+        .map_err(|e| match e {
+            LockWaitError::Busy => io::Error::new(io::ErrorKind::TimedOut, "waited too long"),
+            LockWaitError::Failed(e) => e,
+        })
+}
+
+/// The spawn lock and the endpoint lock, each where it was taken.
+type HeldLocks = (
+    Option<crate::platform::lock::SpawnLock>,
+    Option<crate::platform::lock::SpawnLock>,
+);
+
+/// What one blocking bind returns: the listener with the device and inode it
+/// was bound to, read while the locks are held.
+type BoundListener = io::Result<(IpcListener, Option<(u64, u64)>)>;
+
+/// Bind at `path` in a blocking job that owns `held` until the bind returns,
+/// and hands the locks back with the result: with the endpoint lock held,
+/// over a stale inode through `exclusive`
+/// ([`crate::daemon_protocol::bind_endpoint_exclusive`] in production);
+/// without it, only where nothing is at the path, unlinking nothing.
+///
+/// PRD #1886 auditor P2: when the caller is gone by the time the bind returns
+/// (an aborted supervision), the job itself closes what it bound and unlinks
+/// the path only while it names that listener's own inode, then lets the
+/// locks go; `in_flight` is dropped after all of that, so
+/// [`SupervisedEndpoint::binds_settled`] reports the job done only once
+/// nothing of it is left.
+async fn bind_holding(
+    path: &Path,
+    held: HeldLocks,
+    exclusive: ExclusiveBind,
+    in_flight: BindInFlight,
+) -> io::Result<(BoundListener, HeldLocks)> {
     let path = path.to_path_buf();
-    let bound =
-        tokio::task::spawn_blocking(move || crate::daemon_protocol::bind_attach_listener(&path))
-            .await
-            .map_err(io::Error::other)?;
-    drop(lock);
-    bound
+    let (done, result) = tokio::sync::oneshot::channel();
+    // The job's own handle is not awaited: the result comes back on `done`,
+    // so a caller dropped mid-bind leaves the job a way to tell.
+    drop(tokio::task::spawn_blocking(move || {
+        let bound = if held.1.is_some() {
+            exclusive(&path)
+        } else {
+            IpcListener::bind(&path)
+        };
+        let bound = bound.map(|listener| (listener, endpoint_identity(&path)));
+        if let Err((abandoned, held)) = done.send((bound, held)) {
+            if let Ok((listener, identity)) = abandoned {
+                drop(listener);
+                unlink_if_ours(&path, identity);
+            }
+            drop(held);
+        }
+        drop(in_flight);
+    }));
+    result
+        .await
+        .map_err(|_| io::Error::other("the blocking bind job ended without a result"))
 }
 
 /// How much longer than a client's own wait for a daemon to start a rebind
@@ -281,6 +666,431 @@ pub async fn stop_after_attach_lost(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #1886 (design 4.6): the watch notices a supervised endpoint's path
+    /// removed, and one replaced by another inode.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_endpoint_removed_or_replaced_is_noticed() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let wait = Duration::from_secs(10);
+        std::fs::write(&path, b"").unwrap();
+        let bound = endpoint_identity(&path);
+        assert!(bound.is_some());
+        // Unchanged: not lost.
+        assert!(
+            tokio::time::timeout(ENDPOINT_CHECK_EVERY * 3, endpoint_lost(&path, bound))
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(&path).unwrap();
+        tokio::time::timeout(wait, endpoint_lost(&path, bound))
+            .await
+            .expect("a removed endpoint is lost");
+        // Another inode renamed over the path: both exist at once, so their
+        // inode numbers differ.
+        std::fs::write(&path, b"").unwrap();
+        let bound = endpoint_identity(&path);
+        let other = root.path().join("other");
+        std::fs::write(&other, b"").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        tokio::time::timeout(wait, endpoint_lost(&path, bound))
+            .await
+            .expect("a replaced endpoint is lost");
+        // An identity never read is never lost.
+        assert!(
+            tokio::time::timeout(ENDPOINT_CHECK_EVERY * 3, endpoint_lost(&path, None))
+                .await
+                .is_err()
+        );
+    }
+
+    /// PR #2733 review R3: a startup bind reads its socket's inode before it
+    /// lets the endpoint's lock go, so a path replaced by another process
+    /// right after the lock drops is not recorded as this daemon's, and the
+    /// exit leaves that other socket in place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_startup_bind_records_the_inode_it_bound_under_its_lock() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let locks = root.path().join("locks");
+        let lock_file = crate::daemon::endpoint_lock_path(&path, Some(&locks));
+        let (listener, bound) = crate::daemon_protocol::bind_endpoint_locked(&path, &lock_file)
+            .await
+            .unwrap();
+        assert!(bound.is_some());
+        assert_eq!(bound, endpoint_identity(&path));
+
+        // Another process renames its own socket over the path in the window
+        // after the lock was let go.
+        let other = root.path().join("other.sock");
+        let foreign = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_ne!(endpoint_identity(&path), bound);
+
+        let endpoint = SupervisedEndpoint::bound_as(&path, bound, Some(&locks));
+        assert_eq!(
+            endpoint.bound(),
+            bound,
+            "the inode the bind read, not the one there now"
+        );
+        endpoint.unlink_if_ours_locked(&path).await;
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_ok(),
+            "the other process's socket is still at the path"
+        );
+        drop((listener, foreign));
+    }
+
+    /// PRD #1886 review R9: the daemon's shared endpoint follows a rebind,
+    /// so the exit removes the rebound socket; and a stopped supervision has
+    /// closed its listener by the time it returns, so nothing answers at the
+    /// path when a successor probes it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rebound_endpoint_is_removed_at_exit_and_closed_before_it() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let locks = root.path().join("locks");
+        let state = root.path().join("state");
+        let listener = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
+        let endpoint = SupervisedEndpoint::new(&path, Some(&locks));
+        assert_eq!(
+            endpoint.lock_file,
+            crate::daemon::endpoint_lock_path(&path, Some(&locks)),
+            "the rebind takes the lock startup bound under (audit A6)"
+        );
+        assert!(endpoint.bound().is_some());
+        let supervision = tokio::spawn(supervise_endpoint(
+            path.clone(),
+            state,
+            listener,
+            |listener: IpcListener| async move {
+                loop {
+                    drop(listener.accept().await?);
+                }
+            },
+            || async {},
+            endpoint.clone(),
+        ));
+        std::fs::remove_file(&path).unwrap();
+        // The filesystem may hand the fresh socket the removed one's inode
+        // number, so the rebind shows as a listener answering at the path
+        // again, with the shared identity naming what is there.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !(std::os::unix::net::UnixStream::connect(&path).is_ok()
+            && endpoint.bound().is_some()
+            && endpoint.bound() == endpoint_identity(&path))
+        {
+            assert!(Instant::now() < deadline, "never rebound");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        endpoint.stop();
+        tokio::time::timeout(Duration::from_secs(10), supervision)
+            .await
+            .expect("supervision ends once stopped")
+            .unwrap();
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_err(),
+            "the listener is closed when supervision returns"
+        );
+        unlink_if_ours(&path, endpoint.bound());
+        assert!(!path.exists(), "the rebound socket is removed at exit");
+    }
+
+    /// PRD #1886 audit A6: a rebind that could not take the endpoint lock
+    /// unlinks nothing. A stale inode at the path stays, and the attempt
+    /// fails for the next one to retry; with the lock, the same inode is
+    /// replaced as startup replaces it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rebind_without_the_endpoint_lock_unlinks_nothing() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let stale = endpoint_identity(&path);
+        assert!(stale.is_some());
+        let endpoint = SupervisedEndpoint::new(&path, Some(&root.path().join("locks")));
+        let unlocked = || bind_holding(&path, (None, None), exclusive(), endpoint.bind_started());
+        assert!(unlocked().await.unwrap().0.is_err());
+        assert_eq!(endpoint_identity(&path), stale, "nothing was unlinked");
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_err());
+        let endpoint_lock = endpoint_lock_within(
+            &root.path().join("locks").join("attach.lock"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let (bound, _held) = bind_holding(
+            &path,
+            (None, Some(endpoint_lock)),
+            exclusive(),
+            endpoint.bind_started(),
+        )
+        .await
+        .unwrap();
+        let (bound, identity) = bound.expect("bound over the stale inode");
+        assert_eq!(
+            identity,
+            endpoint_identity(&path),
+            "the identity is the bind's"
+        );
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        drop(bound);
+        // Where nothing is at the path, an unlocked bind still binds.
+        std::fs::remove_file(&path).unwrap();
+        assert!(unlocked().await.unwrap().0.is_ok());
+    }
+
+    fn exclusive() -> ExclusiveBind {
+        Arc::new(crate::daemon_protocol::bind_endpoint_exclusive)
+    }
+
+    /// PRD #1886 re-review N2 (CWE-362): a stop that arrives while a rebind
+    /// is between its probe of a stale inode and the unlink does not cancel
+    /// the bind or let its locks go early. Another binder using the same
+    /// endpoint lock waits for that bind to finish; the stopped rebind closes
+    /// what it bound and unlinks only its own inode; and the other binder's
+    /// live socket is never unlinked.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_mid_rebind_never_unlinks_a_binder_sharing_the_lock() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let locks = root.path().join("locks");
+        let state = root.path().join("state");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(endpoint_identity(&path).is_some(), "a stale inode to probe");
+        let endpoint = SupervisedEndpoint::new(&path, Some(&locks));
+
+        // The barrier: the rebind's bind reports the stale probe, then waits
+        // to be released before it unlinks and binds.
+        let (probed_tx, probed_rx) = tokio::sync::oneshot::channel::<()>();
+        let probed_tx = std::sync::Mutex::new(Some(probed_tx));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let paused: ExclusiveBind = Arc::new(move |path: &Path| {
+            crate::daemon_protocol::bind_endpoint_exclusive_after_probe(path, || {
+                if let Some(probed) = probed_tx.lock().unwrap().take() {
+                    let _ = probed.send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                }
+            })
+        });
+        let rebinding = tokio::spawn({
+            let (path, endpoint) = (path.clone(), endpoint.clone());
+            async move { rebind(&path, &state, &endpoint, paused).await }
+        });
+        tokio::time::timeout(Duration::from_secs(20), probed_rx)
+            .await
+            .expect("the rebind probes the stale inode")
+            .unwrap();
+
+        endpoint.stop();
+        let second = tokio::spawn({
+            let (path, lock_file) = (path.clone(), endpoint.lock_file.clone());
+            async move {
+                crate::daemon_protocol::bind_endpoint_locked(&path, &lock_file)
+                    .await
+                    .map(|(listener, _)| listener)
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !second.is_finished(),
+            "the other binder waits for the lock the bind under way holds"
+        );
+        assert!(
+            !rebinding.is_finished(),
+            "a stop does not end the rebind while its bind is under way"
+        );
+
+        release_tx.send(()).unwrap();
+        let rebound = tokio::time::timeout(Duration::from_secs(10), rebinding)
+            .await
+            .expect("the rebind settles once its bind returns")
+            .unwrap();
+        assert!(
+            matches!(rebound, Rebound::Stopped),
+            "a stopped rebind keeps nothing it bound"
+        );
+        let second = tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("the other binder gets the lock")
+            .unwrap()
+            .expect("the other binder binds");
+        assert!(
+            std::os::unix::net::UnixStream::connect(&path).is_ok(),
+            "the other binder's live socket is still at the path"
+        );
+        drop(second);
+    }
+
+    /// PRD #1886 auditor P2: aborting a supervision mid-rebind (the daemon's
+    /// fallback once [`crate::daemon`]'s close wait runs out) does not end
+    /// the rebind's blocking job. [`SupervisedEndpoint::binds_settled`]
+    /// reports the job running, and its endpoint lock held, until the bind
+    /// returns; the job, finding nobody waiting for its result, then closes
+    /// what it bound, unlinks its own inode and lets the lock go.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_aborted_supervision_mid_rebind_settles_and_leaves_nothing_bound() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let locks = root.path().join("locks");
+        let state = root.path().join("state");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let endpoint = SupervisedEndpoint::new(&path, Some(&locks));
+        assert!(
+            endpoint.binds_settled(Duration::ZERO).await,
+            "no bind runs before the rebind"
+        );
+
+        let (probed_tx, probed_rx) = tokio::sync::oneshot::channel::<()>();
+        let probed_tx = std::sync::Mutex::new(Some(probed_tx));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let paused: ExclusiveBind = Arc::new(move |path: &Path| {
+            crate::daemon_protocol::bind_endpoint_exclusive_after_probe(path, || {
+                if let Some(probed) = probed_tx.lock().unwrap().take() {
+                    let _ = probed.send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                }
+            })
+        });
+        let rebinding = tokio::spawn({
+            let (path, endpoint) = (path.clone(), endpoint.clone());
+            async move { rebind(&path, &state, &endpoint, paused).await }
+        });
+        tokio::time::timeout(Duration::from_secs(20), probed_rx)
+            .await
+            .expect("the rebind probes the stale inode")
+            .unwrap();
+
+        // The forced abort: the supervising future is gone, its job is not.
+        rebinding.abort();
+        assert!(
+            rebinding.await.is_err_and(|e| e.is_cancelled()),
+            "the rebind was cancelled"
+        );
+        assert!(
+            !endpoint.binds_settled(Duration::from_millis(300)).await,
+            "the bind job still runs after the abort"
+        );
+        assert_eq!(
+            endpoint_lock_within(&endpoint.lock_file, Duration::from_millis(300))
+                .await
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::TimedOut),
+            "the job holds the endpoint lock until it returns"
+        );
+
+        release_tx.send(()).unwrap();
+        assert!(
+            endpoint.binds_settled(Duration::from_secs(10)).await,
+            "the job ends once its bind returns"
+        );
+        assert!(
+            !path.exists(),
+            "the abandoned job closed its listener and unlinked its own inode"
+        );
+        assert!(
+            endpoint_lock_within(&endpoint.lock_file, Duration::from_secs(5))
+                .await
+                .is_ok(),
+            "the job let the endpoint lock go"
+        );
+    }
+
+    /// PRD #1886 review (Qodo 10): the exit's removal of its own socket waits
+    /// for the endpoint lock. While a successor holds that lock (to bind the
+    /// path), the exiting daemon's socket stays; once the successor has
+    /// replaced it and let the lock go, the exit finds the path no longer
+    /// names its inode and leaves the successor's socket alone.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_exit_unlink_waits_for_the_endpoint_lock_and_spares_a_successor() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let path = root.path().join("attach.sock");
+        let locks = root.path().join("locks");
+        let ours = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
+        let endpoint = SupervisedEndpoint::new(&path, Some(&locks));
+        let ours_identity = endpoint.bound();
+        assert!(ours_identity.is_some());
+        drop(ours);
+
+        // The successor's startup holds the endpoint lock.
+        let successor_lock = endpoint_lock_within(&endpoint.lock_file, Duration::from_secs(5))
+            .await
+            .expect("the successor takes the endpoint lock");
+        let exiting = tokio::spawn({
+            let (endpoint, path) = (endpoint.clone(), path.clone());
+            async move { endpoint.unlink_if_ours_locked(&path).await }
+        });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            endpoint_identity(&path),
+            ours_identity,
+            "the exit does not remove the path while the successor holds the lock"
+        );
+        // The successor replaces the stale socket with its own, still under
+        // the lock (both exist at once, so their inode numbers differ).
+        let staged = root.path().join("successor.sock");
+        let successor = IpcListener::bind(&staged).unwrap();
+        std::fs::rename(&staged, &path).unwrap();
+        let successor_identity = endpoint_identity(&path);
+        assert_ne!(successor_identity, ours_identity);
+        drop(successor_lock);
+
+        tokio::time::timeout(Duration::from_secs(10), exiting)
+            .await
+            .expect("the exit takes the lock once it is free")
+            .unwrap();
+        assert_eq!(
+            endpoint_identity(&path),
+            successor_identity,
+            "the successor's socket is still at the path"
+        );
+        drop(successor);
+
+        // Its own socket, with the lock free, the exit does remove.
+        let ours = crate::daemon_protocol::bind_endpoint_exclusive(&path).unwrap();
+        let endpoint = SupervisedEndpoint::new(&path, Some(&locks));
+        drop(ours);
+        endpoint.unlink_if_ours_locked(&path).await;
+        assert!(!path.exists());
+    }
+
+    /// Audit A6: the endpoint lock is the one the path's startup lock file
+    /// names; another binder holding it makes the wait run out instead of
+    /// binding beside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_endpoint_lock_is_exclusive_with_startups() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let lock_file = crate::daemon::endpoint_lock_path(
+            &root.path().join("attach.sock"),
+            Some(&root.path().join("locks")),
+        );
+        let held = endpoint_lock_within(&lock_file, Duration::from_secs(5))
+            .await
+            .expect("the first binder takes it");
+        let second = endpoint_lock_within(&lock_file, Duration::from_millis(300)).await;
+        assert_eq!(
+            second.err().map(|e| e.kind()),
+            Some(io::ErrorKind::TimedOut)
+        );
+        drop(held);
+        assert!(
+            endpoint_lock_within(&lock_file, Duration::from_secs(5))
+                .await
+                .is_ok()
+        );
+    }
 
     fn os_error(code: i32) -> io::Error {
         io::Error::from_raw_os_error(code)

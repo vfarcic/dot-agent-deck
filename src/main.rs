@@ -5034,6 +5034,11 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
             );
             ExitCode::FAILURE
         }
+        // PRD #1886: the daemon's own sentence for an agent, on its own line.
+        Err(dot_agent_deck::daemon_stop::StopError::AgentRefused(text)) => {
+            eprintln!("{text}");
+            ExitCode::FAILURE
+        }
         Err(e) => {
             eprintln!("daemon stop: {e}");
             ExitCode::FAILURE

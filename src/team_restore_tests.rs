@@ -259,6 +259,7 @@ fn an_idle_clear_worker_starting_over_loses_nothing() {
 
 fn launch(work: &WorkId, attempt: &AttemptId, role: Option<&str>, start: bool) -> LaunchRecord {
     LaunchRecord {
+        pane_kind: None,
         v: crate::launch_records::SCHEMA_VERSION,
         work: work.clone(),
         attempt: attempt.clone(),

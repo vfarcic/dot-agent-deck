@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { insideVoicePeer, overlayAbove } from "./useInertBackground";
 
@@ -31,26 +31,51 @@ import { insideVoicePeer, overlayAbove } from "./useInertBackground";
  * Left alone: a key whose target is in the voice surface (its numbered
  * choice dialog handles its own keys), and every key while another overlay
  * is drawn over the dialog, which owns them then.
+ *
+ * With `quiet` (PRD #1886 audit A3, the TUI prompt's rule), `armMs` is a
+ * quiet period rather than a delay from mounting: each key the dialog holds
+ * back before it arms starts the wait again, so someone still typing when it
+ * opens, however long they go on, answers nothing until they pause for
+ * `armMs`. That covers the keyboard's button presses (`Enter`, `Space`) too.
  */
 export type ReminderKeys = {
   /** Whether the keys choose yet. */
   ready: boolean;
   /** Whether a button's `click` may choose: always once armed, and before that only from a pointer. */
   pressed: (event: { detail: number }) => boolean;
+  /**
+   * Take the keys back to unarmed and start the wait again, as when the
+   * dialog opened (PR #2733 audit P2: a dialog whose question was not all in
+   * view arms afresh once it is, as the TUI's prompt does after its "enlarge
+   * the terminal" notice).
+   */
+  rearm: () => void;
 };
 
-export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Readonly<Record<string, C>>, armMs: number, onChoose: (choice: C) => void): ReminderKeys {
+export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Readonly<Record<string, C>>, armMs: number, onChoose: (choice: C) => void, options: { quiet?: boolean } = {}): ReminderKeys {
   const [ready, setReady] = useState(false);
   const armed = useRef(false);
   const choose = useRef(onChoose);
   choose.current = onChoose;
+  const quiet = options.quiet === true;
+  /* Starts (or, with `quiet`, restarts) the wait before the keys arm. */
+  const startWait = useRef<() => void>(() => undefined);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      armed.current = true;
-      setReady(true);
-    }, armMs);
-    return () => window.clearTimeout(timer);
+    let timer: number | undefined;
+    startWait.current = () => {
+      if (armed.current) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        armed.current = true;
+        setReady(true);
+      }, armMs);
+    };
+    startWait.current();
+    return () => {
+      window.clearTimeout(timer);
+      startWait.current = () => undefined;
+    };
   }, [armMs]);
 
   useEffect(() => {
@@ -67,6 +92,7 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
       event.stopImmediatePropagation();
       if (!armed.current || event.repeat) {
         if (activates(event) || Object.hasOwn(keys, event.key)) event.preventDefault();
+        if (quiet) startWait.current();
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey || !Object.hasOwn(keys, event.key)) return;
@@ -85,7 +111,13 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };
-  }, [keys, ref]);
+  }, [keys, quiet, ref]);
 
-  return { ready, pressed: (event) => armed.current || event.detail > 0 };
+  const rearm = useCallback(() => {
+    armed.current = false;
+    setReady(false);
+    startWait.current();
+  }, []);
+
+  return { ready, pressed: (event) => armed.current || event.detail > 0, rearm };
 }

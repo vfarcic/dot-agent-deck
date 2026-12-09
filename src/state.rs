@@ -2268,6 +2268,12 @@ pub struct AppState {
     /// daemon has not said it raises any (an older daemon, or before the first
     /// seed); the TUI then shows none.
     pub trust_requests: Option<crate::daemon_protocol::TrustRequestList>,
+    /// PRD #1886 part B, a client's side: the attached daemon's one-time
+    /// "Let agents stop the deck?" state, seeded from `Hello` on every
+    /// (re)subscription and replaced by each newer `AgentPermissions`
+    /// broadcast. `None` while the daemon has not said it asks (an older
+    /// daemon, or before the first seed); the TUI then shows nothing.
+    pub agent_permissions: Option<crate::agent_permissions::AgentPermissionState>,
     /// PRD #1666 part 2 (`lifecycle/handshake/011`), a client's side: the
     /// daemon now answering at this TUI's endpoint speaks another attach
     /// protocol, found when the event subscriber reconnected
@@ -5084,6 +5090,22 @@ enum AppliedEvent {
 }
 
 impl AppState {
+    /// PRD #1886 part B: apply an `AgentPermissions` broadcast, keeping the
+    /// newer by revision, as [`Self::apply_trust_requests`] does.
+    pub fn apply_agent_permissions(
+        &mut self,
+        permissions: crate::agent_permissions::AgentPermissionState,
+    ) {
+        if self
+            .agent_permissions
+            .as_ref()
+            .is_some_and(|held| held.revision > permissions.revision)
+        {
+            return;
+        }
+        self.agent_permissions = Some(permissions);
+    }
+
     /// Issue #2330: apply a `TrustRequests` broadcast. A list older than the
     /// one held (by revision) is dropped, so two broadcasts received out of
     /// order leave the newer. Taken when none is held yet too: only a daemon
