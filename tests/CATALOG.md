@@ -90,7 +90,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/origin/004 — An actor cannot claim a sibling pane's caller identity.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python panes on a direct agent host and locally; no real agent or cluster.
-- **Asserts:** an addressed message claiming another pane, its token or both receives an explicit refusal, directly and after follow-on Hello, and changes no recipient mail; that sibling's own CLI can send.
+- **Asserts:** an addressed message claiming another pane, its token or both receives an explicit refusal, directly and after follow-on Hello, and changes no recipient mail; the real actor delegate CLI with those claims exits nonzero even on an unanswered hook connection; that sibling's own CLI can send.
 - **Does not assert:** retired-link generations (the remote PTY unit tests cover retirement), real actors, or hostile processes outside the fixture.
 - **Platform coverage:** mac+linux.
 
@@ -539,11 +539,11 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** the y/N question on a terminal (the `trust_cli` unit tests own it); the list line's exact layout.
 - **Platform coverage:** mac+linux.
 
-##### config-trust/cli/002 — Changing one character of a role's command reads as `changed`.
+##### config-trust/cli/002 — Editing a role's command or placement reads as `changed`.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_config_trust.rs`).
 - **Agent:** none.
-- **Asserts:** after an approval, a one-character edit to a role `command` makes `list` show `changed`; restoring the text shows `current` again.
-- **Does not assert:** which other keys void an approval (unit tests own the field list).
+- **Asserts:** after an approval, a one-character command edit or changing the worker's `runs_in` from the default local to Substrate makes `list` show `changed`; explicit local and restoring the text show `current` again.
+- **Does not assert:** which other keys void an approval (unit tests own the remaining field list).
 - **Platform coverage:** mac+linux.
 
 ##### config-trust/cli/003 — `trust revoke` removes an approval and fails when there is nothing to revoke.
@@ -20926,11 +20926,34 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 #### substrate/commands
 
-##### substrate/commands/001 — An unreachable actor delegate fails within a bounded wait.
+##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python orchestrator in a direct host and local worker; no real agent or cluster.
-- **Asserts:** with the host's link cut and held down, delegate exits nonzero within 30 seconds, makes no delivery claim and leaves no task in the worker's inbox at that point.
+- **Asserts:** with the host's link cut and held down, delegate exits nonzero within 30 seconds, makes no delivery claim and leaves no task in the worker's inbox at that point; work-done for a real task, inbox send and card publish also finish nonzero without successful delivery claims when the link is cut or the isolated daemon is paused.
 - **Does not assert:** the final fate of a request after the link returns, or lost-reply deduplication.
+- **Platform coverage:** mac+linux.
+
+##### substrate/commands/002 — Actor-origin dispatch uses the recorded project and returns its result.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python caller in a direct host and local dispatched unit; no real agent or cluster.
+- **Asserts:** dispatch without --dir, from an unrelated actor-local cwd, creates the local unit under the caller's daemon-recorded project; the unit's real work-done --done returns its result to the actor caller's inbox.
+- **Does not assert:** dispatching a unit into a real cluster, repository checkout inside an actor, or interactive agent work.
+- **Platform coverage:** mac+linux.
+
+#### substrate/placement
+
+##### substrate/placement/001 — Role placement defaults to local, survives inheritance and rejects unknown values.
+- **Layer:** L2 target, config integration (`tests/e2e_control_plane.rs`), lane 1.
+- **Agent:** none.
+- **Asserts:** parsed local defaults equal explicit local, Substrate remains distinct for either role, extends inherits omitted placement and permits an explicit local override; an unknown value produces a clear error naming both accepted choices.
+- **Does not assert:** actual actor startup or approval persistence (`config-trust/cli/002` covers approval).
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/002 — A configured mixed team reports tasks and clears in the same actor.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python local orchestrator and direct-host worker; no model, credential or cluster.
+- **Asserts:** runs_in in the project config selects the worker's Substrate placement without E2E_RUNS_IN; two delegates to a clear=true worker each start a new generation, deliver one correlated work-done report, and preserve the host identity and a durable-volume sentinel.
+- **Does not assert:** real Substrate routing, interactive agent work, remote mail attestation or either client's placement UI.
 - **Platform coverage:** mac+linux.
 
 #### substrate/pane

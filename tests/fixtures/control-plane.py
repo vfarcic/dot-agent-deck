@@ -191,7 +191,9 @@ while True:
                     env["DOT_AGENT_DECK_ATTACH_SOCKET"] = request["endpoint"]
                 if request.get("stop_hello"):
                     env["DOT_AGENT_DECK_E2E_STOP_HELLO"] = request["stop_hello"]
+                env.update(request.get("env", {}))
                 cli = subprocess.run([deck] + request["args"], env=env,
+                                     cwd=request.get("cwd"),
                                      capture_output=True, text=True, timeout=45)
                 result = {"code": cli.returncode, "stdout": cli.stdout, "stderr": cli.stderr}
                 # PTY-attached tests assert the actual visible result too.

@@ -897,6 +897,207 @@ fn pane_messages(plane: &Plane, pane: &str) -> Vec<Value> {
         .clone()
 }
 
+/// Scenario: Parse role placement as local by default or explicitly, and as Substrate for either role, then inherit and override it through extends. The resolved configuration must retain placement rather than silently treating every role as local.
+#[spec("substrate/placement/001")]
+#[test]
+fn placement_001_roles_keep_default_explicit_and_inherited_placement() {
+    let parse = |placement: &str| {
+        toml::from_str::<dot_agent_deck::project_config::ProjectConfig>(&format!(
+            "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='orchestrator'\ncommand='cat'\nstart=true\n{placement}\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\n{placement}\n"
+        )).expect("valid role configuration").orchestrations.remove(0).roles
+    };
+    let default = parse("");
+    let local = parse("runs_in='local'");
+    let remote = parse("runs_in='substrate'");
+    assert_eq!(default, local, "an omitted runs_in must mean local");
+    for (local, remote) in local.iter().zip(&remote) {
+        assert_ne!(
+            local, remote,
+            "runs_in must survive parsing for role {} instead of silently running it locally",
+            local.name
+        );
+    }
+    let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substrate'\n";
+    let inherited: dot_agent_deck::project_config::ProjectConfig = toml::from_str(&format!(
+        "{base}[[orchestrations]]\nname='inherited'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\ndescription='inherited placement'\n[[orchestrations]]\nname='overridden'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\nruns_in='local'\n"
+    )).unwrap();
+    let mut expected_remote = remote[1].clone();
+    expected_remote.description = Some("inherited placement".into());
+    assert_eq!(
+        inherited.orchestrations[1].roles[0], expected_remote,
+        "a patch that omits runs_in must inherit it"
+    );
+    assert_eq!(
+        inherited.orchestrations[2].roles[0], local[1],
+        "an explicit local patch must override the parent's Substrate placement"
+    );
+}
+
+/// Scenario: Load a project role whose runs_in misspells Substrate. Configuration loading must fail with an explanation naming the bad value and the accepted local and Substrate choices.
+#[spec("substrate/placement/001")]
+#[test]
+fn placement_001_unknown_role_placement_is_a_clear_config_error() {
+    let result = toml::from_str::<dot_agent_deck::project_config::ProjectConfig>(
+        "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substarte'\n",
+    );
+    let error = result
+        .expect_err("unknown runs_in must not silently launch a local role")
+        .to_string();
+    for word in ["substarte", "local", "substrate"] {
+        assert!(
+            error.contains(word),
+            "configuration error must name {word}: {error}"
+        );
+    }
+}
+
+/// Scenario: A local orchestrator spawns a worker whose project config selects Substrate, delegates a task and receives its work-done report. A second delegation to the clear=true worker must start a new generation in the same actor, preserving a file on its durable volume and delivering a second report.
+#[spec("substrate/placement/002")]
+#[test]
+fn placement_002_configured_mixed_team_reuses_the_worker_actor_after_clear() {
+    let plane = direct_plane();
+    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='substrate'\ncommand={}\n",
+        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
+    )).unwrap();
+    plane.daemon.approve_project_trust(&plane.repo);
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
+    let worker = plane
+        .records()
+        .into_iter()
+        .find(|r| r["tab_membership"]["role_name"] == "worker")
+        .expect("the configured worker is listed");
+    let pane = worker["pane_id_env"].as_str().unwrap();
+    plane.ready(pane);
+    assert_eq!(
+        worker["placement"]["runs_in"], "substrate",
+        "runs_in in the project config must place the worker in an actor without E2E_RUNS_IN: {worker}"
+    );
+    let pointer = plane.root.path().join(format!("state/sd/{pane}.current"));
+    let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap());
+    let before = substrate::wait_status(&host, "first worker is running", |s| {
+        s["state"] == "running"
+    });
+    let durable = host.join("home/placement-sentinel-2662");
+    std::fs::write(&durable, "must survive clear").unwrap();
+    for (index, marker) in ["MIXED-FIRST-2662", "MIXED-SECOND-2662"].iter().enumerate() {
+        assert_eq!(plane.probe(pane, json!({"idle":true}))["idle"], true);
+        let old_ready = plane.ready(pane);
+        std::fs::remove_file(plane.root.path().join(format!("ready-{pane}.json"))).unwrap();
+        ok_cli(&plane.cli(
+            "orchestrator",
+            &["delegate", "--to", "worker", "--task", marker],
+            false,
+            false,
+        ));
+        let fresh = plane.ready(pane);
+        assert_ne!(
+            fresh["agent"], old_ready["agent"],
+            "clear=true must replace the agent"
+        );
+        let task = pane_messages(&plane, pane)
+            .into_iter()
+            .find(|m| m.to_string().contains(marker))
+            .expect("task reaches the worker");
+        let id = task["id"].as_str().unwrap();
+        ok_cli(&plane.cli(
+            pane,
+            &["work-done", "--task-id", id, "--task", marker],
+            false,
+            false,
+        ));
+        let reports: Vec<_> = pane_messages(&plane, "orchestrator")
+            .into_iter()
+            .filter(|m| m["provenance"]["task_id"] == id)
+            .collect();
+        assert_eq!(
+            reports.len(),
+            1,
+            "one correlated report reaches the orchestrator"
+        );
+        assert!(reports[0].to_string().contains(marker), "{reports:?}");
+        assert_eq!(
+            std::fs::read_to_string(&pointer).unwrap(),
+            host.to_str().unwrap(),
+            "clear keeps the actor identity"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&durable).unwrap(),
+            "must survive clear"
+        );
+        substrate::wait_status(
+            &host,
+            "clear starts a new generation on the same host",
+            |s| {
+                s["generation"].as_u64()
+                    == before["generation"].as_u64().map(|g| g + index as u64 + 1)
+            },
+        );
+    }
+}
+
+/// Scenario: An actor runs dispatch with no directory argument from an unrelated actor-local working directory. The daemon must cut the local unit from that pane's recorded project, and the unit's real work-done CLI must return its result to the actor's inbox.
+#[spec("substrate/commands/002")]
+#[test]
+fn commands_002_actor_dispatch_uses_recorded_project_and_returns_its_result() {
+    let plane = direct_plane();
+    plane.placed("actor-dispatcher", "substrate", None);
+    let actor_cwd = plane.root.path().join("actor-only-directory");
+    std::fs::create_dir(&actor_cwd).unwrap();
+    let reply = plane.probe(
+        "actor-dispatcher",
+        json!({
+            "args":["dispatch", "actor-unit-2662", "--single", "--command", plane.command,
+                "--agent", "claude", "--task", "ACTOR-DISPATCH-TASK-2662"], "cwd":actor_cwd
+        }),
+    );
+    assert_eq!(
+        reply["code"], 0,
+        "dispatch from an actor must use its daemon-recorded project, not its actor-local cwd: {reply}"
+    );
+    let unit = RefCell::new(None);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *unit.borrow_mut() = plane.records().into_iter().find(|r| {
+                r["pane_id_env"] != "actor-dispatcher"
+                    && r["cwd"]
+                        .as_str()
+                        .is_some_and(|p| p.ends_with("repo-dispatch-actor-unit-2662"))
+            });
+            unit.borrow().is_some()
+        }),
+        "a successful dispatch must create its unit from the recorded project: {reply}"
+    );
+    let unit = unit.into_inner().unwrap();
+    assert!(
+        unit["placement"].is_null() || unit["placement"]["runs_in"] == "local",
+        "{unit}"
+    );
+    let unit_pane = unit["pane_id_env"].as_str().unwrap();
+    plane.ready(unit_pane);
+    ok_cli(&plane.cli(
+        unit_pane,
+        &[
+            "work-done",
+            "--done",
+            "--task",
+            "ACTOR-DISPATCH-RESULT-2662",
+        ],
+        false,
+        false,
+    ));
+    assert!(
+        common::wait_until(common::child_boot_budget(), || pane_messages(
+            &plane,
+            "actor-dispatcher"
+        )
+        .iter()
+        .any(|m| m.to_string().contains("ACTOR-DISPATCH-RESULT-2662"))),
+        "the unit's result must reach the actor caller's inbox"
+    );
+}
+
 /// Scenario: A local orchestrator delegates to a worker, first locally and then on a direct agent host. The worker runs the real task-scoped work-done CLI, which confirms the task and sends one correlated report to its orchestrator, allowing a follow-up delegation.
 #[spec("orchestration/work-done/033")]
 #[test]
@@ -1003,7 +1204,7 @@ fn delegate_001_substrate_orchestrator_reaches_a_local_worker() {
     }
 }
 
-/// Scenario: A pane on a direct agent host sends addressed requests claiming a local sibling's pane, its token, or both, including after a follow-on Hello. The daemon must return a refusal and leave the recipient's inbox unchanged; the sibling's own CLI remains able to send.
+/// Scenario: A pane on a direct agent host sends addressed requests claiming a local sibling's pane, its token, or both, including after a follow-on Hello. The daemon must refuse and leave the recipient's inbox unchanged, and the real delegate CLI with those foreign claims must exit nonzero even when the hook connection closes without an answer; the sibling's own CLI remains able to send.
 #[spec("control-plane/origin/004")]
 #[test]
 fn control_plane_origin_004_actor_cannot_claim_a_siblings_identity() {
@@ -1062,6 +1263,23 @@ fn control_plane_origin_004_actor_cannot_claim_a_siblings_identity() {
                 "a refused actor command changes no mail"
             );
         }
+        let reply = plane.probe(
+            "actor-sender",
+            json!({
+                "args":["delegate", "--to", "sibling", "--task", "FOREIGN-CLI-2662"],
+                "env":{"DOT_AGENT_DECK_PANE_ID":pane, "DOT_AGENT_DECK_PANE_CAPABILITY":token}
+            }),
+        );
+        assert!(
+            reply["code"].as_i64().is_some_and(|c| c != 0),
+            "a foreign-identity actor CLI must fail even when the link closes without an answer: {reply}"
+        );
+        assert!(
+            !pane_messages(&plane, "sibling")
+                .iter()
+                .any(|m| m.to_string().contains("FOREIGN-CLI-2662")),
+            "the refused CLI reaches no sibling"
+        );
     }
 }
 
@@ -1226,6 +1444,123 @@ fn commands_001_disconnected_actor_delegate_never_reports_success() {
         !pane_messages(&plane, "worker")
             .iter()
             .any(|m| m.to_string().contains("UNREACHABLE-DELEGATE-2662"))
+    );
+}
+
+/// Scenario: A worker receives a real delegated task, then its actor link is cut or the isolated daemon is paused. Its task-scoped work-done must finish within thirty seconds with a nonzero result and no successful delivery claim while no daemon answer is possible.
+#[spec("substrate/commands/001")]
+#[test]
+fn commands_001_unanswered_actor_work_done_never_claims_success() {
+    assert_unanswered_actor_command(0);
+}
+
+/// Scenario: A worker's actor link is cut or the isolated daemon is paused before it sends mail. Its real inbox send CLI must finish within thirty seconds with a nonzero result and no successful delivery claim while no daemon answer is possible.
+#[spec("substrate/commands/001")]
+#[test]
+fn commands_001_unanswered_actor_mail_never_claims_success() {
+    assert_unanswered_actor_command(1);
+}
+
+/// Scenario: A worker's actor link is cut or the isolated daemon is paused before it publishes a card. Its real card publish CLI must finish within thirty seconds with a nonzero result and no successful publication claim while no daemon answer is possible.
+#[spec("substrate/commands/001")]
+#[test]
+fn commands_001_unanswered_actor_cards_never_claim_success() {
+    assert_unanswered_actor_command(2);
+}
+
+fn assert_unanswered_actor_command(command_index: usize) {
+    let mut failures = Vec::new();
+    for offline in [true, false] {
+        let plane = direct_plane();
+        placed_team(&plane, "local", "substrate");
+        ok_cli(&plane.cli(
+            "orchestrator",
+            &["delegate", "--to", "worker", "--task", "OFFLINE-TASK-2662"],
+            false,
+            false,
+        ));
+        let task = pane_messages(&plane, "worker")
+            .into_iter()
+            .find(|m| m.to_string().contains("OFFLINE-TASK-2662"))
+            .expect("the worker has a real task");
+        let task_id = task["id"].as_str().unwrap();
+        let before = pane_messages(&plane, "orchestrator");
+        let paused = if offline {
+            let host = PathBuf::from(
+                std::fs::read_to_string(plane.root.path().join("state/sd/worker.current")).unwrap(),
+            );
+            substrate::cut(&host);
+            None
+        } else {
+            Some(PausedDaemon::new(plane.daemon.pid()))
+        };
+        let commands = [
+            vec![
+                "work-done",
+                "--task-id",
+                task_id,
+                "--task",
+                "OFFLINE-REPORT-2662",
+            ],
+            vec![
+                "inbox",
+                "send",
+                "--pane",
+                "orchestrator",
+                "--text",
+                "OFFLINE-MAIL-2662",
+            ],
+            vec![
+                "card",
+                "publish",
+                "--status",
+                "working",
+                "--summary",
+                "OFFLINE-CARD-2662",
+                "--json",
+            ],
+        ];
+        let args = &commands[command_index];
+        {
+            let began = std::time::Instant::now();
+            plane.enqueue("worker", json!({"args":args}));
+            let answered = common::wait_until(std::time::Duration::from_secs(30), || {
+                plane.root.path().join("reply-worker.json").is_file()
+            });
+            assert!(
+                answered,
+                "actor CLI must return within thirty seconds; cut={offline}, args={args:?}"
+            );
+            let reply = plane.reply("worker");
+            eprintln!(
+                "cut={offline}, args={args:?}, elapsed={:?}, result={reply}",
+                began.elapsed()
+            );
+            let stdout = reply["stdout"].as_str().unwrap_or_default().to_lowercase();
+            if !reply["code"].as_i64().is_some_and(|c| c != 0)
+                || began.elapsed() >= std::time::Duration::from_secs(30)
+                || stdout.contains("reported task")
+                || stdout.contains("delivered")
+                || stdout.contains("published")
+                || stdout.contains("\"ok\":true")
+            {
+                failures.push(format!("cut={offline}, args={args:?}: {reply}"));
+            }
+        }
+        drop(paused);
+        if offline {
+            let after = pane_messages(&plane, "orchestrator");
+            assert_eq!(
+                after.iter().map(|m| &m["id"]).collect::<Vec<_>>(),
+                before.iter().map(|m| &m["id"]).collect::<Vec<_>>(),
+                "an offline actor command must have delivered no mail at that point"
+            );
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unanswered actor commands must fail without claiming delivery:\n{}",
+        failures.join("\n")
     );
 }
 

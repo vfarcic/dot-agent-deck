@@ -272,9 +272,7 @@ fn cli_001_approve_yes_then_list_shows_current() {
     assert_eq!(state_word(&line), Some("current"), "list line: {line:?}");
 }
 
-/// Scenario: Approve a project with `--yes`, then change one character of a
-/// role's `command` in its `.dot-agent-deck.toml`. `trust list` must now mark
-/// the approval `changed`, and putting the text back marks it `current` again.
+/// Scenario: Approve a project with `--yes`, then edit a role's command or change its placement from local to Substrate. Each edit makes `trust list` mark the approval changed, and restoring the approved configuration marks it current again; explicit local placement matches the default.
 #[spec("config-trust/cli/002")]
 #[test]
 fn cli_002_editing_one_character_reads_as_changed() {
@@ -287,6 +285,21 @@ fn cli_002_editing_one_character_reads_as_changed() {
     write_trust_config(&sandbox.project, CODER_COMMAND, false);
     let line = sandbox.list_line().expect("the approval is still listed");
     assert_eq!(state_word(&line), Some("current"), "list line: {line:?}");
+
+    let path = sandbox.project.join(".dot-agent-deck.toml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    for (placement, expected) in [("local", "current"), ("substrate", "changed")] {
+        std::fs::write(&path, format!("{original}runs_in = '{placement}'\n")).unwrap();
+        let line = sandbox.list_line().expect("the approval is still listed");
+        assert_eq!(
+            state_word(&line),
+            Some(expected),
+            "changing the worker's runs_in to {placement} must be reflected in approval: {line}"
+        );
+    }
+    std::fs::write(&path, original).unwrap();
+    let line = sandbox.list_line().expect("restored approval is listed");
+    assert_eq!(state_word(&line), Some("current"), "{line}");
 }
 
 /// Scenario: Approve a project, then `trust revoke <project>`: it exits 0 and
