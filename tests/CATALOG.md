@@ -1112,7 +1112,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
 - **Agent:** none; in-memory Claude and Codex journal records (Codex is resumed since #2492).
-- **Asserts:** single pane and dispatch items list their attempt, name, type and folder with a `resume` verdict; the latest session by sequence wins even when the reader order differs; older replies without the additive fields still read; a team with twenty attempts lists sixteen distinct agents and reports four omitted.
+- **Asserts:** single pane and dispatch items list their attempt, name, type and folder with a `resume` verdict; the latest session by sequence wins even when the reader order differs; older replies without the additive fields still read; a team with twenty attempts derives all twenty distinct agents, and its fitted reply lists sixteen and reports four omitted (issue #2751: only a reply is cut).
 - **Does not assert:** filesystem checks, process liveness, or starting an agent.
 - **Platform coverage:** mac+linux.
 
@@ -1385,7 +1385,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`), an in-memory journal and launch records.
 - **Agent:** none: seventeen recorded Claude Code attempts of one plain pane.
-- **Asserts:** the item lists sixteen agents and one omitted; the first, whose conversation only the omitted seventeenth shares, is `none` / `ambiguous-record` rather than `resume`; the others are `resume` (PR #2497 review: the duplicate-session check runs over every attempt before the list is bounded).
+- **Asserts:** the derived item names all seventeen, the first and the seventeenth, which share a conversation, both `none` / `ambiguous-record`; the fitted reply lists the fifteen `resume` agents first and then the first attempt, still `none` / `ambiguous-record`, leaving the seventeenth out (PR #2497 review: the duplicate-session check runs over every attempt before the list is bounded; issue #2751: only a reply is cut).
 - **Does not assert:** an act-time refusal of such a restore (the verdict is what offers it).
 - **Platform coverage:** mac+linux.
 
@@ -2631,6 +2631,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** with daemon B's restart queuing the role's card before the save, the cleanup drops the orchestration tab with its pane, and the session the save returns carries no position.
 - **Does not assert:** that the session reaches the file on disk, what a restore does with a position, a tab that keeps another live pane, or a PTY run.
 - **Platform coverage:** all.
+
+##### journal/restore/285 — An item lists its interrupted agents first, and a cut list does not call the rest older.
+
+- **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`), an in-memory journal and launch records, through `fit_list` and `fit_show`.
+- **Agent:** none: twenty recorded Claude Code attempts of one dispatched unit, sixteen exited and the newest four interrupted with a conversation each.
+- **Asserts:** the fitted reply lists sixteen agents and four omitted: the four interrupted agents first, in the order they started, each `resume`, then the finished ones newest first; an incomplete launch-record read, which gives every agent the same verdict, lists them in the same order; with sixteen older interrupted agents that have no launch record, a newer one that can resume leads the list rather than being left out; the omitted wording is "4 more agents are not shown." ("1 more agent is not shown." for one), not the list's "older items"; a show cuts the item the same way; across a unit's own work and its delegation's, "newest" is when each attempt started, so the unit's finished attempt newer than the delegation's seventeen is kept and the delegation's three oldest are left out (issue #2751).
+- **Does not assert:** how the TUI, the CLI or the desktop app lay the sentence out, which each reads from the shared wording.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/286 — The restart's plan claims an interrupted agent past the list's cut, as the stop gate forecast it.
+
+- **Layer:** L1 unit over a real work journal, launch records and retained store in a temporary state directory (`src/auto_restore.rs`, `tests`), calling `forecast_batch` and the automatic restore's `plan`.
+- **Agent:** none: seventeen recorded Claude Code attempts of one dispatched unit in a dead run, the first sixteen exited and the seventeenth interrupted by a daemon shutdown with its own session recorded.
+- **Asserts:** the stop gate's forecast for the seventeenth is `conversation`, and the next start's plan claims exactly that attempt, to resume it (issue #2751: the plan read the list's sixteen-agent cut and left it out, while the forecast let the stop through). The restore that plan sends may name up to `MAX_AUTO_RESTORE` agents of one item, where a client's names at most sixteen (`agent_restore::tests::a_repeated_or_oversized_selection_is_refused_before_anything_is_read`).
+- **Does not assert:** the restore itself starting the agent, a role's seat, or more interrupted agents than one start brings back (`MAX_AUTO_RESTORE`).
+- **Platform coverage:** mac+linux.
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 

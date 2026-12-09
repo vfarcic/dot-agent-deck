@@ -88,7 +88,7 @@ Each item is work a restart stopped before it finished:
 - **Orchestrations** started from a client or a schedule, as one item per team.
 - **Other agents** you or a plain schedule started in a folder of yours, grouped under **Other agents**.
 
-Each item shows its name, branch and worktree (or folder), who started it, its last recorded step and, when it can be read, a line of Git facts: whether the worktree exists, uncommitted changes, commits on no remote, whether the branch exists, and its pull request (`pull request open`, `merged`, `closed`, `no pull request`, or `pull request unknown` when the GitHub CLI could not tell). Finished, closed or running work is listed only when it carries a report nobody received. The deck forgets old items after a while, leaving their worktrees and branches on disk, so reclaim what you do not need while it is listed.
+Each item shows its name, branch and worktree (or folder), who started it, its last recorded step and, when it can be read, a line of Git facts: whether the worktree exists, uncommitted changes, commits on no remote, whether the branch exists, and its pull request (`pull request open`, `merged`, `closed`, `no pull request`, or `pull request unknown` when the GitHub CLI could not tell). An item's details list its agents and whether each can come back, the ones the restart interrupted first; an item with more than 16 agents lists 16 and says how many more are not shown. Finished, closed or running work is listed only when it carries a report nobody received. The deck forgets old items after a while, leaving their worktrees and branches on disk, so reclaim what you do not need while it is listed.
 
 ### Reports nobody received
 
