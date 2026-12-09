@@ -9,11 +9,13 @@ on:
       - 'xtask/site/**'
       - 'src/published_docs.rs'
       - '.github/workflows/docs.yml'
-  # Issue #2731: the push run on `main` exists to save the one Rust cache entry
-  # every PR's run restores (`save-if` on the rust-cache step below). Without
-  # it no `main` entry existed, so each PR saved its own, which no other PR can
-  # read (8 entries, 1.8 GB on 2026-12-08) in the 10 GB budget that `main`'s
-  # caches are evicted from.
+  # Issue #2731: the push run on `main` exists to save the Rust cache entry a
+  # PR's run restores (`save-if` on the rust-cache step below). Without it no
+  # `main` entry existed, so each PR saved its own, which no other PR can read
+  # (8 entries, 1.8 GB on 2026-12-08) in the 10 GB budget that `main`'s caches
+  # are evicted from. `main` keeps one entry per cache key (a `Cargo.lock` or
+  # toolchain change makes a new key); GitHub evicts an entry nobody has
+  # restored for 7 days.
   # docs-preview.yml deploys only for `pull_request` runs, so a push run builds
   # and checks the site and deploys nothing.
   push:
