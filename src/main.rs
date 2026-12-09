@@ -1853,6 +1853,68 @@ fn send_signal_and_report_ack(json: &str, verb: &str, subject: &str) -> ExitCode
     }
 }
 
+/// PRD #2662 M3: how long a request from a Substrate actor over the attach
+/// protocol (`inbox send`, `roles`, `card list`/`catalog`/`act`) waits for the
+/// deck's answer through the agent host's link before it fails as
+/// unconfirmed. Outside an actor these commands wait as they always did.
+const ACTOR_REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// PRD #2662 M3: [`ACTOR_REPLY_LIMIT`] for `close`, whose answer follows the
+/// agents' own teardown.
+const ACTOR_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// PRD #2662 M3: `run`, bounded by `limit` when this agent runs in a
+/// Substrate actor. A request the deck does not answer in time is a failure,
+/// never a success: a change (`changes`) may or may not have been made, and a
+/// read reports that it got no answer.
+async fn bounded_in_actor(
+    what: &str,
+    changes: bool,
+    limit: std::time::Duration,
+    run: impl std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
+) -> dot_agent_deck::roles_cli::CliOutput {
+    match unanswered_in_actor(what, changes, limit, run).await {
+        Ok(output) => output,
+        Err(stderr) => dot_agent_deck::roles_cli::CliOutput {
+            stdout: String::new(),
+            stderr,
+            code: 1,
+        },
+    }
+}
+
+/// [`bounded_in_actor`] for any output: `Err` carries what to print on
+/// stderr when the deck did not answer in time.
+async fn unanswered_in_actor<T>(
+    what: &str,
+    changes: bool,
+    limit: std::time::Duration,
+    run: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    if !dot_agent_deck::agent_link::in_agent_host() {
+        return Ok(run.await);
+    }
+    tokio::time::timeout(limit, run).await.map_err(|_| {
+        format!(
+            "{}\n",
+            if changes {
+                unconfirmed_from_actor(what)
+            } else {
+                unanswered_from_actor(what)
+            }
+        )
+    })
+}
+
+/// PRD #2662 M3: what a read from a Substrate actor says when the deck did not
+/// answer it.
+fn unanswered_from_actor(what: &str) -> String {
+    format!(
+        "Error: the deck did not answer this {what}. This agent runs in a Substrate actor, and \
+         its link to the deck may be down. Try again later."
+    )
+}
+
 /// PRD #2662 M3: what a command from a Substrate actor says when the deck did
 /// not answer it: it may or may not have arrived.
 fn unconfirmed_from_actor(what: &str) -> String {
@@ -4818,7 +4880,21 @@ async fn run_close_cli(args: dot_agent_deck::close_cli::CloseArgs) -> ExitCode {
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    let output = dot_agent_deck::close_cli::run_close(&client, &args, &identity).await;
+    let output = match unanswered_in_actor(
+        "close",
+        true,
+        ACTOR_CLOSE_LIMIT,
+        dot_agent_deck::close_cli::run_close(&client, &args, &identity),
+    )
+    .await
+    {
+        Ok(output) => output,
+        Err(stderr) => dot_agent_deck::close_cli::CloseOutput {
+            stdout: String::new(),
+            stderr,
+            code: 1,
+        },
+    };
     print!("{}", output.stdout);
     eprint!("{}", output.stderr);
     ExitCode::from(output.code)
@@ -5024,9 +5100,13 @@ fn run_card_cli(action: CardAction) -> ExitCode {
             },
             daemon_card_catalog,
         ),
-        CardAction::List => run_card_attach(|client| async move { cli::run_list(&client).await }),
+        CardAction::List => run_card_attach_bounded("card list", false, |client| async move {
+            cli::run_list(&client).await
+        }),
         CardAction::Catalog { json } => {
-            run_card_attach(move |client| async move { cli::run_catalog(&client, json).await })
+            run_card_attach_bounded("card catalog", false, move |client| async move {
+                cli::run_catalog(&client, json).await
+            })
         }
         CardAction::Act {
             entry,
@@ -5049,7 +5129,7 @@ fn run_card_cli(action: CardAction) -> ExitCode {
                 json,
             };
             let in_pane = std::env::var(DOT_AGENT_DECK_PANE_ID).is_ok_and(|v| !v.trim().is_empty());
-            run_card_attach(move |client| async move {
+            run_card_attach_bounded("card action", true, move |client| async move {
                 cli::run_act(&client, &args, in_pane, std::io::stdin()).await
             })
         }
@@ -5183,6 +5263,27 @@ where
     run(DaemonClient::new(client_attach_socket_path())).await
 }
 
+/// [`run_card_attach`], bounded by [`ACTOR_REPLY_LIMIT`] from a Substrate
+/// actor ([`bounded_in_actor`]).
+#[tokio::main]
+async fn run_card_attach_bounded<F, Fut>(
+    what: &str,
+    changes: bool,
+    run: F,
+) -> dot_agent_deck::roles_cli::CliOutput
+where
+    F: FnOnce(DaemonClient) -> Fut,
+    Fut: std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
+{
+    bounded_in_actor(
+        what,
+        changes,
+        ACTOR_REPLY_LIMIT,
+        run(DaemonClient::new(client_attach_socket_path())),
+    )
+    .await
+}
+
 /// `dot-agent-deck roles` — issue #1947. See [`dot_agent_deck::roles_cli`].
 #[tokio::main]
 async fn run_roles_cli(
@@ -5190,7 +5291,15 @@ async fn run_roles_cli(
     address: dot_agent_deck::orchestrator_address::MessageAddress,
 ) -> ExitCode {
     let client = DaemonClient::new(client_attach_socket_path());
-    print_cli_output(dot_agent_deck::roles_cli::run_roles(&client, json, &address).await)
+    print_cli_output(
+        bounded_in_actor(
+            "roles request",
+            false,
+            ACTOR_REPLY_LIMIT,
+            dot_agent_deck::roles_cli::run_roles(&client, json, &address),
+        )
+        .await,
+    )
 }
 
 /// `dot-agent-deck inbox send` — issue #1947. Connect-only, like `close`:
@@ -5219,7 +5328,15 @@ async fn run_inbox_send_cli(
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    print_cli_output(dot_agent_deck::roles_cli::run_send(&client, &identity, address, text).await)
+    print_cli_output(
+        bounded_in_actor(
+            "message",
+            true,
+            ACTOR_REPLY_LIMIT,
+            dot_agent_deck::roles_cli::run_send(&client, &identity, address, text),
+        )
+        .await,
+    )
 }
 
 #[tokio::main]
