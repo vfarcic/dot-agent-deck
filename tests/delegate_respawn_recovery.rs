@@ -2038,12 +2038,13 @@ async fn addendum_with(fx: &Fixture, task: &str) -> DelegateAddendumReply {
         },
         &fx.daemon.state,
         &fx.daemon.registry,
-        None,
+        // The orchestrator generation the hook socket would attest.
+        Some(fx.orchestrator_agent_id.as_str()),
     )
     .await
 }
 
-/// Scenario: Delegate a task to a `clear = true` `coder` and let its worker take it, then send an addendum with `--supersede`, since a plain delegate is refused as busy. A new agent takes the addendum alone, the one that was working is gone, and after one `work-done` the worker takes the next task. On a `clear = false` worker the agent that was working takes the addendum and keeps running, and the addendum replaces the original task, so one `work-done` leaves it free too. Then the same on a `clear = true` worker with `delegate --addendum`: the agent that was working takes the addendum, naming the original task's id, keeps running, still owes exactly one `work-done`, and one report for the original task leaves it free.
+/// Scenario: Delegate a task to a `clear = true` `coder`, let its worker take it, and send `delegate --addendum`: the same agent takes the addendum naming the task's id, keeps running, owes one `work-done`, and one report for the task frees it. Sending the addition with `--supersede` instead replaces that agent with a new one that takes the addendum alone, while on a `clear = false` worker the working agent takes it and keeps running. In every case one `work-done` leaves the worker free for its next task.
 ///
 /// Issue #1784: `--supersede` keeps its documented meaning (abandon the task and
 /// replace it, which restarts a `clear = true` worker), and `--addendum` is the

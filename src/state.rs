@@ -13401,7 +13401,7 @@ impl AppState {
             let orchestrator_agent_id = sender_agent_id
                 .map(str::to_string)
                 .or_else(|| registry.pane_current_agent_id(&orchestrator_pane_id));
-            let message_id = registry.inbox().mint_id();
+            let message_id = registry.inbox().mint_id_for(&pane_id);
             message_ids.push(message_id.to_string());
             delivered_panes.push(crate::event::DeliveredPane {
                 role: target_role.clone(),
@@ -13743,12 +13743,28 @@ pub async fn handle_delegate_addendum(
             .map(|identity| identity.name().to_string());
         (targets, unresolved, orchestration)
     };
-    let orchestrator_agent_id = sender_agent_id
-        .map(str::to_owned)
-        .or_else(|| registry.pane_current_agent_id(&signal.pane_id));
-    let orchestrator = orchestrator_agent_id
-        .as_deref()
-        .map(|agent| crate::inbox::Recipient::bound(&signal.pane_id, agent));
+    // PR #2761 review: the addendum is Trusted text from the orchestrator, so
+    // it is sent only for the generation the caller's token attests (the hook
+    // socket refuses an unattested one before it gets here), never for
+    // whichever agent the claimed pane holds now.
+    let Some(orchestrator_agent_id) = sender_agent_id else {
+        return DelegateAddendumReply {
+            error: Some(
+                "the addendum's sender is not attested by a hook capability token, so it \
+                 was not sent"
+                    .to_string(),
+            ),
+            ..Default::default()
+        };
+    };
+    let orchestrator = Some(crate::inbox::Recipient::bound(
+        &signal.pane_id,
+        orchestrator_agent_id,
+    ));
+    // PR #2761 review: one deadline for the whole request, so waiting on
+    // several workers' dispatches cannot outlast the CLI's wait for the answer
+    // and post after it gave up.
+    let deadline = tokio::time::Instant::now() + ADDENDUM_ORDER_WAIT;
     let mut delivered: Vec<AddendumDelivery> = Vec::new();
     let mut refused: Vec<AddendumRefusal> = Vec::new();
     for (role, pane_id) in targets {
@@ -13758,8 +13774,9 @@ pub async fn handle_delegate_addendum(
             &role,
             &pane_id,
             orchestrator.clone(),
-            orchestrator_agent_id.as_deref(),
+            orchestrator_agent_id,
             orchestration.as_deref(),
+            deadline,
         )
         .await
         {
@@ -13785,19 +13802,29 @@ pub async fn handle_delegate_addendum(
 
 /// [`handle_delegate_addendum`] for one worker pane: the post, or the sentence
 /// saying why nothing was posted.
+#[allow(clippy::too_many_arguments)]
 async fn post_addendum_to(
     registry: &Arc<AgentPtyRegistry>,
     signal: &crate::event::DelegateAddendumSignal,
     role: &str,
     pane_id: &str,
     orchestrator: Option<crate::inbox::Recipient>,
-    orchestrator_agent_id: Option<&str>,
+    orchestrator_agent_id: &str,
     orchestration: Option<&str>,
+    deadline: tokio::time::Instant,
 ) -> Result<crate::event::AddendumDelivery, String> {
     use crate::inbox_hub::{AddendumMiss, AddendumPostError};
     let order = registry.pane_dispatch_order_lock(pane_id);
     let dispatch = registry.pane_dispatch_lock(pane_id);
-    let ordered = tokio::time::timeout(ADDENDUM_ORDER_WAIT, async {
+    // PR #2761 review: a `delegate` can reply before its detached dispatch
+    // has taken this pane's order lock, so the addendum first waits for every
+    // task minted for the pane to be posted, then queues behind any dispatch
+    // still holding the locks.
+    let ordered = tokio::time::timeout_at(deadline, async {
+        registry
+            .inbox()
+            .wait_for_pane_posts(pane_id, deadline)
+            .await;
         let order = order.lock().await;
         let dispatch = dispatch.lock().await;
         (order, dispatch)
@@ -13840,7 +13867,7 @@ async fn post_addendum_to(
     let mut content = crate::inbox::Content {
         from: crate::inbox::Sender::Agent {
             pane_id: signal.pane_id.clone(),
-            agent_id: orchestrator_agent_id.unwrap_or_default().to_string(),
+            agent_id: orchestrator_agent_id.to_string(),
             role: None,
             orchestration: orchestration.map(str::to_string),
         },
@@ -13874,14 +13901,21 @@ async fn post_addendum_to(
             .any(|(pane, agent)| pane == pane_id && *agent == worker_agent_id)
     };
     let id = hub
-        .post_addendum(worker, role, orchestrator, &task_id, content, &still_live)
+        .post_addendum(
+            worker,
+            role,
+            orchestrator,
+            &task_id,
+            content,
+            spill,
+            &still_live,
+        )
         .map_err(|error| match error {
             AddendumPostError::Miss(miss) => miss_reason(miss),
             AddendumPostError::Refused(error) => {
                 format!("the worker's inbox refused the addendum ({error})")
             }
         })?;
-    hub.own_spill(spill, &id);
     Ok(crate::event::AddendumDelivery {
         role: role.to_string(),
         pane_id: pane_id.to_string(),

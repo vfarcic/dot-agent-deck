@@ -2189,6 +2189,11 @@ impl DaemonMessage {
             // An invocation speaks for one agent generation's pane, so it
             // needs a token that attests an agent, as the inbox verbs do.
             | DaemonMessage::ComposerInvocation(_)
+            // Issue #1784 (PR #2761 review): an addendum goes into a worker's
+            // task as Trusted text from its orchestrator, so it names that
+            // orchestrator only by an attested generation. Every CLI that can
+            // send it forwards its token, so warn mode has nothing to admit.
+            | DaemonMessage::DelegateAddendum(_)
             | DaemonMessage::Ack(_) => true,
             // PRD #2374: checked in its own arm against the agent it names
             // (`hook_provenance::classify_event`), so a refusal carries the
@@ -2197,7 +2202,6 @@ impl DaemonMessage {
             // PRD #2557: checked in its own arm, as a card publish is.
             DaemonMessage::FleetViewSend(_) => false,
             DaemonMessage::Delegate(_)
-            | DaemonMessage::DelegateAddendum(_)
             | DaemonMessage::WorkDone(_)
             | DaemonMessage::HookCapabilities(_)
             | DaemonMessage::WorkDoneTask(_)

@@ -533,6 +533,11 @@ struct DelegateWatch {
     /// to. An addendum is watched like a task, owes its own notices, and goes
     /// with its task when the task is reported.
     addendum_of: Option<String>,
+    /// Issue #1784 (PR #2761 review): set on an addendum not yet handed over
+    /// when its task's report was admitted, so that report cannot cover it
+    /// even if the worker takes it while the report is saved. Cleared if that
+    /// report fails and the task opens again.
+    missed_report: bool,
 }
 
 type AgentKey = (String, String);
@@ -637,8 +642,11 @@ struct HubState {
     /// What tasks that turned undeliverable because their worker exited left
     /// owing, collected for [`InboxHub::agent_exited`]'s caller.
     exited_ledgers: Vec<DelegateLedger>,
-    /// Ids minted for a delegated task that is not yet posted, nor abandoned.
-    pending_posts: HashSet<String>,
+    /// Ids minted for a delegated task that is not yet posted, nor abandoned,
+    /// with the worker pane the task is for when the minter named it (issue
+    /// #1784: an addendum waits for a task to its pane that is still on its
+    /// way, [`InboxHub::wait_for_pane_posts`]).
+    pending_posts: HashMap<String, Option<String>>,
     /// PRD #1666 §2.8: where a recipient's card is told a message could not
     /// reach it — the daemon's delivery-notice channel, installed by
     /// [`InboxHub::set_card_notice_sink`]. Nothing is owed while it is unset.
@@ -1023,7 +1031,7 @@ impl InboxHub {
                 pooled: Arc::new(Notify::new()),
                 rings: HashMap::new(),
                 exited_ledgers: Vec::new(),
-                pending_posts: std::collections::HashSet::new(),
+                pending_posts: HashMap::new(),
                 card_notice_sink: None,
                 owed_card_notices: Vec::new(),
                 late_acks: HashMap::new(),
@@ -1633,10 +1641,43 @@ impl InboxHub {
     /// [`Self::abandon_post`] gives it up, so a caller can wait for the post
     /// ([`Self::wait_for_posts`]).
     pub fn mint_id(&self) -> MessageId {
+        self.mint_pending(None)
+    }
+
+    /// [`Self::mint_id`] for a task to `pane_id`, which
+    /// [`Self::wait_for_pane_posts`] then waits for (issue #1784).
+    pub fn mint_id_for(&self, pane_id: &str) -> MessageId {
+        self.mint_pending(Some(pane_id.to_string()))
+    }
+
+    fn mint_pending(&self, pane_id: Option<String>) -> MessageId {
         let mut st = self.lock();
         let id = MessageId::generate(st.inbox.deck());
-        st.pending_posts.insert(id.to_string());
+        st.pending_posts.insert(id.to_string(), pane_id);
         id
+    }
+
+    /// Issue #1784: wait, until `deadline`, for every task minted for
+    /// `pane_id` ([`Self::mint_id_for`]) to be posted or abandoned. A
+    /// `delegate` replies before its detached dispatch may have started, so an
+    /// addendum sent right after it waits here for that task rather than
+    /// finding nothing to add to. Answers whether none is pending.
+    pub async fn wait_for_pane_posts(&self, pane_id: &str, deadline: tokio::time::Instant) -> bool {
+        loop {
+            let pending = {
+                let st = self.lock();
+                st.pending_posts
+                    .values()
+                    .any(|pane| pane.as_deref() == Some(pane_id))
+            };
+            if !pending {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// PRD #1666 S5: the task minted under `id` will not be posted (its
@@ -1647,7 +1688,7 @@ impl InboxHub {
     pub fn abandon_post(&self, id: &str) {
         let removed = self
             .lock_in_drop(crate::lock_rank::OnPoison::Recover)
-            .is_some_and(|mut st| st.pending_posts.remove(id));
+            .is_some_and(|mut st| st.pending_posts.remove(id).is_some());
         if removed {
             self.changed.notify_waiters();
         }
@@ -1661,7 +1702,7 @@ impl InboxHub {
         loop {
             let pending = {
                 let st = self.lock();
-                ids.iter().any(|id| st.pending_posts.contains(id))
+                ids.iter().any(|id| st.pending_posts.contains_key(id))
             };
             if !pending {
                 return true;
@@ -1891,6 +1932,7 @@ impl InboxHub {
                     end: Some(tx),
                     ledger,
                     addendum_of: None,
+                    missed_report: false,
                 },
             );
             if let Some((path, bytes)) = spill.take() {
@@ -1953,6 +1995,7 @@ impl InboxHub {
     /// asked whether the worker still holds its pane, and the task is looked
     /// up again, so an addendum is never posted to a generation that has gone
     /// or for a task its report has already settled.
+    #[allow(clippy::too_many_arguments)]
     pub fn post_addendum(
         &self,
         worker: Recipient,
@@ -1960,6 +2003,7 @@ impl InboxHub {
         orchestrator: Option<Recipient>,
         task_id: &str,
         content: Content,
+        spill: MintedSpill,
         worker_holds: &dyn Fn() -> bool,
     ) -> Result<MessageId, AddendumPostError> {
         let Some(agent) = worker.agent_id.clone() else {
@@ -2011,8 +2055,16 @@ impl InboxHub {
                     end: None,
                     ledger: DelegateLedger::default(),
                     addendum_of: Some(task_id.to_string()),
+                    missed_report: false,
                 },
             );
+            // PR #2761 review: a saved long body is held as its task's is,
+            // until the task is retired, not on ordinary retention: the
+            // worker may need it again after taking the excerpt.
+            if let Some((path, bytes)) = spill.take() {
+                st.spills.own_task(path, id.as_str(), bytes, &worker);
+                self.record_spills(st);
+            }
             id
         };
         info!(
@@ -2427,7 +2479,7 @@ impl InboxHub {
                 // the orchestrator to `--supersede` (that replaces the task).
                 Some(task_id) => (
                     ADDENDUM_UNDELIVERED_SUBJECT,
-                    compose_addendum_undelivered_notice(&id, task_id, &watch.role, held),
+                    compose_addendum_overdue_notice(&id, task_id, &watch.role),
                 ),
                 None => (
                     UNDELIVERED_SUBJECT,
@@ -5181,6 +5233,29 @@ fn addendum_target_in(
     found.ok_or(miss)
 }
 
+/// Issue #1784 (PR #2761 review): mark (`missed = true`) the addenda of
+/// `task_id` not yet handed over as missed by the report just admitted, or
+/// clear the mark (`missed = false`) when that report failed and the task is
+/// open again.
+fn mark_addenda_missed(st: &mut HubState, task_id: &str, worker_pane: &str, missed: bool) {
+    let HubState {
+        delegates, inbox, ..
+    } = st;
+    for (id, watch) in delegates.iter_mut() {
+        if watch.addendum_of.as_deref() != Some(task_id) {
+            continue;
+        }
+        if !missed {
+            watch.missed_report = false;
+        } else if inbox
+            .get(id, worker_pane)
+            .is_some_and(|message| matches!(message.state, MessageState::Queued))
+        {
+            watch.missed_report = true;
+        }
+    }
+}
+
 /// How many watched tasks to `pane_id` are still live: those a newer
 /// delegation to the pane retires as it goes in.
 fn live_delegates_locked(st: &HubState, pane_id: &str) -> usize {
@@ -5457,8 +5532,6 @@ fn retire_reported_task(st: &mut HubState, now: Instant, task_id: &str, worker_p
     let _ = st
         .inbox
         .retire(now, task_id, worker_pane, UndeliverableReason::Superseded);
-    st.spills
-        .release_tasks(worker_pane, |message, _| message == task_id);
     // Issue #1784: the task's addenda go with it. One the worker never took
     // was not part of the report, so its orchestrator is told.
     let addenda: Vec<String> = st
@@ -5478,14 +5551,28 @@ fn retire_reported_task(st: &mut HubState, now: Instant, task_id: &str, worker_p
         let _ = st
             .inbox
             .retire(now, &id, worker_pane, UndeliverableReason::Superseded);
-        if never_taken && let Some(to) = watch.orchestrator {
+        if (never_taken || watch.missed_report)
+            && let Some(to) = watch.orchestrator
+        {
             st.owed_notices.push((
                 to,
                 ADDENDUM_UNDELIVERED_SUBJECT,
-                compose_addendum_after_report_notice(&id, task_id, &watch.role),
+                compose_addendum_after_report_notice(&id, task_id, &watch.role, true),
             ));
         }
     }
+    // The task's saved body, and its addenda's (PR #2761 review): an addendum
+    // the worker took has no watch left to name it by, so every task-held
+    // body on the pane whose message has ended goes, as a supersession
+    // releases them. The pane holds no other open task: a newer one would
+    // have superseded this one.
+    let HubState { inbox, spills, .. } = st;
+    spills.release_tasks(worker_pane, |message, _| {
+        message == task_id
+            || inbox
+                .get(message, worker_pane)
+                .is_none_or(|message| message.state.is_terminal())
+    });
 }
 
 fn remove_watch(st: &mut HubState, id: &str) -> Option<DelegateWatch> {
@@ -5836,7 +5923,10 @@ fn owe_admission_notices(st: &mut HubState, key: &AgentKey) -> bool {
         return false;
     };
     let code = episode.code.clone();
-    let mut told: Vec<(Recipient, String, Vec<String>)> = Vec::new();
+    // Per orchestrator: the role, its tasks' ids, and its addenda's ids, which
+    // are named apart (issue #1784): an addendum is never resent with
+    // --supersede, which would abandon the task it adds to.
+    let mut told: Vec<(Recipient, String, Vec<String>, Vec<String>)> = Vec::new();
     let mut watched: Vec<(&String, &DelegateWatch)> = st
         .delegates
         .iter()
@@ -5852,14 +5942,32 @@ fn owe_admission_notices(st: &mut HubState, key: &AgentKey) -> bool {
         if orchestrator.pane_id == key.0 || episode.told.contains(orchestrator) {
             continue;
         }
-        match told.iter_mut().find(|(to, _, _)| to == orchestrator) {
-            Some((_, _, ids)) => ids.push(id.clone()),
-            None => told.push((orchestrator.clone(), watch.role.clone(), vec![id.clone()])),
+        let entry = match told.iter_mut().position(|(to, ..)| to == orchestrator) {
+            Some(at) => &mut told[at],
+            None => {
+                told.push((
+                    orchestrator.clone(),
+                    watch.role.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                ));
+                told.last_mut().expect("just pushed")
+            }
+        };
+        if watch.addendum_of.is_some() {
+            entry.3.push(id.clone());
+        } else {
+            entry.2.push(id.clone());
         }
     }
     let notices: Vec<_> = told
         .into_iter()
-        .map(|(to, role, ids)| (to, compose_admission_refused_notice(&role, &ids, &code)))
+        .map(|(to, role, ids, addenda)| {
+            (
+                to,
+                compose_admission_refused_notice(&role, &ids, &addenda, &code),
+            )
+        })
         .collect();
     if let Some(episode) = st.admission_refused.get_mut(key) {
         episode
@@ -5885,29 +5993,56 @@ const ADMISSION_NOTICE_MAX_IDS: usize = 5;
 /// refused, with `code`, a request of its worker in `role` for its messages,
 /// naming the tasks `ids` it delegated to that worker. Composed by the deck
 /// from fixed words; the role is quoted as untrusted.
-pub fn compose_admission_refused_notice(role: &str, ids: &[String], code: &str) -> String {
-    let named = ids
-        .iter()
-        .take(ADMISSION_NOTICE_MAX_IDS)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    let more = ids.len().saturating_sub(ADMISSION_NOTICE_MAX_IDS);
-    let tasks = if more > 0 {
-        format!("{named} and {more} more")
-    } else {
-        named
+pub fn compose_admission_refused_notice(
+    role: &str,
+    ids: &[String],
+    addenda: &[String],
+    code: &str,
+) -> String {
+    let name = |ids: &[String]| {
+        let named = ids
+            .iter()
+            .take(ADMISSION_NOTICE_MAX_IDS)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = ids.len().saturating_sub(ADMISSION_NOTICE_MAX_IDS);
+        if more > 0 {
+            format!("{named} and {more} more")
+        } else {
+            named
+        }
     };
     let cause = crate::inbox_display::admission_cause(code)
         .map(|cause| format!(" ({cause})"))
         .unwrap_or_default();
-    format!(
-        "The worker in role {} cannot take its deck messages: its connection to the deck was \
-         refused{cause}. Your task(s) {tasks} wait in its inbox. Its card tells the user to \
-         restart it from the deck; a restart ends those tasks as not delivered, and you are told \
-         when it does. Decide whether to wait, re-delegate with --supersede, or notify the user.",
-        crate::state::quote_untrusted_role(role),
-    )
+    let role = crate::state::quote_untrusted_role(role);
+    let restart = "Its card tells the user to restart it from the deck; a restart ends what waits \
+                   in its inbox as not delivered, and you are told when it does.";
+    // Issue #1784 (PR #2761 review): addenda are named apart, and never sent
+    // to --supersede, which would abandon the task they add to.
+    let addenda_line = if addenda.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Your addendum(s) {} wait there too; do not resend one with --supersede, which \
+             abandons the task it adds to.",
+            name(addenda)
+        )
+    };
+    if ids.is_empty() {
+        format!(
+            "The worker in role {role} cannot take its deck messages: its connection to the deck \
+             was refused{cause}.{addenda_line} {restart} Decide whether to wait or notify the user."
+        )
+    } else {
+        format!(
+            "The worker in role {role} cannot take its deck messages: its connection to the deck \
+             was refused{cause}. Your task(s) {} wait in its inbox.{addenda_line} {restart} \
+             Decide whether to wait, re-delegate with --supersede, or notify the user.",
+            name(ids)
+        )
+    }
 }
 
 /// The subject of a notice that a delegated task did not reach its worker.
@@ -5926,12 +6061,53 @@ pub fn compose_addendum_undelivered_notice(
     held: &str,
 ) -> String {
     format!(
+        "Addendum {addendum_id} to task {task_id} for the worker in role {} did not reach the \
+         worker: it {held}, and it will not be delivered. The task itself is unchanged. While \
+         the task is open you can send the addition again with `delegate --addendum`; do not use \
+         --supersede for it, which abandons the task and, on a worker that starts fresh for every \
+         task, restarts it.",
+        crate::state::quote_untrusted_role(role),
+    )
+}
+
+/// Issue #1784 (PR #2761 review): the notice an orchestrator gets when an
+/// addendum is still queued past the undelivered deadline. It can still
+/// arrive, so the notice does not suggest sending it again: a second addendum
+/// would be delivered too.
+pub fn compose_addendum_overdue_notice(addendum_id: &str, task_id: &str, role: &str) -> String {
+    format!(
         "Addendum {addendum_id} to task {task_id} for the worker in role {} has not reached the \
-         worker: it is {held}. The task itself is unchanged. Check the worker's pane; \
-         `dot-agent-deck inbox list --all` shows where the addendum is. While the task is open \
-         you can send the addition again with `delegate --addendum`; do not use --supersede for \
-         it, which abandons the task and, on a worker that starts fresh for every task, restarts \
-         it.",
+         worker yet: it is still queued, and the worker gets it when it next takes its messages. \
+         Do not send it again, which would deliver it twice. Check the worker's pane: if it is \
+         waiting at a prompt, answer it there. `dot-agent-deck inbox list --all`, run in your own \
+         pane, shows where the addendum is. You are told if it reaches the worker or cannot.",
+        crate::state::quote_untrusted_role(role),
+    )
+}
+
+/// Issue #1784 (PR #2761 review): the notice an orchestrator gets when the
+/// worker exited before it took an addendum. The task went with the worker.
+pub fn compose_addendum_exited_notice(addendum_id: &str, task_id: &str, role: &str) -> String {
+    format!(
+        "The worker in role {} exited before it took addendum {addendum_id} to task {task_id}, \
+         so the addendum did not reach it. If you delegate the task again, include the addition \
+         in it.",
+        crate::state::quote_untrusted_role(role),
+    )
+}
+
+/// Issue #1784 (PR #2761 review): the subject of the correction an
+/// orchestrator gets when an addendum it was told had not reached the worker
+/// reached it after all.
+pub const ADDENDUM_LATE_ACK_SUBJECT: &str = "addendum delivered after all";
+
+/// Issue #1784 (PR #2761 review): that correction's text. The addendum owes no
+/// report of its own: the task's one report covers it.
+pub fn compose_addendum_late_ack_notice(addendum_id: &str, task_id: &str, role: &str) -> String {
+    format!(
+        "Addendum {addendum_id} to task {task_id}, which you were told had not reached the worker \
+         in role {}, has now reached it. The worker sends one work-done, for task {task_id} and \
+         the addendum together; no separate report comes for the addendum.",
         crate::state::quote_untrusted_role(role),
     )
 }
@@ -5942,11 +6118,17 @@ pub fn compose_addendum_after_report_notice(
     addendum_id: &str,
     task_id: &str,
     role: &str,
+    withdrawn: bool,
 ) -> String {
+    let what = if withdrawn {
+        "and the addendum was withdrawn"
+    } else {
+        "though the worker took the addendum afterwards"
+    };
     format!(
         "The worker in role {} reported task {task_id} before it took addendum {addendum_id}, so \
-         the report does not cover the addendum, and the addendum was withdrawn. If the addition \
-         is still needed, delegate it as a new task, with the context it needs.",
+         the report does not cover the addendum, {what}. If the addition is still needed, \
+         delegate it as a new task, with the context it needs.",
         crate::state::quote_untrusted_role(role),
     )
 }
@@ -6103,6 +6285,20 @@ fn settle_delegate(st: &mut HubState, event: &InboxEvent, verdicts: &TaskVerdict
         let _ = tx.send(end);
     }
     if end != DelegateEnd::Ended {
+        // Issue #1784 (PR #2761 review): the worker took this addendum after
+        // its task's report was admitted, so that report does not cover it.
+        if let Some(task_id) = watch.addendum_of.as_deref()
+            && watch.missed_report
+        {
+            if let Some(to) = watch.orchestrator {
+                st.owed_notices.push((
+                    to,
+                    ADDENDUM_UNDELIVERED_SUBJECT,
+                    compose_addendum_after_report_notice(id, task_id, &watch.role, false),
+                ));
+            }
+            return;
+        }
         // PRD #1666 long-turn delivery: its orchestrator was told the task
         // has not reached the worker, and it has. A task that ran out of
         // hand-overs first has no watch left here; its late ack can be
@@ -6116,8 +6312,19 @@ fn settle_delegate(st: &mut HubState, event: &InboxEvent, verdicts: &TaskVerdict
                 pane_id = %watch.worker.pane_id,
                 "inbox: a task reported as not reaching its worker was acknowledged"
             );
-            let body = compose_late_ack_notice(id, &watch.role, LateAckReport::NotReached);
-            st.owed_notices.push((to, LATE_ACK_SUBJECT, body));
+            match watch.addendum_of.as_deref() {
+                // Issue #1784 (PR #2761 review): an addendum owes no report of
+                // its own, so its correction names the one the task owes.
+                Some(task_id) => st.owed_notices.push((
+                    to,
+                    ADDENDUM_LATE_ACK_SUBJECT,
+                    compose_addendum_late_ack_notice(id, task_id, &watch.role),
+                )),
+                None => {
+                    let body = compose_late_ack_notice(id, &watch.role, LateAckReport::NotReached);
+                    st.owed_notices.push((to, LATE_ACK_SUBJECT, body));
+                }
+            }
         }
         return;
     }
@@ -6125,22 +6332,22 @@ fn settle_delegate(st: &mut HubState, event: &InboxEvent, verdicts: &TaskVerdict
         Some(UndeliverableReason::Superseded) | None => return,
         Some(reason) => reason,
     };
-    // Issue #1784: an addendum carries no debt. When its worker exited, the
-    // task it adds to owes the orchestrator the notice; otherwise it owes one
-    // of its own.
+    // Issue #1784: an addendum carries no debt, and owes a notice of its own
+    // naming the task it adds to, the worker's exit included (PR #2761
+    // review: the task's exit notice does not name its addenda).
     if let Some(task_id) = watch.addendum_of.as_deref() {
-        if reason != UndeliverableReason::AgentExited
-            && let Some(to) = watch.orchestrator
-        {
-            let held = match reason {
-                UndeliverableReason::Cancelled => "cancelled from the worker's card",
-                _ => "no longer deliverable",
+        if let Some(to) = watch.orchestrator {
+            let body = if reason == UndeliverableReason::AgentExited {
+                compose_addendum_exited_notice(id, task_id, &watch.role)
+            } else {
+                let held = match reason {
+                    UndeliverableReason::Cancelled => "was cancelled from the worker's card",
+                    _ => "is no longer deliverable",
+                };
+                compose_addendum_undelivered_notice(id, task_id, &watch.role, held)
             };
-            st.owed_notices.push((
-                to,
-                ADDENDUM_UNDELIVERED_SUBJECT,
-                compose_addendum_undelivered_notice(id, task_id, &watch.role, held),
-            ));
+            st.owed_notices
+                .push((to, ADDENDUM_UNDELIVERED_SUBJECT, body));
         }
         return;
     }
@@ -6200,6 +6407,20 @@ pub fn compose_uncertain_notice(message_id: &str, role: &str) -> String {
          card offers Retry, which sends it again marked as a possible repeat, and Cancel. The \
          worker may already be working on it. Check the worker's pane before you re-delegate or \
          reassign it, or notify the user. A later receipt may produce a correction.",
+        crate::state::quote_untrusted_role(role),
+    )
+}
+
+/// Issue #1784 (PR #2761 review): [`compose_uncertain_notice`] for an
+/// addendum, which is never resent with --supersede.
+pub fn compose_addendum_uncertain_notice(addendum_id: &str, task_id: &str, role: &str) -> String {
+    format!(
+        "Addendum {addendum_id} to task {task_id} for the worker in role {} may or may not have \
+         reached the worker: the deck handed it over, lost track of it, and its repeats did not \
+         settle it. The worker's card offers Retry, which sends it again marked as a possible \
+         repeat, and Cancel. Check the worker's pane before you send the addition again with \
+         `delegate --addendum`; do not use --supersede, which abandons the task. A later receipt \
+         may produce a correction.",
         crate::state::quote_untrusted_role(role),
     )
 }
@@ -9347,6 +9568,165 @@ mod tests {
         hub.agent_exited("w", "wa");
         hub.tick();
         assert!(!path.exists(), "the worker's exit retired its task");
+    }
+
+    /// Bind open task `task_id` from orchestrator `(o, oa)` to worker
+    /// `(w, wa)` in the hub's task ledger, as a delegate's post does.
+    fn bind_open_task(hub: &InboxHub, task_id: &str) {
+        let mut st = hub.lock();
+        st.guarded_section(|_, reports| {
+            reports.tasks.bind(
+                task_id,
+                crate::report_recovery::TaskBinding {
+                    worker_pane: "w".to_string(),
+                    worker_agent: "wa".to_string(),
+                    instance: None,
+                    role: "coder".to_string(),
+                    orchestrator: Some(Recipient::bound("o", "oa")),
+                    arm_id: None,
+                    seq: None,
+                },
+            )
+        })
+        .unwrap()
+        .unwrap();
+    }
+
+    /// The subjects of the notices orchestrator pane `o` was sent or is owed.
+    fn owed_to_orchestrator(hub: &InboxHub) -> Vec<String> {
+        let mut subjects: Vec<String> = hub
+            .bodies_for_test("o")
+            .into_iter()
+            .map(|(subject, _)| subject)
+            .collect();
+        subjects.extend(
+            hub.lock()
+                .owed_notices
+                .iter()
+                .filter(|(to, ..)| to.pane_id == "o")
+                .map(|(_, subject, _)| subject.to_string()),
+        );
+        subjects
+    }
+
+    /// Issue #1784 (PR #2761 review): an addendum's long body is saved and
+    /// held as its task's is, after the worker acknowledges it, until the task
+    /// is reported; ordinary retention would let it go while the task is open.
+    #[test]
+    fn an_addendum_body_is_held_until_its_task_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub();
+        hub.lock().spills.retention = Duration::ZERO;
+        bind_open_task(&hub, "t1");
+        let (c, spill) = saved_long(&hub, dir.path(), "ADDENDUM");
+        let path = spill.path().unwrap().to_path_buf();
+        hub.post_addendum(
+            Recipient::bound("w", "wa"),
+            "coder",
+            Some(Recipient::bound("o", "oa")),
+            "t1",
+            c,
+            spill,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(hub.test_take_acked("w", "wa").len(), 1);
+        hub.tick();
+        assert!(path.exists(), "held while its task is open, though taken");
+        {
+            let mut st = hub.lock();
+            retire_reported_task(&mut st, Instant::now(), "t1", "w");
+        }
+        hub.tick();
+        assert!(!path.exists(), "its task's report released it");
+    }
+
+    /// Issue #1784 (PR #2761 review): an addendum still queued when its task's
+    /// report is admitted is not covered by that report, so its orchestrator
+    /// is told at the commit even though the worker took it while the report
+    /// was saved. A report that fails clears the mark: the worker then takes
+    /// the addendum and its next report covers it.
+    #[test]
+    fn an_addendum_queued_at_report_admission_is_reported_missed() {
+        for failed_first in [false, true] {
+            let hub = hub();
+            bind_open_task(&hub, "t1");
+            hub.post_addendum(
+                Recipient::bound("w", "wa"),
+                "coder",
+                Some(Recipient::bound("o", "oa")),
+                "t1",
+                content("ADDENDUM"),
+                MintedSpill(None),
+                &|| true,
+            )
+            .unwrap();
+            mark_addenda_missed(&mut hub.lock(), "t1", "w", true);
+            if failed_first {
+                mark_addenda_missed(&mut hub.lock(), "t1", "w", false);
+            }
+            // Taken while the report is saved, then the report commits.
+            assert_eq!(hub.test_take_acked("w", "wa").len(), 1);
+            {
+                let mut st = hub.lock();
+                retire_reported_task(&mut st, Instant::now(), "t1", "w");
+            }
+            let owed = owed_to_orchestrator(&hub);
+            if failed_first {
+                assert!(owed.is_empty(), "the retried report covered it: {owed:?}");
+            } else {
+                assert_eq!(owed, vec![ADDENDUM_UNDELIVERED_SUBJECT]);
+            }
+        }
+    }
+
+    /// Issue #1784 (PR #2761 review): an addendum's notices name the task it
+    /// adds to, never send it to --supersede, and the one still queued does
+    /// not invite a second copy.
+    #[test]
+    fn addendum_notices_name_the_task_and_never_suggest_supersede_for_it() {
+        let overdue = compose_addendum_overdue_notice("m-a", "m-t", "coder");
+        assert!(overdue.contains("task m-t") && overdue.contains("Do not send it again"));
+        assert!(!overdue.contains("--supersede"), "{overdue}");
+        let late = compose_addendum_late_ack_notice("m-a", "m-t", "coder");
+        assert!(late.contains("one work-done, for task m-t"), "{late}");
+        let exited = compose_addendum_exited_notice("m-a", "m-t", "coder");
+        assert!(exited.contains("include the addition"), "{exited}");
+        for body in [
+            compose_addendum_undelivered_notice("m-a", "m-t", "coder", "is no longer deliverable"),
+            compose_addendum_uncertain_notice("m-a", "m-t", "coder"),
+            compose_admission_refused_notice("coder", &[], &["m-a".to_string()], "x"),
+        ] {
+            assert!(body.contains("m-a"), "{body}");
+            assert!(
+                body.contains("do not use --supersede")
+                    || body.contains("do not resend one with --supersede"),
+                "{body}"
+            );
+        }
+    }
+
+    /// Issue #1784 (PR #2761 review): an addendum waits for a task minted for
+    /// its worker's pane that is not yet posted, not for one minted for
+    /// another pane, and gives up at its deadline.
+    #[tokio::test]
+    async fn an_addendum_waits_for_a_task_minted_for_its_pane() {
+        let hub = hub();
+        let soon = || tokio::time::Instant::now() + Duration::from_millis(50);
+        assert!(
+            hub.wait_for_pane_posts("w", soon()).await,
+            "nothing pending"
+        );
+        let other = hub.mint_id_for("x");
+        assert!(hub.wait_for_pane_posts("w", soon()).await, "another pane's");
+        let id = hub.mint_id_for("w");
+        assert!(
+            !hub.wait_for_pane_posts("w", soon()).await,
+            "its own is pending"
+        );
+        hub.abandon_post(id.as_str());
+        hub.abandon_post(other.as_str());
+        assert!(hub.wait_for_pane_posts("w", soon()).await, "abandoned");
     }
 
     /// Delegate `c` to `worker` with its saved body `spill`, accepted and held

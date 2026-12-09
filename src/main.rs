@@ -2003,8 +2003,9 @@ fn run_delegate_addendum(pane_id: String, task: String, to: Vec<String>) -> Exit
         Gated::Unconfirmed(why) => (
             format!(
                 "Error: the addendum for {} was sent, but the daemon did not confirm it ({why}). \
-                 It may or may not have reached the worker: check `dot-agent-deck inbox list \
-                 --all` in the worker's pane, or ask the user, before you send it again.",
+                 It may or may not have reached the worker: run `dot-agent-deck inbox list \
+                 --all` here, in your own pane, which lists your workers' messages, or ask the \
+                 user, before you send it again.",
                 signal.to.join(", ")
             ),
             true,
@@ -2021,8 +2022,9 @@ fn run_delegate_addendum(pane_id: String, task: String, to: Vec<String>) -> Exit
                 None => (
                     format!(
                         "Error: the daemon's answer to the addendum for {} could not be read, so \
-                         it may or may not have reached the worker: check `dot-agent-deck inbox \
-                         list --all` in the worker's pane before you send it again.",
+                         it may or may not have reached the worker: run `dot-agent-deck inbox \
+                         list --all` here, in your own pane, which lists your workers' \
+                         messages, before you send it again.",
                         signal.to.join(", ")
                     ),
                     true,

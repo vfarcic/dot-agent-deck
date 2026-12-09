@@ -2142,17 +2142,18 @@ fn uncertain_notice(st: &mut HubState, key: &AgentKey, id: &str) {
         return;
     };
     let role = watch.role.clone();
+    // Issue #1784 (PR #2761 review): an addendum's own wording.
+    let body = match watch.addendum_of.as_deref() {
+        Some(task_id) => super::compose_addendum_uncertain_notice(id, task_id, &role),
+        None => super::compose_uncertain_notice(id, &role),
+    };
     let Some(generation) = st.receipts.gens.get_mut(key) else {
         return;
     };
     if !generation.uncertain_told.insert(id.to_string()) {
         return;
     }
-    st.owed_notices.push((
-        to,
-        super::UNCERTAIN_SUBJECT,
-        super::compose_uncertain_notice(id, &role),
-    ));
+    st.owed_notices.push((to, super::UNCERTAIN_SUBJECT, body));
 }
 
 /// The delegate watch on `id` has ended, so no commit can correct its
@@ -2189,11 +2190,19 @@ fn delivered_after_all(st: &mut HubState, key: &AgentKey, id: &str, despite_canc
     }
     if let Some(to) = watch.orchestrator.clone() {
         let role = watch.role.clone();
-        st.owed_notices.push((
-            to,
-            LATE_ACK_SUBJECT,
-            super::compose_after_all_notice(id, &role, despite_cancel),
-        ));
+        // Issue #1784 (PR #2761 review): an addendum owes no report of its
+        // own, so its correction names the one its task owes.
+        let (subject, body) = match watch.addendum_of.as_deref() {
+            Some(task_id) => (
+                super::ADDENDUM_LATE_ACK_SUBJECT,
+                super::compose_addendum_late_ack_notice(id, task_id, &role),
+            ),
+            None => (
+                LATE_ACK_SUBJECT,
+                super::compose_after_all_notice(id, &role, despite_cancel),
+            ),
+        };
+        st.owed_notices.push((to, subject, body));
     }
 }
 

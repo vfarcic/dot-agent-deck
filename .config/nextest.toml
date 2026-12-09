@@ -366,6 +366,13 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 # Scoped by name; still bounded. The filters track the test FUNCTION names,
 # so rename them in lockstep.
 #
+# `/055` (issue #1784): a real Haiku worker takes a task and then an addendum.
+# Its phases wait at most 365s after boot and its deck lives 480s (the
+# arithmetic is in the test); a passing run took about 20s.
+[[profile.default.overrides]]
+filter = 'test(delegate_055_real_claude_worker_takes_an_addendum_without_a_restart)'
+slow-timeout = { period = "60s", terminate-after = 9 }
+
 # `/015`: scratch install and boot, a clear delegate and visible native work.
 # Keep the finite nine-minute window for slow local model turns and diagnostics.
 [[profile.default.overrides]]

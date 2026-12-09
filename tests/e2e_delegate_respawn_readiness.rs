@@ -540,6 +540,11 @@ fn delegate_055_real_claude_worker_takes_an_addendum_without_a_restart() {
         .with_env("PATH", common::path_with_binary_dir())
         .with_imported_claude_credentials()
         .with_claude_trust_workdir()
+        // The phases below wait at most 120 + 30 + 120 + 90 + 5 = 365s after
+        // boot; the deck lives 480s, inside nextest's 540s window for this
+        // test (`.config/nextest.toml`), so a slow phase fails with its own
+        // message rather than being killed first.
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "480")
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     let work = deck.workdir().to_path_buf();
@@ -581,7 +586,7 @@ fn delegate_055_real_claude_worker_takes_an_addendum_without_a_restart() {
     let log = || std::fs::read_to_string(work.join(ORCHESTRATOR_LOG)).unwrap_or_default();
     std::fs::write(work.join(DELEGATE_TRIGGER), "").expect("release the delegate");
     if let Err(observed) =
-        common::wait_for_file_trimmed_eq(&first, "FIRST", Duration::from_secs(180))
+        common::wait_for_file_trimmed_eq(&first, "FIRST", Duration::from_secs(120))
     {
         panic!(
             "the REAL Claude worker never created the first sentinel; observed: {observed}; \
@@ -608,7 +613,7 @@ fn delegate_055_real_claude_worker_takes_an_addendum_without_a_restart() {
         log()
     );
     if let Err(observed) =
-        common::wait_for_file_trimmed_eq(&second, "SECOND", Duration::from_secs(180))
+        common::wait_for_file_trimmed_eq(&second, "SECOND", Duration::from_secs(120))
     {
         panic!(
             "the REAL Claude worker never acted on the addendum; observed: {observed}; \
@@ -637,7 +642,7 @@ fn delegate_055_real_claude_worker_takes_an_addendum_without_a_restart() {
             .count()
     };
     assert!(
-        common::wait_until(Duration::from_secs(120), || reports() >= 1),
+        common::wait_until(Duration::from_secs(90), || reports() >= 1),
         "the worker must report the task once it and the addendum are done; orchestrator \
          inbox: {:?}\nFinal grid:\n{}",
         inbox_view::messages(deck.attach_socket_path(), &orchestrator)

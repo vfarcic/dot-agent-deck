@@ -7785,9 +7785,6 @@ without depending on the config struct API.
 - **Does not assert:** a real agent reading the line (lane 2's `orchestration/route/001` drives real orchestrators through the same CLI); the cause of the cross-routing the issue observed, which this test could not reproduce; the `Delegated` wording beyond the fenced pane and task (`delegate_verdict` unit tests in `src/main.rs`); an older daemon, which names no pane (unit-tested there too).
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `python3` stand-in).
 
-#### orchestration/work-done
-
-
 ##### orchestration/delegate/054 — The orchestrator's real `delegate --addendum` reaches the `clear = true` worker that is working on its task without restarting it, names the task it adds to, and the same agent fetches the addendum; once the task is reported, a second addendum is refused with nothing sent, and `--addendum --supersede` is rejected (issue #1784).
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_route.rs`; the real binary's isolated daemon, the team started through the real `StartAgent`, the task delegated through the hook socket and the addendum through the REAL `dot-agent-deck delegate --addendum` CLI run as the orchestrator's pane with its capability token, so the CLI's capability question and the daemon's answer are both exercised).
 - **Agent:** none: the routing stand-ins, which fetch their mail with the in-pane `inbox fetch` when the doorbell rings.
@@ -7795,6 +7792,18 @@ without depending on the config struct API.
 - **Why it exists:** CLAUDE.md rule 4's PTY-attached test for `delegate --addendum`, through the binary a user runs: the in-process `orchestration/delegate/052` calls the daemon's handler directly.
 - **Does not assert:** a daemon older than the verb (the CLI's `this daemon cannot take addenda` path is unit-tested in `src/main.rs`; the PR's `cross-version` job pairs the CLIs and daemons); a real agent acting on the addendum (`orchestration/delegate/055`); the addendum's undelivered notices.
 - **Platform coverage:** mac+linux (unix-only PTY/UDS).
+
+##### orchestration/delegate/055 — A real interactive Claude Haiku worker in a `clear = true` role, PTY-attached in the deck, takes a task, then an addendum sent through the orchestrator's real `delegate --addendum`, does both with the same agent, and sends one `work-done` that the orchestrator receives as the task's one report (issue #1784).
+- **Layer:** L2 real-agent, lane 2 (`tests/e2e_delegate_respawn_readiness.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`; the real binary's isolated daemon and TUI, the worker started through the real `StartAgent`, the orchestrator a scripted stand-in that runs the real `delegate` and `delegate --addendum` CLIs).
+- **Agent:** Claude Code on `claude-haiku-4-5-20251001` with `--allowedTools Bash Read Write`, interactive in its pane, seeded with onboarding and folder trust; the orchestrator is a shell stand-in, because the question is what the worker does with an addendum, not how an orchestrator decides to send one.
+- **Asserts:** the task creates sentinel `addendum-1784-first-5b0e2c.txt` and tells the worker to wait for more without running `work-done`; the addendum, sent while it waits, exits 0 and creates `addendum-1784-second-5b0e2c.txt`; the worker's pane holds the same agent id before and after the addendum (no restart); the orchestrator's inbox holds exactly one `completed task <task-id>` report, and no second one arrives within 5 s.
+- **Why it exists:** CLAUDE.md rule 4's real-scenario test for `delegate --addendum`: a live agent keeping its conversation across an addendum is what the feature is for, and `cat` stand-ins (`orchestration/delegate/052`, `/054`) have no conversation to keep.
+- **Does not assert:** an orchestrator agent choosing `--addendum` from its instructions (the instructions' text is unit-tested in `src/orchestrator_context.rs`); Codex, OpenCode, Pi, Devin or Antigravity workers, which take an addendum through the same inbox path as a task; what the report says beyond its task id.
+- **Platform coverage:** mac+linux (unix-only PTY/UDS), on a developer machine with Claude Code credentials; runs nowhere in CI (CLAUDE.md rule 5). Run with `cargo test-e2e-live delegate_055`.
+
+#### orchestration/work-done
+
+
 ##### orchestration/work-done/001 — A `work-done` from a worker with NO outstanding delegation is reported to the orchestrator as unsolicited, and does not overwrite the last commissioned report (issue #448).
 - **Layer:** fast integration (real `handle_work_done` against daemon-owned PTYs; `cat` stand-ins, no LLM and no `e2e` feature gate).
 - **Agent:** none (a raw no-echo `cat` orchestrator observer, whose inbox is the observable, plus a `cat` worker).
