@@ -15,6 +15,10 @@ use std::process::{Command, Output};
 
 use spec::spec;
 
+#[path = "support/substrate_secret.rs"]
+mod substrate_secret;
+use substrate_secret::SecretGuard;
+
 const CLUSTER: &str = "dad-secret-test";
 const ATESPACE: &str = "dad-kind";
 /// Not a key: the stand-in cluster only stores it, and the test checks it
@@ -225,14 +229,19 @@ impl Cluster {
 
     fn run(&self, command: &str, fail: Option<&str>) -> Output {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh");
+        let mut process = Command::new("bash");
+        process.arg(script);
+        self.configure(&mut process, fail);
+        process.arg(command).output().expect("run the script")
+    }
+
+    fn configure(&self, process: &mut Command, fail: Option<&str>) {
         let path = format!(
             "{}:{}",
             self.dir.join("bin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        Command::new("bash")
-            .arg(script)
-            .arg(command)
+        process
             .env_clear()
             .env("PATH", path)
             .env("HOME", &self.dir)
@@ -242,9 +251,19 @@ impl Cluster {
             .env("ANTHROPIC_API_KEY", DUMMY_KEY)
             .env("FAKE_STATE", &self.state)
             .env("FAKE_CLUSTER", CLUSTER)
-            .env("FAKE_FAIL", fail.unwrap_or(""))
-            .output()
-            .expect("run the script")
+            .env("FAKE_FAIL", fail.unwrap_or(""));
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = if program == "script" {
+            let mut command = Command::new("bash");
+            command.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh"));
+            command
+        } else {
+            Command::new(self.dir.join("bin").join(program))
+        };
+        self.configure(&mut command, None);
+        command
     }
 
     fn namespace(&self, name: &str) -> Option<String> {
@@ -319,7 +338,7 @@ fn secret_001_setup_and_cleanup_round_trip() {
     );
 }
 
-/// Scenario: after `secret`, someone adds an unrelated Secret to the namespace and another atespace's grant to the credential policy; `secret-delete` then deletes only the script's own Secret and leaves the namespace, the other Secret and the changed policy as they are.
+/// Scenario: after `secret`, someone adds an unrelated Secret and widens the credential policy; `secret-delete` leaves those changes alone. The live-test fixture also refuses pre-existing labelled credentials or grants, preserving their bytes when setup succeeds or would fail.
 #[spec("substrate/secret/002")]
 #[test]
 fn secret_002_cleanup_keeps_what_the_script_did_not_create() {
@@ -350,6 +369,26 @@ fn secret_002_cleanup_keeps_what_the_script_did_not_create() {
         "a namespace holding something else stays"
     );
     assert_eq!(cluster.policy(), widened, "a changed policy is left alone");
+
+    // A prior successful script invocation belongs to the developer, even
+    // when it carries the same labels the live test would use.
+    let existing = Cluster::new();
+    assert!(existing.run("secret", None).status.success());
+    let before = existing.secret("dad-secrets", "anthropic");
+    let policy = existing.policy();
+    let env = existing.env_file();
+    let setup = SecretGuard::create(|program| existing.command(program));
+    let refused = setup.is_err();
+    drop(setup);
+    assert_eq!(
+        existing.secret("dad-secrets", "anthropic"),
+        before,
+        "live-test cleanup must preserve the developer's existing Secret"
+    );
+    assert_eq!(existing.policy(), policy, "the developer's grant stays");
+    assert_eq!(existing.env_file(), env, "the developer's env file stays");
+    assert!(refused, "live-test setup must refuse existing credentials");
+
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("kept namespace dad-secrets"), "{said}");
     assert!(

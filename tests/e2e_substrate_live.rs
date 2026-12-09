@@ -14,8 +14,11 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/substrate_kind.rs"]
 mod substrate_kind;
 
-use std::process::{Command, Stdio};
+#[path = "support/substrate_secret.rs"]
+mod substrate_secret;
+use std::process::Command;
 use std::time::Duration;
+use substrate_secret::SecretGuard;
 
 use spec::spec;
 use substrate_kind::*;
@@ -33,33 +36,6 @@ const TURN: Duration = Duration::from_secs(240);
 const SETTLE: Duration = Duration::from_secs(60);
 
 const DELETED: Duration = Duration::from_secs(90);
-
-/// The KinD script, run from this checkout with the developer's environment
-/// (it reads `ANTHROPIC_API_KEY` itself and pipes it into the cluster).
-fn kind_script(arg: &str) -> std::process::Output {
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh");
-    Command::new(script)
-        .arg(arg)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run scripts/substrate-kind.sh")
-}
-
-/// Deletes the run's Secret, however the test ends, from before `secret`
-/// runs.
-struct SecretGuard;
-
-impl Drop for SecretGuard {
-    fn drop(&mut self) {
-        let out = kind_script("secret-delete");
-        if !out.status.success() {
-            eprintln!(
-                "the test's Secret could not be deleted; run scripts/substrate-kind.sh secret-delete: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-    }
-}
 
 fn preflight() -> Result<(KindCluster, String), String> {
     let cluster = kind_cluster().ok_or(
@@ -86,15 +62,29 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     }));
     let (cluster, image) = cluster_image.expect("preflight passed");
 
-    // The guard first: `secret-delete` touches only what `secret` created,
-    // so it is safe after a `secret` that refused or failed part way.
-    let _secret = SecretGuard;
-    let secret = kind_script("secret");
-    assert!(
-        secret.status.success(),
-        "scripts/substrate-kind.sh secret: {}",
-        String::from_utf8_lossy(&secret.stderr)
-    );
+    let cluster_name = read_env(&cluster.env_file)
+        .into_iter()
+        .find(|(k, _)| k == "DAD_SUBSTRATE_KIND_CLUSTER")
+        .map(|(_, v)| v)
+        .expect("the cluster's name");
+    let _secret = SecretGuard::create(|program| {
+        let mut command = if program == "script" {
+            Command::new(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-kind.sh"),
+            )
+        } else {
+            let mut command = Command::new(program);
+            command.args(["--context", &cluster.context]);
+            command
+        };
+        command
+            .env("KUBECONFIG", &cluster.kubeconfig)
+            .env("DAD_SUBSTRATE_KIND_DIR", cluster.env_file.parent().unwrap())
+            .env("DAD_SUBSTRATE_KIND_CLUSTER", &cluster_name)
+            .env("DAD_SUBSTRATE_ATESPACE", &cluster.atespace);
+        command
+    })
+    .expect("temporary live-test credentials");
     let secret_ref = read_env(&cluster.env_file)
         .into_iter()
         .find(|(k, _)| k == "DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET")
