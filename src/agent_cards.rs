@@ -3462,18 +3462,21 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
             .collect()
     };
     for id in typed_ids {
+        // Issue #2736 (second review, reviewer B2.1): posted to the inbox, so
+        // the inbox message's from then on, and never "delivered" under the
+        // typed press's id. Third review (auditor B1): the commit moves the
+        // record onto the inbox message itself ([`follow_typed_to_inbox`]).
+        // Fourth review (auditor S2): that is the only move; every read of
+        // the cards refreshes them first, so no task waits to make it. Fifth
+        // review (auditor S2-A): the store remembers the handoff after the
+        // press rolled out of its ended history, until a refresh no longer
+        // finds a card record naming it.
+        if let Some(inbox_id) = registry.typed_deliveries().handed_off_to(&id) {
+            states.insert(format!("{TYPED_INBOX_KEY}{id}"), (inbox_id, None));
+            continue;
+        }
         if let Some(delivery) = registry.typed_deliveries().get(&id) {
             if delivery.route == crate::typed_delivery::Route::Inbox {
-                // Issue #2736 (second review, reviewer B2.1): posted to the
-                // inbox, so the inbox message's from then on, and never
-                // "delivered" under the typed press's id. Third review
-                // (auditor B1): the commit moves the record onto the inbox
-                // message itself ([`follow_typed_to_inbox`]). Fourth review
-                // (auditor S2): that is the only move; every read of the
-                // cards refreshes them first, so no task waits to make it.
-                if let Some(inbox_id) = delivery.inbox_id {
-                    states.insert(format!("{TYPED_INBOX_KEY}{id}"), (inbox_id, None));
-                }
                 continue;
             }
             let fail = delivery.fail_reason.and_then(|r| {
@@ -3638,6 +3641,17 @@ async fn refresh_in_turn(
         let Some((list, doorbells)) = committed else {
             continue;
         };
+        // Issue #2736 (fifth review, auditor S2-A): the handoffs no card
+        // record names any longer, moved by this commit or pruned, are
+        // forgotten.
+        let named: HashSet<String> = store
+            .lock()
+            .slots
+            .values()
+            .flat_map(|s| s.deliveries.iter())
+            .map(|d| d.message_id.clone())
+            .collect();
+        registry.typed_deliveries().keep_handoffs_named(&named);
         store
             .references()
             .set_wanted(crate::reference_check::WantedSource::Cards, wanted);

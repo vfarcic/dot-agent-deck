@@ -1187,7 +1187,25 @@ struct StoreInner {
     /// taken is read, or until [`TURN_START_GRACE`] shows the submission
     /// started no turn ([`TypedDeliveryStore::turn_gate`]).
     turn_gates: std::collections::HashMap<(String, String), TurnGate>,
+    /// Issue #2736 (fifth review, auditor S2-A): each press handed to its
+    /// agent's inbox ([`TypedDeliveryStore::sent_to_inbox`]) and the inbox
+    /// message it became, oldest first, kept apart from the ended history
+    /// [`MAX_ENDED`] bounds: a card's record of the press moves onto the
+    /// inbox message at the cards' next refresh, which may come after the
+    /// press itself rolled out of that history. The cards' refresh forgets
+    /// an entry once no card record names the press
+    /// ([`TypedDeliveryStore::keep_handoffs_named`]), and at most
+    /// [`MAX_HANDED_OFF`] are kept between refreshes.
+    handed_off: std::collections::VecDeque<(String, String)>,
 }
+
+/// Issue #2736 (fifth review, auditor S2-A): how many inbox handoffs the
+/// store remembers for the cards' next refresh
+/// ([`TypedDeliveryStore::handed_off_to`]). Only a handoff, which a press
+/// reaches after waiting [`CANNOT_CHECK_INBOX_AFTER`], adds one, and every
+/// refresh of the cards forgets the ones no card names, so ordinary presses
+/// ending do not push them out.
+pub const MAX_HANDED_OFF: usize = 1024;
 
 /// The daemon's typed presses, held on
 /// [`crate::agent_pty::AgentPtyRegistry`]. In memory only: a daemon restart
@@ -1901,11 +1919,51 @@ impl TypedDeliveryStore {
         // Ended: what happens to it now is the inbox message's.
         d.state = TypedState::Delivered;
         d.inbox_claimed = false;
-        d.inbox_id = Some(inbox_id);
+        d.inbox_id = Some(inbox_id.clone());
+        // Fifth review (auditor S2-A): remembered past the ended history's
+        // bound, for a card's record of it to follow.
+        inner.handed_off.push_back((id.to_string(), inbox_id));
+        while inner.handed_off.len() > MAX_HANDED_OFF {
+            inner.handed_off.pop_front();
+        }
         Self::evict(&mut inner);
         drop(inner);
         self.wake.notify_one();
         true
+    }
+
+    /// Issue #2736 (fifth review, auditor S2-A): the inbox message typed
+    /// press `id` was handed over as ([`Self::sent_to_inbox`]), while the
+    /// store remembers the handoff, which it does after the press itself
+    /// rolled out of the ended history ([`MAX_ENDED`]) until the cards'
+    /// refresh no longer needs it ([`Self::keep_handoffs_named`]).
+    pub fn handed_off_to(&self, id: &str) -> Option<String> {
+        let inner = self.lock();
+        inner
+            .handed_off
+            .iter()
+            .rev()
+            .find(|(typed, _)| typed == id)
+            .map(|(_, inbox)| inbox.clone())
+            .or_else(|| {
+                inner
+                    .deliveries
+                    .get(id)
+                    .filter(|d| d.route == Route::Inbox)
+                    .and_then(|d| d.inbox_id.clone())
+            })
+    }
+
+    /// Issue #2736 (fifth review, auditor S2-A): forget each remembered
+    /// handoff whose press no card record names: the cards' refresh moved
+    /// the record onto the inbox message, or the record was pruned, or no
+    /// card recorded the press (a Fleet control's). Called by the cards'
+    /// refresh once it has committed, with every message id a card record
+    /// names.
+    pub fn keep_handoffs_named(&self, named: &std::collections::HashSet<String>) {
+        self.lock()
+            .handed_off
+            .retain(|(typed, _)| named.contains(typed));
     }
 
     /// Issue #2736: the inbox did not take typed press `id`, claimed by
