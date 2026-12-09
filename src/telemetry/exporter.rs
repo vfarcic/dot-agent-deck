@@ -4949,6 +4949,129 @@ mod tests {
         }
     }
 
+    /// Scenario: Prepare local and Substrate Claude panes, then relay the same session id and working directory for both while a matching transcript exists in the daemon's temporary Claude configuration directory. The local run exports the transcript's token counts, while the Substrate run exports unavailable usage and no model usage from that local file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_substrate_run_never_attributes_a_daemon_local_claude_transcript() {
+        use crate::agent_link::remote_pty::RemoteLaunch;
+        use crate::agent_link::transport::DirectTransport;
+        use crate::agent_pty::{Placement, SpawnOptions};
+        use crate::telemetry::accounting::AccountingKey;
+
+        let config = tempfile::tempdir().unwrap();
+        let (telemetry, mut rx) = capturing(ProbeSettings::default());
+        let (tx, events) = broadcast::channel(16);
+        telemetry.subscribe(events);
+        // Preparing a placement never starts its transport or an agent.
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(config.path().join("unused.sock"))),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .in_actor("test-atespace".into(), "test-actor".into());
+        for (pane, placement) in [
+            ("local", Placement::Local),
+            ("substrate", Placement::Remote(Arc::new(launch))),
+        ] {
+            let mut opts = SpawnOptions {
+                agent_type: Some(AgentType::ClaudeCode),
+                env: vec![(
+                    "CLAUDE_CONFIG_DIR".into(),
+                    config.path().to_str().unwrap().into(),
+                )],
+                placement,
+                ..Default::default()
+            };
+            super::super::prepare_spawn(
+                Some(Arc::clone(&telemetry)),
+                Some(pane),
+                pane,
+                &mut opts,
+                None,
+            )
+            .expect("a run is prepared for either placement")
+            .commit();
+        }
+
+        let project = config.path().join("projects/-work-shared");
+        std::fs::create_dir_all(&project).unwrap();
+        let stamp = chrono::Utc::now().to_rfc3339();
+        let transcript = [
+            serde_json::json!({"type": "user", "timestamp": stamp,
+                "message": {"role": "user", "content": "fixture"}}),
+            serde_json::json!({"type": "assistant", "timestamp": stamp,
+                "message": {"model": "claude-haiku-5-5", "stop_reason": "end_turn", "content": []}}),
+            serde_json::json!({"type": "cost-state", "timestamp": stamp,
+                "startTime": chrono::Utc::now().timestamp_millis(), "totalCostUSD": 0.0123,
+                "modelUsage": {"claude-haiku-5-5": {"inputTokens": 10, "outputTokens": 20,
+                    "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.0123}},
+                "hasUnknownModelCost": false}),
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat();
+        std::fs::write(project.join("shared-session.jsonl"), transcript).unwrap();
+        for pane in ["local", "substrate"] {
+            let mut hook = event(pane, EventType::Thinking);
+            hook.agent_id = Some(pane.into());
+            hook.session_id = "shared-session".into();
+            hook.cwd = Some("/work/shared".into());
+            tx.send(BroadcastMsg::Event(hook)).unwrap();
+            telemetry.end_run(pane, Some(pane), EndReason::Exited, None);
+        }
+        telemetry.settled().await;
+        let spans = captured(&mut rx);
+        let run = |pane: &str| {
+            spans
+                .iter()
+                .find(|s| {
+                    s.name == SPAN_AGENT_RUN
+                        && attr(s, AttrKey::PaneId) == Some(&AttrValue::Str(pane.into()))
+                })
+                .unwrap_or_else(|| panic!("no run span for {pane}"))
+        };
+        let accounting = |pane, key| attr(run(pane), AttrKey::Accounting(key));
+        for (key, value) in [
+            (AccountingKey::InputTokens, 10),
+            (AccountingKey::OutputTokens, 20),
+        ] {
+            assert_eq!(
+                accounting("local", key),
+                Some(&AttrValue::Int(value)),
+                "the local control must read the matching transcript"
+            );
+        }
+        assert_eq!(
+            accounting("substrate", AccountingKey::InputTokens),
+            None,
+            "a Substrate run attributed tokens from the daemon-local Claude transcript"
+        );
+        assert_eq!(accounting("substrate", AccountingKey::OutputTokens), None);
+        assert_eq!(accounting("substrate", AccountingKey::CostMicroUsd), None);
+        assert_eq!(
+            accounting("substrate", AccountingKey::TokensProvenance),
+            Some(&AttrValue::Str("unavailable".into()))
+        );
+        for model in run("substrate")
+            .events
+            .iter()
+            .filter(|e| e.name == crate::telemetry::accounting::EVENT_MODEL_USAGE)
+        {
+            assert!(
+                model.attributes.iter().all(|a| !matches!(
+                    a.key,
+                    AttrKey::Accounting(
+                        AccountingKey::ResponseModel
+                            | AccountingKey::InputTokens
+                            | AccountingKey::OutputTokens
+                            | AccountingKey::CostMicroUsd
+                    )
+                )),
+                "a Substrate run exported model usage from the daemon-local transcript: {model:?}"
+            );
+        }
+    }
+
     /// PRD #1858: a run's final drain runs off the ingest task. While one
     /// run's usage record is held up — a slow disk — the ingest task goes on
     /// applying other runs' commands, the ended run's span waits for its
