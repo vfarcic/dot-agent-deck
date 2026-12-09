@@ -5025,6 +5025,10 @@ mod tests {
             .commit();
         }
 
+        // A newly created file's birth time can be rounded down by the
+        // filesystem clock. Keep it clearly after the runs' precise start
+        // times so the local control is not mistaken for a resumed transcript.
+        tokio::time::sleep(Duration::from_millis(20)).await;
         let project = config.path().join("projects/-work-shared");
         std::fs::create_dir_all(&project).unwrap();
         let stamp = chrono::Utc::now().to_rfc3339();
@@ -5099,6 +5103,115 @@ mod tests {
                     )
                 )),
                 "a Substrate run exported model usage from the daemon-local transcript: {model:?}"
+            );
+        }
+    }
+
+    /// Scenario: Prepare local and Substrate runs with the same cwd as a daemon-local git repository containing instructions and an origin. Only the local control exports that repository's branch, instructions commit and name; the Substrate run leaves those fields unknown.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_substrate_run_never_attributes_daemon_local_git_context() {
+        use crate::agent_link::remote_pty::RemoteLaunch;
+        use crate::agent_link::transport::DirectTransport;
+        use crate::agent_pty::{Placement, SpawnOptions};
+
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let cwd = scratch.path().join("shared-path");
+        std::fs::create_dir(&cwd).unwrap();
+        let git = |args: &[&str]| {
+            let output = crate::git_env::fixture_git(&cwd, scratch.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet", "--initial-branch=daemon-only-branch"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/daemon-only-repo.git",
+        ]);
+        std::fs::write(
+            cwd.join("AGENTS.md"),
+            "Synthetic daemon-local instructions\n",
+        )
+        .unwrap();
+        git(&["add", "AGENTS.md"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let (telemetry, mut rx) = capturing(ProbeSettings::default());
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(scratch.path().join("unused.sock"))),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .in_actor("test-atespace".into(), "test-actor".into());
+        for (pane, placement) in [
+            ("local-git", Placement::Local),
+            ("substrate-git", Placement::Remote(Arc::new(launch))),
+        ] {
+            let mut opts = SpawnOptions {
+                cwd: Some(cwd.to_str().unwrap()),
+                placement,
+                ..Default::default()
+            };
+            super::super::prepare_spawn(
+                Some(Arc::clone(&telemetry)),
+                Some(pane),
+                pane,
+                &mut opts,
+                None,
+            )
+            .unwrap()
+            .commit();
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while telemetry.outstanding_probes() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("git context probes settle");
+        for pane in ["local-git", "substrate-git"] {
+            telemetry.end_run(pane, Some(pane), EndReason::Exited, None);
+        }
+        telemetry.settled().await;
+        let spans = captured(&mut rx);
+        let run = |pane: &str| {
+            spans
+                .iter()
+                .find(|s| {
+                    s.name == SPAN_AGENT_RUN
+                        && attr(s, AttrKey::PaneId) == Some(&AttrValue::Str(pane.into()))
+                })
+                .unwrap_or_else(|| panic!("no run span for {pane}"))
+        };
+        for (key, value) in [
+            (AttrKey::BranchName, "daemon-only-branch".to_string()),
+            (AttrKey::InstructionsCommit, commit),
+            (AttrKey::RepositoryName, "daemon-only-repo".to_string()),
+        ] {
+            assert_eq!(
+                attr(run("local-git"), key),
+                Some(&AttrValue::Str(value)),
+                "the local control must resolve {key:?} from its cwd"
+            );
+            assert_eq!(
+                attr(run("substrate-git"), key),
+                None,
+                "a Substrate run attributed {key:?} from a daemon-local repository at its actor cwd"
             );
         }
     }
