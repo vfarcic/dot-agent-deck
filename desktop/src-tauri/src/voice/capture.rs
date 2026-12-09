@@ -668,6 +668,15 @@ impl SpeechDetector {
         speech
     }
 
+    /// Whether a frame of `mean_square` would count as speech if it came next,
+    /// by [`SpeechDetector::push_frame`]'s rule and the room as it stands with
+    /// that frame in it, changing nothing.
+    fn would_be_speech(&self, mean_square: f64) -> bool {
+        let quietest = self.room.iter().copied().fold(mean_square, f64::min);
+        let room = quietest.max(f64::from(SILENCE_RMS) * f64::from(SILENCE_RMS));
+        mean_square >= required_mean_square(room)
+    }
+
     /// Whether [`MIN_SPEECH`] of speech-level audio has been seen inside one
     /// [`SPEECH_WINDOW`] — the question both callers ask, latched by
     /// `densest` being a running maximum.
@@ -857,10 +866,14 @@ impl Vad {
         self.heard
     }
 
-    /// How many of the samples pushed so far sit in the trailing partial
-    /// frame, which [`Vad::push`] has not judged yet.
-    pub fn unjudged(&self) -> usize {
-        self.filled
+    /// Whether the trailing partial frame, which [`Vad::push`] has not judged
+    /// yet, would count as speech if it were judged now as a frame of its own
+    /// (issue #2740). `false` with no partial frame.
+    pub fn unjudged_is_speech(&self) -> bool {
+        self.filled > 0
+            && self
+                .detector
+                .would_be_speech(self.energy / self.filled as f64)
     }
 
     /// Whether somebody has actually SPOKEN in this recording — [`MIN_SPEECH`]
@@ -1210,7 +1223,7 @@ impl PcmSink {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let taken = self.start_afresh(&mut state, true);
+        let taken = self.start_afresh(&mut state);
         drop(state);
         Pcm16::new(taken)
     }
@@ -1224,40 +1237,32 @@ impl PcmSink {
     ///
     /// Decided under the lock the device thread fills the buffer under, so no
     /// sample can arrive between the check and the split. The trailing partial
-    /// frame the detector has not judged yet (under 20 ms) is not dropped: it
-    /// opens the next utterance, where it is judged with what follows. So the
-    /// first sound of a word said as the boundary is asked for is either in a
-    /// judged frame, and the buffer is kept whole, or in the next utterance
-    /// from its first sample. What is dropped is only audio the detector
-    /// judged as the room.
+    /// frame the detector has not judged yet (under 20 ms) is judged here as a
+    /// frame of its own: speech-level, and the buffer is kept whole too. So
+    /// the first sound of a word said before the boundary is asked for stays
+    /// in the utterance it was said in, and none of it reaches the next one,
+    /// which may be bound to a dialog shown after it. What is dropped is only
+    /// audio the detector takes for the room.
     pub fn restart_if_unheard(&self) -> bool {
         let mut state = match self.state.lock() {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if state.vad.heard_speech() {
+        if state.vad.heard_speech() || state.vad.unjudged_is_speech() {
             return false;
         }
-        let unjudged = state.vad.unjudged().min(state.out.len());
-        // The resampler's position is kept, not moved up to the present: the
-        // carried samples and the next callback's are one continuous stream.
-        let taken = self.start_afresh(&mut state, false);
-        state
-            .out
-            .extend_from_slice(&taken[taken.len() - unjudged..]);
-        state.observe(0);
-        self.finished_pushing(&state);
+        drop(self.start_afresh(&mut state));
         true
     }
 
     /// [`PcmSink::split`]'s work, under the caller's lock: the samples so far,
-    /// with the detector and the flags set up for the next utterance, and,
-    /// with `catch_up`, the resampler's position moved up to the present.
-    fn start_afresh(&self, state: &mut SinkState, catch_up: bool) -> Vec<i16> {
+    /// with the detector, the flags and the resampler's position set up for
+    /// the next utterance.
+    fn start_afresh(&self, state: &mut SinkState) -> Vec<i16> {
         let taken = std::mem::take(&mut state.out);
         state.vad = Vad::default();
         let present = state.base as f64;
-        if catch_up && state.next < present {
+        if state.next < present {
             state.next = present;
         }
         self.written.store(0, Ordering::Relaxed);
@@ -3110,19 +3115,14 @@ mod tests {
 
     /// Issue #2740. Scenario: the microphone has recorded only the room since
     /// the last utterance when the voice panel asks for a fresh capture
-    /// boundary. The recording starts afresh: nothing heard, and nothing kept
-    /// but the trailing part of a frame the detector has not judged yet.
+    /// boundary. The recording starts afresh: nothing captured, nothing heard.
     #[test]
     fn voice_capture_a_boundary_over_the_room_alone_starts_the_next_utterance() {
         let sink = PcmSink::new(mono(TARGET_SAMPLE_RATE), MAX_UTTERANCE);
-        sink.push(&as_f32(room(400)));
-        assert!(sink.captured() > Duration::from_millis(300));
+        sink.push(&as_f32(room(410)));
+        assert!(sink.captured() > Duration::ZERO);
         assert!(sink.restart_if_unheard());
-        assert!(
-            sink.captured() < Duration::from_millis(20),
-            "{:?}",
-            sink.captured()
-        );
+        assert_eq!(sink.captured(), Duration::ZERO);
         assert!(!sink.speech_heard());
         // And the next utterance is judged on its own: speech after the
         // boundary is heard, and ends, as in a freshly opened recording.
@@ -3155,31 +3155,18 @@ mod tests {
 
     /// Issue #2740 (PR #2752 review). Scenario: a word starts less than one
     /// detector frame before the boundary is asked for, so no frame of it has
-    /// been judged yet. The recording starts afresh, and the next utterance
-    /// opens with that first sound rather than losing it.
+    /// been judged yet. The recording is left whole: the word's first sound is
+    /// neither dropped nor moved into the next utterance.
     #[test]
-    fn voice_capture_a_boundary_carries_an_onset_shorter_than_a_frame_into_the_next_utterance() {
+    fn voice_capture_a_boundary_keeps_a_recording_with_an_onset_shorter_than_a_frame() {
         let sink = PcmSink::new(mono(TARGET_SAMPLE_RATE), MAX_UTTERANCE);
-        let onset = speech(VAD_FRAME / 2);
         let mut pushed = room(400);
-        pushed.extend(onset.iter().copied());
+        pushed.extend(speech(VAD_FRAME / 2));
         sink.push(&as_f32(pushed));
         assert!(!sink.speech_heard());
-        assert!(sink.restart_if_unheard());
-        assert!(
-            sink.captured() < Duration::from_millis(20),
-            "{:?}",
-            sink.captured()
-        );
-        let mut rest = speech(out_samples(400));
-        rest.extend(room(1_000));
-        sink.push(&as_f32(rest));
-        let audio = sink.finish();
-        assert_eq!(
-            &audio.samples()[..onset.len()],
-            onset.as_slice(),
-            "the word's first sound opens the next utterance"
-        );
+        let before = sink.captured();
+        assert!(!sink.restart_if_unheard());
+        assert_eq!(sink.captured(), before);
     }
 
     /// Issue #2740. Scenario: after an utterance is taken, the microphone kept
