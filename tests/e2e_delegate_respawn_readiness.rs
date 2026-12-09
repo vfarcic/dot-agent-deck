@@ -484,3 +484,170 @@ fn delegate_046_real_opencode_consumes_boot_queued_task_in_place() {
     assert_eq!(message["deliveries"], 1, "one native hand-over after boot");
     eprintln!("delegate-046: acknowledged=1 acted=1 deliveries=1 boot_delay={boot_delay}s");
 }
+
+const ADDENDUM_TRIGGER: &str = "addendum-now";
+const ADDENDUM_TASK_FILE: &str = "addendum-task.md";
+const ADDENDUM_FIRST: &str = "addendum-1784-first-5b0e2c.txt";
+const ADDENDUM_SECOND: &str = "addendum-1784-second-5b0e2c.txt";
+
+/// Issue #1784: the orchestrator delegates on [`DELEGATE_TRIGGER`], then sends
+/// an addendum with the real `delegate --addendum` CLI on [`ADDENDUM_TRIGGER`],
+/// logging each exit. Each wait gives up after 300 s, leaving
+/// [`DELEGATE_TRIGGER_EXPIRED`], so a missed release ends with a reason.
+const ADDENDUM_ORCHESTRATOR_BODY: &str = r#"#!/bin/sh
+wait_for() {
+    deadline=$(( $(date +%s) + 300 ))
+    while [ ! -f "$1" ]; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then
+            echo "trigger $1 never appeared within 300s" >> orchestrator-delegate.log
+            : > delegate-now-expired
+            exit 1
+        fi
+        sleep 0.2
+    done
+}
+wait_for delegate-now
+dot-agent-deck delegate --to coder --task-file delegate-task.md \
+    >> orchestrator-delegate.log 2>&1
+printf 'delegate exit=%s\n' "$?" >> orchestrator-delegate.log
+wait_for addendum-now
+dot-agent-deck delegate --to coder --addendum --task-file addendum-task.md \
+    >> orchestrator-delegate.log 2>&1
+printf 'addendum exit=%s\n' "$?" >> orchestrator-delegate.log
+exec cat > /dev/null
+"#;
+
+/// The live `coder` worker's agent id, once one is running.
+fn coder_agent(deck: &TuiDeck) -> Option<String> {
+    common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|r| {
+            matches!(&r.tab_membership,
+                Some(TabMembership::Orchestration { role_name, .. }) if role_name == WORKER_ROLE)
+        })
+        .map(|r| r.id)
+}
+
+/// Scenario: Open an orchestration through the real PTY-attached deck whose `clear = true` worker runs interactive Haiku, and have its orchestrator delegate a task that creates one sentinel and tells the worker to wait for more. Once the first sentinel exists, the orchestrator runs the real `delegate --addendum` CLI asking for a second sentinel and the report. The same agent must create the second sentinel without being restarted, and the orchestrator must receive one report completing the original task (issue #1784).
+#[spec("orchestration/delegate/055")]
+#[test]
+#[cfg(unix)]
+fn delegate_055_real_claude_worker_takes_an_addendum_without_a_restart() {
+    skip_unless!(common::check_claude_available());
+    let worker_command = format!("claude --model {CLAUDE_MODEL} --allowedTools Bash Read Write");
+    let deck = TuiDeck::builder()
+        .with_pty_size(180, 45)
+        .with_env("PATH", common::path_with_binary_dir())
+        .with_imported_claude_credentials()
+        .with_claude_trust_workdir()
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let work = deck.workdir().to_path_buf();
+    std::fs::write(
+        work.join(".dot-agent-deck.toml"),
+        orchestration_toml(&worker_command, None),
+    )
+    .expect("write the orchestration config");
+    deck.approve_project_trust(&work);
+    let first = work.join(ADDENDUM_FIRST);
+    let second = work.join(ADDENDUM_SECOND);
+    std::fs::write(
+        work.join(DELEGATE_TASK_FILE),
+        format!(
+            "Use the shell to run exactly this command: printf 'FIRST' > {first}. This task is \
+             not finished after that: the orchestrator will send you the rest of it in a \
+             follow-up message. Do NOT run work-done yet. After running that one command, end \
+             your turn and wait for the follow-up.",
+            first = first.display()
+        ),
+    )
+    .expect("write the task");
+    std::fs::write(
+        work.join(ADDENDUM_TASK_FILE),
+        format!(
+            "Use the shell to run exactly this command: printf 'SECOND' > {second}. Then the \
+             task is finished: report it with work-done as this message says, using the inline \
+             --task form with the summary: Created both files.",
+            second = second.display()
+        ),
+    )
+    .expect("write the addendum");
+    write_executable(&work.join(ORCHESTRATOR_SCRIPT), ADDENDUM_ORCHESTRATOR_BODY);
+    open_orchestration(&deck);
+    deck.wait_for_string(WORKER_ROLE);
+    deck.send_bytes(b"\x04");
+    deck.wait_for_string("[New Agent n/Ctrl+N]");
+
+    let log = || std::fs::read_to_string(work.join(ORCHESTRATOR_LOG)).unwrap_or_default();
+    std::fs::write(work.join(DELEGATE_TRIGGER), "").expect("release the delegate");
+    if let Err(observed) =
+        common::wait_for_file_trimmed_eq(&first, "FIRST", Duration::from_secs(180))
+    {
+        panic!(
+            "the REAL Claude worker never created the first sentinel; observed: {observed}; \
+             orchestrator_log={:?}\nFinal grid:\n{}",
+            log(),
+            deck.snapshot_grid()
+        );
+    }
+    let working = coder_agent(&deck).expect("the clear = true delegate started a worker");
+    assert!(
+        !second.exists(),
+        "the second sentinel must wait for the addendum"
+    );
+
+    std::fs::write(work.join(ADDENDUM_TRIGGER), "").expect("release the addendum");
+    assert!(
+        common::wait_until(Duration::from_secs(30), || log().contains("addendum exit=")),
+        "the orchestrator never ran delegate --addendum: {:?}",
+        log()
+    );
+    assert!(
+        log().contains("addendum exit=0") && log().contains("Addendum "),
+        "delegate --addendum must succeed for the working worker: {:?}",
+        log()
+    );
+    if let Err(observed) =
+        common::wait_for_file_trimmed_eq(&second, "SECOND", Duration::from_secs(180))
+    {
+        panic!(
+            "the REAL Claude worker never acted on the addendum; observed: {observed}; \
+             orchestrator_log={:?}\nFinal grid:\n{}",
+            log(),
+            deck.snapshot_grid()
+        );
+    }
+    assert_eq!(
+        coder_agent(&deck).as_deref(),
+        Some(working.as_str()),
+        "--addendum must not restart the clear = true worker"
+    );
+    let orchestrator = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|r| {
+            matches!(&r.tab_membership,
+                Some(TabMembership::Orchestration { role_name, .. }) if role_name == "orchestrator")
+        })
+        .and_then(|r| r.pane_id_env)
+        .expect("the orchestrator's pane");
+    let reports = || {
+        inbox_view::messages(deck.attach_socket_path(), &orchestrator)
+            .into_iter()
+            .filter(|m| m.subject.contains("completed task"))
+            .count()
+    };
+    assert!(
+        common::wait_until(Duration::from_secs(120), || reports() >= 1),
+        "the worker must report the task once it and the addendum are done; orchestrator \
+         inbox: {:?}\nFinal grid:\n{}",
+        inbox_view::messages(deck.attach_socket_path(), &orchestrator)
+            .iter()
+            .map(|m| m.subject.clone())
+            .collect::<Vec<_>>(),
+        deck.snapshot_grid()
+    );
+    assert!(
+        !common::wait_until(Duration::from_secs(5), || reports() > 1),
+        "one report covers the task and its addendum"
+    );
+}
