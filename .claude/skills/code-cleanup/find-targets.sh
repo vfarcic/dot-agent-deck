@@ -53,7 +53,7 @@ CARGO_SHEAR_VERSION=1.14.1
 # renovate: datasource=crate depName=cargo-mutants
 CARGO_MUTANTS_VERSION=27.1.0
 # renovate: datasource=npm depName=knip
-KNIP_VERSION=6.53.0
+KNIP_VERSION=6.55.0
 
 die() { echo "ERROR=$*"; exit 1; }
 
