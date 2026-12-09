@@ -1579,6 +1579,18 @@ fn a_macos_home_is_scanned_without_its_standard_folders_or_downloads_and_no_entr
     assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
     assert!(!r.mentions("ci.log"), "{}", r.stdout);
 
+    // Nor when `~/Downloads` is a link to a folder elsewhere.
+    let elsewhere = sb.at("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("linked.log"), "log").unwrap();
+    fs::rename(home.join("Downloads"), sb.at("downloads-real")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, home.join("Downloads")).unwrap();
+    let r = sb.run(&repo, None);
+    assert_eq!(r.key("DOWNLOADS_CHECK"), "unavailable", "{}", r.stdout);
+    assert!(!r.mentions("linked.log"), "{}", r.stdout);
+    fs::remove_file(home.join("Downloads")).unwrap();
+    fs::rename(sb.at("downloads-real"), home.join("Downloads")).unwrap();
+
     // A checkout directly under `$HOME` makes `$HOME` the sibling root: the
     // sibling scan then skips what the `$HOME` scan skips.
     let work = sb.at("work");

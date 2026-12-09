@@ -1025,14 +1025,18 @@ downloads_check="ok"
 if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then downloads_check="unavailable"; fi
 home_canon=""
 if [ -n "${HOME:-}" ]; then home_canon=$(canon "$HOME" || true); fi
+# Where ~/Downloads resolves to, which differs from ${home_canon}/Downloads
+# when it is a symlink. Resolving it changes into it without listing it.
+downloads_canon=""
+if [ -n "$home_canon" ]; then downloads_canon=$(canon "$HOME/Downloads" || true); fi
 scan_unrecognised() { # <dir> <kind>
   local root="$1" kind="$2" e base c rc n=0 over=0
   [ -d "$root" ] || return 0
   rc=$(canon "$root" || true)
   # The filesystem root is never scanned: what sits there is the system's.
   [ "$rc" = "/" ] && return 0
-  if [ "$downloads_check" != "ok" ] && [ -n "$home_canon" ] && [ "$rc" = "${home_canon}/Downloads" ]; then
-    return 0
+  if [ "$downloads_check" != "ok" ] && [ -n "$home_canon" ]; then
+    case "$rc" in "${home_canon}/Downloads"|"${downloads_canon:-${home_canon}/Downloads}") return 0 ;; esac
   fi
   # A sibling root that is $HOME itself gets $HOME's skips too.
   if [ -n "$home_canon" ] && [ "$rc" = "$home_canon" ]; then kind="home"; fi
@@ -1074,7 +1078,9 @@ if [ -n "$sibling_root" ]; then scan_unrecognised "$sibling_root" sibling; fi
 # $HOME and ~/Downloads, unless one of them was the sibling root just scanned.
 if [ -n "$home_canon" ]; then
   [ "$home_canon" = "$sibling_root" ] || scan_unrecognised "$HOME" home
-  [ "${home_canon}/Downloads" = "$sibling_root" ] || scan_unrecognised "$HOME/Downloads" downloads
+  if [ "$downloads_check" = "ok" ] && [ "$downloads_canon" != "$sibling_root" ]; then
+    scan_unrecognised "$HOME/Downloads" downloads
+  fi
 fi
 
 # --- Processes whose working directory was deleted ---
