@@ -21604,6 +21604,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** which panes a real layout draws (the PTY-attached `substrate/sleep/009`), or the desktop (`substrate/sleep/012`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/sleep/011 — A failed wake says why, and typing tries again.
+- **Layer:** L2 headless daemon with a hidden attached viewer, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`, with the stand-in's `e2e-resume-fail` file.
+- **Agent:** none (shell stand-in on the direct host).
+- **Asserts:** with the cluster refusing to resume, mail's wake leaves the agent asleep and the deck lists it as `Substrate · wake failed` with the reason as `wake_error`; the pane says "the agent could not be woken: <why>. Type in the pane to try again."; once the cluster can take it back, typing a line wakes it at once, the badge clears with its reason, and the line reaches the agent.
+- **Does not assert:** the TUI's card and pane for it (the PTY-attached `substrate/sleep/009`), the mail-retry backoff (`substrate/sleep/003`), or a real cluster's refusal (`substrate/kind/003`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
 ##### substrate/sleep/012 — The desktop shows the daemon which terminals are on screen, shows the sleep badges, and sets `sleep_after` by voice.
 - **Layer:** fast unit (`src/substrate/settings.rs`: every spoken delay is a `sleep_after` the deck accepts), desktop Rust voice table and resolver (`desktop/src-tauri/src/voice/outcome.rs`, `set_agent_sleep` row in `commands.toml`) and vitest (`desktop/src/lib/bridge.test.ts` "tells the daemon which attached terminals are on screen", `desktop/src/components/SubstratePanel.test.tsx` "saves a sleep delay asked for by voice"); the asleep badge in the Playwright docs scene `substrate-team-asleep` (`desktop/screenshots/desktop.shot.ts`).
 - **Agent:** none.

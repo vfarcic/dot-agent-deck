@@ -18,7 +18,7 @@ mod substrate_agent;
 use std::path::Path;
 use std::time::Duration;
 
-use dot_agent_deck::agent_link::direct::SLEEP_STATE_FILE;
+use dot_agent_deck::agent_link::direct::{RESUME_FAIL_FILE, SLEEP_STATE_FILE};
 use dot_agent_deck::agent_pty::{AgentRecord, LinkView};
 use dot_agent_deck::daemon_client::{AttachConnection, DaemonClient, StartAgentOptions};
 use dot_agent_deck::event::AgentType;
@@ -269,6 +269,75 @@ fn sleep_010_a_command_in_its_own_session_keeps_the_agent_awake() {
         "suspended",
         LIMIT,
         "with the command gone, the agent sleeps",
+    );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// Scenario: Start a shell agent in Substrate that reports itself idle, with only a hidden viewer, and make the stand-in cluster refuse to resume it ("the cluster has no room for the agent"). Once it sleeps, mail asks it to wake and the wake fails: the deck lists it as `wake failed` with that reason, and the pane says the agent could not be woken and that typing tries again. With the cluster able to take it back, typing a line wakes it, the badge clears, and the line reaches the agent.
+#[spec("substrate/sleep/011")]
+#[test]
+fn sleep_011_a_failed_wake_says_why_and_typing_tries_again() {
+    let fixture = common::harness_tempdir().unwrap();
+    let daemon = spawn_daemon();
+    let pane = "substrate-sleep-011";
+    let id = start(&daemon, fixture.path(), pane);
+    let host = host_dir(&daemon.home, pane);
+    let _host_log = HostLogOnPanic(host.clone());
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    let mut hidden = rt
+        .block_on(client.attach_as_viewer_shown(&id, (24, 100), false))
+        .expect("attach without showing the pane");
+    let mut output = String::new();
+    read_until(&rt, &mut hidden, &mut output, "READY");
+
+    let why = "the cluster has no room for the agent";
+    std::fs::write(host.join(RESUME_FAIL_FILE), why).unwrap();
+    wait_sleep_state(&host, "suspended", LIMIT, "an idle, unviewed agent sleeps");
+
+    rt.block_on(client.post_message(
+        pane,
+        None,
+        "wake up",
+        "sleep-011-mail-body",
+        None,
+        PostOrigin::Seed,
+    ))
+    .expect("post mail");
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::WakeFailed)),
+        "a wake the cluster refuses reads wake failed: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    let placement = record(&rt, &client, &id).placement.expect("a placement");
+    assert_eq!(placement.badge(), "Substrate · wake failed");
+    assert_eq!(placement.wake_error.as_deref(), Some(why));
+    read_until(
+        &rt,
+        &mut hidden,
+        &mut output,
+        &format!("the agent could not be woken: {why}. Type in the pane to try again."),
+    );
+    assert_eq!(sleep_state(&host), "suspended", "the agent is still asleep");
+
+    std::fs::remove_file(host.join(RESUME_FAIL_FILE)).unwrap();
+    rt.block_on(hidden.write_input(b"retry-011\n")).unwrap();
+    wait_sleep_state(&host, "running", LIMIT, "typing tries again and wakes it");
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::Connected)),
+        "the badge clears: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    read_until(&rt, &mut hidden, &mut output, "INPUT:retry-011");
+    assert_eq!(
+        record(&rt, &client, &id)
+            .placement
+            .and_then(|p| p.wake_error),
+        None,
+        "the reason goes with the failure"
     );
     rt.block_on(client.stop_agent(&id)).unwrap();
 }
