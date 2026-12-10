@@ -40,7 +40,7 @@ use std::time::Instant;
 
 use super::frame::{MAIL_LINK_VERSION, Mail, PeerProc, Sequenced};
 use super::session::LinkEnd;
-use crate::inbox_receipt::{AttemptCaps, Cap, GenerationSpool, RecordKey, SpoolMirror};
+use crate::inbox_receipt::{Admission, AttemptCaps, Cap, GenerationSpool, RecordBody, SpoolMirror};
 
 /// The far copy of one generation's spool, on the host its agent runs on.
 pub struct MailLink {
@@ -55,6 +55,10 @@ pub struct MailLink {
     instance: Option<PathBuf>,
     sync: Mutex<SyncState>,
     copies: Mutex<Copies>,
+    /// Audit H2: the attempts this generation issued, with their caps, as
+    /// they were mirrored to the host: a record the host sends back is kept
+    /// only for one of them, on its cap, before any file is made for it.
+    issued: Mutex<Issued>,
 }
 
 /// The host's copies of this generation's long messages.
@@ -79,6 +83,69 @@ pub fn copy_name(msg: &str) -> Option<String> {
         && msg.len() <= 128
         && msg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
     .then(|| format!("inbox-message-{msg}.md"))
+}
+
+/// How many attempts' caps one generation keeps, on the daemon and on the
+/// host (audit H2): the daemon's own attempts, so far more than it has
+/// outstanding. Past it the oldest is forgotten, and a record for it is no
+/// longer sent or kept: its attempt then stays uncertain on the daemon,
+/// never wrongly settled.
+pub const MAX_ISSUED: usize = 4096;
+
+/// The attempts the daemon issued one generation, as their caps came.
+#[derive(Default)]
+pub struct Issued {
+    caps: HashMap<(String, u32, u32), (u64, AttemptCaps)>,
+    next: u64,
+}
+
+impl Issued {
+    /// Keep `caps` for attempt `(msg, a, e)`; the attempt forgotten to make
+    /// room, if one was.
+    pub fn insert(
+        &mut self,
+        msg: &str,
+        a: u32,
+        e: u32,
+        caps: AttemptCaps,
+    ) -> Option<(String, u32, u32)> {
+        let key = (msg.to_string(), a, e);
+        let mut evicted = None;
+        if !self.caps.contains_key(&key) && self.caps.len() >= MAX_ISSUED {
+            evicted = self
+                .caps
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = &evicted {
+                self.caps.remove(oldest);
+            }
+        }
+        self.next += 1;
+        self.caps.insert(key, (self.next, caps));
+        evicted
+    }
+
+    pub fn remove(&mut self, msg: &str, a: u32, e: u32) {
+        self.caps.remove(&(msg.to_string(), a, e));
+    }
+
+    /// Whether `body` names an issued attempt on its stage's cap: what the
+    /// daemon's evidence store would admit it on.
+    pub fn admits(&self, body: &RecordBody) -> Admission {
+        let Some((_, caps)) = self.caps.get(&(body.msg.clone(), body.a, body.e)) else {
+            return Admission::NotIssued;
+        };
+        let wanted = match body.stage {
+            crate::inbox_receipt::RecordStage::Handed => &caps.handed,
+            crate::inbox_receipt::RecordStage::Committed => &caps.commit,
+        };
+        if Cap::from_hex(&body.cap).as_ref() == Some(wanted) {
+            Admission::Admitted
+        } else {
+            Admission::WrongCap
+        }
+    }
 }
 
 #[derive(Default)]
@@ -125,6 +192,7 @@ impl MailLink {
             instance,
             sync: Mutex::new(SyncState::default()),
             copies: Mutex::new(Copies::default()),
+            issued: Mutex::new(Issued::default()),
         });
         registry().insert(
             (link.pane_id.clone(), link.agent_id.clone()),
@@ -216,16 +284,33 @@ impl MailLink {
         let Some(instance) = self.instance.as_deref() else {
             return;
         };
-        let Some(cap) = Cap::from_hex(cap) else {
-            tracing::warn!("agent link: dropped a receipt record with a malformed cap");
-            return;
-        };
-        let key = RecordKey {
+        let body = RecordBody {
             msg: msg.to_string(),
             a,
             e,
             stage,
+            cap: cap.to_string(),
         };
+        // Audit H2: checked before anything is written on this machine, so
+        // an agent publishing records for attempts the deck never issued, or
+        // on caps it was not given, makes no file and no work here.
+        let admitted = self
+            .issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .admits(&body);
+        if admitted != Admission::Admitted {
+            tracing::debug!(
+                ?admitted,
+                "agent link: dropped a receipt record for no attempt this generation issued on its cap"
+            );
+            return;
+        }
+        let Some(cap) = Cap::from_hex(cap) else {
+            tracing::warn!("agent link: dropped a receipt record with a malformed cap");
+            return;
+        };
+        let key = body.key();
         let written = GenerationSpool::open(
             instance,
             &crate::inbox::encode_token(&self.pane_id),
@@ -265,6 +350,10 @@ impl MailLink {
 
 impl SpoolMirror for MailLink {
     fn caps(&self, msg: &str, a: u32, e: u32, caps: &AttemptCaps) -> io::Result<()> {
+        self.issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(msg, a, e, caps.clone());
         self.push(Mail::Caps {
             generation: self.generation,
             msg: msg.to_string(),
@@ -286,6 +375,10 @@ impl SpoolMirror for MailLink {
 
     fn remove(&self, msg: &str, a: u32, e: u32) -> io::Result<()> {
         self.lock_sync().asked.remove(&(msg.to_string(), a, e));
+        self.issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(msg, a, e);
         if !self.carried() {
             return Ok(());
         }
@@ -620,5 +713,66 @@ mod tests {
             }
         });
         assert!(link.copy("m-small", || "whole".into()).is_some());
+    }
+
+    /// Scenario: An agent host relays three receipt records for one generation: one for an attempt the deck issued, on its cap, one for an attempt it never issued, and one on a cap it never gave. The daemon keeps the first in its spool and makes no file for the other two.
+    #[spec("substrate/mail/011")]
+    #[test]
+    fn mail_011_the_daemon_keeps_only_records_for_attempts_it_issued() {
+        use crate::inbox_receipt::{RecordKey, RecordStage, Spool};
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let spool = Spool::start(&base).unwrap();
+        let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let pane = format!("pane-{}", crate::agent_link::random_hex(4).unwrap());
+        let link = MailLink::new(
+            Arc::clone(&end),
+            Arc::new(AtomicU32::new(MAIL_LINK_VERSION)),
+            2,
+            pane.clone(),
+            "agent".into(),
+            Some(spool.instance_path()),
+        );
+        let generation = spool
+            .generation(
+                &crate::inbox::encode_token(&pane),
+                &crate::inbox::encode_token("agent"),
+            )
+            .unwrap();
+        let caps = AttemptCaps {
+            handed: Cap([3; 16]),
+            commit: Cap([4; 16]),
+        };
+        link.caps("m-1", 1, 1, &caps).unwrap();
+        let committed = RecordStage::Committed;
+        link.record(2, "m-1", 1, 1, committed, &caps.commit.hex());
+        link.record(2, "m-never", 1, 1, committed, &caps.commit.hex());
+        link.record(2, "m-1", 1, 1, RecordStage::Handed, &Cap([5; 16]).hex());
+        let names: Vec<String> = walk(&base)
+            .into_iter()
+            .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+            .filter(|n| RecordKey::parse(n).is_some())
+            .collect();
+        let kept = RecordKey {
+            msg: "m-1".into(),
+            a: 1,
+            e: 1,
+            stage: committed,
+        };
+        assert_eq!(names, vec![kept.file_name()], "{names:?}");
+        drop(generation);
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
     }
 }

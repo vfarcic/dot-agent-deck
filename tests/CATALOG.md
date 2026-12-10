@@ -20950,6 +20950,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the timing race of a first role start (the role is known before the link thread starts, which no test can interleave deterministically).
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/007 — The hook and attach sockets share one connection budget.
+- **Layer:** L1/fast unit, a real host's two Unix sockets in-process (`src/agent_host/mod.rs`).
+- **Agent:** none (`conns::CONNECTIONS` idle hook connections from the test).
+- **Asserts:** with every slot held by open hook connections, a first attach connection takes the slot the attach listener already held and is closed (no daemon); a second waits in the backlog past 300 ms; once one hook connection closes, the second is taken and closed.
+- **Does not assert:** which of two waiting connections takes a freed slot beyond the semaphore's order, or the backlog length the kernel allows.
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
@@ -21054,6 +21061,41 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** on an empty daemon link, a copy heavier than the daemon's link log is not sent and names no file; a copy of control characters, whose JSON is six times its text, is sent exactly when its frame fits the largest frame; every frame pushed fits that frame; a small copy still goes.
 - **Does not assert:** the shortened hand-over's wording (`substrate/mail/003`'s area), or a host decoding the frame.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/007 — The host sends a record only for an attempt the daemon issued, on its cap.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none (the test publishes as the agent's receiver would).
+- **Asserts:** of a record on the issued attempt's commit cap, one for an attempt never issued, and one on a made-up cap, only the first is sent as `MAIL {record}`, and only it is remembered as sent.
+- **Does not assert:** the `MAX_ISSUED` eviction (a bound, not a behaviour a receiver sees), or the daemon's own check (`substrate/mail/011`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/008 — A scan that met an error answers no sync.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** with the only record file unreadable (mode 000), a `MAIL {sync}` gets no `synced` after a flush; once the file is readable again the next flush sends the record and then answers the sync.
+- **Does not assert:** enumeration or rewind failures (the scanner's own tests inject those), or what a root test run sees (it prints `SKIP:`, since root reads a mode-000 file).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/009 — A generation's records go before its spool is removed.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** a record published in generation 1 and not yet flushed is sent as `MAIL {record}` for generation 1 when generation 2 opens.
+- **Does not assert:** the periodic 250 ms flush (it is not reached in the test).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/010 — A link planted where the host writes a copy does not redirect it.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** with a symlink at the copy's old predictable partial name pointing outside the copies directory, the outside file is unchanged after a `MAIL {copy}`, and the copy has the whole text.
+- **Does not assert:** a FIFO at a partial name (the random name and `O_EXCL` cover it as they cover the link, and a blocked thread would hang the test rather than fail it).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/011 — The daemon keeps only records for attempts it issued, on their caps.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`).
+- **Agent:** none.
+- **Asserts:** of three relayed records for the link's generation, the daemon's spool gets a file only for the issued attempt on its commit cap; none for an attempt never issued or a cap never given.
+- **Does not assert:** the evidence store's own admission after the file is written (`inbox/receipt/*` cover it).
 - **Platform coverage:** mac+linux.
 
 #### substrate/doorbell

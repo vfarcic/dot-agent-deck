@@ -182,6 +182,9 @@ pub struct Host {
     pub(crate) admission: Arc<server::Admission>,
     /// The agent's receipt spool ([`mail`]).
     pub(crate) mail: mail::Mailroom,
+    /// The agent's connections served at once, across the hook and attach
+    /// sockets ([`conns::CONNECTIONS`]).
+    pub(crate) conn_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl Host {
@@ -218,6 +221,7 @@ impl Host {
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
             mail,
+            conn_slots: Arc::new(tokio::sync::Semaphore::new(conns::CONNECTIONS)),
         });
         (host, inbound_rx)
     }
@@ -956,5 +960,59 @@ mod tests {
         assert_eq!(host_state(false, false), HostState::Empty);
         assert_eq!(host_state(true, true), HostState::Running);
         assert_eq!(host_state(false, true), HostState::Exited);
+    }
+
+    /// Scenario: An agent opens as many hook connections as the host serves at once and keeps them open, then opens two on the attach socket. The first takes the one slot the attach socket's listener already held and is refused (no daemon is attached); the second waits in the socket's backlog instead of being taken past the shared budget, and is taken as soon as one hook connection closes.
+    #[spec::spec("substrate/host/007")]
+    #[tokio::test]
+    async fn host_007_the_hook_and_attach_sockets_share_one_budget() {
+        use tokio::io::AsyncReadExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let options = HostOptions {
+            hook_socket: base.join("sock/h.sock"),
+            state: base.join("state"),
+            ..options()
+        };
+        let listeners = Listeners::bind(&options).unwrap();
+        let (hook_path, attach_path) = (options.hook_socket.clone(), options.attach_socket());
+        let (host, _rx) = Host::new(options);
+        hooks::listen(&host, listeners.hook).unwrap();
+        conns::listen_attach(&host, listeners.attach).unwrap();
+        let mut held = Vec::new();
+        for _ in 0..conns::CONNECTIONS {
+            held.push(tokio::net::UnixStream::connect(&hook_path).await.unwrap());
+        }
+        // Every slot is taken once the host has accepted them all.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while host.conn_slots.available_permits() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the hook connections were not taken"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mut byte = [0u8; 1];
+        let mut first = tokio::net::UnixStream::connect(&attach_path).await.unwrap();
+        let first =
+            tokio::time::timeout(std::time::Duration::from_secs(3), first.read(&mut byte)).await;
+        assert!(matches!(first, Ok(Ok(0))), "{first:?}");
+        let mut attach = tokio::net::UnixStream::connect(&attach_path).await.unwrap();
+        let early = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            attach.read(&mut byte),
+        )
+        .await;
+        assert!(
+            early.is_err(),
+            "the attach connection was taken past the budget: {early:?}"
+        );
+        drop(held.pop());
+        let later =
+            tokio::time::timeout(std::time::Duration::from_secs(3), attach.read(&mut byte)).await;
+        assert!(
+            matches!(later, Ok(Ok(0))),
+            "the attach connection is taken, and refused with no daemon, once a slot frees: {later:?}"
+        );
     }
 }

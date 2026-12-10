@@ -19,7 +19,8 @@
 //! Each socket's directory is `0700` and the socket `0600`, both owned by
 //! the agent's uid, and every peer must run as that uid. A relayed hook
 //! connection longer than [`MAX_HOOK_BYTES`] is refused whole, and at most
-//! [`HOOK_CONNECTIONS`] connections per socket are served at once.
+//! [`super::conns::CONNECTIONS`] connections are served at once, across this
+//! socket and the attach socket together.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -66,10 +67,6 @@ impl Pending {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
-
-/// How many hook connections the host reads at once; the next waits in the
-/// socket's backlog.
-pub const HOOK_CONNECTIONS: usize = 32;
 
 /// Bind the hook socket at `options.hook_socket`, before the host's runtime
 /// starts.
@@ -170,8 +167,10 @@ pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> s
     })
 }
 
-/// Accept on `listener`, at most [`HOOK_CONNECTIONS`] at once, admitting
-/// only the agent's uid, and run `serve` on each connection.
+/// Accept on `listener`, admitting only the agent's uid, and run `serve` on
+/// each connection, each holding one of the host's
+/// [`super::conns::CONNECTIONS`] slots, which the hook and attach sockets
+/// share.
 pub(crate) fn accept_loop<F, Fut>(
     host: &Arc<Host>,
     listener: std::os::unix::net::UnixListener,
@@ -189,7 +188,7 @@ where
         .agent_uid
         .unwrap_or_else(crate::platform::paths::current_uid);
     let host = Arc::clone(host);
-    let slots = Arc::new(tokio::sync::Semaphore::new(HOOK_CONNECTIONS));
+    let slots = Arc::clone(&host.conn_slots);
     tokio::spawn(async move {
         loop {
             // A slot before the next accept: past the cap, connections wait

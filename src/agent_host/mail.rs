@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent_link::frame::{Mail, PeerProc, Sequenced};
-use crate::agent_link::mail::{MAX_COPIES, copy_name};
+use crate::agent_link::mail::{Issued, MAX_COPIES, copy_name};
 use crate::agent_link::session::LinkEnd;
 use crate::inbox_receipt::{
     Admission, Admit, AttemptCaps, Cap, GenerationSpool, RecordBody, RecordKey, RecordScanner,
@@ -77,8 +77,8 @@ struct Room {
     /// Where long messages' copies go, in the agent's home; `None` keeps
     /// none.
     copies: Option<PathBuf>,
-    /// The copies written, oldest first.
-    written: std::collections::VecDeque<PathBuf>,
+    /// The copies written, by file name, oldest first.
+    written: std::collections::VecDeque<String>,
 }
 
 struct GenRoom {
@@ -94,6 +94,15 @@ struct GenRoom {
     at_boundary: bool,
     /// Syncs to answer, each once a scan has ended whose start followed it.
     pending: Vec<(u32, u64)>,
+    /// Audit M2: the number of the latest scan that ended without an error.
+    /// A sync is answered only by such a scan: one that could not read a
+    /// record must not tell the daemon the record is absent.
+    last_clean: Option<u64>,
+    /// Audit H2: the attempts the daemon issued, with their caps, by when
+    /// they came; a record the agent publishes goes to the daemon only for
+    /// one of them, on its cap, so the agent cannot make the daemon keep
+    /// records it never issued. At most [`crate::agent_link::mail::MAX_ISSUED`].
+    issued: Issued,
 }
 
 impl Mailroom {
@@ -216,12 +225,17 @@ impl Room {
                 cycles: 0,
                 at_boundary: true,
                 pending: Vec::new(),
+                last_clean: None,
+                issued: Issued::default(),
             },
         );
         Some(spool.instance_path())
     }
 
     fn close(&mut self, generation: u32) {
+        // Review S2: what the outgoing generation published and was not sent
+        // yet goes before its spool does.
+        self.flush(generation);
         if let Some(gen_room) = self.gens.remove(&generation)
             && let Some(spool) = self.spool.as_ref()
             && let Err(e) = spool.remove_generation(&gen_room.pane, &gen_room.agent)
@@ -240,7 +254,7 @@ impl Room {
                 handed,
                 commit,
             } => {
-                let Some(gen_room) = self.gens.get(&generation) else {
+                let Some(gen_room) = self.gens.get_mut(&generation) else {
                     return;
                 };
                 let caps = match (Cap::from_hex(&handed), Cap::from_hex(&commit)) {
@@ -252,6 +266,11 @@ impl Room {
                 };
                 if let Err(err) = gen_room.spool.write_caps(&msg, a, e, &caps) {
                     tracing::warn!(error = %err, "agent host: could not write an attempt's caps");
+                }
+                if let Some((msg, a, e)) = gen_room.issued.insert(&msg, a, e, caps) {
+                    gen_room
+                        .sent
+                        .retain(|key| !(key.msg == msg && key.a == a && key.e == e));
                 }
             }
             Mail::Revoke {
@@ -274,6 +293,7 @@ impl Room {
             } => {
                 if let Some(gen_room) = self.gens.get_mut(&generation) {
                     let _ = gen_room.spool.remove_attempt(&msg, a, e);
+                    gen_room.issued.remove(&msg, a, e);
                     gen_room
                         .sent
                         .retain(|key| !(key.msg == msg && key.a == a && key.e == e));
@@ -316,9 +336,15 @@ impl Room {
 
     /// Keep `text` as message `msg`'s copy: written whole beside its name
     /// and renamed onto it, owner-only, in an owner-only directory.
+    ///
+    /// Audit L1: the directory is the agent's, so everything after opening
+    /// it is relative to the held descriptor; the partial file has a name
+    /// nobody can predict and is created new, never following a link and
+    /// never opening what is already there (a FIFO planted at its name
+    /// cannot block the thread, and a link cannot redirect the write).
     fn copy(&mut self, msg: &str, text: &str) -> std::io::Result<()> {
         use std::io::Write as _;
-        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        use std::os::unix::fs::DirBuilderExt as _;
         if let Some(why) = &self.failed {
             return Err(std::io::Error::other(why.clone()));
         }
@@ -332,23 +358,22 @@ impl Room {
             .recursive(true)
             .mode(0o700)
             .create(&dir)?;
-        let path = dir.join(&name);
-        let partial = dir.join(format!(".{name}.partial"));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&partial)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
+        let held = crate::platform::trusted_dir::TrustedDir::anchor(&dir)?;
+        let partial = format!(".{name}.{}.partial", crate::agent_link::random_hex(8)?);
+        let mut file = held.create_new_owner_only(&partial)?;
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all());
         drop(file);
-        std::fs::rename(&partial, &path)?;
-        self.written.retain(|kept| *kept != path);
-        self.written.push_back(path);
+        if let Err(error) = written.and_then(|()| held.rename(&partial, &name)) {
+            let _ = held.remove_file(&partial);
+            return Err(error);
+        }
+        self.written.retain(|kept| *kept != name);
+        self.written.push_back(name);
         while self.written.len() > MAX_COPIES {
             if let Some(old) = self.written.pop_front() {
-                let _ = std::fs::remove_file(old);
+                let _ = held.remove_file(&old);
             }
         }
         Ok(())
@@ -372,6 +397,7 @@ impl Room {
         };
         let mut found = Collect {
             sent: &mut gen_room.sent,
+            issued: &gen_room.issued,
             new: Vec::new(),
         };
         let mut passes = 0;
@@ -381,13 +407,21 @@ impl Room {
             if pass.ended {
                 gen_room.cycles += 1;
                 gen_room.at_boundary = true;
+                if pass.complete {
+                    gen_room.last_clean = Some(gen_room.cycles);
+                } else {
+                    tracing::debug!(
+                        error = pass.error.as_deref().unwrap_or("unknown"),
+                        "agent host: a scan of the receipt spool met an error; no sync is answered by it"
+                    );
+                }
                 let wanted = gen_room
                     .pending
                     .iter()
                     .map(|(_, target)| *target)
                     .max()
                     .unwrap_or(0);
-                if gen_room.cycles >= wanted || passes >= PASSES_PER_FLUSH {
+                if gen_room.last_clean.unwrap_or(0) >= wanted || passes >= PASSES_PER_FLUSH {
                     break;
                 }
             } else {
@@ -407,11 +441,13 @@ impl Room {
                 cap: body.cap,
             }));
         }
-        let cycles = gen_room.cycles;
+        // Audit M2: only a scan that ended without an error, and started
+        // after the sync came, answers it.
+        let clean = gen_room.last_clean;
         let pending = std::mem::take(&mut gen_room.pending);
         let (done, waiting): (Vec<_>, Vec<_>) = pending
             .into_iter()
-            .partition(|(_, target)| cycles >= *target);
+            .partition(|(_, target)| clean.is_some_and(|clean| clean >= *target));
         gen_room.pending = waiting;
         for (n, _) in done {
             let _ = self
@@ -421,9 +457,11 @@ impl Room {
     }
 }
 
-/// A scan's "store": every record not sent yet is new.
+/// A scan's "store": every record not sent yet, for an attempt the daemon
+/// issued and on its cap, is new.
 struct Collect<'a> {
     sent: &'a mut HashSet<RecordKey>,
+    issued: &'a Issued,
     new: Vec<RecordBody>,
 }
 
@@ -433,6 +471,13 @@ impl Admit for Collect<'_> {
     }
 
     fn admit(&mut self, body: &RecordBody) -> Admission {
+        // Audit H2: a record for an attempt the daemon did not issue, or on
+        // the wrong cap, is never sent, so it neither makes the daemon keep
+        // a file nor grows what this generation remembers.
+        match self.issued.admits(body) {
+            Admission::Admitted => {}
+            refused => return refused,
+        }
         if self.sent.insert(body.key()) {
             self.new.push(body.clone());
             Admission::Admitted
@@ -442,6 +487,10 @@ impl Admit for Collect<'_> {
     }
 
     fn check(&mut self, body: &RecordBody) -> Admission {
+        match self.issued.admits(body) {
+            Admission::Admitted => {}
+            refused => return refused,
+        }
         if self.sent.contains(&body.key()) {
             Admission::Duplicate
         } else {
@@ -526,6 +575,7 @@ mod tests {
     use super::*;
     use crate::agent_link::log::Bound;
     use crate::inbox_receipt::RecordStage;
+    use spec::spec;
 
     fn mails(link: &LinkEnd) -> Vec<Mail> {
         link.with_out(|out| {
@@ -683,5 +733,198 @@ mod tests {
                 n: 1
             }]
         ));
+    }
+
+    /// The room of `generation` with attempt `m-1`/1/1 issued on `caps`,
+    /// and the agent's own handle on its spool.
+    async fn issued_room(
+        base: &std::path::Path,
+        copies: Option<PathBuf>,
+        caps: &AttemptCaps,
+    ) -> (
+        Arc<LinkEnd>,
+        Mailroom,
+        crate::inbox_receipt::GenerationSpool,
+    ) {
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let room = Mailroom::start(Arc::clone(&link), base.to_path_buf(), copies, None);
+        let instance = room
+            .open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        room.apply(Mail::Caps {
+            generation: 1,
+            msg: "m-1".into(),
+            a: 1,
+            e: 1,
+            handed: caps.handed.hex(),
+            commit: caps.commit.hex(),
+        })
+        .await;
+        let agent = crate::inbox_oneshot::open_pinned(&instance, "worker", "agent-1").unwrap();
+        (link, room, agent)
+    }
+
+    fn test_caps() -> AttemptCaps {
+        AttemptCaps {
+            handed: Cap([7; 16]),
+            commit: Cap([9; 16]),
+        }
+    }
+
+    fn committed(msg: &str) -> RecordKey {
+        RecordKey {
+            msg: msg.into(),
+            a: 1,
+            e: 1,
+            stage: RecordStage::Committed,
+        }
+    }
+
+    fn records(link: &LinkEnd) -> Vec<String> {
+        mails(link)
+            .into_iter()
+            .filter_map(|m| match m {
+                Mail::Record { msg, .. } => Some(msg),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Scenario: The daemon issues one attempt to an agent in Substrate; the agent publishes a record for it on its cap, one for an attempt it was never given, and one for the issued attempt on a cap it made up. Only the first goes to the daemon, and the host remembers nothing of the other two.
+    #[spec("substrate/mail/007")]
+    #[tokio::test]
+    async fn mail_007_a_record_for_no_issued_attempt_never_leaves_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let caps = test_caps();
+        let (link, room, agent) = issued_room(&base, None, &caps).await;
+        agent.publish(&committed("m-1"), &caps.commit).unwrap();
+        agent
+            .publish(&committed("m-forged"), &Cap([1; 16]))
+            .unwrap();
+        agent
+            .publish(
+                &RecordKey {
+                    stage: RecordStage::Handed,
+                    ..committed("m-1")
+                },
+                &Cap([2; 16]),
+            )
+            .unwrap();
+        room.flush().await;
+        assert_eq!(
+            records(&link),
+            vec!["m-1".to_string()],
+            "{:?}",
+            mails(&link)
+        );
+        let remembered = room
+            .call(|room| room.gens.get(&1).map(|g| g.sent.len()))
+            .await
+            .flatten();
+        assert_eq!(remembered, Some(1), "a refused record is not remembered");
+    }
+
+    /// Scenario: The daemon asks an agent host whether it has sent every record (a sync) while one record file in the spool cannot be read. The host does not answer the sync, since an answer would tell the daemon the unreadable record is absent; it answers once a scan reads the spool cleanly.
+    #[spec("substrate/mail/008")]
+    #[tokio::test]
+    async fn mail_008_a_scan_that_met_an_error_does_not_answer_a_sync() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: `geteuid(2)` has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("SKIP: root reads a mode-000 file");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let caps = test_caps();
+        let (link, room, agent) = issued_room(&base, None, &caps).await;
+        let key = committed("m-1");
+        agent.publish(&key, &caps.commit).unwrap();
+        let file = walkdir_find(&base, &key.file_name()).expect("the record file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        room.apply(Mail::Sync {
+            generation: 1,
+            n: 3,
+        })
+        .await;
+        room.flush().await;
+        let answered = |link: &LinkEnd| {
+            mails(link)
+                .iter()
+                .any(|m| matches!(m, Mail::Synced { n: 3, .. }))
+        };
+        assert!(!answered(&link), "{:?}", mails(&link));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        room.flush().await;
+        assert!(answered(&link), "{:?}", mails(&link));
+        assert_eq!(records(&link), vec!["m-1".to_string()]);
+    }
+
+    fn walkdir_find(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if entry.file_name() == name {
+                return Some(path);
+            }
+            if entry.file_type().ok()?.is_dir()
+                && let Some(found) = walkdir_find(&path, name)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Scenario: An agent in Substrate publishes a receipt record and its generation is replaced before the host's next periodic scan. The record still reaches the daemon, sent before the old generation's spool is removed.
+    #[spec("substrate/mail/009")]
+    #[tokio::test]
+    async fn mail_009_a_closing_generation_sends_its_records_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let caps = test_caps();
+        let (link, room, agent) = issued_room(&base, None, &caps).await;
+        agent.publish(&committed("m-1"), &caps.commit).unwrap();
+        room.open(2, "worker".into(), "agent-1".into())
+            .await
+            .expect("the next generation's spool");
+        let sent = mails(&link);
+        assert!(
+            sent.iter()
+                .any(|m| matches!(m, Mail::Record { generation: 1, msg, .. } if msg == "m-1")),
+            "{sent:?}"
+        );
+    }
+
+    /// Scenario: An agent plants a link where the host would write a long message's copy part-way, pointing at a file outside its copies directory. The host writes the copy without following it: the outside file is unchanged, and the copy is in place.
+    #[spec("substrate/mail/010")]
+    #[tokio::test]
+    async fn mail_010_a_planted_link_does_not_redirect_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let copies = base.join("home/.dot-agent-deck");
+        std::fs::create_dir_all(&copies).unwrap();
+        let outside = base.join("outside");
+        std::fs::write(&outside, "keep me").unwrap();
+        let name = copy_name("m-x").unwrap();
+        std::os::unix::fs::symlink(&outside, copies.join(format!(".{name}.partial"))).unwrap();
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let room = Mailroom::start(Arc::clone(&link), base.clone(), Some(copies.clone()), None);
+        room.open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        room.apply(Mail::Copy {
+            generation: 1,
+            msg: "m-x".into(),
+            text: "the whole message".into(),
+        })
+        .await;
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep me");
+        assert_eq!(
+            std::fs::read_to_string(copies.join(&name)).unwrap(),
+            "the whole message"
+        );
     }
 }
