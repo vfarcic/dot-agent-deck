@@ -1281,10 +1281,11 @@ impl DirKey {
     }
 }
 
-/// Audit F5: the request's selectors, bounded before anything is read.
-fn check_selection(id: &str, attempts: &[String]) -> Result<(), RestoreRefusal> {
+/// Audit F5: the request's selectors, bounded before anything is read: at
+/// most `most` agents ([`MAX_ITEM_AGENTS`] for a client's request).
+fn check_selection(id: &str, attempts: &[String], most: usize) -> Result<(), RestoreRefusal> {
     if id.len() > MAX_ITEM_ID_BYTES
-        || attempts.len() > MAX_ITEM_AGENTS
+        || attempts.len() > most
         || attempts.iter().any(|a| a.len() > MAX_SELECTOR_BYTES)
     {
         return Err(RestoreRefusal::BadSelection);
@@ -1333,12 +1334,17 @@ fn prepare(
     let works = CloseSets::build(&snap.read).works_under(&item.id);
     let sessions = Sessions::of(&snap.read);
     let live = |run: &str| journal.run_is_live(run);
+    // Issue #2751: a request naming no agent restores the ones a reply of
+    // the item shows, its first [`MAX_ITEM_AGENTS`], the interrupted ones
+    // first ([`crate::interrupted_work::fit_agents`]); one naming agents finds
+    // them among all of the item's.
     let chosen: Vec<Result<&crate::interrupted_work::ItemAgent, RestoreRefused>> = if attempts
         .is_empty()
     {
         let offered: Vec<_> = item
             .agents
             .iter()
+            .take(MAX_ITEM_AGENTS)
             .filter(|agent| offers(agent.restore, want))
             .map(Ok)
             .collect();
@@ -2002,7 +2008,15 @@ async fn restore_as(
     if !cfg!(unix) {
         return whole(outcome, RestoreRefusal::Unsupported);
     }
-    if let Err(reason) = check_selection(&id, &attempts) {
+    // Issue #2751: the daemon's own restore brings an item's agents back in
+    // one request, as many as its plan claims ([`MAX_AUTO_RESTORE`]); a
+    // client names at most the agents a reply of the item lists.
+    let most = if auto {
+        crate::auto_restore::MAX_AUTO_RESTORE
+    } else {
+        MAX_ITEM_AGENTS
+    };
+    if let Err(reason) = check_selection(&id, &attempts, most) {
         return whole(outcome, reason);
     }
     let Ok(_permit) = REQUESTS.try_acquire() else {
@@ -2182,7 +2196,7 @@ async fn start_over_as(
         return whole(RestoreRefusal::BadRequest);
     }
     let attempts = vec![attempt];
-    if let Err(reason) = check_selection(&id, &attempts) {
+    if let Err(reason) = check_selection(&id, &attempts, MAX_ITEM_AGENTS) {
         return whole(reason);
     }
     let Ok(_permit) = REQUESTS.try_acquire() else {
@@ -4561,12 +4575,22 @@ mod tests {
 
     /// PRD #1790 stage 3 (audit F5): a selection is bounded before anything
     /// is read: an agent named twice, more agents than an item lists, or an
-    /// id longer than the deck's own refuses the whole request.
+    /// id longer than the deck's own refuses the whole request. Issue #2751:
+    /// the daemon's own restore names up to as many as its plan claims.
     #[test]
     fn a_repeated_or_oversized_selection_is_refused_before_anything_is_read() {
         let ok = |n: usize| (0..n).map(|n| format!("r-select/{n}")).collect::<Vec<_>>();
-        assert_eq!(check_selection("w-item", &[]), Ok(()));
-        assert_eq!(check_selection("w-item", &ok(MAX_ITEM_AGENTS)), Ok(()));
+        let auto = crate::auto_restore::MAX_AUTO_RESTORE;
+        assert_eq!(check_selection("w-item", &[], MAX_ITEM_AGENTS), Ok(()));
+        assert_eq!(
+            check_selection("w-item", &ok(MAX_ITEM_AGENTS), MAX_ITEM_AGENTS),
+            Ok(())
+        );
+        assert_eq!(check_selection("w-item", &ok(auto), auto), Ok(()));
+        assert_eq!(
+            check_selection("w-item", &ok(auto + 1), auto),
+            Err(RestoreRefusal::BadSelection)
+        );
         for (id, attempts) in [
             ("w-item", ok(MAX_ITEM_AGENTS + 1)),
             (
@@ -4577,7 +4601,7 @@ mod tests {
             (&*"w".repeat(MAX_ITEM_ID_BYTES + 1), ok(1)),
         ] {
             assert_eq!(
-                check_selection(id, &attempts),
+                check_selection(id, &attempts, MAX_ITEM_AGENTS),
                 Err(RestoreRefusal::BadSelection),
                 "{} agents",
                 attempts.len()

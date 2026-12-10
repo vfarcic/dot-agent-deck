@@ -5,6 +5,8 @@
 dot_agent_deck_test_harness::link!(then = live::native_entry);
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+#[path = "support/inbox_view.rs"]
+mod inbox_view;
 #[path = "support/live_segments.rs"]
 mod live;
 #[path = "support/inbox_route.rs"]
@@ -229,6 +231,258 @@ fn typed_002_user_messages_including_slash_commands_are_verbatim() {
     }
 }
 
+/// Scenario: Guard the working case where a user submits a prompt in the dispatcher's pane and the dispatcher returns idle with an empty box. A later Fleet message reaches the recipient as a separate exact turn or falls back to its inbox within thirty seconds; this synthetic case does not reproduce issue #2736.
+#[test]
+#[spec("fleet-view/typed/023")]
+fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
+    // Independent control: do not warm the affected composer's probe before
+    // the human's first prompt, which could hide the reported stuck state.
+    {
+        let control = fixture();
+        let result = accepted(&request(
+            &control,
+            message(&control, "Untouched box"),
+            "typed-human-control",
+        ));
+        assert_turns(&control, &[format!("Untouched box\n{UPDATE}")]);
+        wait_state(
+            &control,
+            result["delivery_id"].as_str().unwrap(),
+            "delivered",
+            None,
+        );
+    }
+    let f = fixture();
+    let mut human = f.connect();
+    human.write("Human prompt before Fleet\r");
+    assert!(
+        common::wait_until(WAIT, || turns(&f).len() == 1),
+        "user's prompt must be submitted: {:?}; screen {}",
+        turns(&f),
+        f.screen()
+    );
+    assert_eq!(turns(&f)[0], "Human prompt before Fleet");
+    f.hook_event("thinking");
+    f.hook_event("idle");
+    let shown = "Fleet message after the human turn";
+    let reply = request(&f, message(&f, shown), "typed-after-human-submit");
+    assert_eq!(reply["ok"], true, "Fleet message accepted: {reply}");
+    assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
+    let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
+    let expected = format!("{shown}\n{UPDATE}");
+    let inbox_has_message = || {
+        let out = as_agent(&f, &["inbox", "fetch", "--json"]);
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(shown)
+    };
+    assert!(
+        common::wait_until(Duration::from_secs(30), || {
+            turns(&f).iter().any(|turn| turn == &expected) || inbox_has_message()
+        }),
+        "a submitted human prompt must not strand the next Fleet message in cannot_check_input; delivery {}; recipient turns {:?}; screen {}; admission decisions {:#?}",
+        delivery(&f, id),
+        turns(&f),
+        f.screen(),
+        decisions(&f)
+    );
+    let received = turns(&f);
+    eprintln!(
+        "Fleet after human submit: delivery={}; turns={received:?}",
+        delivery(&f, id)
+    );
+    assert_eq!(
+        &received[..1],
+        &["Human prompt before Fleet".to_owned()],
+        "human and Fleet turns never merge"
+    );
+    assert!(
+        received.iter().filter(|turn| *turn == &expected).count() <= 1,
+        "no duplicate Fleet submission: {received:?}"
+    );
+}
+
+/// Scenario: Submit a human prompt in the dispatcher's pane, let the agent return idle with an empty box, then send a Fleet message immediately after resizing the pane. The message must reach the recipient as a separate exact turn or its inbox within thirty seconds rather than staying on cannot_check_input after a transient screen refusal. An independent pane without the resize provides the control.
+#[test]
+#[spec("fleet-view/typed/024")]
+fn typed_024_a_resize_does_not_strand_a_fleet_message() {
+    for resize in [false, true] {
+        let f = fixture();
+        let mut human = f.connect();
+        human.write("Human prompt before resize\r");
+        assert!(
+            common::wait_until(WAIT, || turns(&f).len() == 1),
+            "resize={resize}: human prompt must be submitted: {:?}",
+            turns(&f)
+        );
+        assert_eq!(turns(&f)[0], "Human prompt before resize");
+        f.hook_event("thinking");
+        f.hook_event("idle");
+        if resize {
+            let reply = inbox::attach(
+                &f.daemon,
+                json!({
+                    "op":"resize", "id":f.agent, "rows":40, "cols":110
+                }),
+            );
+            assert_eq!(reply["ok"], true, "resize must reach the real PTY: {reply}");
+        }
+        let shown = format!("Fleet message with resize={resize}");
+        let reply = request(&f, message(&f, &shown), "typed-after-resize");
+        assert_eq!(reply["ok"], true, "Fleet accepted: {reply}");
+        assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
+        let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
+        let expected = format!("{shown}\n{UPDATE}");
+        assert!(
+            common::wait_until(Duration::from_secs(30), || {
+                if turns(&f).iter().any(|turn| turn == &expected) {
+                    return true;
+                }
+                inbox_view::count_containing(&f.daemon.attach_socket, PANE, &shown) > 0
+            }),
+            "resize={resize}: a pane resize must not strand the Fleet message in cannot_check_input; delivery {}; recipient turns {:?}; screen {}; admission decisions {:#?}",
+            delivery(&f, id),
+            turns(&f),
+            f.screen(),
+            decisions(&f)
+        );
+        eprintln!(
+            "resize={resize}: delivery={}; turns={:?}",
+            delivery(&f, id),
+            turns(&f)
+        );
+    }
+}
+
+/// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, then have a human type into its box and erase it again, so the deck genuinely cannot check that the box is empty. A Fleet message waits as cannot_check_input with nothing typed, and once the daemon's shortened bound has passed it reaches the dispatcher's inbox, with its Fleet record following the inbox message and a status lookup of the press agreeing with that record (issue #2736).
+#[test]
+#[spec("fleet-view/typed/025")]
+fn typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound() {
+    const BOUND: Duration = Duration::from_secs(2);
+    let bound_ms = BOUND.as_millis().to_string();
+    let env = [
+        ENV[0],
+        (
+            dot_agent_deck::typed_delivery::ENV_CANNOT_CHECK_INBOX_AFTER_MS,
+            bound_ms.as_str(),
+        ),
+    ];
+    let f = Fixture::dispatcher_through(
+        "claude",
+        r#"sh -c 'cp -p "$0" "$0.new" && mv -f "$0.new" "$0" && exec "$0" "$@"'"#,
+        &env,
+    );
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    let mut human = f.connect();
+    human.write("human-touch-2736");
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains("human-touch-2736")),
+        "the human's keys must reach the box: {}",
+        f.screen()
+    );
+    human.write("\x15");
+    assert!(
+        common::wait_until(WAIT, || !f.screen().contains("human-touch-2736")),
+        "the human's erase must empty the box: {}",
+        f.screen()
+    );
+    let human_bytes = f.input();
+    let shown = "Fleet message the deck cannot check for";
+    let asked = std::time::Instant::now();
+    let reply = request(&f, message(&f, shown), "typed-cannot-check-inbox");
+    let typed_id = accepted(&reply)["delivery_id"].as_str().unwrap().to_owned();
+    assert!(
+        inbox_view::wait_for(
+            &f.daemon.attach_socket,
+            PANE,
+            shown,
+            Duration::from_secs(30)
+        ),
+        "a press the deck cannot check must reach the inbox after the bound; delivery {}; fleet {}; screen {}; admission decisions {:#?}",
+        delivery(&f, &typed_id),
+        fleet(&f),
+        f.screen(),
+        decisions(&f)
+    );
+    assert!(
+        asked.elapsed() >= BOUND,
+        "the inbox post waits for the bound: {:?}",
+        asked.elapsed()
+    );
+    let log = decisions(&f);
+    assert!(
+        log.iter()
+            .any(|l| l.contains("composer_source=InputHold") && l.contains("CannotCheckInput")),
+        "the press waited because the deck could not check the box: {log:#?}"
+    );
+    assert_eq!(
+        inbox_view::count_containing(&f.daemon.attach_socket, PANE, shown),
+        1,
+        "posted to the inbox once"
+    );
+    // The inbox post lands before the Fleet record moves onto it, so poll.
+    let moved = || {
+        fleet(&f)["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| {
+                d["request_id"] == "typed-cannot-check-inbox"
+                    && d["route"] == "inbox"
+                    && d["inbox_reason"] == "cannot_check_input"
+                    && d["message_id"] != typed_id.as_str()
+            })
+            .cloned()
+    };
+    assert!(
+        common::wait_until(WAIT, || moved().is_some()),
+        "the Fleet record follows the inbox message: {}",
+        fleet(&f)
+    );
+    let record = moved().unwrap();
+    assert_ne!(
+        record["state"], "delivered",
+        "queued in the inbox: {record}"
+    );
+    // Third review (auditor S3, reviewer S1): the status is polled too, until
+    // it agrees with the captured record, so no read races the handoff.
+    let status = || {
+        let status = inbox::attach(
+            &f.daemon,
+            json!({"op":"typed-press-status","request_id":"typed-cannot-check-inbox"}),
+        );
+        assert_eq!(status["ok"], true, "typed-press-status: {status}");
+        status["typed_press"].clone()
+    };
+    let agrees = |status: &Value| {
+        status["route"] == "inbox"
+            && status["inbox_reason"] == "cannot_check_input"
+            && status["delivery_id"] == record["message_id"]
+    };
+    assert!(
+        common::wait_until(WAIT, || agrees(&status())),
+        "typed-press-status settles on the Fleet record's inbox message: {}; record {record}",
+        status()
+    );
+    let status = &status();
+    assert_eq!(
+        (
+            &status["outcome"],
+            &status["route"],
+            &status["inbox_reason"],
+            &status["delivery_id"]
+        ),
+        (
+            &json!("accepted"),
+            &json!("inbox"),
+            &json!("cannot_check_input"),
+            &record["message_id"]
+        ),
+        "typed-press-status agrees with the Fleet record: {status}; record {record}"
+    );
+    f.stable(&human_bytes);
+    assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
+}
+
 /// Scenario: Press a Fleet button while its dispatcher is thinking. Fleet says it is waiting for the busy agent and nothing reaches the composer until an idle hook releases one turn.
 #[test]
 #[spec("fleet-view/typed/003")]
@@ -430,7 +684,7 @@ fn typed_016_human_keys_during_submit_delay_stay_in_their_own_turn() {
     );
 }
 
-/// Scenario: Type an unsent draft, then press a Fleet button. It waits without changing the draft; clearing the draft lets the exact button text arrive as its own submitted turn.
+/// Scenario: Type an unsent draft, then press a Fleet button. It waits without changing the draft, once the deck's composer probe has checked the box; clearing the draft lets the exact button text arrive as its own submitted turn.
 #[test]
 #[spec("fleet-view/typed/004")]
 fn typed_004_a_press_never_merges_into_a_human_draft() {
@@ -446,8 +700,23 @@ fn typed_004_a_press_never_merges_into_a_human_draft() {
     ));
     let id = result["delivery_id"].as_str().unwrap();
     wait_state(&f, id, "waiting", Some("input_not_empty"));
+    // The deck checks the box the human typed into with its composer probe
+    // (Ctrl+G, 0x07), asked by the waiting press on the probe's own
+    // schedule, so under load the check can land after the press reads
+    // waiting. Wait for it and for the probe to finish before taking the
+    // bytes that must then stay as they are, as typed/021 does.
+    assert!(
+        common::wait_until(WAIT, || f.input().contains(&0x07)),
+        "the deck must check the box the human typed into: {:?}",
+        f.input()
+    );
+    f.wait_open();
     let before = f.input();
     f.stable(&before);
+    assert!(
+        !before.windows(6).any(|w| w == b"\x1b[200~") && !before.contains(&b'\r'),
+        "nothing pasted or submitted into the draft: {before:?}"
+    );
     assert!(turns(&f).is_empty());
     assert!(
         f.screen().contains("human-draft-2620"),

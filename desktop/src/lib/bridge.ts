@@ -2484,6 +2484,13 @@ export interface DeckBridge {
    */
   voiceCancel(): Promise<VoiceStatusDto>;
   /**
+   * Issue #2740 — a fresh capture boundary (`desktop_voice_boundary`): start
+   * the next utterance on the open microphone, dropping what it holds so far,
+   * only when not one frame of it has risen out of the room. Answers whether
+   * it did; `false` with no microphone open. Never refused.
+   */
+  voiceBoundary(): Promise<boolean>;
+  /**
    * How reading mode's next sentence is to be spoken
    * (`desktop_voice_speech_plan`, PRD #1497 D9). Read per sentence, so a
    * changed Speech source applies to the next one.
@@ -2655,6 +2662,12 @@ export interface DeckBridge {
    * the sentence to show when the browser did not open.
    */
   openInstallDocs?(): Promise<string | undefined>;
+  /**
+   * PRD #2737 — open an `http` or `https` address in the user's browser, for
+   * a button of a dispatcher's Fleet page. Resolves the sentence to show when
+   * the browser did not open.
+   */
+  openWebPage?(url: string): Promise<string | undefined>;
   /**
    * Issue #1198 — which of the app's experimental surfaces to show: the
    * desktop process's own flag, read through its `features::show_desktop_*`
@@ -4813,6 +4826,12 @@ class FixtureDeckBridge implements DeckBridge {
     // no-match, which is the honest answer to a microphone that heard nothing.
     this.microphone.spoken = Math.min(this.microphone.spoken + 1, this.voiceScript.length);
     return fixtureVoiceHeard(line ?? "");
+  }
+
+  /** The preview records no audio, so there is never anything heard to keep: each boundary starts afresh. */
+  async voiceBoundary(): Promise<boolean> {
+    await Promise.resolve();
+    return true;
   }
 
   /** Idempotent and never refused, for the reason the live one is not. */
@@ -6988,6 +7007,11 @@ export class TauriDeckBridge implements DeckBridge {
     return invoke<VoiceStatusDto>("desktop_voice_cancel");
   }
 
+  async voiceBoundary(): Promise<boolean> {
+    const invoke = await this.getInvoke();
+    return invoke<boolean>("desktop_voice_boundary");
+  }
+
   async voiceSpeechPlan(): Promise<SpeechPlanDto> {
     const invoke = await this.getInvoke();
     return invoke<SpeechPlanDto>("desktop_voice_speech_plan");
@@ -7625,6 +7649,12 @@ export class TauriDeckBridge implements DeckBridge {
   async openInstallDocs(): Promise<string | undefined> {
     const invoke = await this.getInvoke();
     const message = await invoke<unknown>("desktop_open_install_docs");
+    return typeof message === "string" ? message : undefined;
+  }
+
+  async openWebPage(url: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    const message = await invoke<unknown>("desktop_open_web_page", { url });
     return typeof message === "string" ? message : undefined;
   }
 

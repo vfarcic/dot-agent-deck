@@ -20392,11 +20392,12 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        // The probe connection is itself counted, by the task the server
-        // spawns once it accepts it, which can run after the probe is closed.
-        // So the probe is held open until it is counted and only then closed
-        // and drained: a count of zero read before the server got to it would
-        // let it be counted later, beside the connection a test then opens.
+        // The probe connection is itself counted, by its connection's task,
+        // which a loaded runner can start late. Waiting for a count of zero
+        // straight away could pass before it is counted at all, and its slot
+        // would then land on the test's own connection (seen on a macOS
+        // runner: "the stalled peer holds a slot", 2 for 1). So hold it open
+        // until it is counted, then close it and wait for it to drain.
         wait_for_client_count(&counter, 1, Duration::from_secs(5)).await;
         drop(probe);
         wait_for_client_count(&counter, 0, Duration::from_secs(5)).await;

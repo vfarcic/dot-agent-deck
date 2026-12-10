@@ -21955,6 +21955,15 @@ impl AgentPtyRegistry {
             .insert(agent_id.to_string(), Some(pane_id.to_string()));
     }
 
+    /// TEST: mark `agent_id` exited, as its child's end would, so it no
+    /// longer holds its pane.
+    #[cfg(test)]
+    pub(crate) fn mark_exited_for_test(&self, agent_id: &str) {
+        if let Some(agent) = self.inner.lock().agents.get(agent_id) {
+            agent.exited.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// The retirement rule, shared by both pane-naming arms of
     /// [`Self::generation_ownership`]: may the published generation `id`,
     /// whose record `a` names `pane`, still speak for that pane?

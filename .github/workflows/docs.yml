@@ -9,6 +9,24 @@ on:
       - 'xtask/site/**'
       - 'src/published_docs.rs'
       - '.github/workflows/docs.yml'
+  # Issue #2731: the push run on `main` exists to save the Rust cache entry a
+  # PR's run restores (`save-if` on the rust-cache step below). Without it no
+  # `main` entry existed, so each PR saved its own, which no other PR can read
+  # (8 entries, 1.8 GB on 2026-12-08) in the 10 GB budget that `main`'s caches
+  # are evicted from. `main` keeps one entry per cache key (a `Cargo.lock` or
+  # toolchain change makes a new key); GitHub evicts an entry nobody has
+  # restored for 7 days.
+  # docs-preview.yml deploys only for `pull_request` runs, so a push run builds
+  # and checks the site and deploys nothing.
+  push:
+    branches: [main]
+    # The same list as `pull_request:`'s; keep the two in step.
+    paths:
+      - 'docs/**'
+      - 'site/**'
+      - 'xtask/site/**'
+      - 'src/published_docs.rs'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 concurrency:
@@ -32,10 +50,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above ci.yml's `jobs:`, and the `push:` trigger above
 
       # Generates the published Markdown and its HTML pages, llms.txt,
       # llms-full.txt and the area bundles, images, the landing page and both

@@ -1,22 +1,39 @@
 /**
- * PR #2733 review, round 4 (reviewer M3, auditor P1) — the "Let agents stop
- * the deck?" question a spoken answer is bound to, as it comes and goes. Its
- * presenter publishes the question it shows through a slot made here
- * (`lib/agentPermissions.ts`), and the voice surface hears every change of
+ * PR #2733 review, round 4 (reviewer M3, auditor P1), widened by issue #2740 —
+ * the dialogs a spoken answer is bound to, as they come and go: the "Let
+ * agents stop the deck?" question (`lib/agentPermissions.ts`), the project
+ * commands review (`lib/projectTrust.ts`) and the Interrupted work dialog
+ * (`lib/interruptedWork.ts`). Each presenter publishes the dialog it shows
+ * through a slot made here, and the voice surface hears every change of
  * identity the moment it is published, rather than piecing the history
- * together from samples: a question that came and went, or was replaced,
- * between two of the microphone's status reads is heard all the same.
+ * together from samples: a dialog that came and went, or was replaced, between
+ * two of the microphone's status reads is heard all the same.
  *
- * Nothing here says who caused a change. The voice surface treats every change
- * alike (`VoiceControlPanel.tsx`, `SpokenToken`), including one its own
- * previous answer brought about.
+ * Nothing here says who caused a change. The voice surface decides that from
+ * its own record of the operations it dispatched (`VoiceControlPanel.tsx`,
+ * `OwnDialogChange`).
  */
 
-/** The kinds of dialog tracked here: only the stop question. */
-export type ShownDialogKind = "agentPermission";
+/** The kinds of dialog tracked here. */
+export type ShownDialogKind = "agentPermission" | "trustReview" | "interrupted";
 
-/** Told the identity of a kind of dialog each time it changes: its new token, or `undefined` with none shown. */
-export type ShownDialogListener = (kind: ShownDialogKind, token: string | undefined) => void;
+/** One change of a kind of dialog's identity, as listeners are told it. */
+export interface ShownDialogChange {
+  kind: ShownDialogKind;
+  /** The token shown now, or `undefined` with none. */
+  token: string | undefined;
+  /** The token listeners were told before this change, or `undefined` with none. */
+  previous: string | undefined;
+  /**
+   * Whether the token before and after belong to one dialog (`dialog` below):
+   * the same opening of it, with what it shows moved on (a view, a selection
+   * or a re-listed set of items). False when either side is none.
+   */
+  sameDialog: boolean;
+}
+
+/** Told each change of a kind of dialog's identity. */
+export type ShownDialogListener = (change: ShownDialogChange) => void;
 
 const listeners = new Set<ShownDialogListener>();
 
@@ -27,7 +44,7 @@ export function onShownDialogChange(listener: ShownDialogListener): () => void {
 }
 
 /** The one dialog of a kind that is on screen, as its presenter publishes it. */
-export interface ShownDialogSlot<T extends { token: string }> {
+export interface ShownDialogSlot<T extends { token: string; dialog?: string }> {
   /** What is published now, or `undefined` with nothing shown. */
   shown(): T | undefined;
   /** Publish what is on screen; answers the unpublish, which only takes back its own. */
@@ -48,18 +65,25 @@ export interface ShownDialogSlot<T extends { token: string }> {
  * unpublish is told a microtask later: a republish in the same commit takes
  * its place first, and then nothing is told; a different dialog published in
  * its place is told at once, as one change from the old to the new.
+ *
+ * A published value's `dialog` names the opening it belongs to; without one,
+ * each token is a dialog of its own.
  */
-export function shownDialogSlot<T extends { token: string }>(kind: ShownDialogKind): ShownDialogSlot<T> {
+export function shownDialogSlot<T extends { token: string; dialog?: string }>(kind: ShownDialogKind): ShownDialogSlot<T> {
   let shown: T | undefined;
-  /* The token listeners were last told. */
+  /* The token and dialog listeners were last told. */
   let told: string | undefined;
+  let toldDialog: string | undefined;
   let changes = 0;
   const tell = () => {
     const token = shown?.token;
     if (token === told) return;
+    const dialog = shown === undefined ? undefined : shown.dialog ?? shown.token;
+    const change: ShownDialogChange = { kind, token, previous: told, sameDialog: dialog !== undefined && toldDialog !== undefined && dialog === toldDialog };
     told = token;
+    toldDialog = dialog;
     changes += 1;
-    for (const listener of [...listeners]) listener(kind, token);
+    for (const listener of [...listeners]) listener(change);
   };
   return {
     shown: () => shown,

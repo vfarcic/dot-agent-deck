@@ -542,6 +542,26 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "fleet-view-page",
+        description: "The Fleet view (experimental) with a page the dispatcher designed in HTML for release day: a headline, the two decisions waiting on the user with their buttons, the merge queue in order and the units at work, in the app's colours, full width, with the Message the dispatcher box docked under it (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-hover",
+        description: "The same page with Merge #412 under keyboard focus (the pointer shows the same): the dock under the page shows the exact prompt the button sends, before it is pressed (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed",
+        description: "The same page after Merge #412 was pressed while the dispatcher was working: the dock says the press waits because the dispatcher is busy, with the exact text that went out and a Cancel (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-message-keys",
+        description: "The Message the dispatcher box under the page with a two-line draft, and the line under it saying Enter sends and Shift+Enter adds a line (issue #2735).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "agent-card-tab-press-waiting",
         description: "Contract review's Card tab at Sent from this card: an answer pressed while the agent is working waits to be typed into its input box, with its reason and a Cancel (issue #2620).",
         clients: &[Client::Desktop],

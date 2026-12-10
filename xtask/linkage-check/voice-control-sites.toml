@@ -890,6 +890,12 @@ handler = "onClick"
 code = "() => controls.dismissRestartLost?.(entry.requestId)"
 reason = "Issue #2620: dismisses one Fleet warning that a press or message last seen waiting before the deck's daemon restarted is not confirmed; a notification dismissal that sends nothing, not a capability. The warning's Press again and Send again dispatch through `pressFleetControl` and `messageFleetDispatcher`, which voice reaches by saying the button's text or the message."
 
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onClick"
+code = "onDismiss"
+reason = "PRD #2737 (PR #2759 review): dismisses the kept outcome (not sent, or not confirmed) of an earlier press of a dispatcher's HTML page in the Fleet dock; a notification dismissal that sends nothing, not a capability. It only hides that one line in the dock."
+
 # --- desktop/src/components/GitHubPanel.tsx ---
 
 [[site]]

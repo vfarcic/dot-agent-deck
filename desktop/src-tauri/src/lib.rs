@@ -3614,6 +3614,58 @@ async fn desktop_open_install_docs(webview: Webview) -> Result<Option<String>, S
     .map_err(|error| format!("Could not open the installation docs: {error}"))
 }
 
+/// PRD #2737: the longest address a Fleet page's link button may hand the
+/// browser, in bytes.
+const FLEET_PAGE_URL_MAX_BYTES: usize = 4096;
+
+/// PRD #2737: the address a Fleet page's link button names, when it is one
+/// the user's browser may be handed: an absolute `http` or `https` URL with a
+/// host and no credentials, at most [`FLEET_PAGE_URL_MAX_BYTES`] long. Why
+/// not, otherwise, as the sentence the page's progress shows.
+fn fleet_page_address(url: &str) -> Result<tauri::Url, String> {
+    if url.len() > FLEET_PAGE_URL_MAX_BYTES {
+        return Err("Nothing was opened: the page's address is too long.".into());
+    }
+    let parsed = tauri::Url::parse(url.trim())
+        .map_err(|_| "Nothing was opened: the page's button names no web address.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(
+            "Nothing was opened: only http and https addresses open in your browser.".into(),
+        );
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Nothing was opened: the address carries a user name or password.".into());
+    }
+    // Parsing percent-encodes what is not ASCII, so the address handed on
+    // can be longer than the one the page named.
+    if parsed.as_str().len() > FLEET_PAGE_URL_MAX_BYTES {
+        return Err("Nothing was opened: the page's address is too long.".into());
+    }
+    Ok(parsed)
+}
+
+/// PRD #2737: open the web page a button of a dispatcher's Fleet page names
+/// in the user's browser, through the platform opener the app uses for its
+/// other links. Only an address [`fleet_page_address`] accepts reaches it.
+/// Answers the sentence to show when nothing opened, and nothing when the
+/// browser was started.
+#[tauri::command]
+async fn desktop_open_web_page(webview: Webview, url: String) -> Result<Option<String>, String> {
+    ensure_main_webview(&webview)?;
+    let address = match fleet_page_address(&url) {
+        Ok(address) => address,
+        Err(why) => return Ok(Some(why)),
+    };
+    tokio::task::spawn_blocking(move || {
+        use dot_agent_deck::system_browser::{LAUNCH_GRACE, open_with_platform_opener};
+        open_with_platform_opener(address.as_str(), LAUNCH_GRACE)
+            .err()
+            .map(|error| format!("Your browser did not open: {error}"))
+    })
+    .await
+    .map_err(|error| format!("Could not open the page: {error}"))
+}
+
 /// [`desktop_new_agent_options`] minus the webview. Resolves its deck exactly
 /// as [`list_directories_on`] does.
 async fn new_agent_options_on(
@@ -4763,6 +4815,26 @@ async fn desktop_voice_cancel(
         .await
         .map_err(|error| safe_message(format!("the microphone call failed: {error}")))?;
     Ok(voice_status(&voice_state.hold))
+}
+
+/// Issue #2740 — a fresh capture boundary: start the next utterance on the
+/// open device, dropping what it holds so far, only when not one frame of it
+/// has risen out of the room. Answers whether it did. The voice panel asks
+/// when a dialog a spoken answer is bound to changes because of the panel's
+/// own operation, so the next words are recorded against the dialog on screen
+/// and words already said are never moved to it.
+#[tauri::command]
+async fn desktop_voice_boundary(
+    webview: Webview,
+    voice_state: State<'_, VoiceState>,
+) -> Result<bool, String> {
+    ensure_main_webview(&webview)?;
+    // Blocking for `desktop_voice_stop`'s reason: it takes the session lock and
+    // the sink's, which the device thread holds while it fills the buffer.
+    let hold = voice_state.hold.clone();
+    tauri::async_runtime::spawn_blocking(move || hold.boundary())
+        .await
+        .map_err(|error| safe_message(format!("the microphone call failed: {error}")))
 }
 
 /// The longest utterance this build will resolve, in bytes.
@@ -9002,6 +9074,7 @@ pub fn run() {
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,
+            desktop_open_web_page,
             desktop_list_directories,
             desktop_inbox_action,
             desktop_generate_config,
@@ -9060,6 +9133,7 @@ pub fn run() {
             desktop_voice_stop,
             desktop_voice_status,
             desktop_voice_cancel,
+            desktop_voice_boundary,
             desktop_voice_resolve,
             desktop_voice_reading_start,
             desktop_voice_reading_stop,
@@ -14039,5 +14113,33 @@ command = "configured-planner"
             TYPED_STATUS_RESTARTED
         );
         assert!(typed_status_answer(Err(ClientError::Unanswered("cut off".into()))).is_err());
+    }
+
+    /// PRD #2737: a Fleet page's link button hands the browser only an
+    /// absolute http(s) address with a host and no credentials.
+    #[test]
+    fn a_fleet_page_link_opens_only_a_web_address() {
+        assert_eq!(
+            fleet_page_address("https://example.com/notes?a=1")
+                .unwrap()
+                .as_str(),
+            "https://example.com/notes?a=1"
+        );
+        assert!(fleet_page_address("http://example.com").is_ok());
+        for refused in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "/relative",
+            "ftp://example.com",
+            "https://user:pw@example.com",
+            "",
+        ] {
+            assert!(fleet_page_address(refused).is_err(), "{refused}");
+        }
+        assert!(fleet_page_address(&format!("https://example.com/{}", "a".repeat(5000))).is_err());
+        // Under the bound as named, over it once percent-encoded.
+        let encoded = format!("https://example.com/{}", "\u{e9}".repeat(1500));
+        assert!(encoded.len() <= FLEET_PAGE_URL_MAX_BYTES);
+        assert!(fleet_page_address(&encoded).is_err());
     }
 }

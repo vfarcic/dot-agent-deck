@@ -1333,6 +1333,65 @@ impl InboxHub {
         self.post_with(to, content, Inbox::post_direct, Some(live), None, false)
     }
 
+    /// Issue #2736 (fourth review, auditor S1): [`Self::post_direct_where`]
+    /// split in two, for a caller that posts inside a turn other operations
+    /// wait for. This half takes the message in, under this hub's lock and
+    /// only while `live` says its agent still holds the pane, and owns the
+    /// body `spill` saved for it in the same section, so an accepted post's
+    /// body is tracked from the moment the message exists and a refused
+    /// post's stays with the caller. It writes no file and hands nothing to
+    /// a receipt receiver: [`Self::finish_owned_post`] does that, once the
+    /// caller has left its turn. A finish that never runs costs the receivers
+    /// a nudge they get at the agent's next hand-over, and the saved-bodies
+    /// inventory a write the next one makes.
+    pub fn post_direct_owning_where(
+        &self,
+        to: &Recipient,
+        content: Content,
+        spill: &mut MintedSpill,
+        live: &dyn Fn() -> bool,
+    ) -> Result<MessageId, PostError> {
+        let mut st = self.lock();
+        if to.agent_id.is_some() && !live() {
+            return Err(PostError::RecipientGone {
+                pane_id: to.pane_id.clone(),
+            });
+        }
+        let id = Inbox::post_direct(&mut st.inbox, Instant::now(), to.clone(), content)?;
+        if let Some((path, bytes)) = spill.0.take() {
+            st.spills.own(path, id.as_str(), bytes);
+        }
+        drain_events(&mut st);
+        drop(st);
+        info!(message_id = %id, pane_id = %to.pane_id, "inbox: message posted");
+        Ok(id)
+    }
+
+    /// Issue #2736 (fourth review, auditor S1): the file work and the
+    /// hand-over [`Self::post_direct_owning_where`] left for later: record
+    /// the saved bodies when it owned one (`spilled`), then hand `to`'s
+    /// waiting messages to its receipt receivers.
+    pub fn finish_owned_post(&self, to: &Recipient, spilled: bool) {
+        if spilled {
+            self.record_spills(self.lock());
+        }
+        match &to.agent_id {
+            Some(agent) => self.dispatch_agent(&to.pane_id, agent),
+            None => self.dispatch_pane(&to.pane_id),
+        }
+    }
+
+    /// TEST: hold the saved-bodies inventory's lock, as a stalled write of
+    /// it would, so every record of it waits.
+    #[cfg(test)]
+    pub(crate) fn hold_spill_manifest_for_test(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(crate::inbox_spills::SpillManifest, u64)>> {
+        self.spill_manifest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Issue #2620: [`Self::post_direct_where`] for a press on the native
     /// route, marked to be handed over verbatim: a receiver that honours the
     /// mark ([`VERBATIM_INTEGRATION`]) hands the agent the body alone as an

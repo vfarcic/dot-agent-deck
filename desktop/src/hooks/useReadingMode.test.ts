@@ -133,6 +133,38 @@ describe("useReadingMode", () => {
     }
   });
 
+  /** Scenario (issue #2740, PR #2752 review): the voice panel asks the microphone for a fresh capture boundary, and the app says a sentence and finishes it before the microphone answers. The next segment still counts as one the app spoke in, since that sentence may be in it; a sentence that ended before the boundary was asked is not carried into the next segment, and a refused boundary changes nothing. */
+  it("keeps the app's speech during a pending capture boundary marked on the next segment", () => {
+    const hook = renderHook(() => useReadingMode({
+      voiceSpeechPlan: vi.fn(async () => ({ kind: "system" as const })),
+      voiceReadingStart: vi.fn(async () => ({ kind: "started" as const, session: 7 })),
+      voiceReadingStop: vi.fn(async () => undefined),
+    }, () => undefined));
+    const mode = hook.result.current;
+    const speak = () => {
+      const queue = mode.queue as unknown as { setActive: (active: boolean) => void };
+      act(() => { queue.setActive(true); queue.setActive(false); });
+    };
+
+    mode.startSegment(false);
+    const during = mode.boundarySegment();
+    speak();
+    during(true);
+    expect(mode.takeSegment().overlapped()).toBe(true);
+
+    mode.startSegment(false);
+    speak();
+    const after = mode.boundarySegment();
+    after(true);
+    expect(mode.takeSegment().overlapped()).toBe(false);
+
+    mode.startSegment(false);
+    speak();
+    mode.boundarySegment()(false);
+    expect(mode.takeSegment().overlapped()).toBe(true);
+    hook.unmount();
+  });
+
   /** Scenario (issue #1667): the app's open pane changes from none to the planner's; the queued sentences of every other agent are dropped once, the planner's and reading's own are kept, a render with the same pane drops nothing more, and closing the pane drops nothing. */
   it("drops other agents' queued sentences when an agent's pane opens", async () => {
     const runtime = {

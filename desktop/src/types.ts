@@ -784,7 +784,7 @@ export interface FleetDelivery {
    * made with an inbox verb (an older daemon).
    */
   route?: string;
-  /** Issue #2620 — on the `inbox` route, why the press went there (`integration_outdated`, `integration_not_connected`, `no_input_signal`, `screen_not_recognised`). */
+  /** Issue #2620 — on the `inbox` route, why the press went there (`integration_outdated`, `integration_not_connected`, `no_input_signal`, `screen_not_recognised`, `cannot_check_input`). Issue #2736: `cannot_check_input` also rides beside the `typed` route while the deck is posting a typed press to the inbox. */
   inboxReason?: string;
   typedState?: string;
   waitReason?: string;
@@ -2597,6 +2597,12 @@ export interface DeckRuntimeState {
    * the webview.
    */
   openInstallDocs?: () => Promise<string | undefined>;
+  /**
+   * PRD #2737 — open an `http` or `https` address in the user's browser, for a
+   * button of a dispatcher's Fleet page. Resolves the sentence to show when
+   * the browser did not open. Optional: a runtime without it opens nothing.
+   */
+  openWebPage?: (url: string) => Promise<string | undefined>;
   /** The desktop app's own settings, and where they live (PRD #803). */
   getSettings: () => Promise<import("./lib/bridge").DesktopSettingsSnapshotDto>;
   /**
@@ -2749,6 +2755,12 @@ export interface DeckRuntimeState {
   voiceStatus?: () => Promise<import("./lib/bridge").VoiceStatusDto>;
   /** Abandon a recording without transcribing it. Idempotent and never refused. */
   voiceCancel?: () => Promise<import("./lib/bridge").VoiceStatusDto>;
+  /**
+   * Issue #2740 — a fresh capture boundary: start the next utterance on the
+   * open microphone, dropping what it holds so far, only when not one frame of
+   * it has risen out of the room. Answers whether it did.
+   */
+  voiceBoundary?: () => Promise<boolean>;
   /** PRD #1497 D9 — how the next spoken sentence is to be said. */
   voiceSpeechPlan?: () => Promise<import("./lib/bridge").SpeechPlanDto>;
   /** PRD #1497 D9 — the Commands connection's speech audio for `text`. */

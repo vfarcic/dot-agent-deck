@@ -9,22 +9,348 @@ interface FleetHook {
 }
 
 declare global {
-  interface Window { __dadFixtureFleetView: FleetHook }
+  interface Window {
+    __dadFixtureFleetView: FleetHook;
+    __fleetPolicyMessages: { type?: string }[];
+  }
 }
 
 async function dashboard(page: Page, experimental: boolean) {
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
   });
-  await page.goto(`/?fixture=1&state=docs&fleet-view=1${experimental ? "&experimental=1" : ""}`);
+  const response = await page.goto(`/?fixture=1&state=docs&fleet-view=1${experimental ? "&experimental=1" : ""}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
   await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toBeVisible();
+  return response;
 }
 
 async function calls(page: Page) {
   return page.evaluate(() => (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.calls());
 }
+
+/// Scenario: open a dispatcher page with a section beyond the iframe's maximum height and click its fragment link. Chromium and WebKit keep that same srcdoc document, scroll the section into the iframe's viewport, and still deliver its button through the bridge afterwards.
+test("desktop/fleet-view/044 — section links scroll inside the page without navigating to the app", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: '<h1>Section navigation page</h1><a href="#release%20notes">Jump to release notes</a><button data-fleet-prompt="Before scrolling">Before scrolling</button><div style="height:22000px">A long page</div><h2 id="release notes">Release notes target</h2><button data-fleet-prompt="After scrolling">After scrolling</button>' },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Section navigation page" })).toBeVisible();
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBe(20000);
+  await frame.getByRole("button", { name: "Before scrolling", exact: true }).click();
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Before scrolling"]);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await frame.getByRole("link", { name: "Jump to release notes" }).click();
+  await expect.poll(async () => child!.evaluate(() => {
+    const target = document.getElementById("release notes");
+    const rect = target?.getBoundingClientRect();
+    return { sameDocument: location.href.startsWith("about:srcdoc"), scrolled: scrollY > 0, targetInsideFrame: rect !== undefined && rect.top >= 0 && rect.bottom <= innerHeight };
+  }), { message: "the fragment must scroll the existing srcdoc, not load the app URL inside it" }).toEqual({ sameDocument: true, scrolled: true, targetInsideFrame: true });
+  await frame.getByRole("button", { name: "After scrolling", exact: true }).click();
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Before scrolling", "After scrolling"]);
+});
+
+/// Scenario: open a dispatcher page taller than the window but shorter than the iframe's maximum height, so the Fleet view, not the page, scrolls; scroll to its foot and click its "#top" link, in a page whose only element named "top" is a meta. Chromium and WebKit keep that srcdoc document and bring the page's top back into the window.
+test("desktop/fleet-view/044 — #top brings the page's top back into view when the Fleet view scrolls", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: '<head><meta name="top" content="not a fragment target"></head><body><h1>Top of the page</h1><div style="height:3000px">A long page</div><a href="#top">Back to top</a></body>' },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Top of the page" })).toBeVisible();
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBeGreaterThan(3000);
+  const link = frame.getByRole("link", { name: "Back to top" });
+  await link.scrollIntoViewIfNeeded();
+  await expect.poll(() => iframe.evaluate((el) => el.getBoundingClientRect().top), { message: "the Fleet view, not the page, scrolled to the link" }).toBeLessThan(0);
+  await link.click();
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await expect.poll(() => iframe.evaluate((el) => el.getBoundingClientRect().top >= -1), { message: "#top must bring the page's top back into the window" }).toBe(true);
+  expect(await child!.evaluate(() => location.href.startsWith("about:srcdoc"))).toBe(true);
+});
+
+/// Scenario: in a short window, open a dispatcher page with a button at its foot, then have the deck report a dozen earlier presses of it not sent or not confirmed, each with a long multiline prompt. In Chromium and WebKit the dock's receipts stay within their bound and scroll on their own, the message box stays visible, pointing at the page's last button previews it over the dock without the dock rising over it, and a press of it reaches the dispatcher.
+test("desktop/fleet-view/046 — many kept page outcomes never cover the page or the message box", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 600 });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const pane = await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: '<h1>Receipts page</h1><div style="height:900px">A tall page</div><button data-fleet-prompt="Press at the foot">Press at the foot</button>' },
+      ] } },
+    ];
+    const lines = Array.from({ length: 8 }, (_, line) => `Line ${line + 1} of an instruction that went out.`).join("\n");
+    row.deliveries = Array.from({ length: 12 }, (_, n) => ({
+      requestId: `kept-${n}`, sourceComponentId: "page", text: `Outcome ${n}\n${lines}`, sentAt: "2026-12-01T10:00:00Z", route: "typed", messageId: `t-kept-${n}`, revision: row.view!.revision,
+      ...(n % 2 === 0 ? { state: "not_delivered", typedState: "failed", failReason: "left_in_input" } : { state: "uncertain", typedState: "unconfirmed" }),
+    })) as never;
+    hook.push(next);
+    return row.dispatcherPaneId;
+  });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  const receipts = dispatcher.getByTestId(`fleet-view-dock-receipts-${pane}`);
+  await expect(receipts.getByTestId("fleet-view-delivery-page")).toHaveCount(12);
+  const sizes = await receipts.evaluate((el) => ({ height: el.getBoundingClientRect().height, scrollHeight: el.scrollHeight, window: window.innerHeight }));
+  expect(sizes.height, "the receipts stay within a share of the window").toBeLessThanOrEqual(sizes.window * 0.2 + 1);
+  expect(sizes.scrollHeight, "what does not fit scrolls inside the receipts area").toBeGreaterThan(sizes.height);
+  const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
+  await expect(field).toBeInViewport();
+  const iframe = page.locator("iframe.fleet-page-frame");
+  // The frame takes its page's height once the page reports it: measure after that, or the layout moves under the press.
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height) || 0)).toBeGreaterThan(900);
+  // Scroll the Fleet view until this dispatcher's end meets the window's, as a user reaching the page's foot does: the dock must leave the page's last button uncovered.
+  const regionTop = await dispatcher.evaluate((el) => {
+    const region = el.closest(".overview-body") as HTMLElement;
+    region.scrollTop += el.getBoundingClientRect().bottom - region.getBoundingClientRect().bottom;
+    return region.getBoundingClientRect().top;
+  });
+  const button = page.frameLocator("iframe.fleet-page-frame").getByRole("button", { name: "Press at the foot", exact: true });
+  await expect(button).toBeVisible();
+  const frameBox = await iframe.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top }; });
+  const box = await button.evaluate((el) => { const rect = el.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, bottom: rect.bottom }; });
+  const dockTop = await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top);
+  expect(frameBox.top + box.bottom, "the page's last button sits above the dock").toBeLessThanOrEqual(dockTop + 1);
+  expect(frameBox.top + box.y, "and inside the Fleet view's visible region").toBeGreaterThan(regionTop);
+  // Pointing at the button shows what it sends over the dock, without the dock rising over the button.
+  await page.mouse.move(frameBox.left + box.x, frameBox.top + box.y);
+  await expect(dispatcher.getByTestId("fleet-view-page-hover-page")).toContainText("Press at the foot");
+  expect(await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top), "the preview does not grow the dock").toBeCloseTo(dockTop, 0);
+  // A pointer press where the user sees the button, so nothing re-scrolls the view first: it reaches the page, not the dock.
+  await page.mouse.click(frameBox.left + box.x, frameBox.top + box.y);
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Press at the foot"]);
+});
+
+/** A page whose last button sends a prompt of thirty lines, scrolled until that button sits right above the dock in a 600px-tall window. */
+async function longPromptPage(page: Page) {
+  await page.setViewportSize({ width: 1000, height: 600 });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const prompt = Array.from({ length: 30 }, (_, line) => `Line ${line + 1} of a long instruction.`).join("\n");
+  const pane = await page.evaluate((text) => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    const attribute = text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/\n/g, "&#10;");
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<h1>Long prompt page</h1><div style="height:900px">A tall page</div><button data-fleet-prompt="${attribute}">Send the long one</button>` },
+      ] } },
+    ];
+    hook.push(next);
+    return row.dispatcherPaneId;
+  }, prompt);
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  const iframe = page.locator("iframe.fleet-page-frame");
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height) || 0)).toBeGreaterThan(900);
+  await dispatcher.evaluate((el) => {
+    const region = el.closest(".overview-body") as HTMLElement;
+    region.scrollTop += el.getBoundingClientRect().bottom - region.getBoundingClientRect().bottom;
+  });
+  const button = page.frameLocator("iframe.fleet-page-frame").getByRole("button", { name: "Send the long one", exact: true });
+  await expect(button).toBeVisible();
+  const frameBox = await iframe.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top }; });
+  const inner = await button.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }; });
+  const box = { left: frameBox.left + inner.left, top: frameBox.top + inner.top, right: frameBox.left + inner.right, bottom: frameBox.top + inner.bottom };
+  const dockTop = await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top);
+  const preview = dispatcher.getByTestId("fleet-view-page-hover-page");
+  return { prompt, dispatcher, button, box, dockTop, preview };
+}
+
+/** Whether the preview's last line is drawn inside the preview's own visible box, and the preview never covers the button. */
+async function lastLineShown(preview: ReturnType<Page["locator"]>, button: { left: number; top: number; right: number; bottom: number }) {
+  return preview.evaluate((el, at) => {
+    const own = el.getBoundingClientRect();
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let last: Text | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) if ((node.textContent ?? "").includes("Line 30 of")) last = node as Text;
+    if (last === null) return { shown: false, covers: false };
+    const range = document.createRange();
+    const from = (last.textContent ?? "").indexOf("Line 30 of");
+    range.setStart(last, from);
+    range.setEnd(last, from + "Line 30 of a long instruction.".length);
+    const line = range.getBoundingClientRect();
+    const covers = own.left < at.right && own.right > at.left && own.top < at.bottom && own.bottom > at.top;
+    return { shown: line.height > 0 && line.top >= own.top - 1 && line.bottom <= own.bottom + 1, covers };
+  }, button);
+}
+
+/// Scenario: in a 600px-tall window, point at a page button that sends a thirty-line prompt, then move the pointer off the page and onto its Sends to preview and scroll it. In Chromium and WebKit the preview holds the whole prompt, stays while the pointer is on it, never covers the button or moves the dock, shows the last line once scrolled, sends nothing on its own, and the button still takes a press.
+test("desktop/fleet-view/047 — the whole of a long prompt is read with the pointer before a press", async ({ page }) => {
+  const { prompt, dispatcher, button, box, dockTop, preview } = await longPromptPage(page);
+  await page.mouse.move((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+  await expect(preview.locator(".fleet-delivery-text")).toHaveText(prompt, { useInnerText: false });
+  expect(await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top), "the preview does not move the dock").toBeCloseTo(dockTop, 0);
+  const first = await lastLineShown(preview, box);
+  expect(first.covers, "the preview never covers the button it describes").toBe(false);
+  expect(first.shown, "a thirty-line prompt is longer than the preview's room in this window, so reading it takes a scroll").toBe(false);
+  // Off the page and onto the preview: it stays past its grace period while the pointer is on it.
+  const area = await preview.evaluate((el) => { const rect = el.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; });
+  await page.mouse.move(area.x, area.y, { steps: 8 });
+  await page.waitForTimeout(900);
+  await expect(preview).toBeVisible();
+  for (let turn = 0; turn < 30 && !(await lastLineShown(preview, box)).shown; turn++) await page.mouse.wheel(0, 120);
+  expect((await lastLineShown(preview, box)).shown, "the prompt's last line is read in the preview").toBe(true);
+  expect(await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(dockTop, 0);
+  expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
+  // Leaving the preview lets it go; the button still takes a press.
+  await page.mouse.move(5, 5, { steps: 4 });
+  await expect(preview).toHaveCount(0);
+  await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual([prompt]);
+  await expect(button).toBeVisible();
+});
+
+/// Scenario: in a 600px-tall window, tab to a page button that sends a thirty-line prompt and press Page Down. In Chromium and WebKit the focused button keeps its Sends to preview, which says it is longer than its box; Page Down scrolls the preview to the prompt's last line without scrolling the view, moving the dock or covering the button, nothing is sent until Enter, and Enter sends the prompt.
+test("desktop/fleet-view/047 — the whole of a long prompt is read with the keyboard before a press", async ({ page }) => {
+  const { prompt, dispatcher, button, box, dockTop, preview } = await longPromptPage(page);
+  const regionTop = () => dispatcher.evaluate((el) => (el.closest(".overview-body") as HTMLElement).scrollTop);
+  const scrolled = await regionTop();
+  await button.focus();
+  await expect(preview.locator(".fleet-delivery-text")).toHaveText(prompt, { useInnerText: false });
+  await expect(dispatcher.getByTestId("fleet-view-page-hover-more-page"), "a preview longer than its box says how to read the rest").toBeVisible();
+  expect((await lastLineShown(preview, box)).shown, "before Page Down the last line is out of the preview's view").toBe(false);
+  for (let turn = 0; turn < 10 && !(await lastLineShown(preview, box)).shown; turn++) await page.keyboard.press("PageDown");
+  const seen = await lastLineShown(preview, box);
+  expect(seen.shown, "Page Down on the focused button reaches the prompt's last line").toBe(true);
+  expect(seen.covers, "the preview never covers the button it describes").toBe(false);
+  expect(await regionTop(), "Page Down scrolled the preview, not the view").toBe(scrolled);
+  expect(await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(dockTop, 0);
+  expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual([prompt]);
+});
+
+/// Scenario: in a 600px-tall window, tab to a page button that sends a thirty-line prompt, then move the pointer over the page's own content beside the button, which clears the Sends to preview. In Chromium and WebKit, Page Down on the still-focused button brings its preview back and scrolls it to the prompt's last line, without scrolling the view or sending anything.
+test("desktop/fleet-view/047 — the focused button's Page Down survives the pointer moving over the page", async ({ page }) => {
+  const { prompt, dispatcher, button, box, preview } = await longPromptPage(page);
+  const regionTop = () => dispatcher.evaluate((el) => (el.closest(".overview-body") as HTMLElement).scrollTop);
+  const scrolled = await regionTop();
+  await button.focus();
+  await expect(preview.locator(".fleet-delivery-text")).toHaveText(prompt, { useInnerText: false });
+  await page.mouse.move(box.right + 150, (box.top + box.bottom) / 2);
+  await expect(preview, "the pointer on the page's own content clears the preview, as before").toHaveCount(0);
+  await page.keyboard.press("PageDown");
+  await expect(preview, "Page Down on the focused button brings its preview back").toBeVisible();
+  for (let turn = 0; turn < 10 && !(await lastLineShown(preview, box)).shown; turn++) await page.keyboard.press("PageDown");
+  expect((await lastLineShown(preview, box)).shown, "Page Down reaches the prompt's last line").toBe(true);
+  expect(await regionTop(), "Page Down scrolled the preview, not the view").toBe(scrolled);
+  expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
+});
+
+/// Scenario: a page has a button whose prompt is 9000 characters, more than the frame reads from a page, and a link button whose address is as long; both are clicked. In Chromium and WebKit nothing is sent or opened, and the dock says why for each instead of doing nothing.
+test("desktop/fleet-view/047 — a press longer than the frame reads from a page is refused with a reason", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const pane = await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<h1>Huge prompt page</h1><button data-fleet-prompt="${"a".repeat(9000)}">Send the huge one</button><button data-fleet-open="https://example.com/${"b".repeat(9000)}">Open the far one</button>` },
+      ] } },
+    ];
+    hook.push(next);
+    return row.dispatcherPaneId;
+  });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await frame.getByRole("button", { name: "Send the huge one", exact: true }).click();
+  await expect(dispatcher.getByTestId("fleet-view-page-refused-page"), "the press says why nothing was sent").toContainText("longer than 4000 characters");
+  await frame.getByRole("button", { name: "Open the far one", exact: true }).click();
+  await expect(dispatcher.getByTestId("fleet-view-page-open-page"), "the press says why nothing was opened").toContainText("Nothing was opened");
+  expect((await calls(page)).controls, "nothing of an over-long prompt is sent").toEqual([]);
+});
+
+/// Scenario: publish an HTML page containing benign script markers and requests to fixture app-origin resources, under a fixture server with no app CSP. In Chromium and WebKit the page's own policy blocks those scripts and resource loads while the deck's real bridge still sizes the iframe and delivers a button press.
+test("desktop/fleet-view/042 — the page policy allows the bridge and blocks agent scripts and app resources", async ({ page }) => {
+  const app = await dashboard(page, true);
+  expect(app!.headers()["content-security-policy"], "the fixture must not supply a parent CSP that masks a missing page policy").toBeUndefined();
+  await expect(page.locator('head meta[http-equiv="Content-Security-Policy" i]')).toHaveCount(0);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const resources: string[] = [];
+  await page.route("**/__fleet_page_policy__/**", async (route) => {
+    const url = route.request().url();
+    resources.push(url);
+    if (url.endsWith("script.js")) await route.fulfill({ contentType: "application/javascript", body: 'document.body.dataset.agentScript = "ran"; parent.postMessage({type:"fleet-policy-marker", source:"external"}, "*");' });
+    else if (url.endsWith("frame.html")) await route.fulfill({ contentType: "text/html", body: '<script>parent.parent.postMessage({type:"fleet-policy-marker",source:"nested-frame"}, "*");</script>' });
+    else if (url.endsWith("style.css")) await route.fulfill({ contentType: "text/css", body: "body { --agent-resource-loaded: yes; }" });
+    else await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' });
+  });
+  await page.evaluate(() => {
+    const messages: { type?: string }[] = [];
+    window.__fleetPolicyMessages = messages;
+    window.addEventListener("message", (event) => { messages.push(event.data); });
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    const resource = `${location.origin}/__fleet_page_policy__`;
+    Object.assign(row.view!, { catalogVersion: 3, viewId: "fleet-policy-page", revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<!doctype html><html><head><link rel="stylesheet" href="${resource}/style.css"></head><body><h1>Policy regression page</h1><div style="height:432px">A page taller than the frame minimum</div><button id="policy-press" data-fleet-prompt="Hold this policy regression">Hold policy</button><script>document.body.dataset.agentScript = "ran"; parent.postMessage({type:"fleet-policy-marker",source:"inline"}, "*"); fetch("${resource}/fetch").catch(function () {});</script><script src="${resource}/script.js"></script><iframe src="${resource}/frame.html"></iframe><img src="${resource}/image.svg" alt="resource probe"></body></html>` },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Policy regression page" })).toBeVisible();
+  // A non-minimum height proves the bridge's real measurement reached React.
+  await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBeGreaterThan(432);
+  await frame.getByRole("button", { name: "Hold policy", exact: true }).click();
+  await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Hold this policy regression"]);
+  // Load completion and a round trip through the bridge precede the negative
+  // assertions; this is not a timer-based absence check before resources start.
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.waitForLoadState("load");
+  expect.soft(await child!.locator("body").getAttribute("data-agent-script"), "agent scripts must not execute").toBeNull();
+  const markers = await page.evaluate(() => window.__fleetPolicyMessages.filter((message) => message?.type === "fleet-policy-marker"));
+  expect.soft(markers, "no inline, external or nested-frame script may run").toEqual([]);
+  expect(resources, "the page must not fetch app-origin scripts, frames, images, styles or fetch endpoints").toEqual([]);
+});
 
 /// Scenario: load the Fleet-capable fixture without experimental enabled and switch between Table and Cards. Fleet is absent and no agent is asked to compose a view.
 test("desktop/fleet-view/014 — Fleet is hidden without the flag and Table/Cards ask no agent", async ({ page }) => {
