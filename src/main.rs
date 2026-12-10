@@ -499,6 +499,18 @@ enum Commands {
         #[command(subcommand)]
         cmd: PaneCmd,
     },
+    /// List or close the instances of an on-demand orchestration (issue
+    /// #929). Runs in the orchestrator's pane: each `delegate --to <role>`
+    /// starts a new instance named `<role>-<N>`, which stays open after it
+    /// reports until it is closed here.
+    ///
+    /// Exit status: 0 done; 1 refused or failed (the message names a stable
+    /// [code]); 2 the running daemon predates instances; 3 no deck daemon is
+    /// running.
+    Instance {
+        #[command(subcommand)]
+        action: InstanceCmd,
+    },
     /// Daemon-side subcommands. Used internally by remote transports — not
     /// part of the everyday user surface.
     Daemon {
@@ -676,6 +688,24 @@ enum PaneCmd {
     Spawn {
         /// Worker role name to spawn (as declared in .dot-agent-deck.toml).
         role: String,
+    },
+}
+
+/// Issue #929: `dot-agent-deck instance …`. See
+/// [`dot_agent_deck::instance_cli`].
+#[derive(Subcommand)]
+enum InstanceCmd {
+    /// List this orchestration's open instances: name, declared role, and
+    /// `busy` (it owes a work-done) or `idle`.
+    List {
+        /// Print a JSON array instead of the table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Close one instance: its agent and pane end. Its number is not reused.
+    Close {
+        /// The instance's name, such as `reviewer-1`.
+        name: String,
     },
 }
 
@@ -2550,6 +2580,13 @@ fn main() -> ExitCode {
         }
         Some(Commands::Card { action }) => run_card_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
+        Some(Commands::Instance { action }) => {
+            use dot_agent_deck::instance_cli as cli;
+            print_cli_output(match action {
+                InstanceCmd::List { json } => cli::run_list(json),
+                InstanceCmd::Close { name } => cli::run_close(&name),
+            })
+        }
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
         Some(Commands::SendSavedTask { agent_id }) => run_send_saved_task_cli(agent_id),
         Some(Commands::Inbox { action }) => match action {

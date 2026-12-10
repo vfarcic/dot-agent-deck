@@ -9099,6 +9099,30 @@ async fn run_hook_loop_with_limits(
                                         }
                                     }
                                 }
+                                DaemonMessage::Instance(request) => {
+                                    info!(
+                                        pane_id = %escape_id_for_log(&request.pane_id),
+                                        "Received an instance request"
+                                    );
+                                    // Issue #929: answered on the same
+                                    // connection, like `SpawnRole`.
+                                    let reply = crate::state::on_demand::handle_instance_request(
+                                        request,
+                                        &state,
+                                        &pty_registry,
+                                        &event_tx,
+                                    )
+                                    .await;
+                                    if let Ok(json) = serde_json::to_string(&reply) {
+                                        let line = format!("{json}\n");
+                                        if write_hook_reply(&mut write_half, &line, idle_timeout)
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
                                 DaemonMessage::FleetViewSend(request) => {
                                     // PRD #2557: held to the agent it names,
                                     // as a card publish is, then to a
@@ -9222,6 +9246,11 @@ async fn run_hook_loop_with_limits(
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
+                                        // Issue #929: `instance list` and
+                                        // `instance close` are answered.
+                                        on_demand_instances: Some(
+                                            crate::event::ON_DEMAND_INSTANCES,
+                                        ),
                                         ..Default::default()
                                     };
                                     if let Ok(json) = serde_json::to_string(&reply) {

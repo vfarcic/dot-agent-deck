@@ -88,6 +88,22 @@ impl OnDemandInstances {
         self.of_pane(pane_id).map(|instance| instance.role.as_str())
     }
 
+    /// The instances of `orchestration` with their panes, by role and then
+    /// number.
+    pub fn of_orchestration(
+        &self,
+        orchestration: &OrchestrationIdentity,
+    ) -> Vec<(&str, &OnDemandInstance)> {
+        let mut found: Vec<(&str, &OnDemandInstance)> = self
+            .by_pane
+            .iter()
+            .filter(|(_, instance)| &instance.orchestration == orchestration)
+            .map(|(pane, instance)| (pane.as_str(), instance))
+            .collect();
+        found.sort_by(|(_, a), (_, b)| (&a.role, a.number).cmp(&(&b.role, b.number)));
+        found
+    }
+
     /// The pane went away ([`AppState::unregister_pane`]).
     pub fn forget_pane(&mut self, pane_id: &str) {
         self.by_pane.remove(pane_id);
@@ -346,6 +362,183 @@ async fn start_instance(
     Ok(name)
 }
 
+/// Stable codes an [`crate::event::InstanceReply`] refusal names.
+pub mod instance_code {
+    /// The caller is not an orchestrator of a live orchestration.
+    pub const NOT_ORCHESTRATOR: &str = "not_orchestrator";
+    /// The caller's orchestration does not set `on_demand = true`.
+    pub const NOT_ON_DEMAND: &str = "not_on_demand";
+    /// No instance of the caller's orchestration has that name.
+    pub const UNKNOWN_INSTANCE: &str = "unknown_instance";
+    /// The name is a declared role's, not an instance's.
+    pub const DECLARED_ROLE: &str = "declared_role";
+    /// The instance's agent could not be stopped.
+    pub const CLOSE_FAILED: &str = "close_failed";
+}
+
+/// Issue #929: answer `instance list` or `instance close` from the
+/// orchestrator in `request.pane_id`. Only the instances of the caller's own
+/// orchestration are listed or closed, and only an on-demand orchestration has
+/// any: any other is refused, so the orchestrator learns it addresses its
+/// workers by role name. A close stops the instance's agent and removes its
+/// pane as a stop from the TUI does; the deck closes an instance only when
+/// asked.
+pub async fn handle_instance_request(
+    request: crate::event::InstanceRequest,
+    state: &SharedState,
+    registry: &Arc<AgentPtyRegistry>,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+) -> crate::event::InstanceReply {
+    use crate::event::{InstanceAction, InstanceEntry, InstanceReply, InstanceState};
+
+    let pane_id = request.pane_id.as_str();
+    let (guard, configs) = read_guard_with_project_configs(state, |s| {
+        if !s.is_orchestrator_caller(pane_id) {
+            return Vec::new();
+        }
+        s.orchestration_cwd_of(pane_id, registry)
+            .into_iter()
+            .collect()
+    })
+    .await;
+    if let Some(error) = guard.refuse_unless_orchestrator_caller(pane_id, "list or close instances")
+    {
+        return InstanceReply::refused(instance_code::NOT_ORCHESTRATOR, &error);
+    }
+    let (Some(identity), Some(cwd)) = (
+        guard.pane_orchestration_map.get(pane_id).cloned(),
+        guard.orchestration_cwd_of(pane_id, registry),
+    ) else {
+        return InstanceReply::refused(
+            instance_code::NOT_ORCHESTRATOR,
+            "the daemon holds no orchestration for this pane, so it has no instances",
+        );
+    };
+    let Some(orchestration) = configs.get(&cwd).and_then(|config| {
+        config
+            .orchestrations
+            .iter()
+            .find(|o| o.name == identity.name())
+    }) else {
+        return InstanceReply::refused(
+            instance_code::NOT_ON_DEMAND,
+            &format!(
+                "the daemon could not read orchestration `{}` from this project's \
+                 .dot-agent-deck.toml, so it cannot tell whether it has instances",
+                identity.name()
+            ),
+        );
+    };
+    if !orchestration.on_demand {
+        return InstanceReply::refused(
+            instance_code::NOT_ON_DEMAND,
+            &format!(
+                "orchestration `{}` does not set `on_demand = true`, so it has no instances: \
+                 each of its workers is the one pane of its role, addressed by the role's name",
+                identity.name()
+            ),
+        );
+    }
+    let declared: Vec<String> = orchestration.roles.iter().map(|r| r.name.clone()).collect();
+
+    match request.action {
+        InstanceAction::List => {
+            let instances = guard
+                .on_demand_instances
+                .of_orchestration(&identity)
+                .into_iter()
+                .map(|(pane, instance)| InstanceEntry {
+                    name: instance.name.clone(),
+                    role: instance.role.clone(),
+                    // Busy while it holds a delegated task it has not
+                    // reported with `work-done`.
+                    state: if registry.inbox().open_tasks_of(pane).is_empty() {
+                        InstanceState::Idle
+                    } else {
+                        InstanceState::Busy
+                    },
+                    pane_id: Some(pane.to_string()),
+                })
+                .collect();
+            InstanceReply {
+                ok: true,
+                instances,
+                ..Default::default()
+            }
+        }
+        InstanceAction::Close { name } => {
+            let target = guard
+                .on_demand_instances
+                .of_orchestration(&identity)
+                .into_iter()
+                .find(|(_, instance)| instance.name == name)
+                .map(|(pane, _)| pane.to_string());
+            drop(guard);
+            let shown = crate::untrusted_text::escape_control_and_bidi(&name);
+            let Some(pane) = target else {
+                if declared.contains(&name) {
+                    return InstanceReply::refused(
+                        instance_code::DECLARED_ROLE,
+                        &format!(
+                            "`{shown}` is a declared role, not an instance; close an instance \
+                             by its name, such as `{shown}-1` (see `dot-agent-deck instance list`)"
+                        ),
+                    );
+                }
+                return InstanceReply::refused(
+                    instance_code::UNKNOWN_INSTANCE,
+                    &format!(
+                        "this orchestration has no open instance named `{shown}` \
+                         (see `dot-agent-deck instance list`)"
+                    ),
+                );
+            };
+            match close_instance(&pane, registry, state, event_tx).await {
+                Ok(()) => InstanceReply {
+                    ok: true,
+                    closed: Some(name),
+                    ..Default::default()
+                },
+                Err(error) => InstanceReply::refused(
+                    instance_code::CLOSE_FAILED,
+                    &format!("instance `{shown}` was not closed: {error}"),
+                ),
+            }
+        }
+    }
+}
+
+/// Stop the agent in an instance's pane and take the pane down, as a stop
+/// from the TUI does: its role registration and its instance record go with
+/// the pane ([`AppState::unregister_pane`]), and every attached client is told.
+async fn close_instance(
+    pane_id: &str,
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+) -> Result<(), String> {
+    let Some(agent_id) = registry.pane_current_agent_id(pane_id) else {
+        // Its agent already ended: only the registration is left.
+        state.write().await.unregister_pane(pane_id);
+        return Ok(());
+    };
+    let record = registry.agent_record_any(&agent_id);
+    let hold = registry.hold_pane_for_cleanup(pane_id, &agent_id);
+    let held_pane = hold.as_ref().map(|hold| hold.pane_id().to_string());
+    let result = crate::daemon_protocol::stop_agent_steps(
+        &agent_id,
+        record.as_ref(),
+        held_pane.as_deref(),
+        registry,
+        state,
+        event_tx,
+        crate::dispatched_units::EndReason::ClosedByVerb,
+    )
+    .await;
+    drop(hold);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +576,35 @@ mod tests {
         let taken: HashSet<String> = ["reviewer-1".to_string()].into();
         let instance = instances.allocate(&identity("a"), "reviewer", &taken);
         assert_eq!((instance.number, instance.name.as_str()), (2, "reviewer-2"));
+    }
+
+    #[test]
+    fn an_orchestrations_instances_are_listed_by_role_then_number_and_only_its_own() {
+        let mut instances = OnDemandInstances::default();
+        let (a, b) = (identity("a"), identity("b"));
+        let none = HashSet::new();
+        for (pane, orchestration, role) in [
+            ("p1", &a, "reviewer"),
+            ("p2", &a, "coder"),
+            ("p3", &b, "reviewer"),
+            ("p4", &a, "reviewer"),
+        ] {
+            let instance = instances.allocate(orchestration, role, &none);
+            instances.record(pane, instance);
+        }
+        let listed: Vec<(&str, &str)> = instances
+            .of_orchestration(&a)
+            .into_iter()
+            .map(|(pane, instance)| (pane, instance.name.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("p2", "coder-1"),
+                ("p1", "reviewer-1"),
+                ("p4", "reviewer-2")
+            ]
+        );
     }
 
     #[test]

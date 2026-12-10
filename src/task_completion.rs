@@ -247,6 +247,9 @@ struct Snapshot {
     instance: Option<String>,
     is_orchestrator: bool,
     orchestrator_pane: Option<String>,
+    /// Issue #929: the on-demand instance the reporting pane holds, if any,
+    /// so its report says it stays open until the orchestrator closes it.
+    on_demand_instance: Option<String>,
 }
 
 async fn snapshot(state: &RwLock<AppState>, pane_id: &str) -> Snapshot {
@@ -263,6 +266,10 @@ impl Snapshot {
                 .map(|identity| identity.id.clone()),
             is_orchestrator: state.orchestrator_pane_ids.contains(pane_id),
             orchestrator_pane: state.orchestrator_for_worker(pane_id),
+            on_demand_instance: state
+                .on_demand_instances
+                .of_pane(pane_id)
+                .map(|instance| instance.name.clone()),
         }
     }
 }
@@ -537,6 +544,7 @@ async fn transact(
                         role: snap.role.clone(),
                         cwd: cwd.clone(),
                         worker_agent,
+                        on_demand_instance: snap.on_demand_instance.clone(),
                     },
                 )
                 .await;
@@ -624,6 +632,8 @@ struct SaveContext {
     /// was gone, and then no copy is written.
     cwd: Option<String>,
     worker_agent: String,
+    /// Issue #929: the on-demand instance that reports, if it is one.
+    on_demand_instance: Option<String>,
 }
 
 /// Spawn the save task under its supervisor, and wait for the result the
@@ -1015,6 +1025,7 @@ async fn save(
             task_id: task_id.clone(),
             role: claimed.role.clone().unwrap_or_else(|| "worker".to_string()),
             cwd: ctx.cwd.clone(),
+            on_demand_instance: ctx.on_demand_instance.clone(),
         },
         ClaimMode::Uncorrelated => crate::state::ReportPost::Note {
             role: ctx.role.clone(),

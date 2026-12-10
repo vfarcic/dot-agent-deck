@@ -120,6 +120,7 @@ pub mod features;
 pub mod fleet_view;
 pub mod fleet_view_cli;
 pub mod fleet_view_store;
+pub mod instance_cli;
 // Issue #2616: GitHub owner/repository name grammar, shared with the desktop.
 pub mod github_names;
 // Issue #2418: strict parsing of the PR/issue references agents report on cards.

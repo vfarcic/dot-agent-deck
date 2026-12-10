@@ -9,7 +9,7 @@ start = true
 
 [[orchestrations.roles]]
 name = "reviewer"
-command = "cat"
+command = "sh ./worker.sh"
 clear = true
 
 [[orchestrations.roles]]

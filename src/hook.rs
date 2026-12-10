@@ -3856,6 +3856,41 @@ pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
     send_gated(&question, &mutation, confirms_fleet_view)
 }
 
+/// Issue #929: whether a capabilities answer confirms
+/// [`crate::event::ON_DEMAND_INSTANCES`], by equality. A refusal of the
+/// question comes back with its code and message.
+pub fn confirms_on_demand_instances(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.on_demand_instances == Some(crate::event::ON_DEMAND_INSTANCES) {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
+/// Issue #929: send `instance list` or `instance close`, only on a connection
+/// whose capabilities answer named [`crate::event::ON_DEMAND_INSTANCES`], so
+/// an older daemon is never sent it and the CLI can say to replace it.
+pub fn send_instance_request(request: &crate::event::InstanceRequest) -> Gated {
+    let question =
+        crate::event::DaemonMessage::HookCapabilities(crate::event::HookCapabilitiesRequest {
+            pane_id: request.pane_id.clone(),
+            token: request.token.clone(),
+        });
+    let mutation = crate::event::DaemonMessage::Instance(request.clone());
+    let (Ok(question), Ok(mutation)) = (
+        serde_json::to_string(&question),
+        serde_json::to_string(&mutation),
+    ) else {
+        return Gated::NotConfirmed {
+            refusal: None,
+            why: "the request could not be encoded",
+        };
+    };
+    send_gated(&question, &mutation, confirms_on_demand_instances)
+}
+
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook
 /// socket at all: no daemon is running.
 pub const GATED_NO_DAEMON: &str = "no daemon answered";

@@ -1,0 +1,260 @@
+//! Issue #929: the `dot-agent-deck instance` command group — `list` and
+//! `close` — which an on-demand orchestration's orchestrator runs from its own
+//! pane to see the instances its delegates started and to close one it no
+//! longer needs. The deck never closes an instance on its own.
+//!
+//! Both send one [`crate::event::InstanceRequest`] over the hook socket,
+//! authenticated by the pane's hook capability token, and only after the
+//! daemon confirms on the same connection that it serves instances
+//! ([`crate::event::ON_DEMAND_INSTANCES`]): a daemon that predates them is
+//! sent nothing, and the command fails with an upgrade message rather than
+//! reading a silent connection as success.
+//!
+//! Exit codes, shared by both: 0 done; 1 refused or failed (the message names
+//! a stable `[code]`); 2 the running daemon does not support instances; 3 no
+//! deck daemon is running.
+
+use crate::agent_cards_cli::{
+    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNCONFIRMED, CODE_UNSUPPORTED, pane_identity,
+};
+use crate::close_cli::{EXIT_DAEMON_TOO_OLD, EXIT_OK, EXIT_REFUSED, EXIT_UNREACHABLE};
+use crate::event::{InstanceAction, InstanceEntry, InstanceReply, InstanceRequest};
+use crate::hook::Gated;
+use crate::roles_cli::CliOutput;
+
+fn error(sentence: impl std::fmt::Display, code: &str, exit: u8) -> CliOutput {
+    CliOutput {
+        stdout: String::new(),
+        stderr: format!("Error: {sentence} [{code}]\n"),
+        code: exit,
+    }
+}
+
+fn ok(stdout: String) -> CliOutput {
+    CliOutput {
+        stdout,
+        stderr: String::new(),
+        code: EXIT_OK,
+    }
+}
+
+/// `instance list [--json]`: the instances of the caller's orchestration.
+pub fn run_list(json: bool) -> CliOutput {
+    match send(InstanceAction::List, "instance list") {
+        Ok(reply) => list_output(&reply.instances, json),
+        Err(out) => out,
+    }
+}
+
+/// `instance close <name>`: close one instance of the caller's orchestration.
+pub fn run_close(name: &str) -> CliOutput {
+    match send(
+        InstanceAction::Close {
+            name: name.to_string(),
+        },
+        "instance close",
+    ) {
+        Ok(reply) => ok(format!(
+            "Closed instance {}\n",
+            escape(reply.closed.as_deref().unwrap_or(name))
+        )),
+        Err(out) => out,
+    }
+}
+
+fn send(action: InstanceAction, verb: &str) -> Result<InstanceReply, CliOutput> {
+    let Some(identity) = pane_identity() else {
+        return Err(error(
+            format!(
+                "{verb} runs inside an orchestrator's dot-agent-deck pane; \
+                 DOT_AGENT_DECK_PANE_ID is not set."
+            ),
+            CODE_NOT_IN_PANE,
+            EXIT_REFUSED,
+        ));
+    };
+    let request = InstanceRequest {
+        pane_id: identity.pane_id,
+        agent_id: identity.agent_id,
+        token: identity.token,
+        action,
+        timestamp: chrono::Utc::now(),
+    };
+    reply_of(crate::hook::send_instance_request(&request), verb)
+}
+
+/// What a gated send's outcome means for `verb`: the daemon's accepted
+/// answer, or the output to print instead.
+pub fn reply_of(sent: Gated, verb: &str) -> Result<InstanceReply, CliOutput> {
+    let line = match sent {
+        Gated::NotConfirmed {
+            refusal: Some((code, message)),
+            ..
+        } => {
+            return Err(error(
+                format!("the daemon refused `{verb}`: {message}"),
+                &code,
+                EXIT_REFUSED,
+            ));
+        }
+        Gated::NotConfirmed { why, .. } if why == crate::hook::GATED_NO_DAEMON => {
+            return Err(error(
+                "no deck daemon is running.",
+                CODE_NO_DAEMON,
+                EXIT_UNREACHABLE,
+            ));
+        }
+        Gated::NotConfirmed { .. } => {
+            return Err(error(
+                format!(
+                    "the running deck daemon predates on-demand instances, so `{verb}` was not \
+                     sent; replace the daemon with the current release to use it."
+                ),
+                CODE_UNSUPPORTED,
+                EXIT_DAEMON_TOO_OLD,
+            ));
+        }
+        Gated::Unconfirmed(why) => {
+            return Err(error(
+                format!("the deck daemon did not confirm `{verb}` ({why}); check before retrying"),
+                CODE_UNCONFIRMED,
+                EXIT_REFUSED,
+            ));
+        }
+        Gated::Reply(line) => line,
+    };
+    let Ok(reply) = serde_json::from_str::<InstanceReply>(line.trim()) else {
+        return Err(error(
+            "the deck daemon's answer could not be read",
+            CODE_UNCONFIRMED,
+            EXIT_REFUSED,
+        ));
+    };
+    if !reply.ok {
+        let code = reply.code.unwrap_or_else(|| "refused".to_string());
+        let message = reply.message.unwrap_or_default();
+        return Err(error(escape(&message), &code, EXIT_REFUSED));
+    }
+    Ok(reply)
+}
+
+/// The listing: a JSON array, or a table with one line per instance, name
+/// first.
+pub fn list_output(instances: &[InstanceEntry], json: bool) -> CliOutput {
+    if json {
+        return match serde_json::to_string_pretty(instances) {
+            Ok(text) => ok(format!("{text}\n")),
+            Err(e) => error(
+                format!("the listing could not be printed: {e}"),
+                "failed",
+                EXIT_REFUSED,
+            ),
+        };
+    }
+    if instances.is_empty() {
+        return ok("No instances are open in this orchestration.\n".to_string());
+    }
+    let rows: Vec<[String; 3]> = instances
+        .iter()
+        .map(|i| {
+            [
+                escape(&i.name),
+                escape(&i.role),
+                i.state.as_str().to_string(),
+            ]
+        })
+        .collect();
+    let width = |col: usize, header: &str| {
+        rows.iter()
+            .map(|row| row[col].chars().count())
+            .chain(std::iter::once(header.len()))
+            .max()
+            .unwrap_or(0)
+    };
+    let (name_w, role_w) = (width(0, "NAME"), width(1, "ROLE"));
+    let mut out = format!("{:name_w$}  {:role_w$}  STATE\n", "NAME", "ROLE");
+    for [name, role, state] in rows {
+        out.push_str(&format!("{name:name_w$}  {role:role_w$}  {state}\n"));
+    }
+    ok(out)
+}
+
+fn escape(text: &str) -> String {
+    crate::untrusted_text::escape_control_and_bidi(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::InstanceState;
+
+    fn entry(name: &str, state: InstanceState) -> InstanceEntry {
+        InstanceEntry {
+            name: name.to_string(),
+            role: "reviewer".to_string(),
+            state,
+            pane_id: Some("p".to_string()),
+        }
+    }
+
+    #[test]
+    fn the_table_puts_the_name_first_and_says_busy_or_idle() {
+        let out = list_output(
+            &[
+                entry("reviewer-1", InstanceState::Busy),
+                entry("reviewer-12", InstanceState::Idle),
+            ],
+            false,
+        );
+        assert_eq!(out.code, EXIT_OK);
+        let lines: Vec<Vec<&str>> = out
+            .stdout
+            .lines()
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!(lines[0], ["NAME", "ROLE", "STATE"]);
+        assert_eq!(lines[1], ["reviewer-1", "reviewer", "busy"]);
+        assert_eq!(lines[2], ["reviewer-12", "reviewer", "idle"]);
+    }
+
+    #[test]
+    fn the_json_listing_is_an_array_of_name_role_and_state() {
+        let out = list_output(&[entry("reviewer-1", InstanceState::Idle)], true);
+        let value: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(value[0]["name"], "reviewer-1");
+        assert_eq!(value[0]["role"], "reviewer");
+        assert_eq!(value[0]["state"], "idle");
+        let empty = list_output(&[], true);
+        assert_eq!(empty.stdout.trim(), "[]");
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_confirm_instances_is_an_upgrade_failure() {
+        let Err(out) = reply_of(
+            Gated::NotConfirmed {
+                refusal: None,
+                why: "the daemon did not name the verb",
+            },
+            "instance list",
+        ) else {
+            panic!("an older daemon is never a success");
+        };
+        assert_eq!(out.code, EXIT_DAEMON_TOO_OLD);
+        assert!(out.stderr.contains("replace the daemon"), "{}", out.stderr);
+    }
+
+    #[test]
+    fn a_refused_request_exits_nonzero_with_the_daemons_sentence() {
+        let line = serde_json::to_string(&InstanceReply::refused(
+            "unknown_instance",
+            "no instance named `reviewer-99`",
+        ))
+        .unwrap();
+        let Err(out) = reply_of(Gated::Reply(line), "instance close") else {
+            panic!("a refusal is not a success");
+        };
+        assert_eq!(out.code, EXIT_REFUSED);
+        assert!(out.stderr.contains("reviewer-99"), "{}", out.stderr);
+        assert!(out.stderr.contains("[unknown_instance]"), "{}", out.stderr);
+    }
+}

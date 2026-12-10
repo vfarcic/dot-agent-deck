@@ -4142,6 +4142,9 @@ pub(crate) enum ReportPost {
         task_id: String,
         role: String,
         cwd: Option<String>,
+        /// Issue #929: the on-demand instance that reports, which stays open
+        /// after its report until the orchestrator closes it.
+        on_demand_instance: Option<String>,
     },
     /// A note that completes no task.
     Note {
@@ -4161,6 +4164,18 @@ pub(crate) enum ReportPost {
     },
 }
 
+/// Issue #929: the deck's sentence closing a report from an on-demand
+/// instance. The deck never closes an instance on its own, so the
+/// orchestrator is told, with every report, that this one is still open and
+/// how to reuse or close it.
+pub(crate) fn instance_stays_open_notice(instance: &str) -> String {
+    format!(
+        " Instance {instance} stays open until closed (dot-agent-deck daemon report): send it \
+         a follow-up with `dot-agent-deck delegate --to {instance}`, or close it with \
+         `dot-agent-deck instance close {instance}` once you no longer need it."
+    )
+}
+
 /// PRD #1666 part 3, round 5 (plan §2 step 4): compose the post a kept report
 /// is published as, with the convenience copies today's reports had: a task's
 /// report filed to `.dot-agent-deck/work-done-<role>.md`, and a report too
@@ -4173,7 +4188,12 @@ pub(crate) async fn compose_report_post(
     report: &str,
 ) -> crate::inbox::Content {
     match post {
-        ReportPost::Task { task_id, role, cwd } => {
+        ReportPost::Task {
+            task_id,
+            role,
+            cwd,
+            on_demand_instance,
+        } => {
             let safe = sanitize_role_name(&role);
             let channel = file_commissioned_report_off_runtime(
                 cwd.clone(),
@@ -4207,6 +4227,9 @@ pub(crate) async fn compose_report_post(
                     &format!("has completed task {task_id}"),
                     1,
                 );
+                if let Some(instance) = on_demand_instance.as_deref() {
+                    preface.push_str(&instance_stays_open_notice(&sanitize_role_name(instance)));
+                }
             }
             content
         }
