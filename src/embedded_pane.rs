@@ -5598,6 +5598,37 @@ impl EmbeddedPaneController {
 }
 
 impl PaneController for EmbeddedPaneController {
+    fn preflight_role_placement(
+        &self,
+        runs_in: &[crate::daemon_protocol::RunsIn],
+    ) -> Result<(), PaneError> {
+        if !runs_in.contains(&crate::daemon_protocol::RunsIn::Substrate) {
+            return Ok(());
+        }
+        let client = self.client.clone();
+        let bound = create_pane_start_timeout();
+        let asked = self.runtime.block_on(async move {
+            tokio::time::timeout(bound, client.fresh_capabilities()).await
+        });
+        match asked {
+            Ok(Ok(caps))
+                if caps.supports(crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT) =>
+            {
+                Ok(())
+            }
+            Ok(Ok(_)) => Err(PaneError::Refused(
+                crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string(),
+            )),
+            Ok(Err(e)) => Err(PaneError::CommandFailed(format!(
+                "could not ask the daemon whether it can run roles in Substrate: {e}. Nothing was started."
+            ))),
+            Err(_) => Err(PaneError::CommandFailed(
+                "the daemon did not say in time whether it can run roles in Substrate. Nothing was started."
+                    .to_string(),
+            )),
+        }
+    }
+
     /// The production implementation of the on-demand attach: resolve
     /// `pane_id` through `list_agents` and wire the daemon's pane. Delegates to
     /// the inherent [`EmbeddedPaneController::hydrate_pane`], which is a no-op

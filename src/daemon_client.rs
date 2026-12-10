@@ -3145,7 +3145,7 @@ impl DaemonClient {
     ///
     /// A transport failure or an `ok: false` handshake is `Err`, exactly as for
     /// [`Self::capabilities`], and stores nothing.
-    async fn fresh_capabilities(&self) -> Result<DaemonCapabilities, ClientError> {
+    pub(crate) async fn fresh_capabilities(&self) -> Result<DaemonCapabilities, ClientError> {
         // Ungated: this IS a `Hello`, the gate's own input. Its answer decides
         // what to withhold, never what is admitted on another connection.
         let (mut rd, mut wr) = self.connect().await?;

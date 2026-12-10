@@ -1,0 +1,18 @@
+# Fixture for substrate/placement/006 (PRD #2662 M3, review SF2): a mixed
+# orchestration whose start role runs locally and whose worker runs in
+# Substrate. Opened against a daemon that does not advertise
+# `substrate-role-placement` (the test withholds it), the TUI must refuse
+# before any role starts: the orchestrator's command would leave its
+# sentinel file behind if it ran. No real agent, no cluster.
+[[orchestrations]]
+name = "mixed-2662"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "sh -c 'touch ORCH-RAN-2662; exec cat'"
+start = true
+
+[[orchestrations.roles]]
+name = "worker"
+command = "cat"
+runs_in = "substrate"

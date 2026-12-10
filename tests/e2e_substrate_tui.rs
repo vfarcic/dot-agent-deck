@@ -218,3 +218,46 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
             .any(|line| line.contains("Substrate") && line.contains(','))
     });
 }
+
+/// Scenario: Open, from the TUI's new-agent form, an orchestration whose start role runs locally and whose worker runs in Substrate, against a daemon that does not say it can place roles (it stands in for an older one). The TUI shows the upgrade message on screen and starts no role: the start role's command never runs and the daemon holds no agent.
+#[spec("substrate/placement/006")]
+#[test]
+fn placement_006_tui_refuses_a_substrate_role_on_an_old_daemon_before_any_role_starts() {
+    let deck = TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env(
+            "DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES",
+            "substrate-role-placement",
+        )
+        .launch_with_fixture("substrate-role-old-daemon");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e"); // Ctrl+N → directory picker
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" "); // confirm the fixture directory → new-pane form
+    deck.wait_for_string("No mode");
+    deck.send_keys(b"\x1b[C"); // Right → [Orch: mixed-2662]
+    deck.wait_for_string("mixed-2662");
+    deck.send_keys(b"\r"); // Mode → Name
+    deck.send_keys(b"\r"); // submit
+    deck.wait_for_string("too old to run roles in");
+    let grid = deck.snapshot_grid();
+    assert!(
+        grid.contains("upgrade it"),
+        "the refusal must tell the user to upgrade the daemon:\n{grid}"
+    );
+    assert!(
+        !grid.contains("roles started"),
+        "the refusal must come before any role starts:\n{grid}"
+    );
+    // Give a start that was wrongly sent time to run its command.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        !deck.workdir().join("ORCH-RAN-2662").exists(),
+        "the local start role ran although the orchestration was refused:\n{grid}"
+    );
+    let records = common::agent_records_on(deck.attach_socket_path());
+    assert!(
+        records.is_empty(),
+        "the daemon holds agents after the refusal: {records:?}"
+    );
+}

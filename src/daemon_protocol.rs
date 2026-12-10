@@ -5855,7 +5855,13 @@ impl AttachResponse {
     /// CLI probe and the plain [`Self::hello`] constructor leave the field
     /// `None`, which a client reads as "withhold" — see [`Self::capabilities`].
     pub fn with_capabilities(mut self) -> Self {
-        self.capabilities = Some(DAEMON_CAPABILITIES.iter().map(|c| c.to_string()).collect());
+        let advertised = DAEMON_CAPABILITIES.iter().map(|c| c.to_string());
+        #[cfg(feature = "e2e")]
+        let advertised = {
+            let withheld = e2e_withheld_capabilities();
+            advertised.filter(move |c| !withheld.contains(c))
+        };
+        self.capabilities = Some(advertised.collect());
         self
     }
 
@@ -7346,6 +7352,24 @@ pub(crate) fn role_placement(
                 format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}")
             }),
     }
+}
+
+/// Test seam, e2e builds only: the capabilities named, comma-separated, in
+/// `DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES` are left out of the daemon's
+/// `Hello`, so a test can stand this daemon in for an older one that does not
+/// advertise them (`substrate/placement/006`).
+#[cfg(feature = "e2e")]
+fn e2e_withheld_capabilities() -> Vec<String> {
+    std::env::var("DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES")
+        .map(|names| {
+            names
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// PRD #2662 M3: take out of a replayed environment what placing an agent in

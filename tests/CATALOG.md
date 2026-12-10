@@ -21054,6 +21054,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real older daemon binary (the `cross-version` job), or either client's rendering of the refusal.
 - **Platform coverage:** mac+linux.
 
+
+##### substrate/placement/006 — The TUI refuses an orchestration with a Substrate role on an old daemon before any role starts.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_tui.rs`), the real binary attached through the vt100 harness.
+- **Agent:** none (`sh` and `cat` role commands; the fixture `substrate-role-old-daemon`).
+- **Asserts:** with the daemon's `substrate-role-placement` withheld (`DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES`, e2e builds only), opening the mixed orchestration from the new-agent form shows "too old to run roles in Substrate … upgrade it" on screen and no "roles started"; the local start role's sentinel file is never written and the daemon holds no agent.
+- **Does not assert:** a real released daemon (the seam withholds the capability from a current one), or the desktop's refusal (`substrate/placement/007`).
+- **Platform coverage:** mac+linux.
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.

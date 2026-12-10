@@ -731,6 +731,24 @@ impl TabManager {
         // cross-delivers delegate/work-done between the two tabs (issue #140).
         let orchestration_id = crate::agent_pty::mint_orchestration_id();
 
+        // PRD #2662 M3 (review SF2): a daemon that cannot place a Substrate
+        // role is found out before any role starts, so a refusal means
+        // nothing ran (`ROLE_PLACEMENT_DAEMON_TOO_OLD` says so); each role's
+        // own start still checks its own connection.
+        let starting_placements: Vec<crate::daemon_protocol::RunsIn> = config
+            .roles
+            .iter()
+            .enumerate()
+            .filter(|(role_index, _)| {
+                *role_index == orch_idx
+                    || start_roles
+                        .is_none_or(|start| start.get(*role_index).copied().unwrap_or(true))
+            })
+            .map(|(_, role)| role.runs_in)
+            .collect();
+        self.pane_controller
+            .preflight_role_placement(&starting_placements)?;
+
         // PRD #76 M2.12: tag each role pane with its orchestration tab
         // membership so the daemon-side registry can echo it back via
         // `list_agents` and the TUI rebuilds the orchestration tab on

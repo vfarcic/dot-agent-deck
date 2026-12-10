@@ -388,6 +388,19 @@ impl BoundPane {
 
 pub trait PaneController: Send + Sync {
     fn focus_pane(&self, pane_id: &str) -> Result<(), PaneError>;
+
+    /// PRD #2662 M3 (review SF2): refuse an orchestration whose roles, placed
+    /// `runs_in`, include one the daemon cannot place, before any of them
+    /// starts. The daemon-backed controller asks the daemon whether it
+    /// advertises [`crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT`]
+    /// when a role runs in Substrate. The default refuses nothing: a
+    /// controller with no daemon has nothing older to ask.
+    fn preflight_role_placement(
+        &self,
+        _runs_in: &[crate::daemon_protocol::RunsIn],
+    ) -> Result<(), PaneError> {
+        Ok(())
+    }
     /// PRD #83: the id of the pane that currently holds process-wide
     /// focus, if any. Tab-switch focus capture (`TabManager`'s
     /// switch-out path) reads this to remember which pane was focused in
