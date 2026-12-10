@@ -75,8 +75,9 @@ struct Copies {
     /// Those of [`Self::sent`] the host said it wrote ([`Mail::Copied`]):
     /// only these are named to the agent (review Q9).
     stored: std::collections::HashSet<String>,
-    /// Messages whose copy the host said it could not write, newest last:
-    /// a hand-over never waits for one of these again ([`CopyName`]).
+    /// Messages whose copy the host said it could not write, newest last,
+    /// the newest [`MAX_COPIES`] of them: while one is remembered here, a
+    /// hand-over does not wait for its copy again ([`CopyName`]).
     failed: std::collections::VecDeque<String>,
 }
 
@@ -234,8 +235,9 @@ impl MailLink {
     /// What a hand-over at `now` names for message `msg`, whose copy
     /// [`Self::copy`] sends first if it has not gone yet: the copy once the
     /// host said it is written; [`CopyName::Pending`] while the copy is on
-    /// its way, within [`COPY_WAIT`] of sending it and never for a message
-    /// the host already failed to keep; otherwise nothing.
+    /// its way, within [`COPY_WAIT`] of sending it and not for a message
+    /// the host already failed to keep while that failure is remembered (the
+    /// newest [`MAX_COPIES`]); otherwise nothing.
     pub fn hand_over_name(
         &self,
         msg: &str,
@@ -262,13 +264,18 @@ impl MailLink {
 
     /// The host said what became of message `msg`'s copy ([`Mail::Copied`]).
     /// A copy written is named from now on; one that could not be is
-    /// forgotten, so the next hand-over sends it again.
+    /// forgotten, so the next hand-over sends it again. An answer about a
+    /// copy this generation did not send, or no longer remembers sending, is
+    /// ignored either way (audit A4-1): what is kept is only ever an id
+    /// [`Self::copy`] sent, which [`copy_name`] bounds.
     pub fn copied(&self, msg: &str, ok: bool) {
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        if !copies.sent.iter().any(|(sent, _)| sent == msg) {
+            return;
+        }
         if ok {
-            if copies.sent.iter().any(|(sent, _)| sent == msg) {
-                copies.stored.insert(msg.to_string());
-            }
+            copies.stored.insert(msg.to_string());
+            copies.failed.retain(|failed| failed != msg);
         } else {
             tracing::debug!(
                 msg,
@@ -531,19 +538,25 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
 /// runs on an agent host: what the inbox attaches to the generation's spool
 /// ([`GenerationSpool::with_mirror`]).
 pub fn mirror_for(pane_id: &str, agent_id: &str) -> Option<Arc<dyn SpoolMirror>> {
-    let link = registry()
-        .get(&(pane_id.to_string(), agent_id.to_string()))?
-        .upgrade()?;
-    Some(link as Arc<dyn SpoolMirror>)
+    Some(link_for(pane_id, agent_id)? as Arc<dyn SpoolMirror>)
+}
+
+/// `agent_id`'s link in `pane_id`, while it lives. The registry's lock is
+/// released before this returns (audit A4-2): the handle it hands back can
+/// be the generation's last, and dropping that one runs [`MailLink`]'s
+/// `Drop`, which takes the same lock. Every lookup goes through here, so no
+/// caller drops a link while the lock is held.
+fn link_for(pane_id: &str, agent_id: &str) -> Option<Arc<MailLink>> {
+    let weak = registry()
+        .get(&(pane_id.to_string(), agent_id.to_string()))
+        .cloned();
+    weak?.upgrade()
 }
 
 /// Whether `agent_id` in `pane_id` runs on an agent host, whatever its link
 /// version: a path on this machine names nothing it can read.
 pub fn on_agent_host(pane_id: &str, agent_id: &str) -> bool {
-    registry()
-        .get(&(pane_id.to_string(), agent_id.to_string()))
-        .and_then(Weak::upgrade)
-        .is_some()
+    link_for(pane_id, agent_id).is_some()
 }
 
 /// [`MailLink::hand_over_name`] for `agent_id` in `pane_id`, now:
@@ -555,10 +568,7 @@ pub fn copy_for(
     msg: &str,
     text: impl FnOnce() -> String,
 ) -> CopyName {
-    match registry()
-        .get(&(pane_id.to_string(), agent_id.to_string()))
-        .and_then(Weak::upgrade)
-    {
+    match link_for(pane_id, agent_id) {
         Some(link) => link.hand_over_name(msg, text, Instant::now()),
         None => CopyName::Unnamed,
     }
@@ -567,10 +577,7 @@ pub fn copy_for(
 /// Whether `agent_id` in `pane_id` runs on an agent host whose link takes
 /// the deck's mail.
 pub fn carried_for(pane_id: &str, agent_id: &str) -> bool {
-    registry()
-        .get(&(pane_id.to_string(), agent_id.to_string()))
-        .and_then(Weak::upgrade)
-        .is_some_and(|link| link.carried())
+    link_for(pane_id, agent_id).is_some_and(|link| link.carried())
 }
 
 #[cfg(test)]
@@ -740,6 +747,61 @@ mod tests {
                 "no host to send it to"
             )),
             CopyName::Unnamed
+        );
+    }
+
+    /// Scenario: The inbox hands a long message to an agent in Substrate while the agent's generation ends: the only other holder of the generation's mail link lets it go during the hand-over, so the hand-over's own handle is the last one. The hand-over returns within seconds, and the link is forgotten, rather than the inbox locking up on the mail links' registry.
+    #[spec("substrate/mail/017")]
+    #[test]
+    fn mail_017_a_hand_over_holding_the_last_handle_does_not_lock_up() {
+        let (link, _end) = link(MAIL_LINK_VERSION);
+        link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
+        let pane = link.pane_id.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let looked_up = pane.clone();
+        std::thread::spawn(move || {
+            let mut held = Some(link);
+            let named = copy_for(&looked_up, "agent", "m-1", move || {
+                // The generation ends while the copy is being sent: the
+                // hand-over's handle is now the only one.
+                drop(held.take());
+                "whole".into()
+            });
+            let _ = done_tx.send(named);
+        });
+        let named = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the hand-over locked up on the registry when its handle was the last one");
+        assert!(matches!(named, CopyName::Pending { .. }), "{named:?}");
+        assert!(!on_agent_host(&pane, "agent"), "the link is forgotten");
+        assert!(!carried_for(&pane, "agent"));
+    }
+
+    /// Scenario: An agent host says that copies the deck never sent could not be written: one under a name the deck would never use, kilobytes long, and many under short names. The deck keeps none of them, so a copy it did send and the host failed to write is still remembered as failed, and a later hand-over of that message is not told to wait for it.
+    #[spec("substrate/mail/018")]
+    #[test]
+    fn mail_018_a_failure_for_a_copy_never_sent_is_ignored() {
+        let (link, _end) = link(MAIL_LINK_VERSION);
+        link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
+        assert!(link.copy("m-1", || "whole".into()).is_some());
+        link.copied("m-1", false);
+        let huge = "x".repeat(64 * 1024);
+        link.copied(&huge, false);
+        for n in 0..(MAX_COPIES * 2) {
+            link.copied(&format!("m-never-{n}"), false);
+        }
+        {
+            let copies = link.copies.lock().unwrap();
+            assert_eq!(
+                copies.failed.iter().cloned().collect::<Vec<_>>(),
+                vec!["m-1".to_string()],
+                "only the failure of a copy the deck sent is kept"
+            );
+        }
+        assert_eq!(
+            link.hand_over_name("m-1", || "whole".into(), Instant::now()),
+            CopyName::Unnamed,
+            "the failed copy is still not waited for"
         );
     }
 

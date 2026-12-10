@@ -21415,6 +21415,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the daemon reading the two in that order (its consumer applies sequenced frames in order), a drain that runs past `EXIT_DRAIN`, or a record published after the agent exited.
 - **Platform coverage:** mac+linux.
 
+##### substrate/mail/017 — A hand-over holding a generation's last mail-link handle does not lock up.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` registered for the inbox's `copy_for`, the test's own handle dropped from inside the copy's text closure, on a thread the test waits on with a 10 s timeout.
+- **Agent:** none.
+- **Asserts:** `copy_for` returns (`Pending`) when the handle it upgraded from the registry is the last one, so dropping it runs `MailLink::drop` after the registry lock is released; afterwards the link is forgotten (`on_agent_host` and `carried_for` are false) (audit A4-2). A regression fails by timeout instead of hanging the suite.
+- **Does not assert:** the same interleaving through `on_agent_host`, `carried_for` or `mirror_for` directly (all four go through one lookup, `link_for`), or a generation exit racing on another thread.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/018 — A host's failure report for a copy the deck never sent is ignored.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` with a copies directory, the test answering for the host with `MailLink::copied`.
+- **Agent:** none.
+- **Asserts:** after one copy sent and reported failed, failures for a 64 KiB id and for `2 × MAX_COPIES` ids never sent leave only the sent copy's id in the remembered failures, and a hand-over of it still names no file without waiting (audit A4-1).
+- **Does not assert:** the frame decoding that delivers `MAIL {copied}` (`agent_link::remote_pty::conns`), or a failure for a copy forgotten past `MAX_COPIES`.
+- **Platform coverage:** mac+linux.
+
 #### substrate/doorbell
 
 ##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.
