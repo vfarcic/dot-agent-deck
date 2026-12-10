@@ -60,7 +60,7 @@ export const FLEET_PAGE_SANDBOX = "allow-scripts";
 export const FLEET_PAGE_MIN_HEIGHT = 120;
 export const FLEET_PAGE_MAX_HEIGHT = 20000;
 /** The longest prompt or address a page's message may carry, in UTF-16 code units (`String.length`). */
-const FLEET_PAGE_MAX_TEXT = 8192;
+export const FLEET_PAGE_MAX_TEXT = 8192;
 /** The most UTF-8 bytes a page's HTML may hold: the daemon's `MAX_HTML_BYTES`, 128 KiB. */
 export const FLEET_PAGE_MAX_BYTES = 131072;
 
@@ -356,6 +356,9 @@ export function fleetPagePrompts(html: string): readonly string[] {
 export type FleetPageMessage =
   | { kind: "prompt"; actionId: string; text: string }
   | { kind: "open"; actionId: string; url: string }
+  /* A press whose prompt or address is longer than a message may carry: nothing of it is kept, and the frame says why nothing went out. */
+  | { kind: "prompt-too-long"; actionId: string }
+  | { kind: "open-too-long"; actionId: string }
   | { kind: "height"; height: number }
   | { kind: "scroll"; top: number }
   | { kind: "hover"; hovered: ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt } | undefined }
@@ -396,11 +399,14 @@ export function fleetPageMessage(data: unknown): FleetPageMessage | undefined {
   }
   if (record.type !== FLEET_PAGE_ACTION) return undefined;
   if (record.kind === "prompt") {
-    return typeof record.text === "string" && record.text.trim() !== "" && record.text.length <= FLEET_PAGE_MAX_TEXT ? { kind: "prompt", actionId, text: record.text } : undefined;
+    if (typeof record.text !== "string" || record.text.trim() === "") return undefined;
+    /* Longer than any press may send (FLEET_LIMITS.sentText code points are at most twice as many UTF-16 units): refused with a reason, never dropped unexplained (PR #2759 review). */
+    return record.text.length <= FLEET_PAGE_MAX_TEXT ? { kind: "prompt", actionId, text: record.text } : { kind: "prompt-too-long", actionId };
   }
   if (record.kind === "open") {
     const url = typeof record.url === "string" ? record.url : typeof record.text === "string" ? record.text : undefined;
-    return url !== undefined && url.length <= FLEET_PAGE_MAX_TEXT ? { kind: "open", actionId, url } : undefined;
+    if (url === undefined) return undefined;
+    return url.length <= FLEET_PAGE_MAX_TEXT ? { kind: "open", actionId, url } : { kind: "open-too-long", actionId };
   }
   return undefined;
 }

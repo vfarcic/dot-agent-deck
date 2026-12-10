@@ -204,12 +204,14 @@ describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
     for (const denied of ["connect-src", "frame-src", "child-src", "object-src", "base-uri", "form-action"]) expect(directives.get(denied), denied).toBe("'none'");
   });
 
-  /// Scenario: feed the frame's message handler what a page might post. Only a declared prompt with text, an open with an address, a finite height, or the button now hovered is acted on.
+  /// Scenario: feed the frame's message handler what a page might post. Only a declared prompt with text, an open with an address, a finite height, or the button now hovered is acted on; a prompt or address longer than the frame reads is refused, keeping none of its text.
   it("desktop/fleet-view/039: only well-formed page messages are acted on", () => {
     expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", actionId: "go", text: "Merge" })).toEqual({ kind: "prompt", actionId: "go", text: "Merge" });
     expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", text: "   " })).toBeUndefined();
     expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "open", url: "https://example.com" })).toEqual({ kind: "open", actionId: "", url: "https://example.com" });
     expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "run", text: "rm" })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", actionId: "huge", text: "a".repeat(9000) }), "an over-long prompt is refused, and none of it kept").toEqual({ kind: "prompt-too-long", actionId: "huge" });
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "open", url: `https://example.com/${"b".repeat(9000)}` }), "an over-long address is refused, and none of it kept").toEqual({ kind: "open-too-long", actionId: "" });
     expect(fleetPageMessage({ type: "other", kind: "prompt", text: "x" })).toBeUndefined();
     expect(fleetPageMessage({ type: FLEET_PAGE_HEIGHT, height: 640 })).toEqual({ kind: "height", height: 640 });
     expect(fleetPageMessage({ type: FLEET_PAGE_HEIGHT, height: Number.NaN })).toBeUndefined();

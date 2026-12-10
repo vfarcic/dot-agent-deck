@@ -978,4 +978,36 @@ describe("desktop/fleet-view — a long page prompt is read whole before a press
     expect(page.runtime.sendFleetControl).toHaveBeenCalledTimes(1);
     expect(page.runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "page", text: exact }));
   });
+
+  /// Scenario: a page has a button whose prompt is 9000 characters, more than the frame reads from a page, and a link button whose address is as long; both are clicked through the deck's real page bridge. Neither is sent nor opened, and the dock says why for each instead of doing nothing.
+  it("desktop/fleet-view/047: a press longer than the frame reads from a page is refused with a reason", async () => {
+    const views = htmlPageViews();
+    const openWebPage = vi.fn(async (_url: string) => undefined);
+    const runtime = { ...fleetRuntime(views), openWebPage };
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const frame = article.querySelector("iframe")!;
+    /* jsdom does not run srcdoc: the exported bridge runs unchanged in a page DOM of its own, and its messages arrive as this frame's. */
+    const bridgeFrame = document.createElement("iframe");
+    document.body.appendChild(bridgeFrame);
+    const doc = bridgeFrame.contentDocument!;
+    const win = bridgeFrame.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = '<button id="huge">Huge</button><button id="far">Far</button>';
+    const prompt = "a".repeat(9000);
+    doc.getElementById("huge")!.setAttribute("data-fleet-prompt", prompt);
+    doc.getElementById("far")!.setAttribute("data-fleet-open", `https://example.com/${"b".repeat(9000)}`);
+    const parent = { postMessage: (data: unknown) => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, origin: "null", data })) };
+    try {
+      new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, parent, win.Element, win.getComputedStyle.bind(win), undefined);
+      await act(async () => { doc.getElementById("huge")!.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true })); });
+      expect(runtime.sendFleetControl, "nothing of an over-long prompt is sent").not.toHaveBeenCalled();
+      expect(screen.getByTestId("fleet-view-page-refused-page"), "the press says why nothing was sent").toHaveTextContent("longer than 4000 characters");
+      await act(async () => { doc.getElementById("far")!.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true })); });
+      expect(openWebPage, "nothing of an over-long address is opened").not.toHaveBeenCalled();
+      expect(within(article).getByTestId("fleet-view-page-open-page"), "the press says why nothing was opened").toHaveTextContent(/Nothing was opened.*longer than 8192 characters/);
+      expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    } finally { bridgeFrame.remove(); }
+  });
 });

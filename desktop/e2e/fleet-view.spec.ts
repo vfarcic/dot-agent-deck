@@ -274,6 +274,34 @@ test("desktop/fleet-view/047 — the focused button's Page Down survives the poi
   expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
 });
 
+/// Scenario: a page has a button whose prompt is 9000 characters, more than the frame reads from a page, and a link button whose address is as long; both are clicked. In Chromium and WebKit nothing is sent or opened, and the dock says why for each instead of doing nothing.
+test("desktop/fleet-view/047 — a press longer than the frame reads from a page is refused with a reason", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const pane = await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1 });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<h1>Huge prompt page</h1><button data-fleet-prompt="${"a".repeat(9000)}">Send the huge one</button><button data-fleet-open="https://example.com/${"b".repeat(9000)}">Open the far one</button>` },
+      ] } },
+    ];
+    hook.push(next);
+    return row.dispatcherPaneId;
+  });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await frame.getByRole("button", { name: "Send the huge one", exact: true }).click();
+  await expect(dispatcher.getByTestId("fleet-view-page-refused-page"), "the press says why nothing was sent").toContainText("longer than 4000 characters");
+  await frame.getByRole("button", { name: "Open the far one", exact: true }).click();
+  await expect(dispatcher.getByTestId("fleet-view-page-open-page"), "the press says why nothing was opened").toContainText("Nothing was opened");
+  expect((await calls(page)).controls, "nothing of an over-long prompt is sent").toEqual([]);
+});
+
 /// Scenario: publish an HTML page containing benign script markers and requests to fixture app-origin resources, under a fixture server with no app CSP. In Chromium and WebKit the page's own policy blocks those scripts and resource loads while the deck's real bridge still sizes the iframe and delivers a button press.
 test("desktop/fleet-view/042 — the page policy allows the bridge and blocks agent scripts and app resources", async ({ page }) => {
   const app = await dashboard(page, true);
