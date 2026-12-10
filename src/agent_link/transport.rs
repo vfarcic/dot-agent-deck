@@ -122,6 +122,32 @@ pub trait LinkTransport: Send + Sync + std::fmt::Debug {
     fn describe(&self) -> String;
 }
 
+/// PRD #2662 M4: what the daemon last learned of the host's processes,
+/// handed to [`Sleeper::suspend`]: the stand-in freezes the agent's group
+/// and its host by them, while Substrate's suspend needs neither.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SuspendHint {
+    /// The host's own pid, as its last `PROCS_REPLY` named it.
+    pub host_pid: Option<u32>,
+    /// The running generation's process group, as its last `PROCS_REPLY`
+    /// named it.
+    pub agent_pgid: Option<i32>,
+}
+
+/// PRD #2662 M4: how an agent host is put to sleep and woken. A separate
+/// seam from [`LinkTransport`]: the link session calls it only between
+/// connections, never while a pump runs, so a suspend, a resume and a dial
+/// never overlap for one pane. For an agent in Substrate it is the actor's
+/// suspend and resume; in an `e2e` build the direct host has a stand-in.
+pub trait Sleeper: Send + Sync + std::fmt::Debug {
+    /// Freeze the host, its agent and its log; `Err` with the reason the
+    /// host stays awake.
+    fn suspend(&self, hint: SuspendHint) -> BoxFuture<'_, Result<(), String>>;
+    /// Bring the host back, ready to be dialled; `Err` with the reason it
+    /// could not be woken, which the pane shows.
+    fn resume(&self) -> BoxFuture<'_, Result<(), String>>;
+}
+
 /// A plain connection: a loopback TCP port, or a Unix socket.
 #[derive(Debug, Clone)]
 pub enum DirectTransport {

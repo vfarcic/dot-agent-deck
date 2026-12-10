@@ -1894,6 +1894,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         Arc::new(std::sync::Mutex::new(None)),
         None,
         false,
+        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -2065,6 +2066,7 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
         Arc::new(std::sync::Mutex::new(None)),
         None,
         false,
+        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2125,6 +2127,7 @@ fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
         Arc::new(std::sync::Mutex::new(None)),
         None,
         false,
+        None,
     )
     .expect("the session opens");
     session.core.link_version.store(3, Ordering::SeqCst);
@@ -2136,4 +2139,345 @@ fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
         "the refused role raised the session's need"
     );
     session.end();
+}
+
+/// PRD #2662 M4: a [`crate::agent_link::transport::Sleeper`] that records its
+/// calls in order, can hold a suspend until the test lets it go, and fails a
+/// suspend or a resume with the reason the test sets.
+#[derive(Debug)]
+struct FakeSleeper {
+    calls: std::sync::Mutex<Vec<&'static str>>,
+    /// Permits a suspend waits for; [`FakeSleeper::new`] gives it plenty.
+    gate: tokio::sync::Semaphore,
+    fail_suspend: std::sync::Mutex<Option<String>>,
+    fail_resume: std::sync::Mutex<Option<String>>,
+    hints: std::sync::Mutex<Vec<crate::agent_link::transport::SuspendHint>>,
+}
+
+impl FakeSleeper {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+            gate: tokio::sync::Semaphore::new(1 << 20),
+            fail_suspend: std::sync::Mutex::new(None),
+            fail_resume: std::sync::Mutex::new(None),
+            hints: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls().iter().filter(|c| **c == call).count()
+    }
+
+    /// Hold every later suspend until [`Self::release`].
+    fn close_gate(&self) {
+        let open = self.gate.available_permits();
+        self.gate.forget_permits(open);
+    }
+
+    fn release(&self) {
+        self.gate.add_permits(1 << 20);
+    }
+}
+
+impl crate::agent_link::transport::Sleeper for FakeSleeper {
+    fn suspend(
+        &self,
+        hint: crate::agent_link::transport::SuspendHint,
+    ) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("suspend-start");
+            self.hints.lock().unwrap().push(hint);
+            let _permit = self.gate.acquire().await.expect("the gate stays open");
+            self.calls.lock().unwrap().push("suspend-end");
+            match self.fail_suspend.lock().unwrap().clone() {
+                Some(why) => Err(why),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn resume(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("resume");
+            match self.fail_resume.lock().unwrap().clone() {
+                Some(why) => Err(why),
+                None => Ok(()),
+            }
+        })
+    }
+}
+
+/// A direct host's transport that counts its dials.
+#[derive(Debug)]
+struct CountingDials {
+    inner: DirectTransport,
+    dials: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::agent_link::transport::LinkTransport for CountingDials {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        "counting".into()
+    }
+}
+
+/// A launch on `served`'s host that sleeps by `sleeper`, counting its dials.
+fn sleeping_launch(
+    served: &Served,
+    sleeper: &Arc<FakeSleeper>,
+    cleaned: &Arc<AtomicBool>,
+) -> (RemoteLaunch, Arc<CountingDials>) {
+    let transport = Arc::new(CountingDials {
+        inner: DirectTransport::Unix(served.socket.clone()),
+        dials: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let cleaned = Arc::clone(cleaned);
+    let launch = RemoteLaunch::new(
+        Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::LinkTransport>,
+        false,
+        None,
+        Box::new(move || cleaned.store(true, Ordering::SeqCst)),
+    )
+    .with_sleeper(Arc::clone(sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>);
+    (launch, transport)
+}
+
+/// Wait until `launch`'s link reads `state`.
+fn wait_link(launch: &RemoteLaunch, state: super::LinkState) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while launch.link_state() != state {
+        assert!(
+            Instant::now() < deadline,
+            "the link never read {state:?}: {:?}",
+            launch.link_state()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Wait until `sleeper` has made `n` calls of `call`.
+fn wait_calls(sleeper: &FakeSleeper, call: &str, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sleeper.count(call) < n {
+        assert!(
+            Instant::now() < deadline,
+            "no {n} {call}: {:?}",
+            sleeper.calls()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep through a fake sleeper, ask it to sleep, then wake it by mail, by typing, while its suspend is still running, after a failed suspend, and after a failed resume. The link reads asleep and dials nothing while it sleeps, a wake resumes only after the suspend returned and then reconnects, a failed suspend leaves it awake, a failed resume shows `wake failed` with its reason and a line in the pane, and a person's retry goes at once while mail's waits out the backoff.
+#[spec("substrate/sleep/003")]
+#[test]
+fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    assert!(!launch.try_sleep(), "a launch not started cannot sleep");
+    let crate::agent_pty::AgentPty {
+        child,
+        mut writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+
+    // Asleep: no dial for as long as it sleeps.
+    assert!(launch.try_sleep(), "a connected, idle link may sleep");
+    wait_link(&launch, LinkState::Asleep);
+    assert_eq!(launch.view().badge(), "Substrate · asleep");
+    assert!(!launch.try_sleep(), "a sleeping link is not asked again");
+    let dials = transport.dials.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        transport.dials.load(Ordering::SeqCst),
+        dials,
+        "no dial while asleep"
+    );
+    assert_eq!(sleeper.calls(), ["suspend-start", "suspend-end"]);
+
+    // Mail wakes it: resume, then a dial.
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(
+        sleeper.calls(),
+        ["suspend-start", "suspend-end", "resume"],
+        "one resume, after the suspend"
+    );
+    assert!(
+        transport.dials.load(Ordering::SeqCst) > dials,
+        "it dials again"
+    );
+
+    // Typing wakes it, and the keystrokes arrive after the wake.
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    writer.write_all(b"typed-while-asleep\n").unwrap();
+    wait_link(&launch, LinkState::Connected);
+    read_until(&mut *reader, &mut seen, "typed-while-asleep");
+    assert_eq!(sleeper.count("resume"), 2);
+
+    // A wake during the suspend resumes only once the suspend returned.
+    sleeper.close_gate();
+    assert!(launch.try_sleep());
+    wait_calls(&sleeper, "suspend-start", 3);
+    launch.wake(WakeTrigger::Delivery);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        sleeper.count("resume"),
+        2,
+        "no resume before the suspend returned"
+    );
+    sleeper.release();
+    wait_calls(&sleeper, "resume", 3);
+    wait_link(&launch, LinkState::Connected);
+    let calls = sleeper.calls();
+    assert_eq!(
+        &calls[calls.len() - 3..],
+        ["suspend-start", "suspend-end", "resume"]
+    );
+
+    // A failed suspend leaves it awake, with no resume.
+    *sleeper.fail_suspend.lock().unwrap() = Some("the snapshot failed".into());
+    assert!(launch.try_sleep());
+    wait_calls(&sleeper, "suspend-end", 4);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(sleeper.count("resume"), 3, "nothing to resume");
+    assert_eq!(launch.view().wake_error, None);
+    *sleeper.fail_suspend.lock().unwrap() = None;
+
+    // A failed resume: `wake failed`, its reason, and a line in the pane.
+    *sleeper.fail_resume.lock().unwrap() = Some("the cluster has no room for the agent".into());
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::WakeFailed);
+    let view = launch.view();
+    assert_eq!(view.badge(), "Substrate · wake failed");
+    assert_eq!(
+        view.wake_error.as_deref(),
+        Some("the cluster has no room for the agent")
+    );
+    read_until(
+        &mut *reader,
+        &mut seen,
+        "the agent could not be woken: the cluster has no room for the agent",
+    );
+    let resumes = sleeper.count("resume");
+
+    // Mail inside the backoff does not retry; a person does, at once.
+    launch.wake(WakeTrigger::Delivery);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        sleeper.count("resume"),
+        resumes,
+        "mail waits out the backoff"
+    );
+    launch.wake(WakeTrigger::Person);
+    wait_calls(&sleeper, "resume", resumes + 1);
+    wait_link(&launch, LinkState::WakeFailed);
+
+    // Past the backoff, mail retries, and a resume that works reconnects.
+    *sleeper.fail_resume.lock().unwrap() = None;
+    std::thread::sleep(super::WAKE_RETRY_MAX + Duration::from_millis(100));
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(launch.view().wake_error, None);
+    drop((child, writer, reader));
+}
+
+/// Scenario: Put an agent on an in-process host to sleep through a fake sleeper, then stop it, and separately restart a sleeping agent while a restart holds its session. The stop ends the agent at once without waking the host and the session's cleanup runs; the restart wakes the host, and the next generation runs on it.
+#[spec("substrate/sleep/004")]
+#[test]
+fn sleep_004_a_stop_while_asleep_does_not_wake_and_a_restart_does() {
+    use super::LinkState;
+    // A stop: the generation ends now, with no resume, and the cleanup runs.
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    let session = launch.session.lock().unwrap().upgrade().unwrap();
+    let asked = Instant::now();
+    assert!(session.signal(1, libc::SIGTERM));
+    let status = child.try_wait().unwrap().expect("ended at once");
+    assert!(
+        asked.elapsed() < super::KILL_CONFIRM_LIMIT,
+        "no wait for a confirmation"
+    );
+    assert!(!status.success(), "{status:?}");
+    drop(session);
+    drop((child, reader));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert_eq!(super::wait_for_cleanups(deadline), 0);
+    assert!(cleaned.load(Ordering::SeqCst), "the cleanup ran");
+    assert_eq!(sleeper.count("resume"), 0, "a stop does not wake the agent");
+
+    // A restart: the hold makes the signal a wake, and the next generation
+    // runs on the woken host.
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        process_group,
+        ..
+    } = launch
+        .start(start_command("echo first-generation; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "first-generation");
+    wait_link(&launch, LinkState::Connected);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    let hold = launch.hold().expect("a sleeping session can be held");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    wait_calls(&sleeper, "resume", 1);
+    drop((child, reader));
+    let crate::agent_pty::AgentPty {
+        child, mut reader, ..
+    } = launch
+        .start(start_command("echo second-generation; exec cat"))
+        .expect("the next generation starts on the woken host");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "second-generation");
+    wait_link(&launch, LinkState::Connected);
+    assert!(!cleaned.load(Ordering::SeqCst));
+    drop(hold);
+    drop((child, reader));
 }

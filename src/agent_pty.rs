@@ -5187,6 +5187,10 @@ pub struct PlacementView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
     pub link: LinkView,
+    /// PRD #2662 M4: why the deck could not wake the agent, while
+    /// [`LinkView::WakeFailed`]. Additive: a client predating it ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_error: Option<String>,
 }
 
 impl PlacementView {
@@ -5198,11 +5202,14 @@ impl PlacementView {
             atespace: None,
             actor: None,
             link: LinkView::Starting,
+            wake_error: None,
         }
     }
 
     /// The badge both clients show: `Substrate`, `Substrate · starting`,
-    /// `Substrate · reconnecting` or `Substrate · link lost`.
+    /// `Substrate · reconnecting`, `Substrate · link lost`, and (PRD #2662
+    /// M4) `Substrate · asleep`, `Substrate · waking` or
+    /// `Substrate · wake failed`.
     pub fn badge(&self) -> String {
         match self.link.word() {
             Some(word) => format!("{} · {word}", self.runs_in.label()),
@@ -5223,6 +5230,16 @@ pub enum LinkView {
     Reconnecting,
     /// The host refused the deck for good.
     Failed,
+    /// PRD #2662 M4: the agent sleeps (its actor is suspended); mail,
+    /// typing in its pane or showing it wakes it. A client predating it
+    /// reads [`LinkView::Unknown`] and shows a plain `Substrate`.
+    Asleep,
+    /// PRD #2662 M4: the deck is waking the agent.
+    Waking,
+    /// PRD #2662 M4: the deck could not wake the agent
+    /// ([`PlacementView::wake_error`] says why); typing in its pane or
+    /// showing it tries again.
+    WakeFailed,
     /// A state a later daemon names that this build does not know.
     #[serde(other)]
     Unknown,
@@ -5233,6 +5250,9 @@ impl LinkView {
     pub fn word(self) -> Option<&'static str> {
         match self {
             LinkView::Connected | LinkView::Unknown => None,
+            LinkView::Asleep => Some("asleep"),
+            LinkView::Waking => Some("waking"),
+            LinkView::WakeFailed => Some("wake failed"),
             LinkView::Starting => Some("starting"),
             LinkView::Reconnecting => Some("reconnecting"),
             LinkView::Failed => Some("link lost"),
@@ -21500,12 +21520,18 @@ impl AgentPtyRegistry {
         };
         let base = launch.view();
         let agent_id = agent_id.to_string();
+        // PRD #2662 M4: weak, as the launch holds this watcher.
+        let weak = Arc::downgrade(launch);
         let send = move |link: crate::agent_link::remote_pty::LinkState| {
+            let wake_error = (link == crate::agent_link::remote_pty::LinkState::WakeFailed)
+                .then(|| weak.upgrade().and_then(|launch| launch.wake_error()))
+                .flatten();
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
                 placement: PlacementView {
                     link: link.view(),
+                    wake_error,
                     ..base.clone()
                 },
             }));
@@ -42987,5 +43013,92 @@ mod answer_byte_tests {
         let wrote = commit_answer_byte(&mut w, b"1");
         assert_eq!(wrote.map_err(|e| e.kind()), Err(ErrorKind::BrokenPipe));
         assert_eq!(w.calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod sleep_view_tests {
+    use super::{LinkView, PlacementView};
+    use spec::spec;
+
+    /// What a client predating PRD #2662 M4 reads a link state as: this
+    /// build's [`LinkView`] before `asleep`, `waking` and `wake-failed`.
+    #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    enum OlderLinkView {
+        Starting,
+        Connected,
+        Reconnecting,
+        Failed,
+        #[serde(other)]
+        Unknown,
+    }
+
+    /// The placement an older client reads: no `wake_error`.
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OlderPlacementView {
+        runs_in: crate::daemon_protocol::RunsIn,
+        link: OlderLinkView,
+    }
+
+    /// Scenario: Encode a Substrate placement for each of the three sleep states, read it back as this build and as a client predating them, and render its badge and its ended-role mark. The new states travel as `asleep`, `waking` and `wake-failed`, an older client reads them as an unknown state and a plain `Substrate` badge, the badge says `asleep`, `waking` or `wake failed`, a wake error rides along only when there is one, and an ended role keeps no sleep word.
+    #[spec("substrate/sleep/005")]
+    #[test]
+    fn sleep_005_the_sleep_states_are_additive_on_the_wire() {
+        let placement = |link, wake_error: Option<&str>| PlacementView {
+            link,
+            wake_error: wake_error.map(str::to_string),
+            ..PlacementView::starting_in_substrate()
+        };
+        for (link, wire, badge) in [
+            (LinkView::Asleep, "asleep", "Substrate · asleep"),
+            (LinkView::Waking, "waking", "Substrate · waking"),
+            (
+                LinkView::WakeFailed,
+                "wake-failed",
+                "Substrate · wake failed",
+            ),
+        ] {
+            let view = placement(link, None);
+            let encoded = serde_json::to_value(&view).unwrap();
+            assert_eq!(encoded["link"], wire, "{encoded}");
+            assert!(encoded.get("wake_error").is_none(), "{encoded}");
+            let back: PlacementView = serde_json::from_value(encoded.clone()).unwrap();
+            assert_eq!(back, view);
+            let older: OlderPlacementView = serde_json::from_value(encoded).unwrap();
+            assert_eq!(older.link, OlderLinkView::Unknown, "{wire}");
+            assert_eq!(view.badge(), badge);
+            assert_eq!(
+                crate::ended_role::placement_at_end(Some(view))
+                    .map(|p| p.badge())
+                    .as_deref(),
+                Some("Substrate"),
+                "an agent stopped while {wire} ended normally"
+            );
+        }
+        assert_eq!(
+            placement(LinkView::Unknown, None).badge(),
+            "Substrate",
+            "an older client shows a plain badge"
+        );
+
+        let failed = placement(
+            LinkView::WakeFailed,
+            Some("the cluster has no room for the agent"),
+        );
+        let encoded = serde_json::to_value(&failed).unwrap();
+        assert_eq!(
+            encoded["wake_error"], "the cluster has no room for the agent",
+            "{encoded}"
+        );
+        let older: OlderPlacementView = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(older.link, OlderLinkView::Unknown);
+        assert_eq!(
+            serde_json::from_value::<PlacementView>(encoded).unwrap(),
+            failed
+        );
+        let ended = crate::ended_role::placement_at_end(Some(failed)).unwrap();
+        assert_eq!(ended.wake_error, None, "an ended role keeps no wake error");
     }
 }

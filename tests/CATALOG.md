@@ -21548,6 +21548,27 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the host's `/proc` reading (`agent_host::procs`'s own tests) or the round trip over the link (`procs_is_answered_with_the_hosts_pid_and_the_agents_group`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/sleep/003 — The link sleeps and wakes in order, and never dials a sleeping agent.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), a link session against an in-process agent host with a fake `Sleeper` and a dial-counting transport.
+- **Agent:** none (`cat` on the host).
+- **Asserts:** an asked sleep suspends the host and reads `Substrate · asleep`, and no dial happens while it sleeps; a delivery wake resumes then reconnects; typing wakes it and the keystrokes arrive after the wake; a wake during the suspend resumes only once the suspend returned; a failed suspend leaves it awake with no resume; a failed resume reads `Substrate · wake failed` with its reason and writes the reason into the pane; a delivery inside the backoff does not retry, a person retries at once, and a delivery past the backoff wakes it.
+- **Does not assert:** who asks for the sleep (the daemon's monitor, `substrate/sleep/008`), the real sleepers (`substrate/kind/003`, the stand-in in `substrate/sleep/008`), or a client's view of the badge (`substrate/sleep/009`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/004 — A stop while asleep ends the agent without waking it; a restart while asleep wakes it.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), as `substrate/sleep/003`.
+- **Agent:** none (`cat` on the host).
+- **Asserts:** a signal to a sleeping agent with no restart holding the session ends its generation at once (inside the kill-confirmation limit), the session's cleanup runs, and the sleeper is never asked to resume; with a restart's hold, the signal wakes the host and the next generation runs on it.
+- **Does not assert:** that the cleanup deletes a suspended actor in a real cluster (`substrate/kind/003`), or a daemon stop with many sleeping agents.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/005 — The sleep states are additive on the wire.
+- **Layer:** L1/fast unit (`src/agent_pty.rs`, `sleep_view_tests`), serde round trips of `PlacementView`.
+- **Agent:** none.
+- **Asserts:** `asleep`, `waking` and `wake-failed` travel as those strings and read back as themselves; a reader predating them reads each as an unknown state (a plain `Substrate` badge); the badge says `asleep`, `waking` or `wake failed`; `wake_error` travels only when set and an older reader ignores it; an ended role's mark collapses every sleep state to a plain `Substrate` and drops the wake error.
+- **Does not assert:** a real older client attached to this daemon (the cross-version job).
+- **Platform coverage:** mac+linux.
+
 #### substrate/kind
 
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.

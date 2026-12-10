@@ -85,6 +85,7 @@ pub fn placement_at_end(
         } else {
             LinkView::Connected
         },
+        wake_error: None,
     })
 }
 
@@ -286,6 +287,7 @@ mod tests {
             atespace: Some("team".into()),
             actor: Some("coder-actor".into()),
             link,
+            wake_error: None,
         };
         let badge = |link| placement_at_end(Some(substrate(link))).map(|p| p.badge());
         assert_eq!(

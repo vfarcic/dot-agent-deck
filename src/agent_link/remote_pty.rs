@@ -67,7 +67,7 @@ use super::frame::{
 };
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
-use super::transport::{LinkTransport, open_link};
+use super::transport::{LinkTransport, Sleeper, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
 
 mod conns;
@@ -93,6 +93,20 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// Shortened for the unit tests, which outlast it.
 #[cfg(test)]
 const CONNECT_LIMIT: Duration = Duration::from_secs(1);
+/// PRD #2662 M4: the first wait before work for an agent (mail, a delegate)
+/// retries a failed wake; each failure doubles it, up to
+/// [`WAKE_RETRY_MAX`]. A person (typing, showing the pane) retries at once.
+#[cfg(not(test))]
+pub const WAKE_RETRY_FIRST: Duration = Duration::from_secs(30);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const WAKE_RETRY_FIRST: Duration = Duration::from_secs(3);
+/// The longest an automatic retry of a failed wake waits.
+#[cfg(not(test))]
+pub const WAKE_RETRY_MAX: Duration = Duration::from_secs(300);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const WAKE_RETRY_MAX: Duration = Duration::from_secs(6);
 /// How long a transport's [`LinkTransport::before_dial`] may take: room for
 /// a router identity's issuance (30 s) and its request's delete (10 s).
 const BEFORE_DIAL_LIMIT: Duration = Duration::from_secs(60);
@@ -171,6 +185,12 @@ pub enum LinkState {
     Reconnecting = 2,
     /// The host refused the session for good (a key or version mismatch).
     Failed = 3,
+    /// PRD #2662 M4: the host sleeps; the session does not dial it.
+    Asleep = 4,
+    /// PRD #2662 M4: the session is waking the host.
+    Waking = 5,
+    /// PRD #2662 M4: the host could not be woken; a trigger tries again.
+    WakeFailed = 6,
 }
 
 impl LinkState {
@@ -181,6 +201,9 @@ impl LinkState {
             LinkState::Connected => crate::agent_pty::LinkView::Connected,
             LinkState::Reconnecting => crate::agent_pty::LinkView::Reconnecting,
             LinkState::Failed => crate::agent_pty::LinkView::Failed,
+            LinkState::Asleep => crate::agent_pty::LinkView::Asleep,
+            LinkState::Waking => crate::agent_pty::LinkView::Waking,
+            LinkState::WakeFailed => crate::agent_pty::LinkView::WakeFailed,
         }
     }
 
@@ -189,6 +212,9 @@ impl LinkState {
             1 => LinkState::Connected,
             2 => LinkState::Reconnecting,
             3 => LinkState::Failed,
+            4 => LinkState::Asleep,
+            5 => LinkState::Waking,
+            6 => LinkState::WakeFailed,
             _ => LinkState::Starting,
         }
     }
@@ -222,6 +248,22 @@ pub struct RemoteLaunch {
     /// The terminal of the generation [`Self::start`] started last, for its
     /// doorbell ([`Self::terminal`]).
     terminal: Mutex<Option<Arc<dyn crate::doorbell_generation::RemoteTerminal>>>,
+    /// PRD #2662 M4: how this host is put to sleep and woken
+    /// ([`Self::with_sleeper`]); `None` for a host that never sleeps.
+    sleeper: Option<Arc<dyn Sleeper>>,
+}
+
+/// PRD #2662 M4: what asks a sleeping agent to wake ([`RemoteLaunch::wake`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeTrigger {
+    /// A person: typing in the pane, or a client showing it. Retries a
+    /// failed wake at once.
+    Person,
+    /// Work for the agent: mail, a delegate, a typed press, the doorbell.
+    /// Retries a failed wake no sooner than its backoff allows.
+    Delivery,
+    /// A restart of the pane, which starts its next generation on the host.
+    Restart,
 }
 
 /// Told each change of a pane's link state.
@@ -275,7 +317,76 @@ impl RemoteLaunch {
             session_key: None,
             attach_service: Mutex::new(None),
             terminal: Mutex::new(None),
+            sleeper: None,
         }
+    }
+
+    /// PRD #2662 M4: this host can sleep, by `sleeper`. Set before
+    /// [`Self::start`].
+    pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
+        self.sleeper = Some(sleeper);
+        self
+    }
+
+    /// PRD #2662 M4: ask the link to put the host to sleep, once its
+    /// connection is idle. `false` when it cannot (no sleeper, not
+    /// connected, already sleeping or asked).
+    pub fn try_sleep(&self) -> bool {
+        self.live_session().is_some_and(|s| s.core.ask_sleep())
+    }
+
+    /// PRD #2662 M4: ask a sleeping (or falling asleep) host to wake.
+    /// Returns at once; does nothing to an awake host, and cancels a sleep
+    /// asked for and not begun. A [`WakeTrigger::Delivery`] does not retry a
+    /// failed wake before its backoff ends.
+    pub fn wake(&self, trigger: WakeTrigger) {
+        if let Some(session) = self.live_session() {
+            session.core.wake(trigger);
+        }
+    }
+
+    /// PRD #2662 M4: how long ago the link last carried anything for the
+    /// agent: output, keystrokes, a hook, a command or mail from it. `None`
+    /// before [`Self::start`] and after the session ended.
+    pub fn quiet_for(&self) -> Option<Duration> {
+        self.live_session().map(|s| s.core.quiet_for())
+    }
+
+    /// PRD #2662 M4: whether this host can sleep at all.
+    pub fn can_sleep(&self) -> bool {
+        self.sleeper.is_some()
+    }
+
+    /// PRD #2662 M4: whether a sleep is asked for, under way, or the agent
+    /// sleeps (or is being woken, or could not be): anything but awake.
+    pub fn sleeping(&self) -> bool {
+        self.live_session()
+            .is_some_and(|s| s.core.lock_sleep().phase != SleepPhase::Awake)
+    }
+
+    /// PRD #2662 M4: why the deck could not wake the agent, while it could
+    /// not.
+    pub fn wake_error(&self) -> Option<String> {
+        let session = self.live_session()?;
+        let sleep = session.core.lock_sleep();
+        match &sleep.phase {
+            SleepPhase::WakeFailed(why) => Some(why.clone()),
+            _ => None,
+        }
+    }
+
+    /// PRD #2662 M4: the outstanding connection-level state the daemon
+    /// cannot see from its own registry: whether a `dot-agent-deck` command
+    /// from the agent is in flight, or keystrokes are not yet written.
+    pub fn link_busy(&self) -> bool {
+        self.live_session().is_some_and(|s| !s.core.link_quiet())
+    }
+
+    fn live_session(&self) -> Option<Arc<LinkSession>> {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
     }
 
     /// PRD #2662 M3: the terminal of the generation [`Self::start`] started
@@ -335,6 +446,7 @@ impl RemoteLaunch {
             atespace: self.actor.as_ref().map(|(a, _)| a.clone()),
             actor: self.actor.as_ref().map(|(_, n)| n.clone()),
             link: self.link_state().view(),
+            wake_error: self.wake_error(),
         }
     }
 
@@ -365,6 +477,7 @@ impl RemoteLaunch {
             .unwrap_or_else(|e| e.into_inner())
             .upgrade()?;
         session.core.keep()?;
+        session.core.holds.fetch_add(1, Ordering::SeqCst);
         Some(SessionHold { session })
     }
 
@@ -405,6 +518,7 @@ impl RemoteLaunch {
             // Review B1: known before the link thread can admit a host, so a
             // host too old for a role is refused at its first `Hello`.
             start.role.is_some(),
+            self.sleeper.clone(),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
@@ -568,6 +682,78 @@ struct Core {
     /// PRD #2662 M4: the daemon's questions about the host's processes, for
     /// the sleep check ([`procs::ProcsAsker`]).
     procs: Arc<procs::ProcsAsker>,
+    /// PRD #2662 M4: how the host sleeps; `None` for one that never does.
+    sleeper: Option<Arc<dyn Sleeper>>,
+    /// PRD #2662 M4: where the pane stands between awake and asleep. Only
+    /// [`Core::run_link`] suspends, resumes or dials, so the three never
+    /// overlap for one pane.
+    sleep: Mutex<SleepState>,
+    /// Told when a sleep is asked for ([`Core::ask_sleep`]).
+    sleep_asked: Notify,
+    /// Told when a sleeping host is asked to wake ([`Core::wake`]).
+    wake: Notify,
+    /// When the link last carried anything for the agent.
+    last_activity: Mutex<std::time::Instant>,
+    /// The restarts holding the session now ([`SessionHold`]): a signal to a
+    /// sleeping agent while one is held is a restart, which wakes it, and
+    /// otherwise a stop, which does not.
+    holds: std::sync::atomic::AtomicU32,
+}
+
+/// PRD #2662 M4: one pane's way between awake and asleep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SleepPhase {
+    Awake,
+    /// A sleep was asked for: the pump ends, and the link suspends the host
+    /// if nothing happened since the ask.
+    Asked,
+    /// The sleeper is suspending the host.
+    Suspending,
+    Asleep,
+    /// The sleeper is resuming the host.
+    Waking,
+    /// The host could not be woken, for this reason.
+    WakeFailed(String),
+}
+
+#[derive(Debug)]
+struct SleepState {
+    phase: SleepPhase,
+    /// When the sleep now asked for was asked for.
+    asked_at: Option<std::time::Instant>,
+    /// A wake arrived while the host was falling asleep or asleep.
+    wake_asked: bool,
+    /// Before this, a [`WakeTrigger::Delivery`] does not retry a failed wake.
+    retry_at: Option<std::time::Instant>,
+    /// The wait the next failed wake sets.
+    retry_wait: Duration,
+}
+
+impl Default for SleepState {
+    fn default() -> Self {
+        Self {
+            phase: SleepPhase::Awake,
+            asked_at: None,
+            wake_asked: false,
+            retry_at: None,
+            retry_wait: WAKE_RETRY_FIRST,
+        }
+    }
+}
+
+/// How a pump ended.
+enum Pumped<E> {
+    Ended(E),
+    Sleep,
+    Stop,
+}
+
+/// How a sleep ended.
+enum Slept {
+    /// The host is awake (it never slept, or it woke): dial it.
+    Awake,
+    /// The session is ending.
+    Stop,
 }
 
 /// The pane and spawn a link's relayed status events are bound to, read
@@ -657,6 +843,7 @@ impl LinkSession {
         watcher: Arc<Mutex<Option<LinkWatcher>>>,
         session_key: Option<String>,
         needs_commands: bool,
+        sleeper: Option<Arc<dyn Sleeper>>,
     ) -> std::io::Result<Arc<Self>> {
         let session_key = match session_key {
             Some(key) => key,
@@ -696,6 +883,12 @@ impl LinkSession {
             mails: Mutex::new(HashMap::new()),
             mode,
             procs,
+            sleeper,
+            sleep: Mutex::new(SleepState::default()),
+            sleep_asked: Notify::new(),
+            wake: Notify::new(),
+            last_activity: Mutex::new(std::time::Instant::now()),
+            holds: std::sync::atomic::AtomicU32::new(0),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -852,11 +1045,27 @@ impl LinkSession {
         if self.core.exit_status(generation).is_some() {
             return true;
         }
+        self.core.bump_activity();
+        // PRD #2662 M4: a signal to a sleeping agent is a stop unless a
+        // restart holds the session. A stop ends the generation now without
+        // waking the host, and ending the session (which follows) deletes
+        // the actor; a restart wakes the host, which then takes the signal
+        // and the next generation's START from the log, in that order.
+        let sleeping = self.core.is_sleeping();
+        if sleeping && self.core.holds.load(Ordering::SeqCst) == 0 {
+            self.core.finish(
+                generation,
+                ExitStatus::with_signal("Stopped while the agent was asleep"),
+                None,
+            );
+            return true;
+        }
+        self.core.wake(WakeTrigger::Restart);
         // A kill while the link is down cannot be confirmed before the link
         // is back, which may be never: the generation ends now, and ending
         // the session (which follows a kill) stops the host or deletes its
         // actor, which ends the agent there.
-        if signo == libc::SIGKILL && self.core.link_state() != LinkState::Connected {
+        if signo == libc::SIGKILL && !sleeping && self.core.link_state() != LinkState::Connected {
             self.core.finish(
                 generation,
                 ExitStatus::with_signal("Killed (the agent host was not reachable)"),
@@ -922,6 +1131,223 @@ impl Drop for LinkSession {
 }
 
 impl Core {
+    fn lock_sleep(&self) -> std::sync::MutexGuard<'_, SleepState> {
+        self.sleep.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Something happened on the link for the agent.
+    fn bump_activity(&self) {
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+    }
+
+    fn quiet_for(&self) -> Duration {
+        self.last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+    }
+
+    /// No command from the agent is in flight and every keystroke was
+    /// written.
+    fn link_quiet(&self) -> bool {
+        if !self
+            .conns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            return false;
+        }
+        // A host on link version 1 does not report what it wrote; its
+        // keystrokes are taken as written once pushed.
+        if !self.input_window.load(Ordering::SeqCst) {
+            return true;
+        }
+        let sent = *self.in_sent.lock().unwrap_or_else(|e| e.into_inner());
+        sent <= self.end.peer_input_done()
+    }
+
+    /// Anything between asked-to-sleep and awake again.
+    fn is_sleeping(&self) -> bool {
+        matches!(
+            self.lock_sleep().phase,
+            SleepPhase::Suspending
+                | SleepPhase::Asleep
+                | SleepPhase::Waking
+                | SleepPhase::WakeFailed(_)
+        )
+    }
+
+    /// Ask the link to sleep ([`RemoteLaunch::try_sleep`]).
+    fn ask_sleep(&self) -> bool {
+        if self.sleeper.is_none()
+            || self.stopping.load(Ordering::SeqCst)
+            || self.link_state() != LinkState::Connected
+        {
+            return false;
+        }
+        {
+            let mut sleep = self.lock_sleep();
+            if sleep.phase != SleepPhase::Awake {
+                return false;
+            }
+            sleep.phase = SleepPhase::Asked;
+            sleep.asked_at = Some(std::time::Instant::now());
+            sleep.wake_asked = false;
+        }
+        self.sleep_asked.notify_one();
+        true
+    }
+
+    /// [`RemoteLaunch::wake`].
+    fn wake(&self, trigger: WakeTrigger) {
+        let mut sleep = self.lock_sleep();
+        match sleep.phase {
+            SleepPhase::Awake | SleepPhase::Waking => {}
+            SleepPhase::Asked => {
+                sleep.phase = SleepPhase::Awake;
+                sleep.asked_at = None;
+            }
+            SleepPhase::Suspending => sleep.wake_asked = true,
+            SleepPhase::Asleep => {
+                sleep.wake_asked = true;
+                drop(sleep);
+                self.wake.notify_one();
+            }
+            SleepPhase::WakeFailed(_) => {
+                if trigger == WakeTrigger::Delivery
+                    && sleep
+                        .retry_at
+                        .is_some_and(|at| std::time::Instant::now() < at)
+                {
+                    return;
+                }
+                sleep.wake_asked = true;
+                drop(sleep);
+                self.wake.notify_one();
+            }
+        }
+    }
+
+    /// Returns once a sleep is asked for. A stale notification (the ask was
+    /// cancelled) is waited past.
+    async fn sleep_wanted(&self) {
+        loop {
+            let notified = self.sleep_asked.notified();
+            if self.lock_sleep().phase == SleepPhase::Asked {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// A line in every running generation's pane. Never waits.
+    fn tell_panes(&self, line: &str) {
+        for out in self
+            .lock_gens()
+            .values()
+            .filter(|g| g.exit.is_none())
+            .filter_map(|g| g.out.as_ref())
+        {
+            let _ = out.try_send(line.as_bytes().to_vec());
+        }
+    }
+
+    /// The pump ended for a sleep: suspend the host unless anything
+    /// happened since the ask, then wait for a wake and resume it. Returns
+    /// once the host is awake (dial it) or the session is ending.
+    async fn sleep_and_wake(&self) -> Slept {
+        let asked_at = self.lock_sleep().asked_at;
+        let quiet = self.link_quiet()
+            && asked_at.is_some_and(|asked| {
+                *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) <= asked
+            });
+        let sleeper = {
+            let mut sleep = self.lock_sleep();
+            match self.sleeper.clone() {
+                Some(sleeper) if quiet && sleep.phase == SleepPhase::Asked => {
+                    sleep.phase = SleepPhase::Suspending;
+                    sleeper
+                }
+                _ => {
+                    // Cancelled, or something happened since the ask: the
+                    // agent stays awake.
+                    sleep.phase = SleepPhase::Awake;
+                    sleep.asked_at = None;
+                    sleep.wake_asked = false;
+                    return Slept::Awake;
+                }
+            }
+        };
+        let hint = self.procs.hint();
+        let suspended = tokio::select! {
+            suspended = sleeper.suspend(hint) => suspended,
+            () = self.stop.notified() => return Slept::Stop,
+        };
+        if let Err(why) = suspended {
+            tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
+            let mut sleep = self.lock_sleep();
+            sleep.phase = SleepPhase::Awake;
+            sleep.asked_at = None;
+            sleep.wake_asked = false;
+            return Slept::Awake;
+        }
+        let asleep = {
+            let mut sleep = self.lock_sleep();
+            sleep.phase = SleepPhase::Asleep;
+            !sleep.wake_asked
+        };
+        if asleep {
+            tracing::info!(host = %self.transport.describe(), "agent link: the agent is asleep");
+            self.set_link(LinkState::Asleep);
+        }
+        loop {
+            // Wait for a wake: no dial meanwhile.
+            loop {
+                let notified = self.wake.notified();
+                {
+                    let mut sleep = self.lock_sleep();
+                    if sleep.wake_asked {
+                        sleep.wake_asked = false;
+                        sleep.phase = SleepPhase::Waking;
+                        break;
+                    }
+                }
+                tokio::select! {
+                    () = notified => {}
+                    () = self.stop.notified() => return Slept::Stop,
+                }
+            }
+            self.set_link(LinkState::Waking);
+            let resumed = tokio::select! {
+                resumed = sleeper.resume() => resumed,
+                () = self.stop.notified() => return Slept::Stop,
+            };
+            match resumed {
+                Ok(()) => {
+                    let mut sleep = self.lock_sleep();
+                    *sleep = SleepState::default();
+                    tracing::info!(host = %self.transport.describe(), "agent link: the agent woke");
+                    return Slept::Awake;
+                }
+                Err(why) => {
+                    let why = safe_reason(&why);
+                    {
+                        let mut sleep = self.lock_sleep();
+                        sleep.retry_at = Some(std::time::Instant::now() + sleep.retry_wait);
+                        sleep.retry_wait = (sleep.retry_wait * 2).min(WAKE_RETRY_MAX);
+                        sleep.phase = SleepPhase::WakeFailed(why.clone());
+                    }
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent could not be woken");
+                    self.set_link(LinkState::WakeFailed);
+                    self.tell_panes(&format!(
+                        "\r\n[dot-agent-deck] the agent could not be woken: {why}. Type in the pane to try again.\r\n"
+                    ));
+                }
+            }
+        }
+    }
+
     /// Count one more keeper, unless the session is already ending.
     fn keep(&self) -> Option<()> {
         let mut keepers = self.keepers.lock().unwrap_or_else(|e| e.into_inner());
@@ -1119,14 +1545,32 @@ impl Core {
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
                     self.end.control(Frame::Resize { rows, cols });
                     tracing::info!(host = %self.transport.describe(), "agent link: attached");
-                    let ended = tokio::select! {
-                        ended = session::pump(ws, &self.end, in_applied, &deliver_tx, PumpOptions { ping_every: Some(PING_EVERY) }) => Some(ended),
-                        () = self.stop.notified() => None,
+                    let pumped = tokio::select! {
+                        ended = session::pump(ws, &self.end, in_applied, &deliver_tx, PumpOptions { ping_every: Some(PING_EVERY) }) => Pumped::Ended(ended),
+                        () = self.sleep_wanted() => Pumped::Sleep,
+                        () = self.stop.notified() => Pumped::Stop,
                     };
                     self.mode.disconnected();
                     self.procs.disconnected();
-                    let Some(ended) = ended else { break };
-                    tracing::info!(?ended, host = %self.transport.describe(), "agent link: the connection ended");
+                    match pumped {
+                        Pumped::Stop => break,
+                        // PRD #2662 M4: the connection was closed for a
+                        // sleep. The host keeps its log; the next attach
+                        // replays from it, as after any cut.
+                        Pumped::Sleep => match self.sleep_and_wake().await {
+                            Slept::Stop => break,
+                            Slept::Awake => {
+                                backoff = BACKOFF_FIRST;
+                                continue;
+                            }
+                        },
+                        Pumped::Ended(ended) => {
+                            // A sleep asked for on a connection that then
+                            // ended is not carried to the next one.
+                            self.wake(WakeTrigger::Restart);
+                            tracing::info!(?ended, host = %self.transport.describe(), "agent link: the connection ended");
+                        }
+                    }
                 }
                 Err(ConnectError::Fatal(why)) => {
                     tracing::warn!(why, host = %self.transport.describe(), "agent link: refused for good");
@@ -1384,6 +1828,9 @@ impl Core {
 
     async fn consume(self: Arc<Self>, mut deliver: mpsc::Receiver<Inbound>) {
         while let Some(item) = deliver.recv().await {
+            if matches!(item, Inbound::Seq(_)) {
+                self.bump_activity();
+            }
             match item {
                 Inbound::Seq(Sequenced::Out { generation, bytes }) => {
                     // Waits while the reader is behind, which holds the pump.
@@ -1833,6 +2280,10 @@ impl Write for RemoteWriter {
             return Ok(0);
         }
         let core = &self.session.core;
+        // PRD #2662 M4: typing in the pane wakes a sleeping agent; the
+        // keystrokes wait in the log and reach it after the wake.
+        core.bump_activity();
+        core.wake(WakeTrigger::Person);
         loop {
             if core.exit_status(self.generation).is_some() {
                 return Err(std::io::Error::new(
@@ -1862,6 +2313,8 @@ impl Write for RemoteWriter {
                 match core.end.push(Sequenced::In(buf[..n].to_vec())) {
                     Ok(_) => {
                         *sent += n as u64;
+                        drop(sent);
+                        core.bump_activity();
                         return Ok(n);
                     }
                     // A host on link version 1 reports nothing to wait for:
@@ -1984,6 +2437,7 @@ pub struct SessionHold {
 
 impl Drop for SessionHold {
     fn drop(&mut self) {
+        self.session.core.holds.fetch_sub(1, Ordering::SeqCst);
         if self.session.core.let_go() {
             self.session.end();
         }

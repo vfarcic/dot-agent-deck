@@ -27,6 +27,9 @@ pub(crate) struct ProcsAsker {
 struct State {
     next_req: u32,
     connected: bool,
+    /// What the host's last answer named, for a suspend
+    /// ([`crate::agent_link::transport::SuspendHint`]).
+    last: crate::agent_link::transport::SuspendHint,
     waiting: HashMap<u32, oneshot::Sender<ProcsReply>>,
 }
 
@@ -58,7 +61,14 @@ impl ProcsAsker {
 
     /// The host's answer, kept when it answers a question still waiting.
     pub(crate) fn reply(&self, reply: ProcsReply) {
-        let waiter = self.lock().waiting.remove(&reply.req);
+        let waiter = {
+            let mut state = self.lock();
+            state.last = crate::agent_link::transport::SuspendHint {
+                host_pid: reply.host_pid,
+                agent_pgid: reply.agent_pgid,
+            };
+            state.waiting.remove(&reply.req)
+        };
         match waiter {
             Some(tx) => {
                 let _ = tx.send(reply);
@@ -68,6 +78,11 @@ impl ProcsAsker {
                 "agent link: a process answer to no waiting question"
             ),
         }
+    }
+
+    /// What the host's last answer named.
+    pub(crate) fn hint(&self) -> crate::agent_link::transport::SuspendHint {
+        self.lock().last
     }
 
     /// Ask the host for its process table and wait up to `limit` for the
