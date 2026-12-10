@@ -21466,6 +21466,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the frame decoding that delivers `MAIL {copied}` (`agent_link::remote_pty::conns`), or a failure for a copy forgotten past `MAX_COPIES`.
 - **Platform coverage:** mac+linux.
 
+##### substrate/mail/020 — A long `delegate --addendum` to a Substrate worker's waiter names a whole copy in the agent's own home.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python worker placed by runs_in on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
+- **Asserts:** after the waiter takes a short task and is armed again, the orchestrator's real `delegate --addendum` with about 24,000 characters exits 0 and posts a message of its own; the waiter's block for it does not carry the addendum's end and does not name the deck's project path, and names a file under the agent host's home that already holds the whole addendum, with its "This adds to task <id>" opener, when the block is printed (issue #1784's addendum over PRD #2662's copy hold).
+- **Does not assert:** a pushed (non-waiter) hand-over, a fetch, a `clear = true` worker, or a real model reading the file.
+- **Platform coverage:** mac+linux.
+
 #### substrate/doorbell
 
 ##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.

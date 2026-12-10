@@ -1774,6 +1774,84 @@ fn substrate_mail_003_a_long_task_through_the_waiter_names_a_copy_in_the_agents_
     assert!(contents.contains(&body), "the copy holds the whole task");
 }
 
+/// Scenario: A Substrate worker's Claude waiter takes a short task, is armed again, and the orchestrator runs the real `delegate --addendum` with text far longer than a waiter hand-over. The waiter's block for the addendum must name a copy of the whole addendum in the worker's own home, already there when the block arrives, and never a path on the deck's machine.
+#[spec("substrate/mail/020")]
+#[test]
+fn substrate_mail_020_a_long_addendum_through_the_waiter_names_a_copy_in_the_agents_home() {
+    let plane = direct_plane();
+    mail_team(&plane, "substrate", false);
+    start_mail_team(&plane);
+    native_wait(&plane, None);
+    let task = delegate_mail(&plane, "SHORT-TASK-2662-ADDENDUM");
+    let taken = plane.reply("worker");
+    assert_eq!(taken["code"], 2, "the waiter hands the task: {taken}");
+    assert!(
+        taken["stderr"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("message {task} delivery 1.1")),
+        "{taken}"
+    );
+    // The stand-in's mail proxy is a socket named for its phase's first
+    // letter, left in place after the first waiter's, so the second waiter
+    // takes a proxy of another name; any phase but `grant` and `commit` only
+    // observes.
+    native_wait(&plane, Some("rearm"));
+    let body = format!(
+        "LONG-ADDENDUM-2662:{}:LONG-ADDENDUM-END-2662",
+        "addendum-content-".repeat(1400)
+    );
+    let added = plane.cli(
+        "orchestrator",
+        &["delegate", "--to", "worker", "--addendum", "--task", &body],
+        false,
+        false,
+    );
+    ok_cli(&added);
+    let id = pane_messages(&plane, "worker")
+        .last()
+        .expect("the addendum is queued")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(id, task, "the addendum is a message of its own: {added}");
+    let received = plane.reply("worker");
+    assert_eq!(received["code"], 2, "the waiter hands a block: {received}");
+    let text = received["stderr"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("message {id} delivery 1.1")),
+        "{received}"
+    );
+    assert!(
+        !text.contains("LONG-ADDENDUM-END-2662"),
+        "the addendum is longer than a waiter hand-over: {received}"
+    );
+    assert!(
+        !text.contains(plane.repo.to_str().unwrap()),
+        "an actor is never told to read a deck-machine path: {received}"
+    );
+    let home = mail_host(&plane).join("home");
+    let prefix = home.to_string_lossy().into_owned();
+    let start = text
+        .find(&prefix)
+        .unwrap_or_else(|| panic!("the block names a copy in the agent's home: {received}"));
+    let path = text[start..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .trim_end_matches(['.', '`']);
+    let contents = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the copy {path} is there when the block arrives: {e}"));
+    assert!(
+        contents.contains(&body),
+        "the copy holds the whole addendum"
+    );
+    assert!(
+        contents.contains(&format!("This adds to task {task}")),
+        "the copy is the addendum's own message, naming its task"
+    );
+}
+
 fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
     // Status comes from the test process, as in the existing synthetic
     // doorbell tests. Readiness/mode evidence is never supplied by it.
