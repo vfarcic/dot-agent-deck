@@ -63,7 +63,7 @@ export const ADD_DECK_STARTING = "The agent is starting; its pane opens once it 
  * happen after the launch. An agent that exits later is the user's to see in
  * its own pane.
  */
-export const ADD_DECK_SETTLE_MS = 7_000;
+const ADD_DECK_SETTLE_MS = 7_000;
 
 /** How often the dialog looks for the agent it started. */
 const WATCH_TICK_MS = 100;
@@ -83,7 +83,7 @@ export const ADD_DECK_KIND = "add-deck";
 export const ADD_DECK_AGENT_NAME = "add a deck";
 
 /** Where the installation docs are published. */
-export const INSTALL_DOCS_URL = "https://deck.devopstoolkit.ai/docs/installation/";
+const INSTALL_DOCS_URL = "https://deck.devopstoolkit.ai/docs/installation/";
 
 /** The `localStorage` key for the agent last chosen in the picker. */
 const ADD_DECK_AGENT_STORAGE_KEY = "dot-agent-deck.add-deck.agent";
@@ -145,7 +145,7 @@ type Choice = string | undefined;
  * Daemon selector shows one remote daemon only, since the app then observes
  * no local one.
  */
-export function localDeckId(runtime: Pick<DeckRuntimeState, "fleet">): string | undefined {
+function localDeckId(runtime: Pick<DeckRuntimeState, "fleet">): string | undefined {
   return runtime.fleet.find((deck) => (deck.connection.deckKind ?? "local") === "local")?.connection.deckId;
 }
 

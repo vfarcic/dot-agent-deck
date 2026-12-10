@@ -137,10 +137,10 @@ export interface InterruptedList {
 }
 
 /** PRD #1790 — where the daemon's automatic restore is. A newer daemon's phase reads as unknown. */
-export type AutoRestorePhase = "planning" | "running" | "settled" | "held" | "off" | (string & {});
+type AutoRestorePhase = "planning" | "running" | "settled" | "held" | "off" | (string & {});
 
 /** PRD #1790 — one agent the automatic restore handled. */
-export interface AutoRestoreOutcome {
+interface AutoRestoreOutcome {
   attempt: string;
   name?: string;
   outcome: "restored" | "started_over" | "not_restored" | (string & {});
@@ -408,6 +408,16 @@ export const INTERRUPTED_NO_PREVIOUS_PAGE = "There is no previous page of report
 
 // ---------------------------------------------------------------------------
 // Decision D2: the words (copies of `src/interrupted_work.rs`).
+//
+// The parity tests (`interruptedWork.test.ts`, and for the automatic
+// restore's words `autoRestoreReasons.test.ts` and
+// `autoRestoreSentences.test.ts`) read these constants by name, through
+// `(words as …)[name]`, which knip does not count as a use. So a constant no
+// other module imports carries a `@public` tag, which keeps knip
+// (`/code-cleanup`) from reporting it as an unused export: dropping its
+// `export` would fail the parity test. A constant that leaves its parity
+// test's list loses its tag too, so knip can report it again if nothing
+// else uses it.
 // ---------------------------------------------------------------------------
 
 export const INTERRUPTED_WORK_TITLE = "Interrupted work";
@@ -416,37 +426,56 @@ export const RECLAIM_ACTION = "Reclaim";
 export const RECLAIM_EXPLANATION = "remove its worktree, keep its branch";
 export const DISMISS_ACTION = "Dismiss";
 export const DISMISS_ALL_ACTION = "Dismiss all";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const KEPT_UNTIL = "kept until";
 
 export const RECLAIM_REMOVED = "Reclaimed: its worktree was removed and its branch kept.";
 export const RECLAIM_WOULD_REMOVE = "Reclaim would remove its worktree and keep its branch.";
 export const RECLAIM_KEPT_DIRTY = "Kept: its worktree has uncommitted changes. Commit or discard them, then reclaim it again.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RECLAIM_KEPT_HOLDS_WORKTREES = "Kept: other worktrees lie inside its worktree. Remove them first, then reclaim it again.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RECLAIM_KEPT_COULD_NOT_CHECK = "Kept: whether its worktree has uncommitted changes could not be checked.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RECLAIM_REMOVE_FAILED = "Kept: git could not remove its worktree.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RECLAIM_TIMED_OUT = "Removing its worktree did not finish in time; it may still be removed, and the deck records it if it is.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RECLAIM_KEPT_CHANGED = "Kept: its worktree was moved, replaced or switched to another branch while it was being reclaimed, so nothing was removed. List the interrupted work again.";
 export const RECLAIM_KEPT_BUSY = "Kept: the deck could not get its repository's worktree lock in time, so nothing was removed. Reclaim it again.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RECLAIM_KEPT_COULD_NOT_LOCK = "Kept: the deck could not take its repository's worktree lock, so nothing was removed.";
 export const RECLAIM_NOT_RECORDED = "Its worktree was removed and its branch kept, but the deck could not record it, so it may be listed again.";
 export const DISMISSED = "Dismissed.";
 
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_AGENT_CALLER = "Refused: this request came from an agent in a deck pane, and reclaiming or dismissing interrupted work is left to the person. Do it from the deck or from a terminal.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_BAD_REQUEST = "Refused: name the items to dismiss, or dismiss all of them.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_TOO_LARGE = "Refused: the request names too many items, or an id that is too long.";
 export const REFUSED_UNREADABLE = "Refused: the deck could not read its work journal.";
 export const REFUSED_INCOMPLETE_READ = "Refused: the deck could not read its whole work journal, so it cannot be sure of this item.";
 export const REFUSED_NOT_LISTED = "No interrupted item has that id, name or branch.";
 export const REFUSED_AMBIGUOUS = "More than one interrupted item matches; use the item's id.";
 export const REFUSED_PLAIN_AGENT = "Refused: the deck did not create a worktree for this agent, so there is nothing to reclaim. Dismiss it instead.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_NO_WORKTREE = "Refused: its worktree is not on disk.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_NOT_LINKED_WORKTREE = "Refused: its directory is not a linked Git worktree.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_BRANCH_MISMATCH = "Refused: its worktree has another branch checked out than the one it was started on.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_NOT_OWNED = "Refused: the deck did not create this worktree.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_NEWER_RUN = "Refused: a later run used this worktree, so reclaiming this older item could remove that run's work. Dismiss this item instead.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_OWNER_UNCONFIRMED = "Refused: the deck cannot confirm this worktree is still this item's, for example because an older version of the deck created it. Dismiss this item instead, and remove the worktree with Git if you no longer need it.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_STILL_IN_USE = "Refused: an agent is still running in its worktree.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_IN_USE_UNKNOWN = "Refused: the deck could not tell whether an agent is still running in its worktree.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_NOT_RECORDED = "Refused: the deck could not record the dismissal.";
 export const REFUSED_UNKNOWN = "Refused.";
 
@@ -485,15 +514,23 @@ export const RESTORE_ONLY = "Restore only";
 export const START_OVER = "Start over in this worktree";
 export const RESTORE_AND_CONTINUE_EXPLANATION = "It checks what already happened and carries on where it stopped.";
 export const RESTORE_ONLY_EXPLANATION = "It comes back and waits until you tell it to continue.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RESTORE_VERDICT_RESUME = "Can be restored with its conversation.";
 export const LABEL_AGENT = "Agent";
 export const LABEL_ATTEMPT = "Attempt";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RESTORE_WOULD = "Restore would bring the agent back with its conversation.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RESTORE_PR_OPEN = "Its branch has an open pull request, which the agent may change.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const START_OVER_WOULD = "Start over would start the agent again in this worktree, without its conversation.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RESTART_NOTE_NOT_SENT = "The deck could not give the restored agent its restart note, so it does not know the deck restarted. Tell it before it continues.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const SAVED_TASK_NOT_SENT = "The deck could not give the new agent its saved task. Give it the task yourself.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RESTORE_NOT_RECORDED = "The deck could not record this, so the item may be listed again. Dismiss it if it is.";
+/** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const NOTHING_RESTORED = "Nothing was restored.";
 export const RESTORE_UNSUPPORTED = "The running deck daemon does not support restoring agents. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
 export const NO_AGENT_TO_RESTORE = "This item lists no agent to restore.";
@@ -682,7 +719,11 @@ function startedOverSentence(name: string): string {
  */
 /** The deck stopped unexpectedly soon after it last restored agents, so it held. */
 export const AUTO_RESTORE_HELD = "The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work.";
-/** Bringing agents back after a restart is switched off. */
+/**
+ * Bringing agents back after a restart is switched off.
+ *
+ * @public autoRestoreReasons.test.ts reads it by name (see the note above the Decision D2 words).
+ */
 export const AUTO_RESTORE_OFF = "Bringing agents back after a restart is switched off, so this agent was not brought back.";
 /** An agent past the most the deck brings back on its own after a restart. */
 export const AUTO_RESTORE_TOO_MANY = "The deck brings back at most 64 agents on its own after a restart, and this one is past that limit.";
@@ -696,7 +737,11 @@ export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since thi
 export const AUTO_RESTORE_COMMAND_PROMPT = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
 /** An agent the deck would start over without knowing its old process is gone (audit A4). */
 export const AUTO_RESTORE_OLD_PROCESS_UNKNOWN = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
-/** A client's start the deck refuses while it brings that agent back itself. */
+/**
+ * A client's start the deck refuses while it brings that agent back itself.
+ *
+ * @public autoRestoreSentences.test.ts reads it by name (see the note above the Decision D2 words).
+ */
 export const AUTO_RESTORE_PENDING = "The deck is bringing this agent back after its restart.";
 /** A saved workspace's start of an agent the deck already brought back (review R7). */
 export const AUTO_RESTORE_ALREADY_BACK = "This agent is already back after the deck restarted.";
