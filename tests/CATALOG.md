@@ -20275,6 +20275,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** personal guidance, which is deferred, or desktop rendering.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
+- **Agent:** none.
+- **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three; the text and JSON html prop do not advertise scripts, and both formats explain scripts do not run and warn against 100vh and height: 100% on html/body.
+- **Does not assert:** desktop rendering or a real agent designing a page.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/send
 
 ##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
@@ -20310,6 +20317,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
 - **Asserts:** after a version-one request, fleet send refuses Item with both catalog versions and stores nothing; after answering that request and asking for version two, the same composition is stored unchanged and ListFleetViews reports catalog_version two.
 - **Does not assert:** desktop Item rendering or the remaining Item property constraints.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/006 — HTML pages round-trip unchanged under catalog three with component-specific limits.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_006_html_page_round_trips_with_version_and_size_limits`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** catalog three stores an HtmlPage beside structured Item controls unchanged with catalog_version three; blank HTML and HTML past 128 KiB are refused with the component id and HTML reason, preserving the last good page; the size cap counts UTF-8 bytes and admits exactly the cap; negotiated versions one and two refuse HtmlPage with both versions named.
+- **Does not assert:** iframe isolation, page actions or real-agent delivery.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/refs
@@ -20360,6 +20374,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** how an already delivered request's text changes or desktop capability gating.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/request/005 — A catalog-three compose request makes free HTML design the default.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_005_v3_asks_for_free_design_by_default`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** one request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
+- **Does not assert:** an agent obeying the design instruction.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/typed
 
 ##### fleet-view/typed/001 — A filled PromptButton becomes one exact user turn.
@@ -20386,7 +20407,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/004 — A waiting press preserves a human draft.
 - **Layer:** L2 native composer, attach input, daemon and probe, lane 1 (`tests/e2e_typed_delivery.rs`).
 - **Agent:** synthetic Claude Code dispatcher.
-- **Asserts:** a draft stays visible and unmodified while Fleet says input_not_empty; clearing it releases the press as a separate exact turn and delivered state.
+- **Asserts:** a draft stays visible and unmodified while Fleet says input_not_empty: once the composer probe's check (Ctrl+G) of the box has run, nothing more is written, and nothing is pasted or submitted into the draft; clearing it releases the press as a separate exact turn and delivered state.
 - **Does not assert:** a real agent's editing bindings or desktop drawing.
 - **Platform coverage:** linux.
 
@@ -20493,6 +20514,27 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** that every write path records its stage (the e2e typed tests exercise those paths without a fault), or a fault on the PTY writer thread itself.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/typed/023 — Guard a working submitted-human-prompt case before a Fleet message.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message`).
+- **Agent:** synthetic Claude Code dispatcher with a real composer probe.
+- **Asserts:** an untouched composer receives a control message; after a human types and submits a prompt and the agent returns idle, the next Fleet message reaches the recipient as a distinct exact turn or falls back to its inbox within thirty seconds; no duplicate Fleet turn or merged human/Fleet turn occurs. A failure prints the screen, recipient turns, delivery and admission decisions to distinguish CannotCheck branches.
+- **Does not assert:** a reproduction of issue #2736 (this case is green), real Claude Code's composer, an arbitrary launcher or a production wait-time default.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/024 — A pane resize does not strand a subsequent Fleet message.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_024_a_resize_does_not_strand_a_fleet_message`).
+- **Agent:** synthetic Claude Code dispatcher with a real composer probe.
+- **Asserts:** after a human submits a prompt and the agent returns idle, a Fleet message sent immediately after a real PTY resize reaches the recipient as a separate exact turn or its inbox within thirty seconds. An independent pane without the resize is the control. Failure diagnostics include its receipt, screen, recipient turns and admission decisions. Reproduces #2736's visible wait with a transient screen refusal, followed by no scheduled retry.
+- **Does not assert:** that resizing caused the maintainer's occurrence of #2736, real Claude Code's response to resizing, or the desktop GUI generating a resize; the attach protocol sends it.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/025 — A press the deck cannot check reaches the agent's inbox after the bound.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound`), plus fast unit cases of the bound's environment override and of the handoff's races (`src/typed_delivery.rs`, `src/typed_delivery_daemon.rs`, `src/fleet_view_store.rs`, `src/agent_cards.rs`, test names starting `typed_delivery_`).
+- **Agent:** synthetic Claude Code dispatcher started through a launcher that swaps its executable, so no composer probe binds.
+- **Asserts:** after a human types into the box and erases it, a Fleet message waits because the deck cannot check the box (the admission decision names `InputHold` and `CannotCheckInput`) and nothing is typed; once the daemon's `DOT_AGENT_DECK_TYPED_CANNOT_CHECK_INBOX_AFTER_MS` bound (2 s here, 120 s by default) has passed, and not before, the message is in the dispatcher's inbox exactly once and its Fleet record carries `route` `inbox` and `inbox_reason` `cannot_check_input` under the inbox message's id (polled, since the post lands before the record moves), never reading `delivered`, and `typed-press-status` for the press answers the inbox route, the same reason and that inbox message's id. In the unit cases: a positive millisecond value replaces the default and no value, zero or a non-number leaves it; the press is claimed before anything is posted, so a cancel that comes first means nothing is posted and a cancel after the claim is refused `not_waiting`, and a refused post fails the claimed press; a Fleet control whose dispatcher published a replacement view after admission fails `view_replaced` without a post, and the view comparison and post run in the Fleet store's turn, which a publication takes too; moving the Fleet record never creates a slot for a pane that holds none nor replaces a newer dispatcher's; and neither a Fleet listing nor a card's delivery states read the press as `delivered` while its records lag the typed store.
+- **Does not assert:** the production 120-second wait, the desktop's or CLI's wording of the inbox reason, a probe whose checks keep failing, or a real agent.
+- **Platform coverage:** linux.
+
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
 - **Agent:** synthetic Claude Code dispatcher.
@@ -20590,6 +20632,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; Antigravity's transcript file; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
+##### fleet-view/live/008 — A real Haiku dispatcher designs an HTML page and acknowledges a page-button press in its section.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): the new-pane form opens an interactive dispatcher with the real deck seed; the desktop's compose request negotiates catalog three, then the capability-gated typed press names the stored HtmlPage and its current view identity.
+- **Agent:** Claude Code Haiku (`claude-haiku-4-5-20251001`), with imported credentials, onboarding and fixture-folder trust seeded, and `--allowedTools Bash Read Write Edit MultiEdit`.
+- **Asserts:** without a repository guidance override or a supplied view schema, Haiku stores a catalog-three HtmlPage with the unique section, its pending visible status, and a declared button carrying the exact data-fleet-prompt. Pressing with the page's component id returns route typed; the delivery reads delivered and Claude's transcript contains the exact instruction plus the updated-view line as a user turn, without another inbox message. A newer catalog-three revision retains the section id, replaces the pending visible status with the requested acknowledgement in that section, and leaves the fixture sentinel file unchanged. Initial and updated HTML are printed for guidance diagnostics.
+- **Does not assert:** desktop iframe rendering or pointer interaction, model-selected layout beyond the declared section and button, partial section updates, or that the first fleet send succeeds.
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
 ## Desktop Fleet view (webview)
 
 The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 024 is in `desktop/src/lib/fleet-view-voice.test.ts`, 025–028 and 035 are in `desktop/src/components/AgentCardsVoice.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view src/components/AgentCardsVoice.test.tsx` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
@@ -20648,10 +20697,11 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** daemon acknowledgement, native Fleet-message restart refusal or standing preferences.
 - **Platform coverage:** browser-independent React behavior.
 
-##### desktop/fleet-view/024 — Message, reference opening and Item details have voice commands.
+##### desktop/fleet-view/024 — Frame controls have voice commands and dynamic page buttons have an explicit exemption.
 - **Layer:** desktop vitest (`desktop/src/lib/fleet-view-voice.test.ts`).
 - **Agent:** none.
 - **Asserts:** messageFleetDispatcher, restoreFleetMessage, dismissFleetMessageWarning, openFleetReference and toggleFleetItem are voice enabled without a no_voice exemption, each with one matching overview row in the embedded commands.toml; the message row accepts an optional `agent` target of kind `agent_ref` and exact dictated `text` of kind `reply_text`; restore and message warning dismissal accept only an optional agent target and no text to send.
+- **HTML page contract:** VOICE_ACTIONS.pressFleetPageAction exists with voice false and a written no_voice reason for dynamically named page controls; messageFleetDispatcher retains its voice command and sends exact text. The actual iframe and keyboard dispatch calls are exercised by desktop/fleet-view/038 and /037.
 - **Does not assert:** transcription or model command selection.
 - **Platform coverage:** browser-independent registry/table contract.
 
@@ -20741,6 +20791,89 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** model command selection or real inbox delivery.
 - **Platform coverage:** browser-independent React behavior.
 
+##### desktop/fleet-view/036 — The stored agent-designed HTML page sits inside the deck's frame.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** stored catalog-three HtmlPage fixture.
+- **Asserts:** an iframe renders the supplied page and CSS with allow-scripts and without allow-same-origin; the deck header and enabled message field remain outside the page; a publish with a new viewId, including the first page, replaces the surface while keeping the message textarea, dock, focus, selection and draft; replacing or removing a page clears its Sends to preview, including on restoration with the same component id; the frame prepares exact prompt hover text in srcdoc.
+- **Does not assert:** browser isolation enforcement, page layout or script execution in jsdom.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/037 — Enter sends a Fleet message and Shift+Enter inserts a line.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none.
+- **Asserts:** plain Enter prevents the textarea newline and sends the exact draft once through VOICE_ACTIONS.messageFleetDispatcher; Shift+Enter permits native newline behavior without sending; IME composition, keyCode 229, Enter immediately after compositionend and whitespace-only drafts send nothing; a subsequent physical Enter still sends the preserved IME draft; a placeholder or hint explains both shortcuts.
+- **Does not assert:** an operating system's IME implementation; jsdom does not insert native textarea text, so the Shift+Enter case models the permitted browser insertion with a change event.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/038 — An HTML page press shows exact text and delivery progress in the frame.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`).
+- **Agent:** none; the test dispatches the injected bridge's postMessage because jsdom does not execute srcdoc.
+- **Asserts:** a declared prompt button's hover matches its full text; a message from its iframe dispatches through VOICE_ACTIONS.pressFleetPageAction to sendFleetControl with the held dispatcher, view and revision; the frame immediately shows Sending and exact text, then the typed waiting reason or delivered state; a lost answer offers Check again, an unknown press offers a new press and dismissal, and neither checking nor dismissal resends.
+- **Does not assert:** a real browser executing the injected click listener, real delivery, open-URL actions or the later milestone that correlates an answering page update with a press.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/039 — The page frame's document carries the page, the theme, exact hover text and the CSP-hashed bridge.
+- **Layer:** desktop unit (`desktop/src/lib/fleetPage.test.ts`) and jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none; HTML fixtures.
+- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; the page's own policy is the first element of its head, names `FLEET_PAGE_BRIDGE_HASH` (which must equal the bridge's SHA-256) as its only script source and denies `connect-src`, `frame-src`, `child-src`, `object-src`, `base-uri` and `form-action`; only well-formed prompt, open, hover and height messages are acted on; a link opens only an absolute http(s) address with no credentials; HTML anchors, image-map areas and SVG href/xlink:href links prevent navigation and post string URLs for opening and hover; mailto, relative and javascript links reach the frame's refusal handler, visibly explain why nothing opened and leave messaging usable.
+- **Does not assert:** a real webview enforcing the policy or running the bridge (desktop/fleet-view/042 runs both engines).
+- **Platform coverage:** browser-independent.
+
+##### desktop/fleet-view/040 — Leaving the page clears its button preview.
+- **Layer:** desktop jsdom (`desktop/src/lib/fleetPage.test.ts`), exported bridge evaluated unchanged against an iframe document.
+- **Agent:** none; parent postMessage recorder and document focus stand-in.
+- **Asserts:** pointer leave without button focus, focusout to outside, and window blur post hover kind none; an old clicked button cannot revive the preview after its iframe loses focus and the pointer leaves.
+- **Does not assert:** operating-system focus transitions or browser CSP enforcement.
+- **Platform coverage:** browser-independent bridge event behavior.
+
+##### desktop/fleet-view/041 — Page actions keep waiting and unresolved receipts, and early refusals are visible.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Agent:** none; iframe bridge messages, pending send and typed-delivery listings.
+- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; A's failed, unconfirmed and view-replaced outcomes stay visible with their text when B is pending or the page revision advances, even when A and B have identical text but distinct request IDs; a still-sending or uncertain early refusal sends nothing further and appears in the dock, and leaves the dock once the earlier press's send answers or its unconfirmed press is cleared.
+- **Does not assert:** real dispatcher typing or browser script execution.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/042 — The page's own policy permits the bridge and blocks agent scripts and app resources.
+- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`), real production web bundle with no app CSP.
+- **Agent:** none; fixture listing, benign script markers and intercepted app-origin resources.
+- **Asserts:** the real bridge reports a non-minimum height and sends a button's exact prompt; agent inline and app-origin scripts and nested-frame scripts set no markers; app-origin script, iframe, image, stylesheet and fetch resources are not requested.
+- **Does not assert:** native Tauri IPC isolation or real agent delivery.
+- **Platform coverage:** Chromium and WebKit.
+
+##### desktop/fleet-view/043 — Oversized HTML is refused before parsing and the exact byte cap still renders.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`), listing normalization and real renderer.
+- **Agent:** none; multibyte HTML peer payload and DOMParser spy.
+- **Asserts:** HTML over 131072 UTF-8 bytes never reaches DOMParser, displays a frame-owned size explanation and keeps the message field usable; HTML exactly at the byte cap still parses and renders as an iframe.
+- **Does not assert:** daemon-side validation or browser allocation budgets.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/044 — Section links scroll inside the existing page.
+- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`) and bridge jsdom (`desktop/src/lib/fleetPage.test.ts`).
+- **Agent:** none; catalog-three HTML fixture and the real exported bridge.
+- **Asserts:** a percent-encoded fragment prevents default inherited-base navigation and scrolls the matching in-page element; in real browsers, a section beyond the iframe height cap scrolls into the frame viewport, the srcdoc document stays loaded and a button still reaches the dispatcher afterwards.
+- **Does not assert:** native Tauri navigation or every malformed fragment spelling.
+- **Platform coverage:** Chromium and WebKit; browser-independent bridge event behavior.
+
+##### desktop/fleet-view/045 — Restart warnings retry structured and HTML page presses explicitly.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Agent:** none; two daemon incarnations and stored waiting press/message listings.
+- **Asserts:** an unconfirmed press last seen waiting before a restart offers Press again when the republished structured or HTML page has a button with its exact text; retry uses the current source component and a fresh request ID; Send again retries the message separately; each warning clears after its explicit retry and nothing sends automatically.
+- **Does not assert:** a real daemon restart, browser script execution or real-agent delivery.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/046 — Kept page outcomes stay in a bounded dock area and never cover the page or the message box.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview; desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; a catalog-three HTML page and a dozen failed or unconfirmed page deliveries with long multiline prompts, plus a long waiting message.
+- **Asserts:** every kept outcome is drawn inside the dock's receipts area, which the stylesheet bounds to a share of the window with its own vertical scroll, and the message box and its field sit outside it; a long prompt (page outcome or message receipt) is clamped while its exact text stays in the DOM, in its title and focusable, and a short one is not clamped; in a 600px-tall browser window the receipts area stays within 20% of the window and scrolls, the message field stays in view, and the page's last button sits above the dock, its hover preview is drawn over the dock without moving the dock's top, and it takes a pointer press that reaches the dispatcher.
+- **Does not assert:** the hover and focus expansion of a clamped text, or the order of the receipts once scrolled.
+- **Platform coverage:** browser-independent React behavior; Chromium and WebKit for layout and hit testing.
+
+##### desktop/fleet-view/047 — A long page prompt is read whole, with the pointer and the keyboard, before a press.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`, real overview; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; a catalog-three HTML page whose button sends a prompt of 25 (jsdom) or 30 (browser) lines.
+- **Asserts:** the Sends to preview holds the whole prompt; it survives the pointer leaving the page for its grace period and for as long as the pointer is on it, and goes once the pointer leaves it or, having gone elsewhere, after the grace period; the frame tells the page when the focused button's preview has more than it shows, the preview says how to read the rest, and Page Down and Page Up then scroll the preview by most of what it shows instead of the view, heard only from the page's parent and only on the previewed button; the frame reads a button's place and a preview scroll only in bounds; in a 600px-tall browser window, with the button right above the dock, the preview never covers the button or moves the dock's top, the prompt's last line is reached by the wheel over the preview and by Page Down on the focused button without scrolling the view, reading sends nothing, and the button then takes a pointer press and an Enter that reach the dispatcher.
+- **Does not assert:** screen-reader output, a button whose place the page cannot report (an image map's area), or a preview kept in place while the view scrolls under it.
+- **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for layout, hit testing and keys.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

@@ -3065,8 +3065,11 @@ pub struct FleetDeliveryDto {
     /// Issue #2620 (ruling 1): on the inbox route, why the press was not
     /// typed or handed to the dispatcher's integration
     /// (`integration_outdated`, `integration_not_connected`,
-    /// `no_input_signal`, `screen_not_recognised`), as the daemon spells it.
-    /// A word this build does not know reads `unknown`.
+    /// `no_input_signal`, `screen_not_recognised`, `cannot_check_input`), as
+    /// the daemon spells it. Issue #2736: `cannot_check_input` also rides
+    /// beside the `typed` route while the deck is posting a typed press to
+    /// the dispatcher's inbox because it could not check its input box. A
+    /// word this build does not know reads `unknown`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inbox_reason: Option<String>,
     /// Issue #2620: the typed or native route's state (`waiting`, `typing`,

@@ -2578,6 +2578,12 @@ export interface DeckBridge {
    */
   openInstallDocs?(): Promise<string | undefined>;
   /**
+   * PRD #2737 — open an `http` or `https` address in the user's browser, for
+   * a button of a dispatcher's Fleet page. Resolves the sentence to show when
+   * the browser did not open.
+   */
+  openWebPage?(url: string): Promise<string | undefined>;
+  /**
    * Issue #1198 — which of the app's experimental surfaces to show: the
    * desktop process's own flag, read through its `features::show_desktop_*`
    * wrappers. The runtime asks ONCE at startup (`useDeckRuntime`), and the
@@ -7340,6 +7346,12 @@ export class TauriDeckBridge implements DeckBridge {
   async openInstallDocs(): Promise<string | undefined> {
     const invoke = await this.getInvoke();
     const message = await invoke<unknown>("desktop_open_install_docs");
+    return typeof message === "string" ? message : undefined;
+  }
+
+  async openWebPage(url: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    const message = await invoke<unknown>("desktop_open_web_page", { url });
     return typeof message === "string" ? message : undefined;
   }
 

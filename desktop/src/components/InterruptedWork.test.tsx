@@ -471,7 +471,7 @@ describe("interrupted work by voice", () => {
       show_interrupted_details: "showInterruptedDetails", show_interrupted_reports: "showInterruptedReports", next_interrupted_reports: "nextInterruptedReports", previous_interrupted_reports: "previousInterruptedReports",
     } as const;
     for (const [id, invoke] of Object.entries(spoken)) {
-      expect((VOICE_ACTIONS as Record<string, { voice?: true }>)[invoke].voice, invoke).toBe(true);
+      expect((VOICE_ACTIONS as Record<string, { voice?: boolean }>)[invoke].voice, invoke).toBe(true);
       const row = rowFor(id);
       expect(row, id).toBeDefined();
       expect(row).toMatch(new RegExp(`^invoke\\s*=\\s*"${invoke}"`, "m"));

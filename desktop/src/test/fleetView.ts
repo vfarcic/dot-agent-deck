@@ -44,6 +44,18 @@ export const UNOWNED = "pane-fleet-unowned";
 export const DECK = FIXTURE_DAEMON_ID;
 export const VIEW_ID = "fleet-dispatcher-7-0011223344556677";
 
+export const HTML_PROMPT = "Hold the release — keep café, $HOME and `main`.\nAsk me before merging.";
+export const HTML_OPEN_URL = "https://example.com/release-notes";
+export const HTML_PAGE = `<!doctype html><html><head><style>h1 { color: rebeccapurple; }</style></head><body><h1>Release train</h1><button id="hold" data-fleet-prompt="Hold the release — keep café, $HOME and &#96;main&#96;.&#10;Ask me before merging.">Hold release</button><button id="notes" data-fleet-open="${HTML_OPEN_URL}">Read release notes</button></body></html>`;
+
+/** An agent-designed page uses the existing A2UI envelope and catalog id. */
+export function htmlPageViews(): FleetViews {
+  const views = fleetViews(messagesWith([{ id: "page", component: "HtmlPage", html: HTML_PAGE }]));
+  Object.assign(views.dispatchers[0].view!, { catalogVersion: 3 });
+  Object.assign(views.dispatchers[0], { typedPresses: true });
+  return views;
+}
+
 export function messagesWith(components: Record<string, unknown>[], data: Record<string, unknown> = {}): unknown[] {
   return [
     { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },

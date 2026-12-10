@@ -1,4 +1,4 @@
-import { cardTypedLedger, typedRouteWords, typedStatus, type CardTypedFields } from "./typedDelivery";
+import { cardTypedLedger, inboxHandoffUncertainWords, typedRouteWords, typedStatus, type CardTypedFields } from "./typedDelivery";
 import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, AgentCardTarget, CardActionResult } from "../types";
 import { sanitizeText } from "./displayText";
 import { cardStatusWord, statusWordLabel } from "./statusWords";
@@ -195,6 +195,8 @@ export function deliverySentence(delivery: Pick<NonNullable<AgentCardAction["las
   const route = typedRouteWords(delivery.route, delivery.inbox_reason);
   const typed = typedStatus(cardTypedLedger(delivery), who);
   if (typed !== undefined) return route !== undefined ? `${typed.text} (${route})` : typed.text;
+  const uncertain = inboxHandoffUncertainWords({ route: delivery.route, inboxReason: delivery.inbox_reason, state: delivery.state, detail: delivery.detail }, who);
+  if (uncertain !== undefined) return uncertain;
   const state = DELIVERY_STATE[delivery.state] ?? delivery.state;
   const sentence = !delivery.detail ? state : `${state} (${DELIVERY_DETAIL[delivery.detail] ?? delivery.detail.replace(/_/g, " ")})`;
   return route !== undefined ? `${sentence} (${route})` : sentence;

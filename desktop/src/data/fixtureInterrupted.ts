@@ -118,10 +118,10 @@ function fixtureRestoreItemsLong(): InterruptedItem[] {
 }
 
 /** PRD #1790 — the agent the `interrupted=auto-started-over` scene started over and holds a saved task for: the fixture deck's first agent. */
-export const FIXTURE_SAVED_TASK_AGENT = "planner";
+const FIXTURE_SAVED_TASK_AGENT = "planner";
 
 /** PRD #1790 — the `docs` agent the `interrupted=auto-docs` scene started over and holds a saved task for: User-path verification. */
-export const FIXTURE_DOCS_SAVED_TASK_AGENT = "4";
+const FIXTURE_DOCS_SAVED_TASK_AGENT = "4";
 
 /** The fixture's automatic-restore scenes. */
 export type FixtureAutomatic = "held" | "started-over" | "docs" | "team";
