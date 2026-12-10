@@ -1864,3 +1864,44 @@ fn a_pane_on_an_agent_host_is_spawned_as_an_agent_pane() {
     );
     registry.shutdown_all();
 }
+
+/// Scenario: The host relays a whole hook connection tagged with the generation it admitted it for, while the daemon runs a later generation of the same pane. The daemon drops the earlier generation's hook and takes the running one's; an untagged hook from an older host is taken while any generation runs, and nothing is taken once every generation has exited.
+#[spec("substrate/host/010")]
+#[test]
+fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
+    use super::{Gen, hook_is_live};
+    use portable_pty::ExitStatus;
+    use std::collections::HashMap;
+    let running = || Gen {
+        out: None,
+        exit: None,
+    };
+    let exited = || Gen {
+        out: None,
+        exit: Some(ExitStatus::with_exit_code(0)),
+    };
+    let mut gens = HashMap::new();
+    gens.insert(1, exited());
+    gens.insert(2, running());
+    assert!(
+        !hook_is_live(&gens, Some(1)),
+        "the retired generation's hook"
+    );
+    assert!(
+        hook_is_live(&gens, Some(2)),
+        "the running generation's hook"
+    );
+    assert!(
+        !hook_is_live(&gens, Some(3)),
+        "a generation the daemon never started"
+    );
+    assert!(hook_is_live(&gens, None), "an older host's untagged hook");
+    // A hook admitted for a generation the daemon has since replaced, even
+    // before the older one's exit arrives.
+    gens.insert(1, running());
+    assert!(!hook_is_live(&gens, Some(1)));
+    gens.insert(2, exited());
+    gens.insert(1, exited());
+    assert!(!hook_is_live(&gens, None));
+    assert!(!hook_is_live(&gens, Some(2)));
+}

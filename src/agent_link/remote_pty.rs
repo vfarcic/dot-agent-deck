@@ -547,6 +547,13 @@ struct Core {
     /// The link version agreed with the host at the latest attach; `0`
     /// before the first.
     link_version: Arc<std::sync::atomic::AtomicU32>,
+    /// Held while `needs_commands` is raised and the agreed version read
+    /// (`LinkSession::start_generation`), and while a greeting's version is
+    /// checked against `needs_commands` and published (`Core::connect`), so
+    /// each is one step (re-audit R4): either the greeting sees the role's
+    /// need and refuses the host, or the role sees the host's version and is
+    /// refused before its `START`.
+    negotiation: Mutex<()>,
     /// PRD #2662 M3: each running generation's receipts
     /// ([`super::mail::MailLink`]), by generation.
     mails: Mutex<HashMap<u32, Arc<super::mail::MailLink>>>,
@@ -586,6 +593,19 @@ impl StatusOwner {
 struct Gen {
     out: Option<mpsc::Sender<Vec<u8>>>,
     exit: Option<ExitStatus>,
+}
+
+/// Whether a hook the host relayed whole may reach the daemon: while a
+/// generation runs, and, for a hook the host tagged with the generation it
+/// admitted it for (review SF1), only while that generation is the newest
+/// and has not exited.
+fn hook_is_live(gens: &HashMap<u32, Gen>, tagged: Option<u32>) -> bool {
+    match tagged {
+        Some(tagged) => {
+            gens.get(&tagged).is_some_and(|g| g.exit.is_none()) && gens.keys().all(|g| *g <= tagged)
+        }
+        None => gens.values().any(|g| g.exit.is_none()),
+    }
 }
 
 /// The refusal of a role on a host whose link, `agreed`, is older than
@@ -641,6 +661,7 @@ impl LinkSession {
             attach_service: Mutex::new(attach_service),
             conns: Mutex::new(HashMap::new()),
             needs_commands: AtomicBool::new(needs_commands),
+            negotiation: Mutex::new(()),
             keepers: Mutex::new(0),
             link_version,
             mails: Mutex::new(HashMap::new()),
@@ -721,6 +742,11 @@ impl LinkSession {
         // Review B1: a role on a session whose host already agreed a link
         // too old for one is refused here, before its START is sent.
         if spec.role.is_some() {
+            let _negotiation = self
+                .core
+                .negotiation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             self.core.needs_commands.store(true, Ordering::SeqCst);
             let agreed = self.core.link_version.load(Ordering::SeqCst);
             if agreed != 0 && agreed < ROLE_LINK_VERSION {
@@ -1182,15 +1208,20 @@ impl Core {
                 };
                 // Audit L1: a role needs the commands, the mail and the
                 // doorbell's mode, so the floor is the newest of the three.
-                if link < ROLE_LINK_VERSION && self.needs_commands.load(Ordering::SeqCst) {
-                    return Err(ConnectError::Fatal(format!(
-                        "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {}..={}) cannot carry: rebuild the agent image",
-                        hello.min_link, hello.link
-                    )));
+                // Checked and published as one step against a role's start
+                // (re-audit R4, review NN3).
+                {
+                    let _negotiation = self.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                    if link < ROLE_LINK_VERSION && self.needs_commands.load(Ordering::SeqCst) {
+                        return Err(ConnectError::Fatal(format!(
+                            "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {}..={}) cannot carry: rebuild the agent image",
+                            hello.min_link, hello.link
+                        )));
+                    }
+                    self.input_window
+                        .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
+                    self.link_version.store(link, Ordering::SeqCst);
                 }
-                self.input_window
-                    .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
-                self.link_version.store(link, Ordering::SeqCst);
                 self.end.wake_input_waiters();
                 let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
                 match boot.as_deref() {
@@ -1280,7 +1311,10 @@ impl Core {
                     self.finish(generation, status, None);
                 }
                 Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
-                    let Event::Hook { conn, .. } = event else {
+                    let Event::Hook {
+                        conn, generation, ..
+                    } = event
+                    else {
                         unreachable!()
                     };
                     let relay = match (event.hook_bytes(), self.hook_socket.clone()) {
@@ -1292,8 +1326,12 @@ impl Core {
                         continue;
                     };
                     // A generation that has exited reports nothing more:
-                    // its late hooks are dropped.
-                    let live = self.lock_gens().values().any(|g| g.exit.is_none());
+                    // its late hooks are dropped. A hook the host tagged
+                    // with the generation it admitted it for (review SF1)
+                    // goes only while that generation is the newest and
+                    // has not exited, so an older one's hook is never read
+                    // as its successor's.
+                    let live = hook_is_live(&self.lock_gens(), generation);
                     if !live {
                         tracing::warn!(
                             conn,

@@ -444,7 +444,16 @@ pub struct StartSpec {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
     /// One relayed hook connection's bytes (base64), read until its EOF.
-    Hook { conn: u32, data: String },
+    Hook {
+        conn: u32,
+        data: String,
+        /// The generation the host admitted the connection for (review
+        /// SF1); `None` from an older host, or for a connection made before
+        /// any generation started. The daemon drops a hook whose generation
+        /// is not the one it runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<u32>,
+    },
     /// Generation `generation` started.
     Started {
         generation: u32,
@@ -476,9 +485,15 @@ pub enum Event {
 impl Event {
     /// A hook event carrying `bytes`.
     pub fn hook(conn: u32, bytes: &[u8]) -> Self {
+        Self::hook_of(conn, bytes, None)
+    }
+
+    /// [`Self::hook`] for a connection admitted for `generation`.
+    pub fn hook_of(conn: u32, bytes: &[u8], generation: Option<u32>) -> Self {
         Event::Hook {
             conn,
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            generation,
         }
     }
 

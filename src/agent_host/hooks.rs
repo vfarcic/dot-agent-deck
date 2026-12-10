@@ -159,19 +159,50 @@ fn as_uid<T>(uid: u32, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Resul
 
 /// Serve the hook socket `listener` ([`bind`]).
 pub fn listen(host: &Arc<Host>, listener: std::os::unix::net::UnixListener) -> std::io::Result<()> {
-    accept_loop(host, listener, "hook", |host, stream| async move {
-        if let Err(super::conns::NotCarried(stream)) =
-            super::conns::serve(&host, stream, ConnKind::Hook).await
-        {
-            serve_conn(host, stream).await;
+    accept_loop(
+        host,
+        listener,
+        "hook",
+        |host, stream, admitted| async move {
+            if let Err(super::conns::NotCarried(stream)) =
+                super::conns::serve(&host, stream, ConnKind::Hook, admitted).await
+            {
+                serve_conn(host, stream, admitted.map(|id| id.generation)).await;
+            }
+        },
+    )
+}
+
+/// How long a connection waits to be checked while a generation's start is
+/// spawning its process (review SF1): until the process exists there is no
+/// leader to check the peer against.
+const ADMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Which generation the peer of `fd` belongs to, read once from the slot
+/// and checked against that same read (audit M1, review SF1): `Some(None)`
+/// before any generation has started (nothing to check it against),
+/// `Some(Some(id))` when the peer is `id`'s leader or descends from it, and
+/// `None` — refused — otherwise, including once a generation has started
+/// and none has a process to check against within [`ADMIT_WAIT`].
+async fn admit(host: &Host, fd: std::os::fd::RawFd) -> Option<Option<super::agent::RunningId>> {
+    let deadline = Instant::now() + ADMIT_WAIT;
+    loop {
+        let admission = host.agent.admission();
+        match admission.running {
+            _ if !admission.started_any => return Some(None),
+            Some(id) => return descends_from(fd, id.leader).then_some(Some(id)),
+            None if Instant::now() >= deadline => return None,
+            None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
         }
-    })
+    }
 }
 
 /// Accept on `listener`, admitting only the agent's uid, and run `serve` on
 /// each connection, each holding one of the host's
 /// [`super::conns::CONNECTIONS`] slots, which the hook and attach sockets
-/// share.
+/// share. `serve` gets the generation the connection was admitted for
+/// ([`admit`]); it stamps the connection with that one, never a later
+/// read.
 pub(crate) fn accept_loop<F, Fut>(
     host: &Arc<Host>,
     listener: std::os::unix::net::UnixListener,
@@ -179,7 +210,11 @@ pub(crate) fn accept_loop<F, Fut>(
     serve: F,
 ) -> std::io::Result<()>
 where
-    F: Fn(Arc<Host>, tokio::net::UnixStream) -> Fut + Send + Sync + 'static,
+    F: Fn(Arc<Host>, tokio::net::UnixStream, Option<super::agent::RunningId>) -> Fut
+        + Send
+        + Sync
+        + 'static,
+    F: Clone,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     listener.set_nonblocking(true)?;
@@ -214,19 +249,19 @@ where
             // Audit M1: the uid is shared with every generation the actor
             // has run, so a process an earlier one left behind would be
             // taken for the one running now. Once a generation has started,
-            // only a process descended from its leader is served.
-            if let Some(leader) = host.agent.pgid().and_then(|pgid| u32::try_from(pgid).ok())
-                && !descends_from(std::os::fd::AsRawFd::as_raw_fd(&stream), leader)
-            {
-                tracing::warn!(
-                    what,
-                    "agent host: refused a peer that is not in the running generation"
-                );
-                continue;
-            }
-            let served = serve(Arc::clone(&host), stream);
+            // only a process descended from the leader of the generation in
+            // the slot is served, and it is served as that generation.
+            let host = Arc::clone(&host);
+            let serve = serve.clone();
             tokio::spawn(async move {
-                served.await;
+                let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
+                match admit(&host, fd).await {
+                    Some(admitted) => serve(host, stream, admitted).await,
+                    None => tracing::warn!(
+                        what,
+                        "agent host: refused a peer that is not in the running generation"
+                    ),
+                }
                 drop(slot);
             });
         }
@@ -257,7 +292,11 @@ pub(crate) fn descends_from(fd: std::os::fd::RawFd, leader: u32) -> bool {
     false
 }
 
-async fn serve_conn(host: Arc<Host>, mut stream: tokio::net::UnixStream) {
+/// Relay a hook connection no daemon carries as a whole connection: its
+/// bytes as one `EVENT {hook}`, tagged with `generation`, the one it was
+/// admitted for (review SF1), so the daemon can drop it once that
+/// generation is not the one it runs.
+async fn serve_conn(host: Arc<Host>, mut stream: tokio::net::UnixStream, generation: Option<u32>) {
     let deadline = Instant::now() + crate::hook::SIGNAL_ACK_TIMEOUT;
     let mut bytes = Vec::new();
     let mut buf = [0u8; 8192];
@@ -286,7 +325,7 @@ async fn serve_conn(host: Arc<Host>, mut stream: tokio::net::UnixStream) {
     let conn = host.next_conn();
     let attached = host.attached();
     let mut replies = attached.then(|| host.hooks.wait(conn));
-    host.push(Sequenced::Event(Event::hook(conn, &bytes)));
+    host.push(Sequenced::Event(Event::hook_of(conn, &bytes, generation)));
     let Some(replies) = replies.as_mut() else {
         return;
     };

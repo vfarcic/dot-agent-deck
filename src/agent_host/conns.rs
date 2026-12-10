@@ -35,7 +35,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use super::Host;
-use crate::agent_link::frame::{CONN_CHUNK, ConnKind, HostState, Sequenced};
+use crate::agent_link::frame::{CONN_CHUNK, ConnKind, Sequenced};
 use crate::agent_link::log::HOST_CONN_BYTES;
 
 /// How many of the agent's connections the host serves at once.
@@ -120,11 +120,19 @@ pub fn listen_attach(
     host: &Arc<Host>,
     listener: std::os::unix::net::UnixListener,
 ) -> std::io::Result<()> {
-    super::hooks::accept_loop(host, listener, "attach", |host, stream| async move {
-        if serve(&host, stream, ConnKind::Attach).await.is_err() {
-            tracing::debug!("agent host: refused an attach connection: no daemon carries it");
-        }
-    })
+    super::hooks::accept_loop(
+        host,
+        listener,
+        "attach",
+        |host, stream, admitted| async move {
+            if serve(&host, stream, ConnKind::Attach, admitted)
+                .await
+                .is_err()
+            {
+                tracing::debug!("agent host: refused an attach connection: no daemon carries it");
+            }
+        },
+    )
 }
 
 /// Why [`serve`] did not carry a connection; the connection is returned to
@@ -132,25 +140,31 @@ pub fn listen_attach(
 pub(crate) struct NotCarried(pub tokio::net::UnixStream);
 
 /// Carry `stream` to the daemon as a logical connection of `kind`, when a
-/// daemon that takes them is attached and a generation runs; otherwise hand
-/// it back.
+/// daemon that takes them is attached and `admitted`, the generation the
+/// connection was admitted for, still runs; otherwise hand it back. The
+/// connection is stamped with that generation and its peer read against
+/// that generation's leader, never against a later read of the slot
+/// (review SF1).
 pub(crate) async fn serve(
     host: &Arc<Host>,
     stream: tokio::net::UnixStream,
     kind: ConnKind,
+    admitted: Option<super::agent::RunningId>,
 ) -> Result<(), NotCarried> {
-    let (state, generation) = host.agent.state();
-    if !host.carries_conns() || state != HostState::Running {
+    let Some(id) = admitted.filter(|id| id.live) else {
+        return Err(NotCarried(stream));
+    };
+    if !host.carries_conns() {
         return Err(NotCarried(stream));
     }
+    let generation = id.generation;
     let conn = host.next_conn();
     let to_agent = host.conns.open(conn);
     // PRD #2662 M3: who opened a hook connection, read now, for the daemon
     // to admit the agent's receivers with.
     let peer = (kind == ConnKind::Hook && host.carries_mail())
         .then(|| {
-            let root = host.agent.pgid().and_then(|pgid| u32::try_from(pgid).ok());
-            super::mail::peer_evidence(std::os::fd::AsRawFd::as_raw_fd(&stream), root)
+            super::mail::peer_evidence(std::os::fd::AsRawFd::as_raw_fd(&stream), Some(id.leader))
         })
         .flatten();
     host.push(Sequenced::ConnOpen {

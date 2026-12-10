@@ -50,6 +50,22 @@ pub struct AgentSlot {
     inner: Mutex<SlotInner>,
 }
 
+/// [`AgentSlot::admission`]: one consistent read of the slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admission {
+    pub started_any: bool,
+    pub running: Option<RunningId>,
+}
+
+/// A generation whose process exists: its number, its leader's pid (its
+/// process group), and whether it has not exited yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunningId {
+    pub generation: u32,
+    pub leader: u32,
+    pub live: bool,
+}
+
 #[derive(Default)]
 struct SlotInner {
     generation: u32,
@@ -216,6 +232,27 @@ impl AgentSlot {
             super::host_state(running, inner.started_any),
             inner.generation,
         )
+    }
+
+    /// Who a connection to the agent's sockets would be admitted for, read
+    /// in one look at the slot (review SF1): whether any generation has
+    /// started, and the generation in the slot with its leader once its
+    /// process exists. `running` is `None` while a start is spawning its
+    /// process and after a start that failed.
+    pub fn admission(&self) -> Admission {
+        let inner = self.lock();
+        let running = inner.running.as_ref().and_then(|r| {
+            let leader = u32::try_from(r.pgid?).ok()?;
+            Some(RunningId {
+                generation: r.generation,
+                leader,
+                live: !r.done.load(std::sync::atomic::Ordering::SeqCst),
+            })
+        });
+        Admission {
+            started_any: inner.started_any,
+            running,
+        }
     }
 
     /// The running generation's process group.
@@ -1004,5 +1041,93 @@ mod tests {
             !relayed(&host, "OUTSIDER-2662"),
             "a process outside the running generation was relayed as it"
         );
+    }
+
+    /// Scenario: A generation's start fails, so the host has started a generation but has no process to check a peer against; a process (the test itself) connects to the hook socket and sends a line. It is refused with nothing relayed rather than served unchecked; a process of the next generation, which does start, is relayed, tagged with that generation.
+    #[spec("substrate/host/009")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_009_no_running_leader_refuses_and_a_hook_carries_its_generation() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let options = super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: dir.path().join("state"),
+            hook_socket: dir.path().join("run").join("h.sock"),
+            home: dir.path().join("home"),
+            work: dir.path().join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+            claim_file: None,
+        };
+        let listeners = super::super::Listeners::bind(&options).unwrap();
+        let socket = options.hook_socket.clone();
+        let (host, _rx) = Host::new(options);
+        super::super::hooks::listen(&host, listeners.hook).unwrap();
+        host.agent
+            .start(&host, spec(Some("/nonexistent/dot-agent-deck-2662")));
+        let admission = host.agent.admission();
+        assert!(
+            admission.started_any && admission.running.is_none(),
+            "{admission:?}"
+        );
+        let hooks = |host: &Host| -> Vec<(String, Option<u32>)> {
+            host.link.with_out(|log| {
+                log.after(0)
+                    .filter_map(|(_, body)| match body {
+                        Sequenced::Event(event @ Event::Hook { generation, .. }) => Some((
+                            String::from_utf8_lossy(&event.hook_bytes()?).into_owned(),
+                            *generation,
+                        )),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        };
+        let mut outsider = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        let _ = outsider.write_all(b"UNCHECKED-2662\n").await;
+        let _ = outsider.shutdown().await;
+        let mut rest = Vec::new();
+        let closed =
+            tokio::time::timeout(Duration::from_secs(10), outsider.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "the unchecked connection was not closed");
+        assert!(
+            !hooks(&host)
+                .iter()
+                .any(|(text, _)| text.contains("UNCHECKED-2662")),
+            "a peer was served with no running generation to check it against: {:?}",
+            hooks(&host)
+        );
+        let Some(python) = super::super::test_support::python3() else {
+            eprintln!("SKIP: no python3 to connect from inside the generation");
+            return;
+        };
+        let member = format!(
+            "{} -c \"import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); \
+             s.sendall(b'MEMBER-2662\\n'); s.shutdown(1); s.recv(1)\" {}; exec sleep 30",
+            python.display(),
+            socket.display()
+        );
+        let mut next = spec(Some(&member));
+        next.generation = 2;
+        host.agent.start(&host, next);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let tagged = loop {
+            if let Some((_, generation)) = hooks(&host)
+                .into_iter()
+                .find(|(text, _)| text.contains("MEMBER-2662"))
+            {
+                break generation;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a process in the running generation was not served"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        if let Some(pgid) = host.agent.pgid() {
+            signal_group(pgid, libc::SIGKILL);
+        }
+        assert_eq!(tagged, Some(2));
     }
 }

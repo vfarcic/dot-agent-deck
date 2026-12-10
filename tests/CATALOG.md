@@ -20971,6 +20971,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real retired generation's orphan (the outsider's ancestry is what matters, and the test process has the same shape), the attach socket (it shares the accept loop), or anything without `python3` (it prints `SKIP:`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/009 — With no running leader to check against, a peer is refused; a served hook carries its generation.
+- **Layer:** L1/fast unit, a real host's hook socket and real generations in-process (`src/agent_host/agent.rs`).
+- **Agent:** none (a start whose program does not exist, then `python3` inside the next generation as the member; the test process as the unchecked peer).
+- **Asserts:** after a start that failed, the slot reads started with no running generation; a line the test process sends is not relayed and its connection is closed; a line from a process of the next generation, which starts, is relayed as an `EVENT {hook}` tagged with generation 2.
+- **Does not assert:** the window while a start is spawning (it is the same `running = None` read, too short to hit deterministically), a carried connection's `CONN_OPEN` generation (the same snapshot stamps it), or anything without `python3` for the second half (it prints `SKIP:`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/010 — The daemon drops a hook tagged with a generation that is not its newest running one.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** with generation 1 exited and 2 running, a hook tagged 1 or 3 is dropped and one tagged 2 is taken; an untagged hook (an older host) is taken while a generation runs; a hook tagged with a generation the daemon has replaced is dropped even before that generation's exit arrives; nothing is taken once every generation has exited.
+- **Does not assert:** the relay that follows (`substrate/relay/*`), or the host's tagging (`substrate/host/009`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
