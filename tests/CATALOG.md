@@ -21456,7 +21456,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** L1/fast unit (`src/agent_link/session.rs`), two `LinkEnd`s pumped over a real WebSocket pair.
 - **Agent:** none.
 - **Asserts:** after the host end discards 50 bytes (`LinkEnd::discard_input`, what a generation that ended with keystrokes queued does), the daemon end's done count covers them and `peer_input_through` reads them as `Discarded`, which the remote doorbell maps to `Cut`; 30 more bytes then reported written (`add_input_done`) read as `Written` against a fresh mark (review Q8).
-- **Does not assert:** the doorbell transaction itself (`agent_pty_doorbell::job_confirmed`), the host's writer thread counting a real PTY write, or a discard of other keystrokes after a ring that was written, which also reads as `Discarded`.
+- **Does not assert:** the doorbell transaction itself (`agent_pty_doorbell::job_confirmed`, `substrate/doorbell/005`), the host's writer thread counting a real PTY write, or a discard of other keystrokes after a ring that was written, which also reads as `Discarded`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/doorbell/005 — A discard the host reported before the writer's answer was read is not typing.
+- **Layer:** L1/fast unit (`src/agent_pty_doorbell.rs`), the doorbell's `job_answered` and `job_confirmed` against a stand-in `RemoteTerminal` holding the host's sent, done and discarded counts on one connection.
+- **Agent:** none.
+- **Asserts:** a ring whose 5 bytes the host discarded and reported done before `job_answered` runs ends `JobEnded { accepted: 5, ok: false }`, because the discard baseline is the mark read before the job was queued; a following 3-byte ring the host reports written ends `ok: true` (review R4-1).
+- **Does not assert:** the real `LinkEnd::peer_input_through` (`substrate/doorbell/004`; the stand-in reads the counts the same way), the ring's queueing in `ring_step`, or a connection change between queueing and the answer.
 - **Platform coverage:** mac+linux.
 
 #### substrate/pane
