@@ -413,6 +413,7 @@ mod tests {
             generation: 1,
             pid: Some(5),
             cwd: None,
+            copies: None,
         }))
         .unwrap();
         for _ in 0..30 {

@@ -19,6 +19,10 @@
 //!   the record reaches the daemon first), every [`FLUSH_EVERY`], and for a
 //!   [`Mail::Sync`], whose [`Mail::Synced`] follows only a whole scan of the
 //!   spool that started after the sync arrived.
+//! - A message too long for the agent's hand-overs comes whole
+//!   ([`Mail::Copy`]) and is kept as a file in the agent's own home, which
+//!   the hand-over names, before anything the daemon sent after it reaches
+//!   the agent. The newest [`MAX_COPIES`] are kept.
 //! - Who opened each hook connection: the peer's pid, its ancestry as this
 //!   host's process table reads it, and the agent's own process
 //!   ([`peer_evidence`]), which the daemon admits the agent's receivers with.
@@ -35,6 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent_link::frame::{Mail, PeerProc, Sequenced};
+use crate::agent_link::mail::{MAX_COPIES, copy_name};
 use crate::agent_link::session::LinkEnd;
 use crate::inbox_receipt::{
     Admission, Admit, AttemptCaps, Cap, GenerationSpool, RecordBody, RecordKey, RecordScanner,
@@ -69,6 +74,11 @@ struct Room {
     /// Why there is no spool, once that is known for good.
     failed: Option<String>,
     gens: HashMap<u32, GenRoom>,
+    /// Where long messages' copies go, in the agent's home; `None` keeps
+    /// none.
+    copies: Option<PathBuf>,
+    /// The copies written, oldest first.
+    written: std::collections::VecDeque<PathBuf>,
 }
 
 struct GenRoom {
@@ -88,8 +98,14 @@ struct GenRoom {
 
 impl Mailroom {
     /// Start the spool thread: the spool goes under `base` (made on the
-    /// first generation), run as `agent_uid` when the host is root.
-    pub fn start(link: Arc<LinkEnd>, base: PathBuf, agent_uid: Option<u32>) -> Self {
+    /// first generation) and long messages' copies in `copies`, run as
+    /// `agent_uid` when the host is root.
+    pub fn start(
+        link: Arc<LinkEnd>,
+        base: PathBuf,
+        copies: Option<PathBuf>,
+        agent_uid: Option<u32>,
+    ) -> Self {
         let (jobs, rx) = std::sync::mpsc::channel::<Job>();
         let spawned = std::thread::Builder::new()
             .name("agent-host-mail".into())
@@ -100,6 +116,8 @@ impl Mailroom {
                     spool: None,
                     failed: None,
                     gens: HashMap::new(),
+                    copies,
+                    written: std::collections::VecDeque::new(),
                 };
                 if let Err(why) = become_agent(agent_uid) {
                     tracing::warn!(why, "agent host: the receipt spool cannot run as the agent");
@@ -278,10 +296,62 @@ impl Room {
                 }
                 self.flush(generation);
             }
+            Mail::Copy {
+                generation,
+                msg,
+                text,
+            } => {
+                if !self.gens.contains_key(&generation) {
+                    return;
+                }
+                if let Err(error) = self.copy(&msg, &text) {
+                    tracing::warn!(%error, "agent host: could not keep a long message's copy");
+                }
+            }
             Mail::Record { .. } | Mail::Peer { .. } | Mail::Synced { .. } => {
                 tracing::warn!("agent host: the daemon sent mail only the host sends");
             }
         }
+    }
+
+    /// Keep `text` as message `msg`'s copy: written whole beside its name
+    /// and renamed onto it, owner-only, in an owner-only directory.
+    fn copy(&mut self, msg: &str, text: &str) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        if let Some(why) = &self.failed {
+            return Err(std::io::Error::other(why.clone()));
+        }
+        let Some(dir) = self.copies.clone() else {
+            return Err(std::io::Error::other("the host keeps no copies"));
+        };
+        let name = copy_name(msg).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad message id")
+        })?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let path = dir.join(&name);
+        let partial = dir.join(format!(".{name}.partial"));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&partial)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&partial, &path)?;
+        self.written.retain(|kept| *kept != path);
+        self.written.push_back(path);
+        while self.written.len() > MAX_COPIES {
+            if let Some(old) = self.written.pop_front() {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        Ok(())
     }
 
     fn flush_all(&mut self) {
@@ -476,7 +546,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let link = Arc::new(LinkEnd::new(Bound::HOST));
-        let room = Mailroom::start(Arc::clone(&link), base, None);
+        let room = Mailroom::start(Arc::clone(&link), base, None, None);
         let instance = room
             .open(1, "worker".into(), "agent-1".into())
             .await
@@ -546,13 +616,61 @@ mod tests {
         }
     }
 
+    /// A long message's copy is kept whole, owner-only, under its name in
+    /// the copies directory, for a generation the host runs; one for
+    /// another generation or with an id that is not the deck's is not
+    /// written; past [`MAX_COPIES`] the oldest goes.
+    #[tokio::test]
+    async fn a_copy_is_kept_owner_only_and_the_oldest_goes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let copies = base.join("home/.dot-agent-deck");
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let room = Mailroom::start(Arc::clone(&link), base.clone(), Some(copies.clone()), None);
+        room.open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        let copy = |generation, msg: &str, text: &str| Mail::Copy {
+            generation,
+            msg: msg.into(),
+            text: text.into(),
+        };
+        room.apply(copy(2, "m-other", "not this one")).await;
+        room.apply(copy(1, "../escape", "nor this")).await;
+        assert!(!copies.join("inbox-message-m-other.md").exists());
+        room.apply(copy(1, "m-first", "the whole message")).await;
+        let first = copies.join("inbox-message-m-first.md");
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            "the whole message"
+        );
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&first), 0o600);
+        assert_eq!(mode(&copies), 0o700);
+        for n in 0..MAX_COPIES {
+            room.apply(copy(1, &format!("m-{n}"), "more")).await;
+        }
+        assert!(!first.exists(), "the oldest copy goes past the bound");
+        assert!(
+            copies
+                .join(format!("inbox-message-m-{}.md", MAX_COPIES - 1))
+                .exists()
+        );
+        let names: Vec<_> = std::fs::read_dir(&copies)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), MAX_COPIES, "{names:?}");
+    }
+
     /// A sync for a generation the host keeps nothing of is answered at
     /// once.
     #[tokio::test]
     async fn a_sync_for_an_unknown_generation_is_answered() {
         let dir = tempfile::tempdir().unwrap();
         let link = Arc::new(LinkEnd::new(Bound::HOST));
-        let room = Mailroom::start(Arc::clone(&link), dir.path().to_path_buf(), None);
+        let room = Mailroom::start(Arc::clone(&link), dir.path().to_path_buf(), None, None);
         room.apply(Mail::Sync {
             generation: 9,
             n: 1,

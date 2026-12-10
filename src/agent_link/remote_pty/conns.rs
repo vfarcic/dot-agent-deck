@@ -237,7 +237,11 @@ impl Core {
             Mail::Peer { conn, root, chain } => {
                 self.to_conn(conn, FromHost::Peer(RemotePeer { root, chain }))
             }
-            Mail::Caps { .. } | Mail::Revoke { .. } | Mail::Remove { .. } | Mail::Sync { .. } => {
+            Mail::Caps { .. }
+            | Mail::Revoke { .. }
+            | Mail::Remove { .. }
+            | Mail::Sync { .. }
+            | Mail::Copy { .. } => {
                 tracing::warn!("agent link: the host sent mail only the daemon sends");
             }
         }

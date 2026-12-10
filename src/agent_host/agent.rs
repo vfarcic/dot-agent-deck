@@ -658,6 +658,11 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         generation: spec.generation,
         pid: pgid.map(|p| p as u32),
         cwd: Some(running_cwd(host, spec)),
+        copies: Some(
+            super::copies_dir(&host.options.home)
+                .to_string_lossy()
+                .into_owned(),
+        ),
     }));
     let mut reader = pair
         .master

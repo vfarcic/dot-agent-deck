@@ -1546,6 +1546,49 @@ fn mail_002_actor_task_file_returns_the_complete_long_report() {
     }
 }
 
+/// Scenario: A Substrate worker's Claude waiter is armed, then the orchestrator delegates a task far longer than a waiter hand-over. The waiter's block must name a copy of the whole task in the worker's own home, which already holds it when the block arrives, and never a path on the deck's machine.
+#[spec("substrate/mail/003")]
+#[test]
+fn substrate_mail_003_a_long_task_through_the_waiter_names_a_copy_in_the_agents_home() {
+    let plane = direct_plane();
+    mail_team(&plane, "substrate", false);
+    start_mail_team(&plane);
+    native_wait(&plane, None);
+    let body = format!(
+        "LONG-WAIT-2662:{}:LONG-WAIT-END-2662",
+        "waiter-content-".repeat(1500)
+    );
+    let id = delegate_mail(&plane, &body);
+    let received = plane.reply("worker");
+    assert_eq!(received["code"], 2, "the waiter hands a block: {received}");
+    let text = received["stderr"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("message {id} delivery 1.1")),
+        "{received}"
+    );
+    assert!(
+        !text.contains("LONG-WAIT-END-2662"),
+        "the task is longer than a waiter hand-over: {received}"
+    );
+    assert!(
+        !text.contains(plane.repo.to_str().unwrap()),
+        "an actor is never told to read a deck-machine path: {received}"
+    );
+    let home = mail_host(&plane).join("home");
+    let prefix = home.to_string_lossy().into_owned();
+    let start = text
+        .find(&prefix)
+        .unwrap_or_else(|| panic!("the block names a copy in the agent's home: {received}"));
+    let path = text[start..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .trim_end_matches(['.', '`']);
+    let contents = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the copy {path} is there when the block arrives: {e}"));
+    assert!(contents.contains(&body), "the copy holds the whole task");
+}
+
 fn mail_editor(placement: &str) -> (common::DaemonProc, inbox::Pane) {
     // Status comes from the test process, as in the existing synthetic
     // doorbell tests. Readiness/mode evidence is never supplied by it.

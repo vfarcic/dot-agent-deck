@@ -282,6 +282,15 @@ pub enum Mail {
     /// Host→daemon: every record published in `generation`'s spool before
     /// [`Mail::Sync`] `n` reached the host was sent ahead of this.
     Synced { generation: u32, n: u32 },
+    /// Daemon→host: message `msg` whole, too long for the agent's
+    /// hand-overs, to keep in the [`Event::Started`] `copies` directory as
+    /// `inbox-message-<msg>.md` before anything the daemon sent after it
+    /// reaches the agent.
+    Copy {
+        generation: u32,
+        msg: String,
+        text: String,
+    },
 }
 
 /// One process of a hook connection's ancestry ([`Mail::Peer`]).
@@ -302,6 +311,7 @@ impl Sequenced {
             Sequenced::Event(Event::Hook { data, .. }) => data.len() + 32,
             Sequenced::ConnData { bytes, .. } => bytes.len() + 16,
             Sequenced::Mail(Mail::Peer { chain, .. }) => 64 + chain.len() * 96,
+            Sequenced::Mail(Mail::Copy { text, .. }) => text.len() + 192,
             Sequenced::Mail(_) => 192,
             _ => 64,
         }
@@ -409,6 +419,11 @@ pub enum Event {
         pid: Option<u32>,
         #[serde(default)]
         cwd: Option<String>,
+        /// The directory, in the agent's own home, where the host keeps the
+        /// copies of long messages the daemon sends it ([`Mail::Copy`]).
+        /// `None` from a host that keeps none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copies: Option<String>,
     },
     /// Generation `generation` ended: the last thing the daemon sees of it.
     Exited {
@@ -948,6 +963,14 @@ mod tests {
                 Sequenced::Mail(Mail::Synced {
                     generation: 2,
                     n: 7,
+                }),
+            ),
+            Frame::Seq(
+                16,
+                Sequenced::Mail(Mail::Copy {
+                    generation: 2,
+                    msg: "m-abc-0123".into(),
+                    text: "the whole message\n".into(),
                 }),
             ),
         ]

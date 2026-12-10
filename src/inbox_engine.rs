@@ -932,10 +932,18 @@ fn issue_to(
             continue;
         };
         // PRD #2662 M3: the file a long body was saved to is on this machine,
-        // which an agent on an agent host cannot read; a hand-over too long
-        // for its receiver says how much did not fit instead of naming it.
-        if remote {
-            message.spill_path = None;
+        // which an agent on an agent host cannot read. Its host keeps a copy
+        // in the agent's own home instead, sent ahead of this hand-over, and
+        // the hand-over names that; with none, a hand-over too long for its
+        // receiver says how much did not fit.
+        if remote && message.spill_path.is_some() {
+            let text = || match message.body_trust {
+                crate::inbox::BodyTrust::Trusted => message.body.to_string(),
+                crate::inbox::BodyTrust::Untrusted => {
+                    crate::state::frame_untrusted_report_for_file(&message.body)
+                }
+            };
+            message.spill_path = crate::agent_link::mail::copy_for(&key.0, &key.1, id, text);
         }
         let offer = matches!(message.kind, crate::inbox::MessageKind::Offer { .. });
         let Some(generation) = st.receipts.gens.get_mut(key) else {

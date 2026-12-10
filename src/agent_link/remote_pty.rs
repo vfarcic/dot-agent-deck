@@ -1225,8 +1225,20 @@ impl Core {
                     generation,
                     pid,
                     cwd,
+                    copies,
                 })) => {
                     tracing::info!(generation, ?pid, ?cwd, host = %self.transport.describe(), "agent link: the agent started");
+                    if let Some(dir) = copies {
+                        let mail = self
+                            .mails
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&generation)
+                            .cloned();
+                        if let Some(mail) = mail {
+                            mail.set_copies(std::path::PathBuf::from(dir));
+                        }
+                    }
                 }
                 Inbound::Seq(Sequenced::Event(Event::Exited {
                     generation,

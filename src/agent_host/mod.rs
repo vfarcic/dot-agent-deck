@@ -199,6 +199,7 @@ impl Host {
                 .parent()
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_else(|| options.state.clone()),
+            Some(copies_dir(&options.home)),
             options.agent_uid,
         );
         let host = Arc::new(Self {
@@ -782,6 +783,13 @@ fn e2e_mode_delay(host: &Host) -> Duration {
         let _ = host;
         Duration::ZERO
     }
+}
+
+/// Where the host keeps the copies of long messages ([`mail::copy_name`]):
+/// the `.dot-agent-deck` directory of the agent's home, as a local agent's
+/// long messages are kept in its project's.
+pub(crate) fn copies_dir(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(".dot-agent-deck")
 }
 
 /// In an `e2e` build: whether [`E2E_HOLD_INPUT_DONE_FILE`] holds back the

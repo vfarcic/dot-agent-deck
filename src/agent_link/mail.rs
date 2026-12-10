@@ -54,6 +54,31 @@ pub struct MailLink {
     /// host's records are written; `None` when the daemon runs without one.
     instance: Option<PathBuf>,
     sync: Mutex<SyncState>,
+    copies: Mutex<Copies>,
+}
+
+/// The host's copies of this generation's long messages.
+#[derive(Default)]
+struct Copies {
+    /// The directory the host keeps them in, as its start said.
+    dir: Option<PathBuf>,
+    /// The messages sent to it already, oldest first.
+    sent: std::collections::VecDeque<String>,
+}
+
+/// How many long messages' copies an agent host keeps, and one generation
+/// remembers having sent: past it the host removes the oldest it wrote, and
+/// one forgotten here is sent again.
+pub const MAX_COPIES: usize = 64;
+
+/// The name of message `msg`'s copy in the host's copies directory, `None`
+/// for an id that is not one of the deck's (a token of letters, digits and
+/// `-`).
+pub fn copy_name(msg: &str) -> Option<String> {
+    (!msg.is_empty()
+        && msg.len() <= 128
+        && msg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    .then(|| format!("inbox-message-{msg}.md"))
 }
 
 #[derive(Default)]
@@ -99,6 +124,7 @@ impl MailLink {
             agent_id,
             instance,
             sync: Mutex::new(SyncState::default()),
+            copies: Mutex::new(Copies::default()),
         });
         registry().insert(
             (link.pane_id.clone(), link.agent_id.clone()),
@@ -129,6 +155,40 @@ impl MailLink {
     /// This generation's number on its link.
     pub fn generation(&self) -> u32 {
         self.generation
+    }
+
+    /// The host said, at this generation's start, where it keeps long
+    /// messages' copies.
+    pub fn set_copies(&self, dir: PathBuf) {
+        self.copies.lock().unwrap_or_else(|e| e.into_inner()).dir = Some(dir);
+    }
+
+    /// Have the host keep `text`, message `msg` whole, as a file in the
+    /// agent's home, ahead of anything sent after it: the file's path on
+    /// the host, `None` when the host keeps no copies, did not say where, or
+    /// the link has no room for it now (the hand-over then says how much
+    /// did not fit). Sent once per message while it is remembered.
+    pub fn copy(&self, msg: &str, text: impl FnOnce() -> String) -> Option<PathBuf> {
+        let name = copy_name(msg)?;
+        let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        let path = copies.dir.as_ref()?.join(name);
+        if copies.sent.iter().any(|sent| sent == msg) {
+            return Some(path);
+        }
+        let pushed = self.push(Mail::Copy {
+            generation: self.generation,
+            msg: msg.to_string(),
+            text: text(),
+        });
+        if let Err(error) = pushed {
+            tracing::debug!(%error, "agent link: no room to send a long message's copy");
+            return None;
+        }
+        copies.sent.push_back(msg.to_string());
+        while copies.sent.len() > MAX_COPIES {
+            copies.sent.pop_front();
+        }
+        Some(path)
     }
 
     /// The host sent a record the agent published in `generation`'s spool:
@@ -369,6 +429,20 @@ pub fn on_agent_host(pane_id: &str, agent_id: &str) -> bool {
         .is_some()
 }
 
+/// [`MailLink::copy`] for `agent_id` in `pane_id`, `None` when it runs on
+/// no agent host. `text` is made only when the copy is sent.
+pub fn copy_for(
+    pane_id: &str,
+    agent_id: &str,
+    msg: &str,
+    text: impl FnOnce() -> String,
+) -> Option<PathBuf> {
+    let link = registry()
+        .get(&(pane_id.to_string(), agent_id.to_string()))
+        .and_then(Weak::upgrade)?;
+    link.copy(msg, text)
+}
+
 /// Whether `agent_id` in `pane_id` runs on an agent host whose link takes
 /// the deck's mail.
 pub fn carried_for(pane_id: &str, agent_id: &str) -> bool {
@@ -448,6 +522,45 @@ mod tests {
         assert!(!link.covers("m-1", 1, 1, Instant::now()));
         assert!(sent(&end).is_empty());
         assert!(!carried_for(&link.pane_id, "agent"));
+    }
+
+    /// A long message's copy is sent once the host said where it keeps
+    /// them, once per message, and named by the file it will be on the
+    /// host; before that, or for an id that is not the deck's, nothing is
+    /// sent and no file is named.
+    #[test]
+    fn a_copy_goes_once_and_names_the_hosts_file() {
+        let (link, end) = link(MAIL_LINK_VERSION);
+        assert_eq!(link.copy("m-1", || "whole".into()), None);
+        assert!(sent(&end).is_empty());
+        link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
+        assert_eq!(link.copy("m/../x", || "whole".into()), None);
+        let path = link.copy("m-1", || "whole".into());
+        assert_eq!(
+            path,
+            Some(PathBuf::from(
+                "/home/agent/.dot-agent-deck/inbox-message-m-1.md"
+            ))
+        );
+        let again = link.copy("m-1", || panic!("not made again"));
+        assert_eq!(again, path);
+        assert_eq!(
+            sent(&end),
+            vec![Mail::Copy {
+                generation: 2,
+                msg: "m-1".into(),
+                text: "whole".into(),
+            }]
+        );
+    }
+
+    /// A host on an older link version is sent no copy, and none is named.
+    #[test]
+    fn an_older_host_is_sent_no_copy() {
+        let (link, end) = link(3);
+        link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
+        assert_eq!(link.copy("m-1", || "whole".into()), None);
+        assert!(sent(&end).is_empty());
     }
 
     /// The registry hands the inbox the generation's mirror while its link
