@@ -7832,6 +7832,7 @@ without depending on the config struct API.
 - **Asserts:** with two roles delivered and one task abandoned by a failed restart, the reply keeps only the delivered role in `message_ids`, `delivered` and `delivered_panes`, drops the failed role from `superseded`, and its `error` names the failure and the task that did go.
 - **Does not assert:** the restart failure itself or how the CLI prints the reply (`orchestration/delegate/052`'s area).
 - **Platform coverage:** mac+linux.
+
 #### orchestration/work-done
 
 

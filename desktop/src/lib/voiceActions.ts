@@ -1449,9 +1449,10 @@ export const VOICE_ACTIONS = {
     run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("settings"),
   },
 
-  /* PRD #2662 — Settings opened on its Substrate section: the palette entry
-     and the `open_substrate_settings` row. It opens a sheet and changes no
-     setting. */
+  /* PRD #2662 — Settings opened on its Substrate section: the
+     `open_substrate_settings` row. By hand the section is reached by opening
+     Settings from the rail and choosing Substrate in the sheet's sections.
+     It opens a sheet and changes no setting. */
   openSubstrateSettings: {
     label: "Open Substrate settings",
     voice: true,

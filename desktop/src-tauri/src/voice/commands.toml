@@ -589,9 +589,10 @@ asks_to     = "open settings"
 try_saying  = "open settings"
 
 # PRD #2662 — Settings opened on its Substrate section, where a deck is
-# connected to Agent Substrate: the palette entry dispatches the same registry
-# entry. `screens` is `open_settings`'s, for its reason. It opens the sheet and
-# changes no setting.
+# connected to Agent Substrate. By hand the section is reached by opening
+# Settings from the rail and choosing Substrate in the sheet's sections; this
+# row is the spoken route. `screens` is `open_settings`'s, for its reason. It
+# opens the sheet and changes no setting.
 [[commands]]
 id          = "open_substrate_settings"
 description = """Open Settings on its Substrate section, where a deck is connected to Agent Substrate (a

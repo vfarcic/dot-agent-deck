@@ -1,7 +1,8 @@
 /**
- * PRD #2662 — two requests a spoken command or a palette entry makes of the
- * Settings sheet before it is necessarily on screen: open on one section, and
- * run the Substrate connection check once that section shows a deck.
+ * PRD #2662 — two requests a spoken command makes of the Settings sheet
+ * before it is necessarily on screen: open on one section, and run the
+ * Substrate connection check once that section shows a deck (the section's
+ * own Test connection button makes the second one too, with the sheet open).
  *
  * A request made while nothing listens is kept until something does, so
  * "test the Substrate connection" said with the sheet closed opens it and the
