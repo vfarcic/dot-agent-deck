@@ -33184,6 +33184,34 @@ pub fn render_orchestration_frame_to_buffer(
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
+    render_orchestration_frame_with_placements_to_buffer(
+        role_names,
+        &[],
+        focused_role_index,
+        split_narrow,
+        zoomed,
+        width,
+        height,
+    )
+}
+
+/// PRD #2662 M3: [`render_orchestration_frame_to_buffer`] with where each role
+/// runs. `placements[i]` is role `i`'s placement, recorded for its pane exactly
+/// as a daemon notice records it ([`AppState::set_pane_placement`]), so its
+/// sidebar card and its pane border carry the same mark a live frame draws;
+/// `None`, or an index past the end of `placements`, is a local role, which
+/// carries none. With an empty `placements` the frame is the one
+/// [`render_orchestration_frame_to_buffer`] draws.
+#[doc(hidden)]
+pub fn render_orchestration_frame_with_placements_to_buffer(
+    role_names: &[&str],
+    placements: &[Option<crate::agent_pty::PlacementView>],
+    focused_role_index: usize,
+    split_narrow: bool,
+    zoomed: bool,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -33287,6 +33315,9 @@ pub fn render_orchestration_frame_to_buffer(
         ui.display_names.insert(session_id, (*role).to_string());
         ui.pane_display_names
             .insert(pane_ids[i].clone(), (*role).to_string());
+        if let Some(Some(placement)) = placements.get(i) {
+            state.set_pane_placement(&pane_ids[i], &i.to_string(), placement.clone());
+        }
     }
 
     let tab_view = ActiveTabView::Orchestration {

@@ -29,11 +29,18 @@
 //! The fourth (`render/layout/007`, PRD #168) pins the new-pane form's Mode
 //! chip row wrapping, rather than clipping, once it is wider than the modal's
 //! 90%-of-terminal cap.
+//!
+//! The fifth (`render/layout/008`, PRD #2662 M3) renders an orchestration tab
+//! whose worker runs in Substrate beside a local orchestrator, through
+//! `render_orchestration_frame_with_placements_to_buffer`, and pins the
+//! worker's Substrate mark on its sidebar card and its pane border, and its
+//! absence on the orchestrator's.
 
+use dot_agent_deck::agent_pty::{LinkView, PlacementView};
 use dot_agent_deck::keybindings::KeybindingConfig;
 use dot_agent_deck::ui::{
     render_button_bar_with_bindings_to_buffer, render_new_pane_form_to_buffer,
-    render_orchestration_frame_to_buffer,
+    render_orchestration_frame_to_buffer, render_orchestration_frame_with_placements_to_buffer,
 };
 use ratatui::style::Modifier;
 use spec::spec;
@@ -297,4 +304,77 @@ fn layout_007_new_pane_mode_chips_wrap_instead_of_clipping() {
     }
 
     insta::assert_snapshot!("layout_007_new_pane_mode_chips_wrapped", text);
+}
+
+/// Scenario: Render an orchestration tab whose `orchestrator` runs locally and
+/// whose `worker` runs in Substrate, with the worker focused, once for each state
+/// of its link. The worker's sidebar card and its pane border say `Substrate`,
+/// with `starting`, `reconnecting` or `link lost` after it while its link is not
+/// up, and the local orchestrator's card carries no mark.
+#[spec("render/layout/008")]
+#[test]
+fn layout_008_a_substrate_role_is_marked_beside_a_local_orchestrator() {
+    const ROLES: [&str; 2] = ["orchestrator", "worker"];
+    let with_link = |link: LinkView| {
+        let placements = [
+            None,
+            Some(PlacementView {
+                link,
+                ..PlacementView::starting_in_substrate()
+            }),
+        ];
+        joined_rows(&render_orchestration_frame_with_placements_to_buffer(
+            &ROLES,
+            &placements,
+            1,
+            false,
+            false,
+            180,
+            30,
+        ))
+    };
+    // A role's sidebar card title row, cut at the card's own top-right corner
+    // so the pane beside it (whose border names the focused role) is not read.
+    let card_line = |grid: &str, role: &str| -> String {
+        grid.lines()
+            .find(|line| line.contains(&format!("ClaudeCode · {role}")))
+            .map(|line| {
+                let mut title = String::new();
+                for ch in line.chars() {
+                    title.push(ch);
+                    if title.chars().count() > 1 && matches!(ch, '┐' | '┓') {
+                        break;
+                    }
+                }
+                title
+            })
+            .unwrap_or_default()
+    };
+
+    for (link, badge) in [
+        (LinkView::Starting, "Substrate · starting"),
+        (LinkView::Connected, "Substrate"),
+        (LinkView::Reconnecting, "Substrate · reconnecting"),
+        (LinkView::Failed, "Substrate · link lost"),
+    ] {
+        let grid = with_link(link);
+        assert_eq!(
+            role_pane_border_title(&grid, "worker").as_deref(),
+            Some(format!("worker · {badge}").as_str()),
+            "the focused Substrate worker's pane border says where it runs\n{grid}"
+        );
+        let orchestrator = card_line(&grid, "orchestrator");
+        assert!(
+            !orchestrator.is_empty() && !orchestrator.contains("Substrate"),
+            "the local orchestrator's card carries no Substrate mark: {orchestrator:?}\n{grid}"
+        );
+        let worker = card_line(&grid, "worker");
+        assert!(
+            worker.contains(&format!("worker  {badge} ")),
+            "the Substrate worker's sidebar card carries {badge:?} after its name: {worker:?}\n{grid}"
+        );
+        if link == LinkView::Connected {
+            insta::assert_snapshot!("layout_008_substrate_worker_local_orchestrator", grid);
+        }
+    }
 }

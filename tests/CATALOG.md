@@ -7186,6 +7186,13 @@ note).
 - **Does not assert:** the highlight and click rects of a chip on a wrapped row (covered by `ui::tests::new_pane_form_wrapped_mode_chips_keep_highlight_and_click_targets`); the live binary at 80 columns (covered by `prompt/new-pane/009`); behaviour on a terminal too short for the form (covered by `render/layout/005`).
 - **Platform coverage:** mac+linux+windows.
 
+##### render/layout/008 — In an orchestration tab with a Substrate worker beside a local orchestrator, the worker's sidebar card and pane border carry its Substrate mark and the orchestrator's card carries none (PRD #2662 M3).
+- **Layer:** L1 (in-process `TestBackend` via `render_orchestration_frame_with_placements_to_buffer`, the orchestration frame seam with a placement per role, recorded as a daemon notice records it; no PTY, no subprocess). Structural assertions first, an `insta` snapshot of the connected frame after them.
+- **Agent:** none (two synthetic role panes, `orchestrator` local and `worker` in Substrate and focused, at 180x30).
+- **Asserts:** for each state of the worker's link, the worker's pane border title reads exactly `worker · ` and its mark (`Substrate · starting`, `Substrate`, `Substrate · reconnecting`, `Substrate · link lost`), the worker's sidebar card shows the same mark after its name, and the orchestrator's card shows no `Substrate`.
+- **Does not assert:** the live TUI through a clear restart (covered by the PTY-attached `substrate/pane/001`); the desktop's Table and Cards marks (`substrate/pane/001`'s desktop half); a card narrow enough to cut the mark.
+- **Platform coverage:** mac+linux+windows.
+
 #### render/seam-bound
 
 ##### render/seam-bound/001 — An exported `*_to_buffer` render seam with two caller-controlled axes bounds its dimensions instead of allocating them; the four one-row seams deliberately do not (issue #748).
