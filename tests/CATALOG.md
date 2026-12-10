@@ -21294,6 +21294,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a daemon that names `prepared-role-command` without `hello-follow-on` (the start then goes on a connection of its own, which the gate refuses), or the placement checks (`substrate/placement/007`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/placement/011 — A daemon that places roles but closes its Hello's connection still gets the role.
+- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`), a client without the protocol gate; the fake closes the `Hello`'s connection when its capabilities lack `hello-follow-on`, as a real daemon does.
+- **Agent:** none.
+- **Asserts:** for the TUI's role start and the desktop's prepared role start, a daemon naming `substrate-role-placement` without `hello-follow-on` is sent each role's start, local and Substrate, with its placement as the expected one, on a connection of its own; a daemon naming neither still refuses a Substrate role with the "too old to run roles in Substrate; upgrade it" sentence and is sent nothing but `Hello` (review Q11).
+- **Does not assert:** a gated or bound client, which sends no request to a daemon that does not keep a `Hello`'s connection open whatever it asks (`protocol_hello`), or a real daemon (every build that names role placement also names `hello-follow-on`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
