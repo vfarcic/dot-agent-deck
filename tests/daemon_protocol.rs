@@ -1741,6 +1741,7 @@ fn prepared_start_payload(
         agent_type: None,
         seed: None,
         use_configured_command: false,
+        runs_in: None,
     };
     match serde_json::to_value(&request).expect("a prepared start serializes") {
         serde_json::Value::Object(fields) => fields,

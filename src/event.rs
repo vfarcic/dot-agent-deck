@@ -2884,6 +2884,17 @@ pub struct ProjectRole {
     pub name: String,
     #[serde(default)]
     pub start: bool,
+    /// PRD #2662 M3: where the role runs (`runs_in` in the config). A client
+    /// that launches the role sends it back as the start's expected placement
+    /// ([`crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT`]), so the
+    /// daemon refuses a start whose config now says otherwise. Additive on a
+    /// response type: an older daemon's reply omits it and it reads as
+    /// [`crate::daemon_protocol::RunsIn::Local`], and it is omitted when local.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::daemon_protocol::RunsIn::is_local"
+    )]
+    pub runs_in: crate::daemon_protocol::RunsIn,
 }
 
 /// PRD #819 M2: the daemon's reply to

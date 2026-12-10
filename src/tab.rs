@@ -752,7 +752,11 @@ impl TabManager {
                 continue;
             }
             let opts = AgentSpawnOptions {
-                runs_in: None,
+                // PRD #2662 M3: the role's placement, sent as the start's
+                // expected one (`DaemonClient::start_placed_role_agent`), so
+                // a daemon too old to place roles is never sent a Substrate
+                // role it would start on its own machine (review B4).
+                runs_in: Some(role.runs_in),
                 display_name: Some(role.name.as_str()),
                 tab_membership: Some(TabMembership::Orchestration {
                     name: resolved_name.clone(),

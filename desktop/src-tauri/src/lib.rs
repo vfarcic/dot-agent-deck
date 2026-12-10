@@ -269,13 +269,17 @@ trait OrchestrationDaemon {
     fn bounds_preparation(&self) -> bool;
 
     /// PRD #1223 M6: start one prepared role with the command its project
-    /// config gives it, on the deck — `DaemonClient::start_prepared_role`,
+    /// config gives it, on the deck — `DaemonClient::start_prepared_role_placed`,
     /// which withholds (`Unsupported`, nothing sent) from a deck that does not
-    /// advertise `prepared-role-command`.
+    /// advertise `prepared-role-command`. PRD #2662 M3: `runs_in` is the
+    /// placement the preparation reported for the role, sent as the start's
+    /// expected one; a Substrate role is refused, with nothing sent, by a deck
+    /// that cannot place roles.
     async fn start_configured_role(
         &self,
         options: StartAgentOptions,
         prep_token: &str,
+        runs_in: dot_agent_deck::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, RoleStartFailure>;
     /// The agent type the deck recorded for `agent_id` at spawn — for a
     /// configured role, the role's resolved type. `None` when it recorded none.
@@ -337,8 +341,9 @@ impl OrchestrationDaemon for DaemonClient {
         &self,
         options: StartAgentOptions,
         prep_token: &str,
+        runs_in: dot_agent_deck::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, RoleStartFailure> {
-        self.start_prepared_role(options, prep_token)
+        self.start_prepared_role_placed(options, prep_token, runs_in)
             .await
             .map_err(RoleStartFailure::from_client)
     }
@@ -942,9 +947,11 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
         // library's fresh handshake and the start reply — is one bounded
         // operation, so a deck that never answers role N cannot hold roles
         // 1..N-1 running behind it.
-        let (error, uncertain) = match bounded_role_start(
-            daemon.start_configured_role(options, &prepared.token),
-        )
+        let (error, uncertain) = match bounded_role_start(daemon.start_configured_role(
+            options,
+            &prepared.token,
+            role.runs_in,
+        ))
         .await
         {
             Ok(GatedQuery::Answered(agent_id)) => {
@@ -12125,6 +12132,7 @@ mod tests {
             &self,
             options: StartAgentOptions,
             prep_token: &str,
+            _runs_in: dot_agent_deck::daemon_protocol::RunsIn,
         ) -> Result<GatedQuery<String>, RoleStartFailure> {
             if self.configured_unsupported.load(Ordering::SeqCst) {
                 return Ok(GatedQuery::Unsupported);
@@ -12210,6 +12218,7 @@ mod tests {
         ProjectRole {
             name: name.into(),
             start,
+            runs_in: Default::default(),
         }
     }
 
@@ -13406,14 +13415,22 @@ command = "configured-planner"
             seed: None,
         };
 
-        let dropped =
-            OrchestrationDaemon::start_configured_role(&client, options(), "prep-token-1")
-                .await
-                .expect_err("a dropped connection is a failed start");
-        let answered =
-            OrchestrationDaemon::start_configured_role(&client, options(), "prep-token-1")
-                .await
-                .expect_err("the deck refused this one");
+        let dropped = OrchestrationDaemon::start_configured_role(
+            &client,
+            options(),
+            "prep-token-1",
+            Default::default(),
+        )
+        .await
+        .expect_err("a dropped connection is a failed start");
+        let answered = OrchestrationDaemon::start_configured_role(
+            &client,
+            options(),
+            "prep-token-1",
+            Default::default(),
+        )
+        .await
+        .expect_err("the deck refused this one");
         deck.abort();
 
         assert!(

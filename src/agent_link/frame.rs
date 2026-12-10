@@ -51,6 +51,17 @@ pub const MAIL_LINK_VERSION: u32 = 4;
 /// The first link version whose host answers [`Frame::Mode`].
 pub const MODE_LINK_VERSION: u32 = 4;
 
+/// The first link version a host must speak to run an orchestration role:
+/// the deck's commands ([`COMMANDS_LINK_VERSION`]), its mail with receipts
+/// ([`MAIL_LINK_VERSION`]) and the doorbell's terminal mode
+/// ([`MODE_LINK_VERSION`]). An older host is refused before the role starts.
+pub const ROLE_LINK_VERSION: u32 = 4;
+const _: () = assert!(
+    ROLE_LINK_VERSION >= COMMANDS_LINK_VERSION
+        && ROLE_LINK_VERSION >= MAIL_LINK_VERSION
+        && ROLE_LINK_VERSION >= MODE_LINK_VERSION
+);
+
 /// The oldest link version this build still speaks.
 pub const MIN_LINK_VERSION: u32 = 1;
 

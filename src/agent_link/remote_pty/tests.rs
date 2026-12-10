@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use spec::spec;
+
 use super::{RemoteLaunch, RemoteStart};
 use crate::agent_host::{HostOptions, LISTEN_ADDR_FILE, Listen};
 use crate::agent_link::transport::DirectTransport;
@@ -1414,6 +1416,19 @@ fn serve_version_one_host() -> (
     Arc<std::sync::atomic::AtomicUsize>,
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
+    serve_old_host(1)
+}
+
+/// [`serve_version_one_host`], greeting with link version `link` (and no
+/// older), and counting the starts it is sent.
+fn serve_old_host(
+    link: u32,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
     use crate::agent_link::frame::{Frame, Hello, HostState, Sequenced};
     use crate::agent_link::session;
     let dir = crate::test_temp::tempdir().expect("a scratch dir");
@@ -1447,7 +1462,7 @@ fn serve_version_one_host() -> (
                         return;
                     };
                     let hello = Frame::Hello(Hello {
-                        link: 1,
+                        link,
                         min_link: 1,
                         host_version: "old".into(),
                         boot_id: "v1-boot".into(),
@@ -1582,6 +1597,103 @@ fn an_old_host_refuses_a_command_capable_role_before_starting_it() {
         explanation.contains("rebuild") && explanation.contains("image"),
         "old images need an actionable rebuild refusal: {explanation}"
     );
+}
+
+/// A role's start spec, as an orchestration role's pane sends it.
+fn role_start(pane: &str) -> RemoteStart {
+    RemoteStart {
+        agent_type: Some("claude_code".into()),
+        command: Some("must-not-start".into()),
+        shell: Some("/bin/sh".into()),
+        cwd: None,
+        env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
+        rows: 24,
+        cols: 80,
+        role: Some(
+            serde_json::json!({"kind":"orchestration", "name":"old-team",
+            "role_name":"worker", "role_index":1, "is_start_role":false}),
+        ),
+        receipt_spool: None,
+    }
+}
+
+/// `substrate/host/005`: a role needs link version 4 (the deck's commands,
+/// its mail and the doorbell's mode), so a version-3 host is refused before
+/// it is sent the role's start (audit L1).
+///
+/// Scenario: Start an orchestration role against a host whose link speaks version 3, which carries the deck's commands but not its mail or terminal mode. The role fails with an instruction to rebuild the agent image, and the host never receives a start.
+#[spec("substrate/host/005")]
+#[test]
+fn host_005_a_version_three_host_refuses_a_role_before_starting_it() {
+    let (_dir, socket, _received, starts) = serve_old_host(3);
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(socket)),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let explanation = match launch.start(role_start("v3-role")) {
+        Err(error) => error.to_string(),
+        Ok(mut pty) => {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while pty.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                pty.child.try_wait().unwrap().is_some(),
+                "a version-3 image must refuse the role, not keep it running"
+            );
+            let mut output = String::new();
+            pty.reader.read_to_string(&mut output).unwrap();
+            output
+        }
+    };
+    assert_eq!(starts.load(Ordering::SeqCst), 0, "refused before START");
+    let explanation = explanation.to_lowercase();
+    assert!(
+        explanation.contains("rebuild") && explanation.contains("image"),
+        "{explanation}"
+    );
+}
+
+/// `substrate/host/006`: a role started on a session whose host already
+/// agreed a link too old for a role is refused before its start is sent
+/// (review B1: the check no longer depends on the role being known before
+/// the host's greeting arrives).
+///
+/// Scenario: Start a plain agent on a version-3 host, wait until the host has received its start, hold the session and start an orchestration role on it as the next generation. The role is refused with an instruction to rebuild the agent image, and the host receives no second start.
+#[spec("substrate/host/006")]
+#[test]
+fn host_006_a_role_on_an_already_attached_old_host_is_refused_before_start() {
+    let (_dir, socket, _received, starts) = serve_old_host(3);
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(socket)),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let first = launch
+        .start(start_command("exec cat"))
+        .expect("a plain agent starts on a version-3 host");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while starts.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the plain agent's start arrives");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let hold = launch.hold().expect("a live session can be held");
+    let refused = launch.start(role_start("v3-next-role"));
+    let why = match refused {
+        Err(error) => error.to_string().to_lowercase(),
+        Ok(_) => panic!("a role on a version-3 session must be refused"),
+    };
+    assert!(why.contains("rebuild") && why.contains("image"), "{why}");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "the old host is sent no start for the role"
+    );
+    drop((hold, first));
 }
 
 /// Requests to a task spawned on the session's runtime: a stand-in for a

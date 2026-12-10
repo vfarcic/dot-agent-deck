@@ -148,6 +148,7 @@ fn serve(op: &str) -> AttachResponse {
                 roles: vec![dot_agent_deck::event::ProjectRole {
                     name: "orchestrator".into(),
                     start: true,
+                    runs_in: Default::default(),
                 }],
             },
             dot_agent_deck::daemon_protocol::PrepareSpelling::Orchestration,

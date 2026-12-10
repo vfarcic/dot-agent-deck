@@ -20936,6 +20936,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** `setpriv` dropping to the agent's uid (it needs root; `run_seed_child`'s unit test covers the child's timeout and reaping), or a real actor (`substrate/kind/001`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/005 — A version-3 agent image is refused for a role before it is sent the start.
+- **Layer:** L1/fast unit, in-process fake host (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (a fake host that greets with link version 3 and counts the starts it receives).
+- **Asserts:** an orchestration role's start against a host speaking link version 3 (commands, but no mail or terminal mode) fails naming a rebuild of the agent image, and the host receives no start.
+- **Does not assert:** a real agent-host binary of an older release, or a real Substrate actor.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/006 — A role on a session whose host already agreed an old link is refused before start.
+- **Layer:** L1/fast unit, in-process fake host (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (a fake version-3 host counting starts).
+- **Asserts:** after a plain agent's start has reached a version-3 host, a role started as the next generation on the held session fails naming a rebuild of the agent image, and the host receives no second start.
+- **Does not assert:** the timing race of a first role start (the role is known before the link thread starts, which no test can interleave deterministically).
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
@@ -20975,6 +20989,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** synthetic Python roles, on a direct host or refused; no model, credential or cluster.
 - **Asserts:** a client's start-agent of a role whose project config says runs_in = "substrate" places it in an actor with no test placement switch, while a role without runs_in stays local; on a deck with no Substrate settings, pane spawn and a client start of that role both fail naming runs_in, and no worker pane starts on the deck's machine.
 - **Does not assert:** real Substrate routing, the desktop's prepared start, or either client's rendering of the refusal.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/004 — A role start refuses a placement the daemon cannot read or one the client did not expect.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python role; no model, credential or cluster.
+- **Asserts:** the deck's Hello names `substrate-role-placement`; a client start of a role whose project config does not parse is refused saying where the role runs could not be read; a start expecting Substrate whose config says local, and one expecting local whose config says Substrate, are refused, and none of the three starts a worker; the same start expecting the config's local placement runs locally. The unit half pins the lookup: no config, a role the config does not declare and a role without `runs_in` read as local, an unparsable config is an error, and a mismatch or an error is a refusal sentence.
+- **Does not assert:** the desktop's prepared start against a daemon (its verified snapshot carries the placement; `substrate/placement/005` covers the client half), or a config edited between the preparation and the start.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/005 — Both clients send a role's placement only to a daemon that places roles, and never a Substrate role to one that cannot.
+- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`).
+- **Agent:** none.
+- **Asserts:** for the TUI's role start and the desktop's prepared role start, a daemon whose Hello lacks `substrate-role-placement` is sent nothing but Hello for a Substrate role, which fails with the "too old to run roles in Substrate; upgrade it" sentence, and is sent a local role's start with no placement; a daemon that names it is sent each role's placement as the expected one.
+- **Does not assert:** a real older daemon binary (the `cross-version` job), or either client's rendering of the refusal.
 - **Platform coverage:** mac+linux.
 
 #### substrate/mail

@@ -24,6 +24,7 @@ fn sample_role() -> ProjectRole {
     ProjectRole {
         name: "coder".into(),
         start: true,
+        runs_in: Default::default(),
     }
 }
 
@@ -40,6 +41,7 @@ fn sample_resolved() -> ResolvedProject {
                 ProjectRole {
                     name: "tester".into(),
                     start: false,
+                    runs_in: Default::default(),
                 },
             ],
         }],

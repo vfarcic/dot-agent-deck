@@ -1440,6 +1440,24 @@ pub const CAP_SUBSTRATE_SETTINGS: &str = "substrate-settings";
 /// starts it locally instead. Unix only: the remote backend is `cfg(unix)`.
 pub const CAP_SUBSTRATE_AGENTS: &str = "substrate-agents";
 
+/// Capability string for PRD #2662 M3's role placement: the daemon places an
+/// orchestration role by the `runs_in` its config gives it, and accepts the
+/// client's expected placement as `StartAgent.runs_in` /
+/// `StartPreparedAgent.runs_in` on a role start, refusing one the config does
+/// not agree with. A client sends a role's placement only to a daemon that
+/// named this on the same connection's `Hello`, and refuses to start a role
+/// configured for Substrate on a daemon that did not: an older daemon ignores
+/// `runs_in` in the config and would start the role on its own machine. No
+/// [`PROTOCOL_VERSION`] bump: an additive capability and optional fields.
+/// Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
+pub const CAP_SUBSTRATE_ROLE_PLACEMENT: &str = "substrate-role-placement";
+
+/// The sentence both clients refuse a Substrate role's start with when the
+/// daemon does not advertise [`CAP_SUBSTRATE_ROLE_PLACEMENT`].
+pub const ROLE_PLACEMENT_DAEMON_TOO_OLD: &str = "this deck's daemon is too old to run roles in \
+     Substrate; upgrade it (dot-agent-deck daemon restart on this version), then start the \
+     orchestration again. Nothing was started.";
+
 /// PRD #2662 M2: where an agent runs, as `StartAgent.runs_in` names it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1452,6 +1470,11 @@ pub enum RunsIn {
 }
 
 impl RunsIn {
+    /// Whether this is [`RunsIn::Local`] (for `skip_serializing_if`).
+    pub fn is_local(&self) -> bool {
+        *self == RunsIn::Local
+    }
+
     /// The word both clients show for it.
     pub fn label(self) -> &'static str {
         match self {
@@ -1745,6 +1768,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_TYPED_PRESSES,
     CAP_SUBSTRATE_SETTINGS,
     CAP_SUBSTRATE_AGENTS,
+    CAP_SUBSTRATE_ROLE_PLACEMENT,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -3515,6 +3539,17 @@ pub enum AttachRequest {
         /// default shell.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         use_configured_command: bool,
+        /// PRD #2662 M3: where the client expects the role to run, from the
+        /// preparation's [`crate::event::ProjectRole::runs_in`]. The daemon
+        /// places the role by the config its preparation check reads, and
+        /// refuses the start, with nothing started, when that is not this.
+        ///
+        /// **Withheld unless the daemon advertises
+        /// [`CAP_SUBSTRATE_ROLE_PLACEMENT`]**, by
+        /// [`crate::daemon_client::DaemonClient::start_prepared_role_placed`].
+        /// No `PROTOCOL_VERSION` bump: an additive optional field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs_in: Option<RunsIn>,
     },
     /// PRD #1105 (focus-driven sizing): "the client `client_id` has just gained
     /// focus".
@@ -7210,10 +7245,16 @@ async fn substrate_settings_refusal() -> Option<String> {
 }
 
 /// PRD #2662 M3: the `runs_in` of the role `membership` names, read from the
-/// `.dot-agent-deck.toml` of its orchestration's directory. A role, an
-/// orchestration or a config that cannot be found reads as local: the start
-/// then runs as it did before the key existed. Blocking: it reads the file.
-fn configured_role_runs_in(membership: &TabMembership) -> RunsIn {
+/// `.dot-agent-deck.toml` of its orchestration's directory. Blocking: it reads
+/// the file.
+///
+/// Fails closed (audit H3): a config that exists but cannot be read or parsed
+/// is an `Err`, and the start is refused rather than run on this machine. A
+/// directory with no config, an orchestration or role it does not declare, and
+/// a membership naming no directory read as [`RunsIn::Local`]: no config says
+/// otherwise, and a client that expected Substrate sent that expectation
+/// ([`CAP_SUBSTRATE_ROLE_PLACEMENT`]), which the caller holds this answer to.
+fn configured_role_runs_in(membership: &TabMembership) -> Result<RunsIn, String> {
     let TabMembership::Orchestration {
         name,
         role_name,
@@ -7221,20 +7262,45 @@ fn configured_role_runs_in(membership: &TabMembership) -> RunsIn {
         ..
     } = membership
     else {
-        return RunsIn::Local;
+        return Ok(RunsIn::Local);
     };
     let dir = std::path::Path::new(dir);
-    let Some(config) = crate::spawn::load_config_for_dir(dir) else {
-        return RunsIn::Local;
+    let config = match crate::project_config::load_project_config(dir) {
+        Ok(Some(config)) => config,
+        Ok(None) => return Ok(RunsIn::Local),
+        Err(e) => return Err(format!("the project config could not be read ({e})")),
     };
-    config
+    Ok(config
         .orchestrations
         .iter()
         .filter(|o| crate::project_config::resolve_orchestration_name(&o.name, dir) == *name)
         .flat_map(|o| o.roles.iter())
         .find(|r| r.name == *role_name)
         .map(|r| r.runs_in)
-        .unwrap_or_default()
+        .unwrap_or_default())
+}
+
+/// PRD #2662 M3: where a role start runs, from `resolved` (the verified
+/// snapshot's placement, or the config lookup's) held to `expected` (the
+/// client's, when it sent one). `Err` is the refusal sentence: an unread
+/// placement, or one that is not the placement the client launched the role
+/// for, starts nothing.
+fn settle_role_runs_in(
+    resolved: Result<RunsIn, String>,
+    expected: Option<RunsIn>,
+) -> Result<RunsIn, String> {
+    let found = resolved.map_err(|why| {
+        format!("where the role runs could not be read: {why}. Nothing was started.")
+    })?;
+    match expected {
+        Some(expected) if expected != found => Err(format!(
+            "the role's config now places it in {}, not in {} where this start expected it; \
+             nothing was started",
+            found.label(),
+            expected.label()
+        )),
+        _ => Ok(found),
+    }
 }
 
 /// PRD #2662 M2: the placement of an agent started in Substrate. Under the
@@ -8618,6 +8684,7 @@ async fn handle_connection(
             agent_type,
             seed,
             use_configured_command,
+            runs_in,
         } => {
             // Refused where `PrepareOrchestration` is refused, and for its reason
             // rather than a reason of its own: no preparation can exist on this
@@ -8686,8 +8753,9 @@ async fn handle_connection(
                     // never records the deck's last command.
                     remember_command: false,
                     from_snapshot: false,
-                    // PRD #2662 M2: a role's placement is M6.
-                    runs_in: None,
+                    // PRD #2662 M3: the role's expected placement, held to
+                    // the verified config's in the arm below.
+                    runs_in,
                 },
                 Some(prep_token),
                 use_configured_command,
@@ -9184,6 +9252,9 @@ async fn handle_connection(
             // the start role's `ListAgents` record can name it and the file can
             // be removed when the orchestration ends.
             let mut prepared_context_path: Option<std::path::PathBuf> = None;
+            // PRD #2662 M3 (audit H3): a prepared role's placement, from the
+            // config read the preparation check just passed.
+            let mut prepared_runs_in: Option<RunsIn> = None;
             if let Some(token) = prepared_token.as_deref() {
                 let Some(binding) = crate::prep_token::binding(token) else {
                     write_resp(
@@ -9235,6 +9306,7 @@ async fn handle_connection(
                         {
                             prepared_dir = Some(verified.project_dir);
                         }
+                        prepared_runs_in = Some(verified.role.runs_in);
                         configured_role = Some((verified.role, coordinator_prompt));
                         prepared_context_path = Some(bound_context_path);
                         None
@@ -9434,24 +9506,50 @@ async fn handle_connection(
             // placement), so it is refused rather than started without them.
             //
             // PRD #2662 M3: a role's place is its `runs_in` in the project's
-            // config, which the daemon reads here, so every client's start of
-            // a role lands where the config says. The wire's `runs_in` stays
-            // the New agent form's, for an agent with no role.
-            let configured = match (runs_in, tab_membership.as_ref()) {
-                (None, Some(membership @ TabMembership::Orchestration { .. })) => {
-                    let membership = membership.clone();
-                    tokio::task::spawn_blocking(move || configured_role_runs_in(&membership))
-                        .await
-                        .unwrap_or_default()
+            // config, so every client's start of a role lands where the config
+            // says. A prepared start takes it from the snapshot its check
+            // verified; any other role start reads the config here. Either
+            // way an unread placement refuses the start (audit H3), and so
+            // does one that is not the placement the client sent as expected:
+            // a client sends a role's `runs_in` only to a daemon advertising
+            // [`CAP_SUBSTRATE_ROLE_PLACEMENT`], which is what keeps an older
+            // daemon, that would drop the key, from being sent a Substrate
+            // role at all (review B4). Without a role, `runs_in` is the New
+            // agent form's.
+            let is_role = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
+            let role_runs_in = if is_role {
+                let resolved = match prepared_runs_in {
+                    Some(verified) => Ok(verified),
+                    None => {
+                        let membership = tab_membership.clone().expect("is_role");
+                        tokio::task::spawn_blocking(move || configured_role_runs_in(&membership))
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err("reading the project config did not finish".to_string())
+                            })
+                    }
+                };
+                match settle_role_runs_in(resolved, runs_in) {
+                    Ok(found) => Some(found),
+                    Err(why) => {
+                        write_resp(
+                            &mut stream,
+                            &AttachResponse::start_refused(format!("start-agent: {why}")),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
                 }
-                _ => RunsIn::Local,
+            } else {
+                None
             };
-            let in_substrate =
-                runs_in == Some(RunsIn::Substrate) || configured == RunsIn::Substrate;
+            let in_substrate = match role_runs_in {
+                Some(placed) => placed == RunsIn::Substrate,
+                None => runs_in == Some(RunsIn::Substrate),
+            };
             if in_substrate {
-                let is_role = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
                 let has_mode = authoring_kind.is_some() || client_seeded_kind.is_some();
-                let refused = if configured == RunsIn::Substrate {
+                let refused = if is_role {
                     match crate::substrate::placement::refusal(has_mode, false, false) {
                         Some(why) => Some(why.to_string()),
                         None => substrate_settings_refusal().await,
@@ -9462,7 +9560,7 @@ async fn handle_connection(
                 } else {
                     match crate::substrate::placement::refusal(
                         has_mode,
-                        is_role,
+                        false,
                         prepared_token.is_some(),
                     ) {
                         Some(why) => Some(why.to_string()),
@@ -13886,6 +13984,83 @@ mod tests {
         }
     }
     use spec::spec;
+
+    /// `substrate/placement/004`: a role's placement is read fail-closed and
+    /// held to the client's expected one (audit H3).
+    ///
+    /// Scenario: The daemon's role placement lookup reads a project whose config places a worker in Substrate, one with no config, one whose config does not parse and a role it does not declare, then each answer is held to a client's expected placement. An unreadable config refuses the start, an expectation the config does not agree with refuses it, and a missing config or undeclared role reads as local only when the client expected nothing else.
+    #[spec("substrate/placement/004")]
+    #[test]
+    fn placement_004_role_placement_fails_closed_and_holds_the_expected_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let membership = |role: &str| TabMembership::Orchestration {
+            name: "team".into(),
+            role_index: 1,
+            role_name: role.into(),
+            is_start_role: false,
+            orchestration_cwd: Some(dir.path().display().to_string()),
+            display_title: None,
+            orchestration_id: Some("orch-placement-004".into()),
+        };
+        assert_eq!(
+            configured_role_runs_in(&membership("worker")),
+            Ok(RunsIn::Local),
+            "no config reads as local"
+        );
+        std::fs::write(
+            dir.path().join(".dot-agent-deck.toml"),
+            "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n[[orchestrations.roles]]\nname='worker'\nruns_in='substrate'\ncommand='sh'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            configured_role_runs_in(&membership("worker")),
+            Ok(RunsIn::Substrate)
+        );
+        assert_eq!(
+            configured_role_runs_in(&membership("orchestrator")),
+            Ok(RunsIn::Local)
+        );
+        assert_eq!(
+            configured_role_runs_in(&membership("undeclared")),
+            Ok(RunsIn::Local)
+        );
+        std::fs::write(
+            dir.path().join(".dot-agent-deck.toml"),
+            "[[orchestrations]\nname='team'\n",
+        )
+        .unwrap();
+        let unread = configured_role_runs_in(&membership("worker"));
+        assert!(
+            unread.is_err(),
+            "an unparsable config is not local: {unread:?}"
+        );
+
+        let refused = settle_role_runs_in(unread, None).unwrap_err();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert!(refused.contains("Nothing was started"), "{refused}");
+        let refused = settle_role_runs_in(unread_for_test(), Some(RunsIn::Substrate)).unwrap_err();
+        assert!(refused.contains("could not be read"), "{refused}");
+        let refused = settle_role_runs_in(Ok(RunsIn::Local), Some(RunsIn::Substrate)).unwrap_err();
+        assert!(
+            refused.contains("Local") && refused.contains("Substrate"),
+            "a config that moved the role away from Substrate refuses: {refused}"
+        );
+        let refused = settle_role_runs_in(Ok(RunsIn::Substrate), Some(RunsIn::Local)).unwrap_err();
+        assert!(refused.contains("nothing was started"), "{refused}");
+        assert_eq!(
+            settle_role_runs_in(Ok(RunsIn::Substrate), Some(RunsIn::Substrate)),
+            Ok(RunsIn::Substrate)
+        );
+        assert_eq!(
+            settle_role_runs_in(Ok(RunsIn::Substrate), None),
+            Ok(RunsIn::Substrate),
+            "an older client sends nothing and the config decides"
+        );
+    }
+
+    fn unread_for_test() -> Result<RunsIn, String> {
+        Err("the project config could not be read (test)".into())
+    }
 
     /// Audit F2: the attach `post-message` verb refuses a body over the inbox's
     /// limit, or one for a recipient whose inbox is full, before it saves the
@@ -18547,6 +18722,7 @@ mod tests {
             agent_type: None,
             seed: None,
             use_configured_command,
+            runs_in: None,
         };
         let plain = serde_json::to_value(start(false)).unwrap();
         assert!(
@@ -18703,6 +18879,7 @@ mod tests {
             roles: vec![crate::event::ProjectRole {
                 name: "orchestrator".into(),
                 start: true,
+                runs_in: Default::default(),
             }],
             prompt:
                 "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md \

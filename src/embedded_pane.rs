@@ -2199,6 +2199,15 @@ impl EmbeddedPaneController {
         let label = display_name.to_string();
         let client = self.client.clone();
         let runtime = self.runtime.clone();
+        // PRD #2662 M3: an orchestration role's `runs_in` is its config's
+        // placement, sent to the daemon as the expected one; any other
+        // start's is the New agent form's.
+        let (runs_in, role_runs_in) =
+            if matches!(tab_membership, Some(TabMembership::Orchestration { .. })) {
+                (None, runs_in)
+            } else {
+                (runs_in, None)
+            };
 
         let opts = StartAgentOptions {
             command: command.map(|c| c.to_string()),
@@ -2274,6 +2283,10 @@ impl EmbeddedPaneController {
                                 ));
                             }
                         }
+                    } else if let Some(role_runs_in) = role_runs_in {
+                        client_for_calls
+                            .start_placed_role_agent(opts, role_runs_in, from_snapshot)
+                            .await?
                     } else if remember_command {
                         client_for_calls
                             .start_client_seeded_form_agent(opts, authoring_kind)

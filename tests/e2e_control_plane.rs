@@ -1969,6 +1969,90 @@ fn placement_003_a_configured_role_never_starts_locally_without_substrate() {
     );
 }
 
+/// Scenario: A deck advertises role placement on its Hello. A client then starts a worker role whose config does not parse, starts it expecting Substrate while the config says local, and starts it expecting local while the config says Substrate. Each start is refused with the reason and no worker starts on the deck's machine; the same start expecting the config's own local placement runs locally.
+#[spec("substrate/placement/004")]
+#[test]
+fn placement_004_a_role_start_refuses_an_unread_or_disagreeing_placement() {
+    let plane = Plane::with_client(|_| "client.sock".into(), &[]);
+    let hello = plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}));
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == "substrate-role-placement")),
+        "the deck advertises role placement: {hello}"
+    );
+    let config = |worker_in: &str| {
+        format!(
+            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={cmd}\n[[orchestrations.roles]]\nname='worker'\nclear=false\nruns_in='{worker_in}'\ncommand={cmd}\n",
+            cmd = toml::Value::String(plane.command.clone())
+        )
+    };
+    let start = |expected: Option<&str>| {
+        let mut membership = team_role("worker", 1);
+        membership["orchestration_cwd"] = json!(plane.repo);
+        let mut request = json!({"op":"start-agent", "command":plane.command,
+            "cwd":plane.repo, "display_name":"worker", "agent_type":"claude_code",
+            "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID","worker"]],
+            "tab_membership":membership});
+        if let Some(expected) = expected {
+            request["runs_in"] = json!(expected);
+        }
+        plane.person(request)
+    };
+    let workers = || {
+        plane
+            .records()
+            .into_iter()
+            .filter(|r| r["tab_membership"]["role_name"] == "worker")
+            .count()
+    };
+    let config_path = plane.repo.join(".dot-agent-deck.toml");
+
+    std::fs::write(&config_path, "[[orchestrations]\nname='control-team'\n").unwrap();
+    let refused = start(None);
+    assert_ne!(refused["ok"], true, "an unread config refuses: {refused}");
+    assert!(
+        refused.to_string().contains("could not be read"),
+        "the refusal says the placement could not be read: {refused}"
+    );
+
+    std::fs::write(&config_path, config("local")).unwrap();
+    let refused = start(Some("substrate"));
+    assert_ne!(
+        refused["ok"], true,
+        "a config moved to local refuses: {refused}"
+    );
+    assert!(
+        refused.to_string().contains("where this start expected it"),
+        "{refused}"
+    );
+
+    std::fs::write(&config_path, config("substrate")).unwrap();
+    let refused = start(Some("local"));
+    assert_ne!(
+        refused["ok"], true,
+        "a config moved to Substrate refuses: {refused}"
+    );
+    assert_eq!(workers(), 0, "no refused start runs a worker");
+
+    std::fs::write(&config_path, config("local")).unwrap();
+    let started = start(Some("local"));
+    assert_eq!(
+        started["ok"], true,
+        "the config's own placement starts: {started}"
+    );
+    plane.ready("worker");
+    let worker = plane
+        .records()
+        .into_iter()
+        .find(|r| r["tab_membership"]["role_name"] == "worker")
+        .expect("the worker is listed");
+    assert!(
+        worker["placement"].is_null() || worker["placement"]["runs_in"] == "local",
+        "{worker}"
+    );
+}
+
 /// Scenario: An actor runs dispatch with no directory argument from an unrelated actor-local working directory. The daemon must cut the local unit from that pane's recorded project, and the unit's real work-done CLI must return its result to the actor's inbox.
 #[spec("substrate/commands/002")]
 #[test]

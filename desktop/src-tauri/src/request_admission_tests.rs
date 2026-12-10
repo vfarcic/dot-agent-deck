@@ -177,6 +177,7 @@ fn serve(op: &str) -> AttachResponse {
                 roles: vec![dot_agent_deck::event::ProjectRole {
                     name: "orchestrator".into(),
                     start: true,
+                    runs_in: Default::default(),
                 }],
                 prompt: "Read .dot-agent-deck/context.md and carry out your task.".into(),
             },
@@ -730,6 +731,7 @@ async fn a_prepared_role_start_after_a_swap_sends_the_replacement_nothing() {
             &*daemon.client,
             role_options(),
             "prep-token",
+            Default::default(),
         )
         .await;
         let outcome = deck.finish();

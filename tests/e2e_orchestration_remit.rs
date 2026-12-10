@@ -1716,6 +1716,7 @@ fn assert_attached_tab_rearms_from_own_context(live_surface: bool) -> RearmedRun
                 agent_type: None,
                 seed: None,
                 use_configured_command: false,
+                runs_in: None,
             })
             .expect("start prepared role over the daemon socket");
         assert!(
@@ -1927,6 +1928,7 @@ fn orchestration_remit_013_the_daemon_rearms_a_coordinator_no_client_is_watching
                 agent_type: None,
                 seed: None,
                 use_configured_command: false,
+                runs_in: None,
             })
             .expect("start prepared role over the daemon socket");
         assert!(

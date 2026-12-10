@@ -7015,6 +7015,7 @@ mod tests {
                 roles: vec![dot_agent_deck::event::ProjectRole {
                     name: role_name.clone(),
                     start: true,
+                    runs_in: Default::default(),
                 }],
             }],
             config_revision: None,

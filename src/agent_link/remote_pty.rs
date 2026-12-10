@@ -28,7 +28,7 @@
 //!
 //! The connections the agent makes inside the host to its hook socket and
 //! its agent attach socket reach this daemon two ways. From a host on link
-//! version [`COMMANDS_LINK_VERSION`] or later, while the link is up, each is
+//! version [`super::frame::COMMANDS_LINK_VERSION`] or later, while the link is up, each is
 //! a logical connection ([`conns`]) handed to this daemon's own hook socket
 //! or AGENT attach endpoint, bound to the pane the daemon started the agent
 //! in: the deck's commands work from the actor, through the same request
@@ -62,8 +62,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::frame::{
-    Attach, COMMANDS_LINK_VERSION, Event, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError,
-    MIN_LINK_VERSION, Sequenced, StartSpec, negotiate,
+    Attach, Event, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError, MIN_LINK_VERSION,
+    ROLE_LINK_VERSION, Sequenced, StartSpec, negotiate,
 };
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
@@ -390,6 +390,9 @@ impl RemoteLaunch {
             (start.rows, start.cols),
             Arc::clone(&self.watcher),
             self.session_key.clone(),
+            // Review B1: known before the link thread can admit a host, so a
+            // host too old for a role is refused at its first `Hello`.
+            start.role.is_some(),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
@@ -585,6 +588,14 @@ struct Gen {
     exit: Option<ExitStatus>,
 }
 
+/// The refusal of a role on a host whose link, `agreed`, is older than
+/// [`ROLE_LINK_VERSION`].
+fn role_link_refusal(agreed: u32) -> String {
+    format!(
+        "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {agreed}) cannot carry: rebuild the agent image"
+    )
+}
+
 impl LinkSession {
     #[allow(clippy::too_many_arguments)]
     fn open(
@@ -595,6 +606,7 @@ impl LinkSession {
         size: (u16, u16),
         watcher: Arc<Mutex<Option<LinkWatcher>>>,
         session_key: Option<String>,
+        needs_commands: bool,
     ) -> std::io::Result<Arc<Self>> {
         let session_key = match session_key {
             Some(key) => key,
@@ -628,7 +640,7 @@ impl LinkSession {
             in_sent: Mutex::new(0),
             attach_service: Mutex::new(attach_service),
             conns: Mutex::new(HashMap::new()),
-            needs_commands: AtomicBool::new(false),
+            needs_commands: AtomicBool::new(needs_commands),
             keepers: Mutex::new(0),
             link_version,
             mails: Mutex::new(HashMap::new()),
@@ -706,6 +718,15 @@ impl LinkSession {
         spec: StartSpec,
         receipt_spool: Option<PathBuf>,
     ) -> Result<RemoteReader, AgentPtyError> {
+        // Review B1: a role on a session whose host already agreed a link
+        // too old for one is refused here, before its START is sent.
+        if spec.role.is_some() {
+            self.core.needs_commands.store(true, Ordering::SeqCst);
+            let agreed = self.core.link_version.load(Ordering::SeqCst);
+            if agreed != 0 && agreed < ROLE_LINK_VERSION {
+                return Err(AgentPtyError::Spawn(role_link_refusal(agreed)));
+            }
+        }
         let owner = StatusOwner::of(&spec.env);
         if let (Some(pane_id), Some(agent_id)) = (owner.pane_id.clone(), owner.agent_id.clone()) {
             let mail = super::mail::MailLink::new(
@@ -728,9 +749,6 @@ impl LinkSession {
             .agent_type
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = spec.agent_type.clone();
-        if spec.role.is_some() {
-            self.core.needs_commands.store(true, Ordering::SeqCst);
-        }
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
         self.core.lock_gens().insert(
             spec.generation,
@@ -1162,9 +1180,11 @@ impl Core {
                         hello.link,
                     )));
                 };
-                if link < COMMANDS_LINK_VERSION && self.needs_commands.load(Ordering::SeqCst) {
+                // Audit L1: a role needs the commands, the mail and the
+                // doorbell's mode, so the floor is the newest of the three.
+                if link < ROLE_LINK_VERSION && self.needs_commands.load(Ordering::SeqCst) {
                     return Err(ConnectError::Fatal(format!(
-                        "this agent's role needs the deck's commands, which the agent image's dot-agent-deck (link protocol {}..={}) cannot carry: rebuild the agent image",
+                        "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {}..={}) cannot carry: rebuild the agent image",
                         hello.min_link, hello.link
                     )));
                 }
