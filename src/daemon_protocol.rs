@@ -1444,9 +1444,11 @@ pub const CAP_SUBSTRATE_AGENTS: &str = "substrate-agents";
 /// orchestration role by the `runs_in` its config gives it, and accepts the
 /// client's expected placement as `StartAgent.runs_in` /
 /// `StartPreparedAgent.runs_in` on a role start, refusing one the config does
-/// not agree with. A client sends a role's placement only to a daemon that
-/// named this on the same connection's `Hello`, and refuses to start a role
-/// configured for Substrate on a daemon that did not: an older daemon ignores
+/// not agree with. A client sends a role's placement only to a daemon whose
+/// `Hello` named this, on that `Hello`'s own connection when the daemon keeps
+/// it open (`hello-follow-on`) and on a new one when it does not, and refuses
+/// to start a role configured for Substrate on a daemon that did not name
+/// it (review N-R2-1): an older daemon ignores
 /// `runs_in` in the config and would start the role on its own machine. No
 /// [`PROTOCOL_VERSION`] bump: an additive capability and optional fields.
 /// Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
@@ -14101,48 +14103,103 @@ mod tests {
         );
     }
 
-    /// Scenario: A client starts an orchestration role without saying where it expects it to run, naming a directory whose config declares no such orchestration, then one whose config declares the orchestration but not the role. Each start is refused, saying what is missing, rather than run on the deck's machine; a directory with no config and a membership naming no directory, where no config places the role anywhere, still read as local.
+    /// Scenario: A client starts an orchestration role through the daemon's attach socket without saying where it expects it to run, naming a directory whose config declares no such orchestration, then one whose config declares the orchestration but not the role. Each start is refused, saying what is missing and that nothing was started, and the daemon holds no agent; a start in a directory with no config, and one whose membership names no directory, where no config places the role anywhere, start locally.
     #[spec("substrate/placement/008")]
-    #[test]
-    fn placement_008_a_role_its_config_does_not_declare_is_refused() {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn placement_008_a_role_its_config_does_not_declare_is_refused() {
+        use crate::daemon_client::{DaemonClient, StartAgentOptions};
         let dir = tempfile::tempdir().unwrap();
-        let membership = |name: &str, role: &str, cwd: bool| TabMembership::Orchestration {
-            name: name.into(),
-            role_index: 1,
-            role_name: role.into(),
-            is_start_role: false,
-            orchestration_cwd: cwd.then(|| dir.path().display().to_string()),
-            display_title: None,
-            orchestration_id: Some("orch-placement-008".into()),
+        let sock = dir.path().join("attach.sock");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = {
+            let sock = sock.clone();
+            let registry = registry.clone();
+            tokio::spawn(async move {
+                let _ = run_attach_server_with_counter(
+                    &sock,
+                    registry,
+                    event_tx,
+                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    state,
+                )
+                .await;
+            })
         };
-        assert_eq!(
-            configured_role_runs_in(&membership("team", "worker", true)),
-            Ok(RunsIn::Local),
-            "a directory with no config places the role nowhere"
-        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::net::UnixStream::connect(&sock).await.is_err() {
+            assert!(tokio::time::Instant::now() < deadline, "the socket came up");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let start = |name: &str, role: &str, cwd: bool| {
+            let membership = TabMembership::Orchestration {
+                name: name.into(),
+                role_index: 1,
+                role_name: role.into(),
+                is_start_role: false,
+                orchestration_cwd: cwd.then(|| project.display().to_string()),
+                display_title: None,
+                orchestration_id: Some("orch-placement-008".into()),
+            };
+            let client = DaemonClient::new(sock.clone());
+            let pane = format!("placement-008-{name}-{role}-{cwd}");
+            let cwd = project.display().to_string();
+            async move {
+                client
+                    .start_agent(StartAgentOptions {
+                        command: Some("cat".into()),
+                        cwd: Some(cwd),
+                        env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                            DOT_AGENT_DECK_PANE_ID.to_string(),
+                            pane,
+                        )]),
+                        tab_membership: Some(membership),
+                        ..StartAgentOptions::default()
+                    })
+                    .await
+            }
+        };
+        start("team", "worker", true)
+            .await
+            .expect("a directory with no config places the role nowhere: it starts locally");
+        start("team", "worker", false)
+            .await
+            .expect("a membership naming no directory names no config: it starts locally");
         std::fs::write(
-            dir.path().join(".dot-agent-deck.toml"),
+            project.join(".dot-agent-deck.toml"),
             "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n",
         )
         .unwrap();
-        let other = configured_role_runs_in(&membership("other", "worker", true)).unwrap_err();
-        assert!(
-            other.contains("no orchestration named \"other\""),
-            "{other}"
-        );
-        let role = configured_role_runs_in(&membership("team", "worker", true)).unwrap_err();
-        assert!(role.contains("no role \"worker\""), "{role}");
-        let refused = settle_role_runs_in(Err(role), None).unwrap_err();
-        assert!(refused.contains("Nothing was started"), "{refused}");
-        assert_eq!(
-            configured_role_runs_in(&membership("team", "orchestrator", true)),
-            Ok(RunsIn::Local)
-        );
-        assert_eq!(
-            configured_role_runs_in(&membership("team", "worker", false)),
-            Ok(RunsIn::Local),
-            "a membership naming no directory names no config"
-        );
+        let running = |registry: &AgentPtyRegistry| {
+            registry
+                .agent_records()
+                .into_iter()
+                .filter(|r| {
+                    r.pane_id_env
+                        .as_deref()
+                        .is_some_and(|p| p.starts_with("placement-008-"))
+                })
+                .count()
+        };
+        let before = running(&registry);
+        assert_eq!(before, 2, "control: the two local starts run");
+        for (name, role, missing) in [
+            ("other", "worker", "no orchestration named \"other\""),
+            ("team", "worker", "no role \"worker\""),
+        ] {
+            let refused = start(name, role, true).await.expect_err("refused");
+            let refused = refused.to_string();
+            assert!(refused.contains(missing), "{refused}");
+            assert!(refused.contains("Nothing was started"), "{refused}");
+        }
+        assert_eq!(running(&registry), before, "a refused start holds no agent");
+        registry.shutdown_all();
+        server.abort();
     }
 
     fn unread_for_test() -> Result<RunsIn, String> {

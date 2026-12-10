@@ -519,13 +519,6 @@ struct Core {
     failed: Mutex<Option<String>>,
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
-    /// Whom the relayed status events are from: the pane, the agent and the
-    /// hook capability the daemon started the generation with.
-    owner: Mutex<StatusOwner>,
-    /// The agent type the daemon started the generation as, as the hook
-    /// socket spells it (`claude_code`, `codex`): a relayed status event
-    /// naming another is refused. `None` when the daemon named none.
-    agent_type: Mutex<Option<String>>,
     /// Whether the host reports the keystrokes it is done with, so the
     /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
     /// otherwise (a link-version-1 host), it does.
@@ -593,18 +586,40 @@ impl StatusOwner {
 struct Gen {
     out: Option<mpsc::Sender<Vec<u8>>>,
     exit: Option<ExitStatus>,
+    /// Identity, fixed when the generation starts (review SF-R2-1, re-audit
+    /// N2): whom its relayed status events and its connections are from, the
+    /// pane, the agent and the hook capability the daemon started it with.
+    owner: StatusOwner,
+    /// The agent type the daemon started it as, as the hook socket spells it
+    /// (`claude_code`, `codex`): a relayed status event naming another is
+    /// refused. `None` when the daemon named none.
+    agent_type: Option<String>,
 }
 
-/// Whether a hook the host relayed whole may reach the daemon: while a
-/// generation runs, and, for a hook the host tagged with the generation it
-/// admitted it for (review SF1), only while that generation is the newest
-/// and has not exited.
-fn hook_is_live(gens: &HashMap<u32, Gen>, tagged: Option<u32>) -> bool {
+/// What a hook or connection the host admitted is bound to: the identity of
+/// the generation it came from, read with the check that it may still reach
+/// the daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    owner: StatusOwner,
+    agent_type: Option<String>,
+}
+
+/// The generation a hook or connection the host admitted for `tagged` is
+/// bound to, if it may reach the daemon. Tagged (review SF1): that
+/// generation, only while it is the newest the daemon started and has not
+/// exited. Untagged (an older host, which does not say): the newest
+/// generation still running, if any.
+fn live_generation(gens: &HashMap<u32, Gen>, tagged: Option<u32>) -> Option<&Gen> {
     match tagged {
-        Some(tagged) => {
-            gens.get(&tagged).is_some_and(|g| g.exit.is_none()) && gens.keys().all(|g| *g <= tagged)
-        }
-        None => gens.values().any(|g| g.exit.is_none()),
+        Some(tagged) => gens
+            .get(&tagged)
+            .filter(|g| g.exit.is_none() && gens.keys().all(|n| *n <= tagged)),
+        None => gens
+            .iter()
+            .filter(|(_, g)| g.exit.is_none())
+            .max_by_key(|(n, _)| **n)
+            .map(|(_, g)| g),
     }
 }
 
@@ -654,8 +669,6 @@ impl LinkSession {
             failed: Mutex::new(None),
             cleanup: Mutex::new(Some(cleanup)),
             watcher,
-            owner: Mutex::new(StatusOwner::default()),
-            agent_type: Mutex::new(None),
             input_window: AtomicBool::new(true),
             in_sent: Mutex::new(0),
             attach_service: Mutex::new(attach_service),
@@ -747,11 +760,13 @@ impl LinkSession {
                 .negotiation
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            self.core.needs_commands.store(true, Ordering::SeqCst);
+            // Review N-R2-2: checked before the need is raised, so a role
+            // refused here leaves a plain session's next greeting alone.
             let agreed = self.core.link_version.load(Ordering::SeqCst);
             if agreed != 0 && agreed < ROLE_LINK_VERSION {
                 return Err(AgentPtyError::Spawn(role_link_refusal(agreed)));
             }
+            self.core.needs_commands.store(true, Ordering::SeqCst);
         }
         let owner = StatusOwner::of(&spec.env);
         if let (Some(pane_id), Some(agent_id)) = (owner.pane_id.clone(), owner.agent_id.clone()) {
@@ -769,18 +784,17 @@ impl LinkSession {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(spec.generation, mail);
         }
-        *self.core.owner.lock().unwrap_or_else(|e| e.into_inner()) = owner;
-        *self
-            .core
-            .agent_type
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = spec.agent_type.clone();
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
+        // The generation's identity is published with it, in one insert:
+        // what an earlier generation's hook or connection is bound to is
+        // that generation's own, never this one's (review SF-R2-1).
         self.core.lock_gens().insert(
             spec.generation,
             Gen {
                 out: Some(tx),
                 exit: None,
+                owner,
+                agent_type: spec.agent_type.clone(),
             },
         );
         let generation = spec.generation;
@@ -931,6 +945,17 @@ impl Core {
 
     fn lock_gens(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Gen>> {
         self.gens.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The identity a hook or connection the host admitted for `tagged` is
+    /// bound to ([`live_generation`]), checked and read under one lock of the
+    /// generations, so a successor started in between cannot lend it its
+    /// own (re-audit N2).
+    fn identity_of(&self, tagged: Option<u32>) -> Option<Identity> {
+        live_generation(&self.lock_gens(), tagged).map(|g| Identity {
+            owner: g.owner.clone(),
+            agent_type: g.agent_type.clone(),
+        })
     }
 
     fn exit_status(&self, generation: u32) -> Option<ExitStatus> {
@@ -1256,6 +1281,74 @@ impl Core {
         }
     }
 
+    /// A hook the host relayed whole ([`Event::Hook`]): its status events
+    /// go to the daemon's hook socket, bound to the identity of the
+    /// generation it came from.
+    async fn hook_from_host(self: &Arc<Self>, event: Event) {
+        let Event::Hook {
+            conn, generation, ..
+        } = event
+        else {
+            return;
+        };
+        let relay = match (event.hook_bytes(), self.hook_socket.clone()) {
+            (Some(bytes), Some(socket)) => Some((bytes, socket)),
+            _ => None,
+        };
+        let Some((bytes, socket)) = relay else {
+            self.end.control(hook_end(conn));
+            return;
+        };
+        // A generation that has exited reports nothing more: its late hooks
+        // are dropped. A hook the host tagged with the generation it admitted
+        // it for (review SF1) goes only while that generation is the newest
+        // and has not exited, and the identity it is bound to is read with
+        // that check (review SF-R2-1), so an older one's hook is never read
+        // as its successor's.
+        let Some(Identity { owner, agent_type }) = self.identity_of(generation) else {
+            tracing::warn!(
+                conn,
+                "agent link: dropped a hook from an agent in Substrate that has already exited"
+            );
+            self.end.control(hook_end(conn));
+            return;
+        };
+        // Checked before taking a slot: a hook with nothing to relay never
+        // reaches the daemon's socket, so it holds no relay slot either.
+        let Relayable { lines, refused } = relayable_as(&bytes, &owner, agent_type.as_deref());
+        for why in &refused {
+            tracing::warn!(
+                conn,
+                refused = %why,
+                "agent link: refused a hook message from an agent in Substrate; only status events are relayed"
+            );
+        }
+        if lines.is_empty() {
+            self.end.control(hook_end(conn));
+            return;
+        }
+        // This pane's turn first, in order; then a daemon-wide slot, refused
+        // when there is none.
+        let Ok(own) = Arc::clone(&self.relays).acquire_owned().await else {
+            return;
+        };
+        let Ok(shared) = Arc::clone(&RELAYS).try_acquire_owned() else {
+            tracing::warn!(
+                conn,
+                "agent link: every hook relay is busy; refused a hook from an agent in Substrate"
+            );
+            self.end.control(hook_end(conn));
+            return;
+        };
+        tokio::spawn(relay_hook(
+            Arc::clone(&self.end),
+            socket,
+            conn,
+            lines,
+            (own, shared),
+        ));
+    }
+
     /// The generation's output queue, while it is open.
     fn out_of(&self, generation: u32) -> Option<mpsc::Sender<Vec<u8>>> {
         self.lock_gens()
@@ -1311,77 +1404,7 @@ impl Core {
                     self.finish(generation, status, None);
                 }
                 Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
-                    let Event::Hook {
-                        conn, generation, ..
-                    } = event
-                    else {
-                        unreachable!()
-                    };
-                    let relay = match (event.hook_bytes(), self.hook_socket.clone()) {
-                        (Some(bytes), Some(socket)) => Some((bytes, socket)),
-                        _ => None,
-                    };
-                    let Some((bytes, socket)) = relay else {
-                        self.end.control(hook_end(conn));
-                        continue;
-                    };
-                    // A generation that has exited reports nothing more:
-                    // its late hooks are dropped. A hook the host tagged
-                    // with the generation it admitted it for (review SF1)
-                    // goes only while that generation is the newest and
-                    // has not exited, so an older one's hook is never read
-                    // as its successor's.
-                    let live = hook_is_live(&self.lock_gens(), generation);
-                    if !live {
-                        tracing::warn!(
-                            conn,
-                            "agent link: dropped a hook from an agent in Substrate that has already exited"
-                        );
-                        self.end.control(hook_end(conn));
-                        continue;
-                    }
-                    // Checked before taking a slot: a hook with nothing to
-                    // relay never reaches the daemon's socket, so it holds
-                    // no relay slot either.
-                    let owner = self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let agent_type = self
-                        .agent_type
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    let Relayable { lines, refused } =
-                        relayable_as(&bytes, &owner, agent_type.as_deref());
-                    for why in &refused {
-                        tracing::warn!(
-                            conn,
-                            refused = %why,
-                            "agent link: refused a hook message from an agent in Substrate; only status events are relayed"
-                        );
-                    }
-                    if lines.is_empty() {
-                        self.end.control(hook_end(conn));
-                        continue;
-                    }
-                    // This pane's turn first, in order; then a daemon-wide
-                    // slot, refused when there is none.
-                    let Ok(own) = Arc::clone(&self.relays).acquire_owned().await else {
-                        continue;
-                    };
-                    let Ok(shared) = Arc::clone(&RELAYS).try_acquire_owned() else {
-                        tracing::warn!(
-                            conn,
-                            "agent link: every hook relay is busy; refused a hook from an agent in Substrate"
-                        );
-                        self.end.control(hook_end(conn));
-                        continue;
-                    };
-                    tokio::spawn(relay_hook(
-                        Arc::clone(&self.end),
-                        socket,
-                        conn,
-                        lines,
-                        (own, shared),
-                    ));
+                    self.hook_from_host(event).await
                 }
                 Inbound::Seq(Sequenced::ConnOpen {
                     conn,

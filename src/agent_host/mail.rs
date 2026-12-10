@@ -20,7 +20,8 @@
 //!   [`Mail::Sync`], whose [`Mail::Synced`] follows only a whole scan of the
 //!   spool that started after the sync arrived.
 //! - The records waiting for the daemon weigh at most [`HOST_MAIL_BYTES`]
-//!   (review NB1): past it the host sends no more and scans no further until
+//!   (review NB1): once fewer than one record's weight ([`MAIL_WEIGHT`])
+//!   is left under it, the host sends no more and scans no further until
 //!   the daemon acknowledges some, and a scan that had to leave a record
 //!   unsent answers no sync, so a [`Mail::Synced`] never passes a record the
 //!   host did not keep for the daemon.
@@ -43,7 +44,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::agent_link::frame::{Mail, PeerProc, Sequenced};
+use crate::agent_link::frame::{MAIL_WEIGHT, Mail, PeerProc, Sequenced};
 use crate::agent_link::log::HOST_MAIL_BYTES;
 use crate::agent_link::mail::{MAX_COPIES, copy_name};
 use crate::agent_link::session::LinkEnd;
@@ -417,7 +418,8 @@ impl Room {
     /// answer each sync a whole scan since its arrival covers.
     ///
     /// Review NB1: the records waiting in the link's log weigh at most
-    /// [`Self::mail_cap`]. With that much waiting nothing is scanned; a scan
+    /// [`Self::mail_cap`]. With too little room left under it for one more
+    /// record ([`MAIL_WEIGHT`], review SF-R2-2) nothing is scanned; a scan
     /// that meets a record past it leaves the record unsent (and unremembered,
     /// so the next scan finds it again), stops, and answers no sync.
     fn flush(&mut self, generation: u32) {
@@ -428,7 +430,7 @@ impl Room {
         let Some(scanner) = gen_room.scanner.as_mut() else {
             return;
         };
-        if waiting >= self.mail_cap {
+        if self.mail_cap.saturating_sub(waiting) < MAIL_WEIGHT {
             tracing::debug!(
                 waiting,
                 "agent host: the daemon has not acknowledged the records sent; scanning waits"
@@ -438,7 +440,7 @@ impl Room {
         let mut found = Collect {
             sent: &mut gen_room.sent,
             new: Vec::new(),
-            room: self.mail_cap - waiting,
+            room: self.mail_cap.saturating_sub(waiting),
             withheld: false,
         };
         let mut passes = 0;
@@ -1035,23 +1037,51 @@ mod tests {
         );
     }
 
-    /// Scenario: An agent in Substrate fills its receipt spool with many forged records while the daemon acknowledges nothing (the link is cut). The host keeps no more than its bound of records waiting for the daemon, however many scans pass, and answers no sync while a record is left unsent; once the daemon acknowledges, the rest go and the sync is answered after them.
+    /// Scenario: An agent in Substrate fills its receipt spool with many forged records while the daemon acknowledges nothing (the link is cut), under a bound of a whole number of records and under one that is not. The host keeps no more than its bound of records waiting for the daemon, however many scans pass, stops scanning once less than one record's room is left, and answers no sync while a record is left unsent; once the daemon acknowledges, the rest go and the sync is answered after them. A host started for production keeps its records under `HOST_MAIL_BYTES`, which leaves the log room for connections and output.
     #[spec("substrate/mail/012")]
     #[tokio::test]
     async fn mail_012_records_waiting_for_the_daemon_stay_under_the_bound() {
+        assert_eq!(
+            Sequenced::Mail(Mail::Record {
+                generation: 1,
+                msg: "m-00".into(),
+                a: 1,
+                e: 1,
+                stage: RecordStage::Committed,
+                cap: Cap([1; 16]).hex(),
+            })
+            .weight(),
+            MAIL_WEIGHT
+        );
+        // A whole number of records, and the same with room left over that
+        // fits none (the production bound is not a multiple either).
+        for cap in [MAIL_WEIGHT * 5, MAIL_WEIGHT * 5 + MAIL_WEIGHT / 3] {
+            records_stay_under(cap).await;
+        }
+        // The production wiring: `Mailroom::start` keeps records under
+        // `HOST_MAIL_BYTES`, and that bound leaves the host's log room for the
+        // connections' bytes and the agent's output.
+        let dir = tempfile::tempdir().unwrap();
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let room = Mailroom::start(link, dir.path().canonicalize().unwrap(), None, None);
+        assert_eq!(room.call(|r| r.mail_cap).await, Some(HOST_MAIL_BYTES));
+        let shared = HOST_MAIL_BYTES
+            .checked_add(crate::agent_link::log::HOST_CONN_BYTES)
+            .expect("the bounds add up");
+        assert!(
+            shared < crate::agent_link::log::HOST_LOG_BYTES,
+            "records and connections may fill {shared} of the host log's {} bytes",
+            crate::agent_link::log::HOST_LOG_BYTES
+        );
+        const { assert!(HOST_MAIL_BYTES >= MAIL_WEIGHT * 1024, "room for records") };
+    }
+
+    /// [`mail_012_records_waiting_for_the_daemon_stay_under_the_bound`]
+    /// under the bound `cap`.
+    async fn records_stay_under(cap: usize) {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let link = Arc::new(LinkEnd::new(Bound::HOST));
-        let one = Sequenced::Mail(Mail::Record {
-            generation: 1,
-            msg: "m-00".into(),
-            a: 1,
-            e: 1,
-            stage: RecordStage::Committed,
-            cap: Cap([1; 16]).hex(),
-        })
-        .weight();
-        let cap = one * 5;
         let room = Mailroom::start_capped(Arc::clone(&link), base, None, None, cap);
         let instance = room
             .open(1, "worker".into(), "agent-1".into())
@@ -1074,13 +1104,20 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, Mail::Synced { n: 7, .. }))
         };
+        room.flush().await;
+        let scanned = room.call(|r| r.gens.get(&1).map(|g| g.cycles)).await;
         for _ in 0..10 {
             room.flush().await;
             let waiting = link.with_out(|out| out.record_bytes());
-            assert!(waiting <= cap, "{waiting} > {cap}");
+            assert!(waiting <= cap, "{cap}: {waiting} > {cap}");
         }
-        assert_eq!(records(&link).len(), 5, "{:?}", records(&link));
-        assert!(!answered(&link), "a sync passed records left unsent");
+        assert_eq!(records(&link).len(), 5, "{cap}: {:?}", records(&link));
+        assert_eq!(
+            room.call(|r| r.gens.get(&1).map(|g| g.cycles)).await,
+            scanned,
+            "{cap}: the spool was scanned again with no room for a record"
+        );
+        assert!(!answered(&link), "{cap}: a sync passed records left unsent");
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..20 {
             seen.extend(records(&link));
@@ -1092,8 +1129,11 @@ mod tests {
             assert!(link.with_out(|out| out.record_bytes()) <= cap);
         }
         seen.extend(records(&link));
-        assert!(answered(&link), "the sync is answered once everything went");
-        assert_eq!(seen.len(), forged, "{seen:?}");
+        assert!(
+            answered(&link),
+            "{cap}: the sync is answered once everything went"
+        );
+        assert_eq!(seen.len(), forged, "{cap}: {seen:?}");
     }
 
     /// Scenario: An agent replaces its copies directory with a link to another directory it owns, then the deck sends a long message's copy. The host does not follow the link: nothing is written in the linked directory, and the copy is refused rather than kept there.

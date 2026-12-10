@@ -20978,11 +20978,25 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the window while a start is spawning (it is the same `running = None` read, too short to hit deterministically), a carried connection's `CONN_OPEN` generation (the same snapshot stamps it), or anything without `python3` for the second half (it prints `SKIP:`).
 - **Platform coverage:** mac+linux.
 
-##### substrate/host/010 — The daemon drops a hook tagged with a generation that is not its newest running one.
-- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`).
-- **Agent:** none.
-- **Asserts:** with generation 1 exited and 2 running, a hook tagged 1 or 3 is dropped and one tagged 2 is taken; an untagged hook (an older host) is taken while a generation runs; a hook tagged with a generation the daemon has replaced is dropped even before that generation's exit arrives; nothing is taken once every generation has exited.
-- **Does not assert:** the relay that follows (`substrate/relay/*`), or the host's tagging (`substrate/host/009`).
+##### substrate/host/010 — The daemon drops a hook tagged with a generation that is not its newest running one, and binds the rest to their own generation.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), the daemon's own hook handler (`Core::hook_from_host`, what the link's consumer calls for each `EVENT {hook}`) on a real session, relaying to a hook socket the test listens on.
+- **Agent:** none (status lines naming no agent or capability).
+- **Asserts:** with generations 1 and 2 both running, a hook tagged 1 is answered at once and nothing reaches the socket, while one tagged 2, or untagged (an older host), reaches it with generation 2's agent id and capability filled in; once 1 exits, a hook tagged 1 or 3 is dropped and one tagged 2 still goes; once 2 exits, an untagged hook and one tagged 2 are dropped.
+- **Does not assert:** the relay's reply to the host (`substrate/relay/*`), the host's tagging (`substrate/host/009`), or a hook arriving between a check and a later read of the identity (the two are one lookup, so there is no such window to pause in).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/011 — A replaced generation's connection is refused, never given its successor's identity.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), the daemon's `Core::open_conn` on a real session whose host never answers.
+- **Agent:** none (an attach service that records what each connection is bound to).
+- **Asserts:** a `CONN_OPEN` for generation 1 while it is the newest is bound to generation 1's capability; after generation 2 starts, with generation 1's exit not yet arrived, a `CONN_OPEN` for generation 1 reaches no attach service, and one for generation 2 is bound to generation 2's capability.
+- **Does not assert:** a hook connection's line filter (`substrate/commands/*`), or a generation ending between the check and the connection's insert (the open checks again after the insert; no test pauses there).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/012 — Connections opened while the daemon acknowledges nothing stay under the host's connection bound.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` with an attached daemon that acknowledges nothing.
+- **Agent:** none (the test process is the peer; each connection ends at once).
+- **Asserts:** with the log filled to within two connections' lifetimes of `HOST_CONN_BYTES`, eight connections in a row leave the connections' bytes, opens and peer evidence included, at or under the bound after each; at least one is not carried, each carried hook has its peer evidence, and once the daemon acknowledges everything the next connection is carried.
+- **Does not assert:** a real reconnecting link (the test marks the daemon attached), the attach socket (it goes through the same `serve`), or what concurrent opens may add before their ends.
 - **Platform coverage:** mac+linux.
 
 #### substrate/commands
@@ -21069,18 +21083,26 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Platform coverage:** mac+linux.
 
 ##### substrate/placement/008 — A role start its config does not declare is refused.
-- **Layer:** L1/fast unit (`src/daemon_protocol.rs`).
-- **Agent:** none.
-- **Asserts:** with no expectation from the client, a role named in a directory whose config declares no such orchestration, or declares the orchestration without the role, is refused with what is missing and "Nothing was started"; a declared local role reads as local, and a directory with no config and a membership naming no directory still read as local.
-- **Does not assert:** the start arm's reply (it wraps this answer with `start-agent:`), or a pinned start (`substrate/placement/004`).
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`), a real attach server in-process driven by `DaemonClient::start_agent`, so the `StartAgent` arm's own config lookup decides.
+- **Agent:** none (`cat` as the role's command).
+- **Asserts:** with no expectation from the client, a role start in a directory with no config and one whose membership names no directory each start locally; once the directory's config declares no such orchestration, or declares the orchestration without the role, each start is refused with what is missing and "Nothing was started", and the daemon holds no agent for it.
+- **Does not assert:** a pinned start (`substrate/placement/004`), or the prepared start's verified snapshot (`substrate/placement/007`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/placement/009 — The desktop refuses an orchestration launch whose roles' placement it cannot hold.
-- **Layer:** L1/fast unit (`src/daemon_client.rs`'s `launch_placement_refusal`, which the desktop app's `start_orchestration_on` calls before preparing).
-- **Agent:** none.
-- **Asserts:** a daemon naming `substrate-role-placement` is not refused; one naming only `substrate-agents` is refused with the upgrade sentence; one naming neither (it predates Substrate) is not refused, since the app reads no project config itself.
-- **Does not assert:** the launch command's wiring (it calls this before preparing), or a real older daemon.
+- **Layer:** L1/fast unit (`src/daemon_client.rs`'s `launch_placement_refusal`), and the desktop app's own launch (`start_orchestration_action` in `desktop/src-tauri/src/daemon_bridge.rs`'s tests) against a real in-process daemon reached through a relay that leaves `substrate-role-placement` out of its Hello.
+- **Agent:** none (`sh` stand-ins as the roles' commands).
+- **Asserts:** a daemon naming `substrate-role-placement` is not refused; one naming only `substrate-agents` is refused with the upgrade sentence; one naming neither (it predates Substrate) is not refused, since the app reads no project config itself. Through the withholding relay, the desktop's launch of an approved orchestration fails with "too old to run roles in Substrate", no `prepare-orchestration` or start reaches the daemon, and it holds no agent; through a relay that withholds nothing, the same launch starts.
+- **Does not assert:** a real released daemon (the relay stands in for one), or a daemon that names neither capability (the documented gap in `docs/substrate.md`).
 - **Platform coverage:** mac+linux.
+
+##### substrate/placement/010 — A prepared role start on a daemon without the prepared-role verb is unsupported.
+- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`).
+- **Agent:** none.
+- **Asserts:** through the protocol gate, against a daemon whose Hello names neither `prepared-role-command` nor `hello-follow-on`, `start_prepared_role_placed` answers unsupported rather than an error, and only Hello reaches the daemon.
+- **Does not assert:** a daemon that names `prepared-role-command` without `hello-follow-on` (the start then goes on a connection of its own, which the gate refuses), or the placement checks (`substrate/placement/007`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
@@ -21163,8 +21185,8 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/mail/012 — Records waiting for the daemon stay under the host's bound, and a sync waits for the rest.
 - **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
 - **Agent:** none (the test publishes forged records as the agent's receiver would).
-- **Asserts:** with 23 records in the spool, a cap of five records' weight and nothing acknowledged, ten flushes leave the log's records at or under the cap and exactly five sent, and a pending `MAIL {sync}` is not answered; acknowledging lets later flushes send the rest until every record has been sent, and the sync is answered.
-- **Does not assert:** the production 1 MiB cap's size (the test passes a small one), or a link cut end to end (the test simply never acknowledges).
+- **Asserts:** a record weighs `MAIL_WEIGHT`; for a cap of five records' weight and for one a third of a record larger, with 23 records in the spool and nothing acknowledged, ten flushes leave the log's records at or under the cap, exactly five sent and the spool not scanned again, and a pending `MAIL {sync}` is not answered; acknowledging lets later flushes send the rest until every record has been sent, and the sync is answered. A mailroom started as production starts it keeps records under `HOST_MAIL_BYTES`, and that bound and `HOST_CONN_BYTES` together stay under `HOST_LOG_BYTES`.
+- **Does not assert:** the production 1 MiB cap filled (the flushes use small caps), or a link cut end to end (the test simply never acknowledges).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/mail/013 — A link planted in place of the copies directory is not followed.

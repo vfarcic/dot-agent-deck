@@ -29,7 +29,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
 
-use super::{Core, RELAYS, StatusOwner};
+use super::{Core, Identity, RELAYS, StatusOwner};
 use crate::agent_link::frame::{
     CONN_CHUNK, ConnKind, MAIL_LINK_VERSION, MAX_HOOK_BYTES, Mail, Sequenced,
 };
@@ -131,17 +131,16 @@ impl Core {
             );
             self.tell_closed(conn);
         };
-        let live = self
-            .lock_gens()
-            .get(&generation)
-            .is_some_and(|g| g.exit.is_none());
-        if !live {
-            return refuse("its generation is not running");
-        }
+        // Bound to the identity of the generation the host admitted it for,
+        // read with the check that it is the newest running one (review
+        // SF-R2-1): a replaced generation's connection is refused, never
+        // given its successor's capability.
+        let Some(Identity { owner, agent_type }) = self.identity_of(Some(generation)) else {
+            return refuse("its generation is not the newest running one");
+        };
         if self.lock_conns().len() >= CONNS_PER_PANE {
             return refuse("the pane holds as many connections as it may");
         }
-        let owner = self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(pane_id) = owner.pane_id.clone() else {
             return refuse("the link knows no pane");
         };
@@ -186,11 +185,13 @@ impl Core {
                 handle: Arc::clone(&handle),
             },
         );
-        let agent_type = self
-            .agent_type
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        // The generation may have ended between the check and the insert:
+        // `finish` marks it exited before it closes its connections, so
+        // either it saw this one or this sees its exit.
+        if self.identity_of(Some(generation)).is_none() {
+            self.lock_conns().remove(&conn);
+            return refuse("its generation ended while it opened");
+        }
         let mail = self.link_version.load(Ordering::SeqCst) >= MAIL_LINK_VERSION;
         let filter =
             (kind == ConnKind::Hook).then(|| LineFilter::new(owner, agent_type).mail(mail));

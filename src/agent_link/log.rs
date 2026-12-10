@@ -28,9 +28,11 @@ pub const HOST_LOG_HOOKS: usize = 4096;
 pub const DAEMON_LOG_BYTES: usize = 256 << 10;
 
 /// The host's outbound log keeps at most this many bytes of logical
-/// connection frames ([`Sequenced::is_conn`]) waiting for the daemon. They
-/// are never shed: past it, the host stops reading the agent's connections
-/// until the daemon has caught up.
+/// connection frames ([`Sequenced::is_conn`]) and the peer evidence opened
+/// with them (`MAIL {peer}`) waiting for the daemon, give or take what the
+/// connections already open add before they end. They are never shed: past
+/// it, the host stops reading the agent's connections, and opens no new one,
+/// until the daemon has caught up (re-audit N1).
 pub const HOST_CONN_BYTES: usize = 4 << 20;
 
 /// The host's outbound log keeps at most this many bytes of receipt records
@@ -91,7 +93,7 @@ pub struct OutLog {
     bytes: usize,
     /// What the kept `IN` entries weigh.
     in_bytes: usize,
-    /// What the kept logical connection entries weigh.
+    /// What the kept logical connection entries weigh ([`is_conn_entry`]).
     conn_bytes: usize,
     /// What the kept receipt records weigh ([`is_record`]).
     record_bytes: usize,
@@ -143,7 +145,7 @@ impl OutLog {
         self.entries.is_empty()
             || !(self.bytes + weight > max_bytes
                 || (keystrokes && self.in_bytes + weight > max_bytes / 2)
-                || (body.is_conn() && self.conn_bytes + weight > max_bytes / 4))
+                || (is_conn_entry(body) && self.conn_bytes + weight > max_bytes / 4))
     }
 
     pub fn push(&mut self, body: Sequenced) -> Result<u64, LogFull> {
@@ -173,7 +175,7 @@ impl OutLog {
         if matches!(body, Sequenced::In(_)) {
             self.in_bytes += body.weight();
         }
-        if body.is_conn() {
+        if is_conn_entry(&body) {
             self.conn_bytes += body.weight();
         }
         if is_record(&body) {
@@ -247,7 +249,7 @@ impl OutLog {
         if matches!(body, Sequenced::In(_)) {
             self.in_bytes -= body.weight();
         }
-        if body.is_conn() {
+        if is_conn_entry(body) {
             self.conn_bytes -= body.weight();
         }
         if is_record(body) {
@@ -299,7 +301,8 @@ impl OutLog {
         self.bytes
     }
 
-    /// The bytes the kept logical connection entries weigh.
+    /// The bytes the kept logical connection entries weigh
+    /// ([`is_conn_entry`]).
     pub fn conn_bytes(&self) -> usize {
         self.conn_bytes
     }
@@ -326,6 +329,12 @@ const GAP_WEIGHT: usize = 64;
 
 fn is_hook(body: &Sequenced) -> bool {
     matches!(body, Sequenced::Event(Event::Hook { .. }))
+}
+
+/// Whether `body` counts against the logical connections' bound: one of
+/// their frames, or the peer evidence the host sends when it opens one.
+fn is_conn_entry(body: &Sequenced) -> bool {
+    body.is_conn() || matches!(body, Sequenced::Mail(super::frame::Mail::Peer { .. }))
 }
 
 fn is_record(body: &Sequenced) -> bool {

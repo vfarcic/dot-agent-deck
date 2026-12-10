@@ -2408,6 +2408,32 @@ impl DaemonClient {
         ),
         ClientError,
     > {
+        let (rd, wr, capabilities, incarnation) = self.protocol_hello_asking(follow_on).await?;
+        if follow_on && !capabilities.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON) {
+            return Err(ClientError::Server(
+                "the daemon cannot serve a request on the connection that checked its protocol"
+                    .into(),
+            ));
+        }
+        Ok((rd, wr, capabilities, incarnation))
+    }
+
+    /// [`Self::protocol_hello`] without its last check: with `follow_on` the
+    /// `Hello` asks to keep the connection open, and whether the daemon
+    /// agreed (it named [`crate::daemon_protocol::CAP_HELLO_FOLLOW_ON`]) is
+    /// the caller's to read from the capabilities returned.
+    async fn protocol_hello_asking(
+        &self,
+        follow_on: bool,
+    ) -> Result<
+        (
+            TransportReadHalf,
+            TransportWriteHalf,
+            DaemonCapabilities,
+            Incarnation,
+        ),
+        ClientError,
+    > {
         let local = crate::daemon_protocol::PROTOCOL_VERSION;
         let checked = async {
             let (mut rd, mut wr) = self.connect().await?;
@@ -2458,12 +2484,6 @@ impl DaemonClient {
             if !bound.same_process(&incarnation) {
                 return Err(ClientError::DaemonRestarted);
             }
-        }
-        if follow_on && !capabilities.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON) {
-            return Err(ClientError::Server(
-                "the daemon cannot serve a request on the connection that checked its protocol"
-                    .into(),
-            ));
         }
         Ok((rd, wr, capabilities, incarnation))
     }
@@ -3837,11 +3857,16 @@ impl DaemonClient {
     /// [`crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT`] on this call's
     /// own `Hello`, the placement is sent as the start's expected placement,
     /// and the daemon refuses a start its verified config does not agree
-    /// with. To one that does not, a [`crate::daemon_protocol::RunsIn::Substrate`]
+    /// with. To one that advertises
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`] without it, every
     /// role is refused here with
     /// [`crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD`] and nothing
-    /// sent, because such a daemon would start it on its own machine; a local
-    /// role is started as before.
+    /// sent, local roles included: such a daemon reports every role as local
+    /// whatever its config says ([`prepared_role_placement_to_send`]). To one
+    /// that advertises neither (it predates Substrate), a
+    /// [`crate::daemon_protocol::RunsIn::Substrate`] role is refused the same
+    /// way, because it would start the role on its own machine, and a local
+    /// role is started with no placement sent.
     pub async fn start_prepared_role_placed(
         &self,
         opts: StartAgentOptions,
@@ -3883,7 +3908,10 @@ impl DaemonClient {
         ClientError,
     > {
         let (rd, wr, caps) = if self.protocol_gate || self.bound.is_some() {
-            let (rd, wr, caps, _) = self.protocol_hello(true).await?;
+            // Review N-R2-4: a daemon that does not keep the connection open
+            // is still read, so a start it cannot take reads as unsupported
+            // rather than as a failed follow-on.
+            let (rd, wr, caps, _) = self.protocol_hello_asking(true).await?;
             (rd, wr, caps)
         } else {
             let (mut rd, mut wr) = self.connect().await?;
@@ -10666,6 +10694,28 @@ mod tests {
         assert_eq!(conn.len(), 2, "one Hello, then the start: {conn:?}");
         assert_eq!(conn[0]["op"], "hello", "{conn:?}");
         assert_eq!(conn[1]["runs_in"], "substrate", "{conn:?}");
+    }
+
+    /// Scenario: The desktop's prepared role start goes, through its protocol gate, to a fake daemon whose Hello names neither the prepared-role verb nor `hello-follow-on`. The start reads as unsupported, as against an ungated client, rather than failing on the follow-on, and nothing but Hello reaches the daemon.
+    #[spec("substrate/placement/010")]
+    #[cfg(unix)]
+    #[test]
+    fn placement_010_a_prepared_role_on_a_daemon_without_the_verb_is_unsupported() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (result, ops) = runtime.block_on(role_start_against(
+            vec![crate::daemon_protocol::CAP_SUBSTRATE_AGENTS.to_string()],
+            crate::daemon_protocol::RunsIn::Local,
+            true,
+        ));
+        assert_eq!(result.expect("an answer, not an error"), "unsupported");
+        assert!(
+            ops.iter().flatten().all(|op| op["op"] == "hello"),
+            "nothing but Hello: {ops:?}"
+        );
     }
 
     /// PRD #1223 M7 — an authoring start withholds against the two older daemons

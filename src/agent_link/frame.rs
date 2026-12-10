@@ -314,6 +314,12 @@ pub struct PeerProc {
     pub exe: Option<String>,
 }
 
+/// What a `MAIL` entry other than a peer's evidence or a copy weighs in the
+/// log ([`Sequenced::weight`]): every receipt record weighs this, whatever
+/// it says, so a bound on records is a whole number of them only when it is
+/// a multiple of this (review SF-R2-2).
+pub const MAIL_WEIGHT: usize = 192;
+
 impl Sequenced {
     /// The bytes this entry holds, which the log's bounds count.
     pub fn weight(&self) -> usize {
@@ -321,9 +327,16 @@ impl Sequenced {
             Sequenced::In(bytes) | Sequenced::Out { bytes, .. } => bytes.len() + 16,
             Sequenced::Event(Event::Hook { data, .. }) => data.len() + 32,
             Sequenced::ConnData { bytes, .. } => bytes.len() + 16,
-            Sequenced::Mail(Mail::Peer { chain, .. }) => 64 + chain.len() * 96,
-            Sequenced::Mail(Mail::Copy { text, .. }) => text.len() + 192,
-            Sequenced::Mail(_) => 192,
+            // The executables' paths are counted too (re-audit N1): they
+            // are the part of the evidence whose length the agent decides.
+            Sequenced::Mail(Mail::Peer { chain, .. }) => {
+                64 + chain
+                    .iter()
+                    .map(|p| 96 + p.exe.as_ref().map_or(0, String::len))
+                    .sum::<usize>()
+            }
+            Sequenced::Mail(Mail::Copy { text, .. }) => text.len() + MAIL_WEIGHT,
+            Sequenced::Mail(_) => MAIL_WEIGHT,
             _ => 64,
         }
     }

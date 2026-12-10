@@ -1865,43 +1865,275 @@ fn a_pane_on_an_agent_host_is_spawned_as_an_agent_pane() {
     registry.shutdown_all();
 }
 
-/// Scenario: The host relays a whole hook connection tagged with the generation it admitted it for, while the daemon runs a later generation of the same pane. The daemon drops the earlier generation's hook and takes the running one's; an untagged hook from an older host is taken while any generation runs, and nothing is taken once every generation has exited.
+/// Scenario: The host relays whole hooks, tagged with the generation it admitted each for or untagged, to a daemon running generations 1 and 2 of one pane, before and after each exits. A hook tagged with the newest running generation, or untagged while one runs, reaches the daemon's hook socket carrying that generation's own agent id and capability; one tagged with a replaced, unknown or exited generation is answered at once and nothing of it reaches the socket.
 #[spec("substrate/host/010")]
 #[test]
 fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
-    use super::{Gen, hook_is_live};
+    use crate::agent_link::frame::{Event, Frame};
     use portable_pty::ExitStatus;
-    use std::collections::HashMap;
-    let running = || Gen {
-        out: None,
-        exit: None,
+    let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let socket = dir.path().join("daemon-hook.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let (got_tx, got) = std::sync::mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut text = String::new();
+            let _ = stream.read_to_string(&mut text);
+            for line in text.lines().filter(|l| !l.is_empty()) {
+                let _ = got_tx.send(serde_json::from_str(line).unwrap());
+            }
+        }
+    });
+    let session = super::LinkSession::open(
+        Arc::new(NeverAnswers),
+        Some(socket),
+        None,
+        Box::new(|| {}),
+        (24, 80),
+        Arc::new(std::sync::Mutex::new(None)),
+        None,
+        false,
+    )
+    .expect("the session opens");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    // A status event naming no agent or capability: the daemon fills them
+    // in from the generation the hook is bound to.
+    let line = serde_json::json!({
+        "session_id": "s-10",
+        "agent_type": "claude_code",
+        "event_type": "thinking",
+        "timestamp": "2026-12-08T00:00:00Z",
+        "pane_id": "p-10",
+    })
+    .to_string()
+        + "\n";
+    let mut conn = 0;
+    let mut hook = |generation: Option<u32>| -> Option<serde_json::Value> {
+        conn += 1;
+        runtime.block_on(session.core.hook_from_host(Event::hook_of(
+            conn,
+            line.as_bytes(),
+            generation,
+        )));
+        let answered = runtime.block_on(async {
+            let mut control = session.core.end.control_rx_for_test().lock().await;
+            let mut answered = false;
+            while let Ok(frame) = control.try_recv() {
+                answered |=
+                    matches!(frame, Frame::HookReply { conn: c, fin: true, .. } if c == conn);
+            }
+            answered
+        });
+        if answered {
+            return None;
+        }
+        Some(
+            got.recv_timeout(Duration::from_secs(10))
+                .expect("a hook that was not answered at once reaches the daemon"),
+        )
     };
-    let exited = || Gen {
-        out: None,
-        exit: Some(ExitStatus::with_exit_code(0)),
+    let bound_to = |relayed: Option<serde_json::Value>| {
+        relayed.map(|line| (line["agent_id"].clone(), line["token"].clone()))
     };
-    let mut gens = HashMap::new();
-    gens.insert(1, exited());
-    gens.insert(2, running());
-    assert!(
-        !hook_is_live(&gens, Some(1)),
+    let generation = |n: u32| {
+        Some((
+            serde_json::json!(format!("agent-{n}")),
+            serde_json::json!(format!("token-{n}")),
+        ))
+    };
+
+    let _first = session
+        .start_generation(identity_spec(1, "p-10", "agent-1", "token-1"), None)
+        .expect("generation 1 starts");
+    assert_eq!(
+        bound_to(hook(Some(1))),
+        generation(1),
+        "control: the running generation's hook"
+    );
+    // Generation 2 starts before generation 1's exit arrives.
+    let _second = session
+        .start_generation(identity_spec(2, "p-10", "agent-2", "token-2"), None)
+        .expect("generation 2 starts");
+    assert_eq!(
+        bound_to(hook(Some(1))),
+        None,
+        "a hook of the replaced generation"
+    );
+    assert_eq!(
+        bound_to(hook(Some(2))),
+        generation(2),
+        "the newest generation's hook"
+    );
+    assert_eq!(
+        bound_to(hook(None)),
+        generation(2),
+        "an older host's untagged hook"
+    );
+    session.core.finish(1, ExitStatus::with_exit_code(0), None);
+    assert_eq!(
+        bound_to(hook(Some(1))),
+        None,
         "the retired generation's hook"
     );
-    assert!(
-        hook_is_live(&gens, Some(2)),
-        "the running generation's hook"
-    );
-    assert!(
-        !hook_is_live(&gens, Some(3)),
+    assert_eq!(
+        bound_to(hook(Some(3))),
+        None,
         "a generation the daemon never started"
     );
-    assert!(hook_is_live(&gens, None), "an older host's untagged hook");
-    // A hook admitted for a generation the daemon has since replaced, even
-    // before the older one's exit arrives.
-    gens.insert(1, running());
-    assert!(!hook_is_live(&gens, Some(1)));
-    gens.insert(2, exited());
-    gens.insert(1, exited());
-    assert!(!hook_is_live(&gens, None));
-    assert!(!hook_is_live(&gens, Some(2)));
+    assert_eq!(
+        bound_to(hook(Some(2))),
+        generation(2),
+        "the running generation's hook"
+    );
+    session.core.finish(2, ExitStatus::with_exit_code(0), None);
+    assert_eq!(
+        bound_to(hook(None)),
+        None,
+        "an untagged hook with nothing running"
+    );
+    assert_eq!(
+        bound_to(hook(Some(2))),
+        None,
+        "the exited generation's hook"
+    );
+    session.end();
+}
+
+/// A transport whose dial never completes: the session stays `starting`,
+/// so a test drives its [`super::Core`] without any host answering.
+#[derive(Debug)]
+struct NeverAnswers;
+
+impl crate::agent_link::transport::LinkTransport for NeverAnswers {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(std::future::pending())
+    }
+
+    fn describe(&self) -> String {
+        "never answers".into()
+    }
+}
+
+/// The start of generation `generation` of pane `pane`, started with
+/// agent id `agent` and hook capability `token`.
+fn identity_spec(generation: u32, pane: &str, agent: &str, token: &str) -> super::StartSpec {
+    super::StartSpec {
+        generation,
+        agent_type: Some("claude_code".into()),
+        command: Some("cat".into()),
+        shell: None,
+        cwd: None,
+        env: vec![
+            ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
+            ("DOT_AGENT_DECK_AGENT_ID".into(), agent.into()),
+            ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), token.into()),
+        ],
+        rows: 24,
+        cols: 80,
+        role: None,
+    }
+}
+
+/// Scenario: Start generation 1 of a pane, then generation 2 before generation 1's exit arrives, and have the host open a connection for each. Generation 1's connection, opened while it was the newest, is bound to its own pane capability; once generation 2 has started, generation 1's connection is refused rather than bound to generation 2's capability, and generation 2's is bound to its own.
+#[spec("substrate/host/011")]
+#[test]
+fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
+    use crate::agent_link::frame::ConnKind;
+    let bound = Arc::new(std::sync::Mutex::new(Vec::<
+        crate::control_plane::BoundCaller,
+    >::new()));
+    let sink = Arc::clone(&bound);
+    let service: super::conns::AgentAttachService = Arc::new(move |_stream, caller| {
+        sink.lock().unwrap().push(caller);
+    });
+    let session = super::LinkSession::open(
+        Arc::new(NeverAnswers),
+        None,
+        Some(service),
+        Box::new(|| {}),
+        (24, 80),
+        Arc::new(std::sync::Mutex::new(None)),
+        None,
+        false,
+    )
+    .expect("the session opens");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let _first = session
+        .start_generation(identity_spec(1, "p-11", "agent-1", "token-1"), None)
+        .expect("generation 1 starts");
+    session.core.open_conn(1, ConnKind::Attach, 1);
+    assert_eq!(
+        bound
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|c| c.token)
+            .collect::<Vec<_>>(),
+        vec![Some("token-1".to_string())],
+        "control: the running generation's connection is bound to it"
+    );
+
+    // Generation 2 starts; generation 1's exit has not arrived.
+    let _second = session
+        .start_generation(identity_spec(2, "p-11", "agent-2", "token-2"), None)
+        .expect("generation 2 starts");
+    session.core.open_conn(2, ConnKind::Attach, 1);
+    assert!(
+        bound.lock().unwrap().is_empty(),
+        "a connection of the replaced generation was bound: {:?}",
+        bound.lock().unwrap()
+    );
+    session.core.open_conn(3, ConnKind::Attach, 2);
+    assert_eq!(
+        bound
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|c| c.token)
+            .collect::<Vec<_>>(),
+        vec![Some("token-2".to_string())],
+        "the newest generation's connection is bound to its own capability"
+    );
+    session.end();
+}
+
+/// Review N-R2-2: a role refused on a session whose host already agreed a
+/// link too old for one leaves the session's need for the deck's commands
+/// as it was, so the plain session's next greeting is not refused for it.
+#[test]
+fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
+    let session = super::LinkSession::open(
+        Arc::new(NeverAnswers),
+        None,
+        None,
+        Box::new(|| {}),
+        (24, 80),
+        Arc::new(std::sync::Mutex::new(None)),
+        None,
+        false,
+    )
+    .expect("the session opens");
+    session.core.link_version.store(3, Ordering::SeqCst);
+    let mut spec = identity_spec(1, "p-n2", "agent-1", "token-1");
+    spec.role = Some(serde_json::json!({"role_name": "worker"}));
+    assert!(session.start_generation(spec, None).is_err(), "refused");
+    assert!(
+        !session.core.needs_commands.load(Ordering::SeqCst),
+        "the refused role raised the session's need"
+    );
+    session.end();
 }

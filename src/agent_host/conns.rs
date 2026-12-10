@@ -19,9 +19,12 @@
 //! Bounds:
 //! - at most [`CONNECTIONS`] connections at once, across both sockets; the
 //!   next waits in the socket's backlog;
-//! - the bytes of logical connections waiting in the host's log are capped
-//!   at [`HOST_CONN_BYTES`]: past it the host stops reading the agent's
-//!   connections until the daemon catches up, and never sheds them;
+//! - the bytes of logical connections waiting in the host's log, their
+//!   peer evidence included, are capped at [`HOST_CONN_BYTES`]: past it the
+//!   host stops reading the agent's connections until the daemon catches
+//!   up, and never sheds them; a new connection is opened only with room
+//!   under it for its open, its peer evidence and its end (re-audit N1), and
+//!   one that finds none within [`OPEN_WAIT`] is not carried;
 //! - the daemon's bytes for one connection wait in a queue of
 //!   [`REPLY_QUEUE`] chunks: a connection whose agent does not read them is
 //!   closed rather than allowed to hold the link back;
@@ -46,6 +49,18 @@ pub const REPLY_QUEUE: usize = 64;
 
 /// The longest one connection lasts.
 pub const CONN_LIFETIME: Duration = Duration::from_secs(300);
+
+/// How long a connection waits for room in the log to be opened in
+/// ([`serve`]) before it is not carried.
+#[cfg(not(test))]
+pub const OPEN_WAIT: Duration = Duration::from_secs(30);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const OPEN_WAIT: Duration = Duration::from_millis(200);
+
+/// What a connection's end takes in the log, reserved when it opens: its
+/// half-close and its close ([`Sequenced::weight`]).
+const END_WEIGHT: usize = 2 * 64;
 
 /// What the daemon sends one connection.
 #[derive(Debug)]
@@ -158,8 +173,6 @@ pub(crate) async fn serve(
         return Err(NotCarried(stream));
     }
     let generation = id.generation;
-    let conn = host.next_conn();
-    let to_agent = host.conns.open(conn);
     // PRD #2662 M3: who opened a hook connection, read now, for the daemon
     // to admit the agent's receivers with.
     let peer = (kind == ConnKind::Hook && host.carries_mail())
@@ -167,6 +180,36 @@ pub(crate) async fn serve(
             super::mail::peer_evidence(std::os::fd::AsRawFd::as_raw_fd(&stream), Some(id.leader))
         })
         .flatten();
+    // Re-audit N1: a connection's open, its peer evidence and its end wait
+    // in the log like its bytes, so a new one is opened only with room for
+    // them under the bound. Without it, connections opened and closed one
+    // after another while the daemon acknowledged nothing would grow the
+    // log for good.
+    let needed = Sequenced::ConnOpen {
+        conn: 0,
+        kind,
+        generation,
+    }
+    .weight()
+        + peer
+            .as_ref()
+            .map_or(0, |peer| Sequenced::Mail(peer.clone()).weight())
+        + END_WEIGHT;
+    let room = host
+        .link
+        .wait_conn_room(
+            HOST_CONN_BYTES.saturating_sub(needed),
+            tokio::time::Instant::now() + OPEN_WAIT,
+        )
+        .await;
+    if !room {
+        tracing::warn!(
+            "agent host: the daemon has not acknowledged the connections' frames; a connection was not carried"
+        );
+        return Err(NotCarried(stream));
+    }
+    let conn = host.next_conn();
+    let to_agent = host.conns.open(conn);
     host.push(Sequenced::ConnOpen {
         conn,
         kind,
@@ -261,4 +304,95 @@ async fn pump(
         }
     }
     Ended::Here
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use spec::spec;
+
+    use super::*;
+    use crate::agent_link::frame::{MAIL_LINK_VERSION, Mail};
+
+    /// Scenario: A daemon is attached but acknowledges nothing (its link is starved), the host's log already holds nearly its bound of connection bytes, and the agent opens connection after connection, each ending at once. The connections' opens, peer evidence and ends kept for the daemon never pass the bound, and the connections that find no room are not carried; once the daemon acknowledges, the next connection is carried again.
+    #[spec("substrate/host/012")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_012_connections_opened_while_nothing_is_acknowledged_stay_under_the_bound() {
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let options = super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: dir.path().join("state"),
+            hook_socket: dir.path().join("run").join("h.sock"),
+            home: dir.path().join("home"),
+            work: dir.path().join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+            claim_file: None,
+        };
+        let (host, _inbound) = Host::new(options);
+        // A daemon on the newest link is attached, as the link's serve would
+        // mark it.
+        host.attached.store(true, Ordering::SeqCst);
+        host.link_version.store(MAIL_LINK_VERSION, Ordering::SeqCst);
+        // The test process stands in for the generation's leader, so each
+        // connection is admitted with its peer evidence.
+        let admitted = Some(super::super::agent::RunningId {
+            generation: 1,
+            leader: std::process::id(),
+            live: true,
+        });
+        let conn_bytes = |host: &Host| host.link.with_out(|out| out.conn_bytes());
+        let lifetime = |host: Arc<Host>| async move {
+            let (agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+            // The agent's command ends at once; the daemon never answers.
+            drop(agent_side);
+            tokio::time::timeout(OPEN_WAIT * 3, serve(&host, ours, ConnKind::Hook, admitted)).await
+        };
+        // What one connection's lifetime leaves in the log here (its peer
+        // evidence depends on the test's own ancestry), then the log filled
+        // to within two of them of the bound.
+        let _ = lifetime(Arc::clone(&host)).await;
+        let one = conn_bytes(&host);
+        assert!(one > 0, "control: a connection with room is carried");
+        host.push(Sequenced::ConnData {
+            conn: u32::MAX,
+            bytes: vec![0; HOST_CONN_BYTES - one - 2 * one - 16],
+        });
+        let opens = |host: &Host| {
+            host.link.with_out(|out| {
+                out.after(0)
+                    .filter(|(_, body)| matches!(body, Sequenced::ConnOpen { .. }))
+                    .count()
+            })
+        };
+        let peers = |host: &Host| {
+            host.link.with_out(|out| {
+                out.after(0)
+                    .filter(|(_, body)| matches!(body, Sequenced::Mail(Mail::Peer { .. })))
+                    .count()
+            })
+        };
+        let mut not_carried = 0;
+        for _ in 0..8 {
+            if let Ok(Err(NotCarried(_))) = lifetime(Arc::clone(&host)).await {
+                not_carried += 1;
+            }
+            assert!(
+                conn_bytes(&host) <= HOST_CONN_BYTES,
+                "{} > {HOST_CONN_BYTES} after {} opens",
+                conn_bytes(&host),
+                opens(&host)
+            );
+        }
+        assert!(not_carried > 0, "every connection was carried with no room");
+        assert!(opens(&host) >= 2, "connections with room are carried");
+        assert_eq!(peers(&host), opens(&host), "each carried hook has its peer");
+
+        // The daemon acknowledges everything: the next connection is carried.
+        host.link.ack_for_test(host.link.out_range().1);
+        let _ = lifetime(Arc::clone(&host)).await;
+        assert_eq!(opens(&host), 1, "carried once acknowledged");
+    }
 }
