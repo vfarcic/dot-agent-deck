@@ -806,12 +806,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
             Err(e) => (None, None, Some(e.to_string())),
         };
         tracing::info!(generation, ?code, ?signal, "agent host: the agent exited");
-        waiter_host.push(Sequenced::Event(Event::Exited {
-            generation,
-            code,
-            signal,
-            error,
-        }));
+        report_exit(&waiter_host, generation, code, signal, error);
     });
 
     Ok(Running {
@@ -823,10 +818,107 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     })
 }
 
+/// Tell the daemon `generation` exited, after the receipt records its agent
+/// published: the daemon stops taking a generation's records once it reads
+/// its exit, so a record a receiver published just before the agent exited
+/// is sent ahead of it (review Q7), waiting at most
+/// [`super::mail::EXIT_DRAIN`]. Called from a thread that is not the
+/// runtime's.
+pub(crate) fn report_exit(
+    host: &Host,
+    generation: u32,
+    code: Option<u32>,
+    signal: Option<String>,
+    error: Option<String>,
+) {
+    if host.carries_mail() && !host.mail.flush_blocking(super::mail::EXIT_DRAIN) {
+        tracing::warn!(
+            generation,
+            "agent host: the agent's receipt records were not all sent ahead of its exit"
+        );
+    }
+    host.push(Sequenced::Event(Event::Exited {
+        generation,
+        code,
+        signal,
+        error,
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// Scenario: An agent in Substrate publishes a receipt record and exits right away, before the host's next periodic scan and with no hook connection after it. The host sends the record to the deck ahead of the generation's exit, so the deck reads it while the generation's mail is still open.
+    #[spec("substrate/mail/016")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mail_016_a_record_published_just_before_exit_goes_ahead_of_the_exit() {
+        use crate::agent_link::frame::{MAIL_LINK_VERSION, Mail};
+        use crate::inbox_receipt::{AttemptCaps, Cap, RecordKey, RecordStage};
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let base = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("run")).unwrap();
+        let options = super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: base.join("state"),
+            hook_socket: base.join("run").join("h.sock"),
+            home: base.join("home"),
+            work: base.join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+            claim_file: None,
+        };
+        let (host, _inbound) = Host::new(options);
+        host.link_version
+            .store(MAIL_LINK_VERSION, std::sync::atomic::Ordering::SeqCst);
+        let instance = host
+            .mail
+            .open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        let caps = AttemptCaps {
+            handed: Cap([7; 16]),
+            commit: Cap([9; 16]),
+        };
+        host.mail
+            .apply(Mail::Caps {
+                generation: 1,
+                msg: "m-1".into(),
+                a: 1,
+                e: 1,
+                handed: caps.handed.hex(),
+                commit: caps.commit.hex(),
+            })
+            .await;
+        let agent = crate::inbox_oneshot::open_pinned(&instance, "worker", "agent-1").unwrap();
+        agent
+            .publish(
+                &RecordKey {
+                    msg: "m-1".into(),
+                    a: 1,
+                    e: 1,
+                    stage: RecordStage::Committed,
+                },
+                &caps.commit,
+            )
+            .unwrap();
+        let exiting = Arc::clone(&host);
+        tokio::task::spawn_blocking(move || report_exit(&exiting, 1, Some(0), None, None))
+            .await
+            .unwrap();
+        let order: Vec<&str> = host.link.with_out(|out| {
+            out.after(0)
+                .filter_map(|(_, body)| match body {
+                    Sequenced::Mail(Mail::Record { .. }) => Some("record"),
+                    Sequenced::Event(Event::Exited { .. }) => Some("exited"),
+                    _ => None,
+                })
+                .collect()
+        });
+        assert_eq!(order, vec!["record", "exited"]);
+    }
 
     fn spec(command: Option<&str>) -> StartSpec {
         StartSpec {

@@ -16,7 +16,9 @@
 //! - Every record the agent publishes is sent back once ([`Mail::Record`]):
 //!   before the bytes of any of the agent's hook connections go on (a
 //!   receiver publishes its record before it reports on its connection, so
-//!   the record reaches the daemon first), every [`FLUSH_EVERY`], and for a
+//!   the record reaches the daemon first), every [`FLUSH_EVERY`], before a
+//!   generation's exit (for at most [`EXIT_DRAIN`]: the daemon stops taking
+//!   a generation's records once it reads its exit, review Q7), and for a
 //!   [`Mail::Sync`], whose [`Mail::Synced`] follows only a whole scan of the
 //!   spool that started after the sync arrived.
 //! - The records waiting for the daemon weigh at most [`HOST_MAIL_BYTES`]
@@ -56,6 +58,10 @@ use crate::inbox_receipt::{
 /// How often the host sends records the agent published that nothing else
 /// sent yet.
 pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
+
+/// The longest a generation's exit waits for its records to be sent ahead
+/// of it ([`Mailroom::flush_blocking`]).
+pub const EXIT_DRAIN: Duration = Duration::from_secs(2);
 
 /// The scan passes one flush takes at most; a spool with more records than
 /// that is finished by the next.
@@ -196,6 +202,19 @@ impl Mailroom {
     /// sent yet.
     pub async fn flush(&self) {
         self.call(|room| room.flush_all()).await;
+    }
+
+    /// [`Self::flush`] from a thread that is not the runtime's, waiting at
+    /// most `limit` for it: whether it finished. A generation's exit waits
+    /// for it, so the records its agent published before it exited reach
+    /// the daemon ahead of the exit (review Q7).
+    pub fn flush_blocking(&self, limit: Duration) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sent = self.jobs.send(Box::new(move |room| {
+            room.flush_all();
+            let _ = tx.send(());
+        }));
+        sent.is_ok() && rx.recv_timeout(limit).is_ok()
     }
 }
 
