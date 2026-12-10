@@ -21532,6 +21532,22 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a link lost after the first attach (a host restart), which takes the same path from `fail_for_good`; real Substrate; the desktop app driven live.
 - **Platform coverage:** mac+linux.
 
+#### substrate/sleep
+
+##### substrate/sleep/001 — An idle, unseen, quiet agent in Substrate may sleep, and each clause alone keeps it awake.
+- **Layer:** L1/fast unit (`src/substrate/sleep.rs`), the pure predicate `may_sleep`.
+- **Agent:** none.
+- **Asserts:** an `Idle` or `WaitingForInput` agent quiet past `sleep_after` with no viewer, mail, typed delivery, outstanding keystrokes or open command may sleep; sleep off, too little quiet time, a shown pane, queued mail, an open typed delivery, outstanding keystrokes and an open connection each keep it awake with their own reason, and so does every other status (`Thinking`, `Working`, `Compacting`, `Waiting`, `Blocked`, `Error`, `Unknown`, none).
+- **Does not assert:** the process check (`substrate/sleep/002`), or how the daemon collects the inputs (`substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/002 — The process check baselines the agent's own session and blocks on anything else alive under the host.
+- **Layer:** L1/fast unit (`src/substrate/sleep.rs`), `baseline`, `blocking` and `check` over hand-built `ProcsReply` tables.
+- **Agent:** none.
+- **Asserts:** the baseline holds the host's descendants in the agent leader's POSIX session, minus the host, so a setsid'd command already running at the first idle is not baselined; that command, a later process in the agent's session, an orphan reparented to the host and a baselined pid reused with another start time each block; a zombie and an unrelated process on the machine do not; no answer, no baseline, a missing `host_pid` or `agent_pgid`, and a missing group leader keep the agent awake.
+- **Does not assert:** the host's `/proc` reading (`agent_host::procs`'s own tests) or the round trip over the link (`procs_is_answered_with_the_hosts_pid_and_the_agents_group`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/kind
 
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.

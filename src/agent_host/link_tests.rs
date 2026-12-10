@@ -979,3 +979,52 @@ async fn a_version_one_daemon_can_drop_every_input_done() {
         }
     }
 }
+
+/// PRD #2662 M4: the host answers `PROCS` with its own pid, the running
+/// generation's group and a table holding the agent, so the daemon's sleep
+/// check can scope to the host's descendants.
+#[tokio::test]
+async fn procs_is_answered_with_the_hosts_pid_and_the_agents_group() {
+    use futures_util::StreamExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+    let served = serve_host().await;
+    let (mut ws, hello) = attach(&served.socket, &"e".repeat(64), 0).await;
+    assert!(matches!(hello, Frame::Hello(_)), "{hello:?}");
+    session::send(&mut ws, &Frame::Seq(1, start(1, "echo up; exec cat")))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut asked = false;
+    loop {
+        let message = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .expect("a PROCS_REPLY in time")
+            .expect("the link is up")
+            .expect("reads");
+        let Message::Binary(bytes) = message else {
+            continue;
+        };
+        match Frame::decode(&bytes).expect("a frame") {
+            Some(Frame::Seq(_, Sequenced::Out { .. })) if !asked => {
+                session::send(&mut ws, &Frame::Procs { req: 5 })
+                    .await
+                    .unwrap();
+                asked = true;
+            }
+            Some(Frame::ProcsReply(reply)) => {
+                assert_eq!(reply.req, 5);
+                assert_eq!(reply.host_pid, Some(std::process::id()));
+                let pgid = reply.agent_pgid.expect("the generation runs");
+                assert!(
+                    reply
+                        .procs
+                        .iter()
+                        .any(|p| i64::from(p.pid) == i64::from(pgid)),
+                    "the agent's leader is in the table"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+}

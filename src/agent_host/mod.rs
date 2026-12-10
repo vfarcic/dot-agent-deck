@@ -552,6 +552,7 @@ impl Host {
                             req,
                             procs,
                             agent_pgid,
+                            host_pid: Some(std::process::id()),
                         }));
                 }
                 Inbound::Control(Frame::Mode(ask)) => {

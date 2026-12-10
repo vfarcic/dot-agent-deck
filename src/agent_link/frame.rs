@@ -556,6 +556,12 @@ pub struct ProcsReply {
     /// The running generation's process group, `None` when none runs.
     #[serde(default)]
     pub agent_pgid: Option<i32>,
+    /// PRD #2662 M4: the host's own pid, so the daemon's sleep check scopes
+    /// to the host's descendants. Optional and additive on a link-v1 frame
+    /// (no [`LINK_VERSION`] bump): an older host omits it, and the daemon
+    /// then keeps its agent awake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_pid: Option<u32>,
 }
 
 /// Why the link ends.
@@ -974,6 +980,7 @@ mod tests {
                     cpu_ticks: 3,
                 }],
                 agent_pgid: Some(10),
+                host_pid: Some(1),
             }),
             Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
             Frame::InputDone(1 << 40),

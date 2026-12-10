@@ -72,6 +72,7 @@ use crate::agent_pty::{AgentPty, AgentPtyError};
 
 mod conns;
 mod mode;
+mod procs;
 pub use conns::AgentAttachService;
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
@@ -337,6 +338,17 @@ impl RemoteLaunch {
         }
     }
 
+    /// PRD #2662 M4: the host's process table ([`LinkSession::procs`]);
+    /// `None` when the session is not running.
+    pub async fn procs(&self) -> Option<super::frame::ProcsReply> {
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()?;
+        session.procs().await
+    }
+
     /// Where the host is, for messages.
     pub fn describe(&self) -> String {
         self.transport.describe()
@@ -553,6 +565,9 @@ struct Core {
     /// PRD #2662 M3: the host's answers about its terminal, for the
     /// doorbell ([`mode::ModeEvidence`]).
     mode: Arc<mode::ModeEvidence>,
+    /// PRD #2662 M4: the daemon's questions about the host's processes, for
+    /// the sleep check ([`procs::ProcsAsker`]).
+    procs: Arc<procs::ProcsAsker>,
 }
 
 /// The pane and spawn a link's relayed status events are bound to, read
@@ -653,6 +668,7 @@ impl LinkSession {
             Arc::clone(&end),
             Arc::clone(&link_version),
         ));
+        let procs = Arc::new(procs::ProcsAsker::new(Arc::clone(&end)));
         let core = Arc::new(Core {
             transport,
             hook_socket,
@@ -679,6 +695,7 @@ impl LinkSession {
             link_version,
             mails: Mutex::new(HashMap::new()),
             mode,
+            procs,
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -745,6 +762,13 @@ impl LinkSession {
     /// Where the link stands.
     pub fn link_state(&self) -> LinkState {
         self.core.link_state()
+    }
+
+    /// PRD #2662 M4: the host's process table, asked now and waited for up
+    /// to [`procs::PROCS_LIMIT`]; `None` when the link is down or the host
+    /// does not answer in time.
+    pub async fn procs(&self) -> Option<super::frame::ProcsReply> {
+        self.core.procs.ask(procs::PROCS_LIMIT).await
     }
 
     fn start_generation(
@@ -1089,6 +1113,7 @@ impl Core {
                 Ok((ws, in_applied)) => {
                     attached_once = true;
                     self.mode.connected();
+                    self.procs.connected();
                     self.set_link(LinkState::Connected);
                     backoff = BACKOFF_FIRST;
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -1099,6 +1124,7 @@ impl Core {
                         () = self.stop.notified() => None,
                     };
                     self.mode.disconnected();
+                    self.procs.disconnected();
                     let Some(ended) = ended else { break };
                     tracing::info!(?ended, host = %self.transport.describe(), "agent link: the connection ended");
                 }
@@ -1441,6 +1467,7 @@ impl Core {
                     );
                 }
                 Inbound::Control(Frame::ModeReply(reply)) => self.mode.reply(reply),
+                Inbound::Control(Frame::ProcsReply(reply)) => self.procs.reply(reply),
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent link: the host reported an error");
                 }
