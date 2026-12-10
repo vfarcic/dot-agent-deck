@@ -519,7 +519,16 @@ mod tests {
         }
         assert!(not_carried > 0, "every connection was carried with no room");
         assert!(opens(&host) >= 2, "connections with room are carried");
+        // Each connection's agent side is closed before the host reads its
+        // peer. Linux still names the peer of a closed socketpair
+        // (`SO_PEERCRED` is fixed when the pair is made); macOS answers
+        // `LOCAL_PEERPID` with `ENOTCONN` once the other end is closed, so
+        // there no evidence is read and the bound above is met without it.
+        // The agent host runs in Linux containers.
+        #[cfg(target_os = "linux")]
         assert_eq!(peers(&host), opens(&host), "each carried hook has its peer");
+        #[cfg(not(target_os = "linux"))]
+        let _ = peers;
 
         // The daemon acknowledges everything: the next connection is carried.
         host.link.ack_for_test(host.link.out_range().1);

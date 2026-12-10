@@ -697,6 +697,8 @@ fn become_agent(agent_uid: Option<u32>) -> Result<(), String> {
 /// Who opened a hook connection: the peer `fd` names, and its ancestry up
 /// to the first process with no parent to follow, as this host's process
 /// table reads them now. `root` is the running agent's own process.
+/// `None` when no peer can be read: on macOS that includes a peer that has
+/// already closed its end, whose pid `LOCAL_PEERPID` no longer gives.
 pub fn peer_evidence(fd: std::os::fd::RawFd, root: Option<u32>) -> Option<Mail> {
     let pid = crate::platform::peercred::peer_pid_raw(fd).ok()?;
     let mut chain = Vec::new();
