@@ -196,7 +196,7 @@ write_json("ready", {"agent": os.environ["DOT_AGENT_DECK_AGENT_ID"],
                      "session": session, "argv": sys.argv[3:],
                      "attach": os.environ.get("DOT_AGENT_DECK_ATTACH_SOCKET")})
 tty.setraw(0)
-print("CONTROL-PLANE-READY\r", flush=True)
+print("CONTROL-PLANE-READY:" + os.environ["DOT_AGENT_DECK_AGENT_ID"] + "\r", flush=True)
 
 
 request_path = root / ("request-" + pane + ".json")

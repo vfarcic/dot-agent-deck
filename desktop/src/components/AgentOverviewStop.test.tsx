@@ -57,6 +57,26 @@ function runtime(runAction: DeckRuntimeState["runAction"], fleet: DeckFleet = fl
 const row = (deckId: string, agentId: string) => screen.getByTestId(`overview-agent-${agentKey({ daemonId: deckId, id: agentId })}`);
 const confirmation = () => screen.queryByRole("alertdialog");
 
+/// Scenario: A mixed orchestration's table shows Substrate beside its worker and no placement mark beside its local orchestrator. After a clear replaces the worker, the replacement keeps the same mark while the orchestrator stays local.
+it("substrate/pane/001: a mixed orchestration keeps the worker's Substrate mark after clear", () => {
+  const mixed = (workerId: string): DeckFleet => createFixtureFleet("fleet").map((deck) => ({
+    ...deck,
+    agents: deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID
+      ? [role(FIXTURE_REMOTE_DAEMON_ID, "41", "orchestrator", 0), { ...role(FIXTURE_REMOTE_DAEMON_ID, workerId, "worker", 1), placement: "Substrate" }]
+      : [],
+  }));
+  const view = render(<AgentOverview runtime={runtime(vi.fn(), mixed("42"))} onNavigate={vi.fn()} />);
+  const check = (workerId: string) => {
+    expect(within(row(FIXTURE_REMOTE_DAEMON_ID, workerId)).getByText("Substrate")).toBeVisible();
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "41")).not.toHaveTextContent("Substrate");
+    expect(screen.getAllByText("Substrate")).toHaveLength(1);
+  };
+  check("42");
+  view.rerender(<AgentOverview runtime={runtime(vi.fn(), mixed("43"))} onNavigate={vi.fn()} />);
+  expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "42" })}`)).toBeNull();
+  check("43");
+});
+
 describe("desktop/config-gen/002: generating configuration from an agent", () => {
   type GenerationResult = { outcome: "sent"; message: string; messageId: string } | { outcome: "unsupported" | "failed"; message: string };
   const title = "Generate .dot-agent-deck.toml";

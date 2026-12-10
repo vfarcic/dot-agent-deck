@@ -1093,6 +1093,67 @@ fn mail_host(plane: &Plane) -> PathBuf {
     PathBuf::from(std::fs::read_to_string(pointer).unwrap())
 }
 
+/// Scenario: Attach the TUI to a mixed orchestration whose configured worker runs in Substrate and select each role's pane. The worker's own card and pane say Substrate while the local orchestrator's do not, and the worker keeps that mark after a clear restart.
+#[spec("substrate/pane/001")]
+#[test]
+fn pane_001_mixed_team_marks_substrate_on_the_role_card_and_pane_after_clear() {
+    let plane = direct_plane();
+    mail_team(&plane, "substrate", true);
+    start_mail_team(&plane);
+    let tui = common::TuiDeck::builder()
+        .with_pty_size(220, 60)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            plane.daemon.attach_socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            plane.daemon.hook_socket.to_string_lossy(),
+        )
+        .launch_with_fixture("minimal");
+    let (col, row) = tui.wait_for_in_grid("control-team");
+    tui.click(col, row);
+    tui.wait_for_in_grid("· worker");
+    let check_role = |role: &str, remote: bool| {
+        let needle = format!("· {role}");
+        let visible_process = format!(
+            "CONTROL-PLANE-READY:{}",
+            plane.ready(role)["agent"].as_str().unwrap()
+        );
+        let (col, row) = tui.wait_for_in_grid(&needle);
+        tui.click(col, row);
+        assert!(
+            tui.wait_for_grid_predicate_within(substrate::LIMIT, |grid| {
+                let card = grid.lines().find(|line| line.contains(&needle));
+                let pane = common::role_pane_border_title(grid, role);
+                card.is_some_and(|line| {
+                    // The focused pane's border shares a row with a different
+                    // role's card. Inspect just the sidebar's 34% of columns.
+                    line.chars()
+                        .take(74)
+                        .collect::<String>()
+                        .contains("Substrate")
+                        == remote
+                }) && pane.is_some_and(|title| title.contains("Substrate") == remote)
+                    && common::role_pane_column(grid, role)
+                        .is_some_and(|pane| pane.contains(&visible_process))
+            }),
+            "{role}: its own card and pane must {}say Substrate:\n{}",
+            if remote { "" } else { "not " },
+            tui.snapshot_grid()
+        );
+    };
+    check_role("worker", true);
+    check_role("orchestrator", false);
+    let before = plane.ready("worker");
+    assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
+    std::fs::remove_file(plane.root.path().join("ready-worker.json")).unwrap();
+    delegate_mail(&plane, "UI-CLEAR-2662");
+    assert_ne!(plane.ready("worker")["agent"], before["agent"]);
+    check_role("worker", true);
+    check_role("orchestrator", false);
+}
+
 fn mail_message(plane: &Plane, pane: &str, id: &str) -> Value {
     pane_messages(plane, pane)
         .into_iter()
@@ -1374,49 +1435,89 @@ fn inbox_cli_001_substrate_fetch_settles_with_real_receipt_evidence() {
     assert_eq!(mail_message(&plane, "worker", &id)["deliveries"], 1);
 }
 
-/// Scenario: A Substrate receiver loses the link after the deck grants handover but before the grant reaches its native waiter. No task bytes may be printed, the task must remain uncommitted, and reconnecting a fresh waiter must receive exactly one complete copy.
+/// Scenario: A local receiver and a Substrate receiver each lose a grant before it reaches their native waiter, with the Substrate link cut at that boundary. Neither prints task bytes or falsely acknowledges the task; after Idle and the normal receipt hold, a fresh waiter receives one complete copy, whose actual submission acknowledges it without a duplicate fetch.
 #[spec("substrate/mail/001")]
 #[test]
 fn mail_001_cut_before_handover_does_not_commit_or_duplicate() {
-    local_receipt_boundary_control("grant");
-    let plane = direct_plane();
-    mail_team(&plane, "substrate", false);
-    start_mail_team(&plane);
-    native_wait(&plane, Some("grant"));
-    let id = delegate_mail(&plane, "NOT-HANDED-CONTENT-2662");
-    assert!(
-        common::wait_for_path(
-            &plane.root.path().join("boundary-worker.json"),
-            substrate::LIMIT
-        ),
-        "waiter must reach the real grant boundary"
-    );
-    let host = mail_host(&plane);
-    substrate::cut(&host);
-    std::fs::write(plane.root.path().join("release-worker"), "release").unwrap();
-    let lost = plane.reply("worker");
-    assert!(
-        !lost.to_string().contains("NOT-HANDED-CONTENT-2662"),
-        "nothing was handed: {lost}"
-    );
-    assert_ne!(mail_message(&plane, "worker", &id)["state"], "acknowledged");
-    substrate::restore(&host);
-    native_wait(&plane, None);
-    let retry = plane.reply("worker");
-    assert_eq!(
-        retry["code"], 2,
-        "a positively not-handed task must remain deliverable: {retry}"
-    );
-    assert_eq!(
-        retry["stderr"]
-            .as_str()
-            .unwrap()
-            .matches("NOT-HANDED-CONTENT-2662")
-            .count(),
-        1,
-        "{retry}"
-    );
-    assert!(!plane.root.path().join("typed-worker").exists());
+    for placement in ["local", "substrate"] {
+        let plane = direct_plane();
+        mail_team(&plane, placement, false);
+        start_mail_team(&plane);
+        native_wait(&plane, Some("grant"));
+        let id = delegate_mail(&plane, "NOT-HANDED-CONTENT-2662");
+        assert!(
+            common::wait_for_path(
+                &plane.root.path().join("boundary-worker.json"),
+                substrate::LIMIT
+            ),
+            "{placement}: waiter must reach the real grant boundary"
+        );
+        let host = (placement == "substrate").then(|| mail_host(&plane));
+        if let Some(host) = &host {
+            substrate::cut(host);
+        }
+        std::fs::write(plane.root.path().join("release-worker"), "release").unwrap();
+        let lost = plane.reply("worker");
+        assert!(
+            !lost.to_string().contains("NOT-HANDED-CONTENT-2662"),
+            "{placement}: nothing was handed: {lost}"
+        );
+        let held = mail_message(&plane, "worker", &id);
+        assert_eq!(held["state"], "fetched", "{placement}: {held}");
+        assert_eq!(held["deliveries"], 1, "{placement}: {held}");
+        if let Some(host) = &host {
+            substrate::restore(host);
+        }
+        // A once-waiter's issued attempt can still be possessed while the
+        // turn is busy. Local mail recovers after Idle plus ack_wait, rather
+        // than immediately after the socket that lost the grant closes.
+        assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
+        native_wait(&plane, None);
+        let reply = plane.root.path().join("reply-worker.json");
+        assert!(
+            !common::wait_until(std::time::Duration::from_secs(1), || reply.is_file()),
+            "{placement}: a fresh waiter must respect the local receipt hold"
+        );
+        assert_ne!(mail_message(&plane, "worker", &id)["state"], "acknowledged");
+        // This is a receipt-recovery wait, not a child-startup wait. The
+        // normal 60-second ack_wait needs its own bounded allowance.
+        assert!(
+            common::wait_for_path(&reply, std::time::Duration::from_secs(75)),
+            "{placement}: no recovery after Idle and ack_wait: {}",
+            mail_message(&plane, "worker", &id)
+        );
+        let retry = plane.reply("worker");
+        assert_eq!(retry["code"], 2, "{placement}: {retry}");
+        let text = retry["stderr"].as_str().unwrap();
+        assert_eq!(
+            text.matches("NOT-HANDED-CONTENT-2662").count(),
+            1,
+            "{placement}: {retry}"
+        );
+        assert!(
+            text.contains(&format!("message {id} delivery 1.2")),
+            "{placement}: {retry}"
+        );
+        mail_state(&plane, "worker", &id, "fetched");
+        // deliveries counts issued attempts: the lost grant and the one
+        // actual handover. Only the latter printed any task content.
+        assert_eq!(mail_message(&plane, "worker", &id)["deliveries"], 2);
+        let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":plane.ready("worker")["session"],
+            "prompt":format!("<task-notification><system-reminder>Stop hook blocking error from command inbox wait: {text}</system-reminder></task-notification>")});
+        ok_cli(&plane.probe(
+            "worker",
+            json!({"args":["hook","--agent","claude-code"],"stdin":payload.to_string()}),
+        ));
+        mail_state(&plane, "worker", &id, "acknowledged");
+        let again = plane.cli("worker", &["inbox", "fetch"], false, false);
+        ok_cli(&again);
+        assert!(
+            !again.to_string().contains("NOT-HANDED-CONTENT-2662"),
+            "{placement}: no duplicate: {again}"
+        );
+        assert_eq!(mail_message(&plane, "worker", &id)["deliveries"], 2);
+        assert!(!plane.root.path().join("typed-worker").exists());
+    }
 }
 
 /// Scenario: A Substrate fetch prints the task whole, then its socket's committed control is held while the host link is cut. After reconnect the deck must recover the host's durable receipt independently of that lost control, acknowledge once, and never hand a second copy to a fresh fetch.
@@ -1769,10 +1870,10 @@ fn substrate_doorbell_003_a_cut_before_the_host_confirms_the_ring_neither_retype
     // Long enough for an attempt that trusted the write alone to press
     // Enter (150 ms after the line), and shorter than the second the deck
     // waits for the host's report of the write.
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    inbox::unchanged(&pane, std::time::Duration::from_millis(600));
     substrate::cut(&host);
     // Past the attempt's three-second deadline, so it ends while cut.
-    std::thread::sleep(std::time::Duration::from_secs(4));
+    inbox::unchanged(&pane, std::time::Duration::from_secs(4));
     substrate::restore(&host);
     std::fs::remove_file(&hold).unwrap();
     inbox::unchanged(&pane, std::time::Duration::from_millis(3000));

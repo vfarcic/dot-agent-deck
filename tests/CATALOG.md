@@ -20975,7 +20975,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python worker placed by runs_in on a direct agent host; real inbox wait/fetch children, with a fixture proxy pausing actual receipt traffic.
-- **Asserts:** losing a grant before it reaches the waiter prints no task and never commits it; after reconnect a fresh waiter gets one complete copy. Losing the socket control after fetch output still permits recovery of the host's durable commit without a second delivery.
+- **Asserts:** losing a grant before it reaches the waiter prints no task and leaves it Fetched rather than Acknowledged, for both a local worker and a Substrate one with its link cut at that boundary. After reconnect, Idle and the normal receipt hold, a fresh waiter gets one complete copy; submitting that block acknowledges it, and a later fetch prints no second copy. The two issued attempts are counted separately from the one body actually handed over. Losing the socket control after fetch output still permits recovery of the host's durable commit without a second delivery.
 - **Does not assert:** real Substrate routing, KinD filesystem isolation, a cut in the middle of a terminal write, or the timed delivery-uncertain card transition.
 - **Platform coverage:** mac+linux.
 
@@ -21022,7 +21022,9 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
 - **Agent:** shell stand-in emitting the real agent-event CLI hook.
 - **Asserts:** Ctrl+n and Space open a new-agent form with Run in: Local / Substrate; Tab reaches Command then Run in, Right selects Substrate and Enter starts through the direct provisioner; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
-- **Does not assert:** the desktop form, real Substrate provisioning or a real agent.
+- **Mixed-team variant:** `pane_001_mixed_team_marks_substrate_on_the_role_card_and_pane_after_clear` in `tests/e2e_control_plane.rs` attaches the PTY/vt100 TUI to a configured runs_in worker and checks Substrate on that worker's own orchestration card and focused pane, with a local orchestrator as the unmarked control. After clear, the replacement's own ready sentinel is visible in the pane and both placement checks still hold.
+- **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: a mixed orchestration keeps the worker's Substrate mark after clear` in `AgentOverviewStop.test.tsx` covers a mixed team's table, the local unmarked orchestrator and a replaced worker, using supplied desktop agent snapshots.
+- **Does not assert:** the desktop form, the desktop's daemon-to-snapshot placement mapping or clear command, real Substrate provisioning or a real agent. The L1 whole-orchestration seam accepts role names but no placement state, so it cannot snapshot a mixed team's placement badges.
 - **Platform coverage:** mac+linux.
 
 #### substrate/kind
