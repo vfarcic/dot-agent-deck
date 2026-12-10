@@ -7604,6 +7604,24 @@ without depending on the config struct API.
 - **Does not assert:** ordering of multiple instances, real-agent compliance, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
+##### orchestration/on-demand/009 — Orchestrator instructions explain instances and re-arm with the current open list.
+
+- **Layer:** fast pure composer (`tests/on_demand_workers.rs`) and L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** shell orchestrator and shell reviewer instances; no credential. Synthetic compaction/clear hooks use the harness's explicit provenance-warning mode.
+- **Asserts:** on-demand context explains fresh `<role>-N` instances, named follow-ups, list/close commands, orchestrator-owned closing and separate worktrees when shared-file edits would collide; flag-off context retains ordinary delegation. Both TUI-owned and daemon-owned re-arm paths say when no instances are open after compaction; after clear, the instructions received list reviewer-1 as reviewer/idle and reviewer-2 as reviewer/busy. Flag-off daemon re-arm carries no instance guidance.
+- **Tests:** `on_demand_009_context_explains_instances_and_shared_worktrees`, `on_demand_009_rearm_lists_current_instances_including_idle_ones`, `on_demand_009_flag_off_rearm_keeps_ordinary_instructions`.
+- **Does not assert:** real-agent compaction, agent compliance with the instructions or worktree creation (which the deck does not manage for instances).
+- **Platform coverage:** mac+linux (L2 uses a Unix shell stand-in).
+
+##### orchestration/on-demand/011 — A restart brings back every open instance, including an idle one.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** bare synthetic `devin` executables run the shell orchestrator and reviewer command loops, exercising the supported non-resumable fresh-start policy; no genuine agent binary or credential.
+- **Asserts:** create reviewer-1 and reviewer-2, explicitly close reviewer-1 and finish reviewer-2's task; restart restores idle reviewer-2 under its original name and lists it as reviewer/idle. A named follow-up reaches it, closed reviewer-1 and never-started coder stay absent, and the next delegate creates reviewer-3. Names, addressability, closed-instance exclusion and monotonic numbering are the test author's judgement about preserving instance identity; restoring all open instances is the recorded PRD decision.
+- **Test:** `on_demand_011_restart_restores_open_idle_instances_and_their_names`.
+- **Does not assert:** real-agent conversation resumption, a crash during save, desktop rendering or restoration while a task is outstanding.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
 ##### orchestration/on-demand/013 — Disabling on-demand workers preserves eager startup and ordinary role delegation.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).

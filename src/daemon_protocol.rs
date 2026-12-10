@@ -7235,13 +7235,21 @@ pub(crate) async fn rearm_orchestrator(
         .await;
         return None;
     }
+    // Issue #929: the open instances of an on-demand orchestration go with
+    // its role, so one the orchestrator forgot is in front of it again.
+    let mut prompt = published.prompt;
+    if let Some(instances) =
+        crate::state::on_demand::orchestrator_remit_instances(state, registry, &rearm.pane_id).await
+    {
+        prompt.push_str(&instances);
+    }
     let resp = post_message_as(
         "orchestrator-rearm",
         registry,
         &rearm.pane_id,
         Some(rearm.agent_id.as_str()),
         ORCHESTRATOR_REMIT_SUBJECT.to_string(),
-        published.prompt,
+        prompt,
         None,
         crate::inbox_hub::PostOrigin::OrchestratorRemit,
     );
@@ -10864,10 +10872,23 @@ async fn handle_connection(
             pane_id,
             expected_agent_id,
             subject,
-            body,
+            mut body,
             spill_path,
             origin,
         } => {
+            // Issue #929: a client's role message to an on-demand
+            // orchestration's orchestrator carries its open instances, as the
+            // daemon's own re-arm does. A spilled body is the client's whole
+            // text already saved elsewhere, so it is left as it is.
+            if origin == crate::inbox_hub::PostOrigin::OrchestratorRemit
+                && spill_path.is_none()
+                && let Some(instances) = crate::state::on_demand::orchestrator_remit_instances(
+                    &state, &registry, &pane_id,
+                )
+                .await
+            {
+                body.push_str(&instances);
+            }
             let resp = post_message(
                 &registry,
                 &pane_id,

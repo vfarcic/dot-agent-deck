@@ -15,7 +15,11 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 fn launch() -> TuiDeck {
-    let deck = TuiDeck::builder()
+    launch_with(TuiDeck::builder())
+}
+
+fn launch_with(builder: common::TuiDeckBuilder) -> TuiDeck {
+    let deck = builder
         .with_pty_size(160, 45)
         .with_env("DOT_AGENT_DECK_WORKER_RESPONSE_TIMEOUT_MS", "0")
         .launch_with_fixture("on-demand-workers");
@@ -54,6 +58,78 @@ fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\r"); // Name field.
     deck.send_keys(b"\r"); // Open the orchestration.
     deck.wait_for_string("ON_DEMAND_ORCHESTRATOR_READY");
+}
+
+fn open_prepared_orchestration(deck: &TuiDeck) {
+    use dot_agent_deck::daemon_protocol::AttachRequest;
+    let cwd = std::fs::canonicalize(deck.workdir())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let prepared = common::attach_request_on(
+        deck.attach_socket_path(),
+        &AttachRequest::PrepareWorkflow {
+            path: cwd.clone(),
+            orchestration: "on-demand".into(),
+            task: String::new(),
+            config_revision: None,
+        },
+    )
+    .expect("prepare the orchestration through the daemon");
+    assert!(
+        prepared.ok,
+        "daemon preparation failed: {:?}",
+        prepared.error
+    );
+    let prepared = prepared.workflow_prepared.expect("prepared orchestration");
+    for (role_index, role) in prepared.roles.iter().enumerate() {
+        if prepared.on_demand && !role.start {
+            continue;
+        }
+        let started = common::attach_request_on(
+            deck.attach_socket_path(),
+            &AttachRequest::StartPreparedAgent {
+                prep_token: prepared.token.clone(),
+                command: None,
+                cwd: Some(cwd.clone()),
+                rows: 45,
+                cols: 160,
+                env: vec![(
+                    "DOT_AGENT_DECK_PANE_ID".into(),
+                    format!("prepared-on-demand-{role_index}"),
+                )],
+                display_name: Some(role.name.clone()),
+                tab_membership: Some(TabMembership::Orchestration {
+                    name: "on-demand".into(),
+                    role_index,
+                    role_name: role.name.clone(),
+                    is_start_role: role.start,
+                    orchestration_cwd: Some(cwd.clone()),
+                    display_title: None,
+                    orchestration_id: Some("prepared-on-demand".into()),
+                }),
+                agent_type: None,
+                seed: None,
+                use_configured_command: true,
+            },
+        )
+        .expect("start the prepared role through the daemon");
+        assert!(started.ok, "prepared start failed: {:?}", started.error);
+    }
+    assert!(
+        common::wait_until(TIMEOUT, || roles(deck)
+            .iter()
+            .any(|(name, _)| name == "orchestrator")),
+        "the prepared orchestrator must start"
+    );
+    let actor = orchestrator(deck);
+    common::post_message_on(
+        deck.attach_socket_path(),
+        actor.pane_id_env.as_deref().unwrap(),
+        &actor.id,
+        &prepared.prompt,
+    )
+    .expect("the preparing client delivers the initial instructions");
 }
 
 fn roles(deck: &TuiDeck) -> Vec<(String, AgentRecord)> {
@@ -105,9 +181,14 @@ impl CliResult {
 }
 
 fn cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) -> CliResult {
+    let workdir = actor
+        .cwd
+        .as_deref()
+        .map(std::path::Path::new)
+        .unwrap_or_else(|| deck.workdir());
     let mut number = 1;
     let mut base = format!("actor-{}-{number}", actor.id);
-    while deck.workdir().join(format!("{base}.sh")).exists() {
+    while workdir.join(format!("{base}.sh")).exists() {
         number += 1;
         base = format!("actor-{}-{number}", actor.id);
     }
@@ -117,11 +198,11 @@ fn cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) -> CliResult {
         command.push(' ');
         command.push_str(&quote(arg));
     }
-    let script = deck.workdir().join(format!("{base}.sh"));
+    let script = workdir.join(format!("{base}.sh"));
     let temporary = script.with_extension("tmp");
     std::fs::write(&temporary, format!("#!/bin/sh\n{command}\n")).expect("write pane command");
     std::fs::rename(temporary, script).expect("publish pane command atomically");
-    let result_file = deck.workdir().join(format!("{base}.rc"));
+    let result_file = workdir.join(format!("{base}.rc"));
     assert!(
         common::wait_until(TIMEOUT, || result_file.exists()),
         "pane {} CLI {args:?} did not finish; grid:\n{}",
@@ -134,7 +215,7 @@ fn cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) -> CliResult {
             .trim()
             .parse()
             .expect("numeric exit status"),
-        output: std::fs::read_to_string(deck.workdir().join(format!("{base}.out")))
+        output: std::fs::read_to_string(workdir.join(format!("{base}.out")))
             .expect("read pane CLI output"),
     }
 }
@@ -558,4 +639,355 @@ fn on_demand_013_flag_off_keeps_eager_roles_and_ordinary_delegation() {
     assert!(!roles(&deck).iter().any(|(name, _)| name == "reviewer-1"));
     cli(&deck, &orchestrator(&deck), &["instance", "list"])
         .refuses("instance list must refuse a non-on-demand orchestration");
+}
+
+fn context_deliveries(deck: &TuiDeck) -> Vec<(String, String)> {
+    let actor = orchestrator(deck);
+    view::messages(
+        deck.attach_socket_path(),
+        actor.pane_id_env.as_deref().expect("orchestrator pane"),
+    )
+    .into_iter()
+    .filter_map(|message| {
+        let body = message.text?;
+        let start = body.find("orchestrator-context-")?;
+        let tail = &body[start..];
+        let end = tail.find(".md")? + 3;
+        let file = deck.workdir().join(".dot-agent-deck").join(&tail[..end]);
+        let context = std::fs::read_to_string(file).ok()?;
+        assert_eq!(
+            message.bind_agent.as_deref(),
+            Some(actor.id.as_str()),
+            "the instructions must be delivered to the live orchestrator"
+        );
+        Some((message.id.to_string(), format!("{body}\n{context}")))
+    })
+    .collect()
+}
+
+fn rearm_context(deck: &TuiDeck, clear: bool) -> String {
+    use dot_agent_deck::event::{AgentEvent, AgentType, EventType};
+    assert!(
+        common::wait_until(TIMEOUT, || !context_deliveries(deck).is_empty()),
+        "initial orchestrator instructions must arrive before a re-arm"
+    );
+    let before: Vec<_> = context_deliveries(deck)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let actor = orchestrator(deck);
+    let event = AgentEvent {
+        session_id: format!("on-demand-rearm-{}-{clear}", actor.id),
+        agent_type: if clear {
+            AgentType::ClaudeCode
+        } else {
+            AgentType::Codex
+        },
+        event_type: if clear {
+            EventType::SessionStart
+        } else {
+            EventType::Compacting
+        },
+        tool_name: None,
+        tool_detail: None,
+        cwd: None,
+        timestamp: chrono::Utc::now(),
+        user_prompt: None,
+        metadata: if clear {
+            [(
+                dot_agent_deck::event::CLEAR_SESSION_START_METADATA_KEY.to_string(),
+                dot_agent_deck::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
+            )]
+            .into()
+        } else {
+            Default::default()
+        },
+        pane_id: actor.pane_id_env.clone(),
+        agent_id: Some(actor.id),
+        agent_version: None,
+        schema_version: None,
+        live_target: None,
+        background: None,
+        background_revision: None,
+    };
+    common::write_hook_line(
+        deck.hook_socket_path(),
+        &serde_json::to_string(&event).unwrap(),
+    )
+    .expect("inject the synthetic compaction or clear hook");
+    let received = RefCell::new(None);
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            *received.borrow_mut() = context_deliveries(deck)
+                .into_iter()
+                .find_map(|(id, context)| (!before.contains(&id)).then_some(context));
+            received.borrow().is_some()
+        }),
+        "the daemon must deliver instructions after compaction/clear; grid:\n{}",
+        deck.snapshot_grid()
+    );
+    received
+        .into_inner()
+        .expect("re-armed instructions received")
+}
+
+/// Scenario: Open an on-demand orchestration through the TUI and through daemon preparation, compact before delegating, then create idle reviewer-1 and busy reviewer-2 and clear the conversation. Both re-arm paths say when no instances are open and list each open instance's name, role and state after clear.
+#[test]
+#[spec("orchestration/on-demand/009")]
+fn on_demand_009_rearm_lists_current_instances_including_idle_ones() {
+    let mut missing = Vec::new();
+    let mut evidence = String::new();
+    for prepared in [false, true] {
+        let deck = launch_with(TuiDeck::builder().impersonating_pane_signals());
+        if prepared {
+            open_prepared_orchestration(&deck);
+        } else {
+            open_orchestration(&deck);
+        }
+        let empty = rearm_context(&deck, false);
+        delegate(&deck, 1);
+        let first = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+        report(&deck, &first, "ON_DEMAND_TASK_1", "ON_DEMAND_REARM_IDLE");
+        delegate(&deck, 2);
+        wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+        let populated = rearm_context(&deck, true);
+        let no_instances = empty.to_lowercase().lines().any(|line| {
+            line.contains("instance")
+                && (line.contains("none")
+                    || line.contains("no open")
+                    || line.contains("no instances"))
+        });
+        let has_entry = |name: &str, state: &str| {
+            populated.lines().any(|line| {
+                let fields: Vec<_> = line
+                    .split(|c: char| !c.is_alphanumeric() && c != '-')
+                    .filter(|field| !field.is_empty())
+                    .collect();
+                fields.contains(&name) && fields.contains(&"reviewer") && fields.contains(&state)
+            })
+        };
+        missing.extend(
+            [
+                ("empty list says no instances are open", no_instances),
+                ("reviewer-1 reviewer idle", has_entry("reviewer-1", "idle")),
+                ("reviewer-2 reviewer busy", has_entry("reviewer-2", "busy")),
+            ]
+            .into_iter()
+            .filter_map(|(label, present)| {
+                (!present).then_some(format!("prepared={prepared}: {label}"))
+            }),
+        );
+        evidence.push_str(&format!(
+            "\nprepared={prepared}; empty re-arm:\n{empty}\npopulated re-arm:\n{populated}"
+        ));
+    }
+    assert!(
+        missing.is_empty(),
+        "re-armed on-demand instructions are missing {missing:?};{evidence}"
+    );
+}
+
+/// Scenario: Open the same orchestration with on_demand disabled and compact its orchestrator. The re-sent context retains ordinary delegation instructions and contains no instance commands or instance list.
+#[test]
+#[spec("orchestration/on-demand/009")]
+fn on_demand_009_flag_off_rearm_keeps_ordinary_instructions() {
+    let deck = launch_with(TuiDeck::builder().impersonating_pane_signals());
+    let path = deck.workdir().join(".dot-agent-deck.toml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        path,
+        config.replace("on_demand = true", "on_demand = false"),
+    )
+    .unwrap();
+    deck.approve_project_trust(deck.workdir());
+    open_prepared_orchestration(&deck);
+    let context = rearm_context(&deck, false);
+    assert!(
+        context.contains("delegate --to <role-name>"),
+        "ordinary delegation guidance survives re-arm:\n{context}"
+    );
+    for absent in ["<role>-N", "instance list", "instance close", "reviewer-1"] {
+        assert!(
+            !context.contains(absent),
+            "flag-off re-arm must not add {absent:?}:\n{context}"
+        );
+    }
+}
+
+/// Scenario: Delegate twice, close reviewer-1 and let reviewer-2 finish its task while remaining open, then detach and restart the private daemon. Reopening the saved session must bring back idle reviewer-2 under its original name, accept a named follow-up, keep closed and never-started workers absent, and allocate reviewer-3 next.
+#[test]
+#[spec("orchestration/on-demand/011")]
+fn on_demand_011_restart_restores_open_idle_instances_and_their_names() {
+    let saved = common::race_safe_tempdir();
+    let session = saved.path().join("session.toml");
+    use std::os::unix::fs::PermissionsExt;
+    let bin = saved.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (name, script) in [
+        (
+            "devin",
+            "#!/bin/sh\nexec sh \"./${ON_DEMAND_STAND_IN_ROLE}.sh\"\n",
+        ),
+        // Preserve the fixture PATH when the daemon probes its login shell;
+        // the program it finds must always be our stand-in, never a host CLI.
+        (
+            "test-shell",
+            "#!/bin/sh\nif [ \"$1\" = '-ilc' ]; then shift; exec /bin/sh -c \"$1\"; fi\nexec /bin/sh \"$@\"\n",
+        ),
+    ] {
+        let file = bin.join(name);
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), common::path_with_binary_dir());
+    let shell = bin.join("test-shell");
+    let mut deck = launch_with(
+        TuiDeck::builder()
+            .with_env("DOT_AGENT_DECK_SESSION", session.to_string_lossy())
+            .with_env("PATH", &path)
+            .with_env("SHELL", shell.to_string_lossy()),
+    );
+    // Bare synthetic Devin commands exercise the supported fresh-start path
+    // for non-resumable agents. Ordinary `sh` agents deliberately do not
+    // auto-restore; no genuine Devin binary or credential is used here.
+    let config_path = deck.workdir().join(".dot-agent-deck.toml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    for role in ["orchestrator", "worker"] {
+        config = config.replace(
+            &format!("command = \"sh ./{role}.sh\""),
+            &format!("command = \"ON_DEMAND_STAND_IN_ROLE={role} exec devin\"\nagent = \"devin\""),
+        );
+    }
+    std::fs::write(config_path, config).unwrap();
+    deck.approve_project_trust(deck.workdir());
+    open_orchestration(&deck);
+    delegate(&deck, 1);
+    wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    delegate(&deck, 2);
+    let second = wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    cli(
+        &deck,
+        &orchestrator(&deck),
+        &["instance", "close", "reviewer-1"],
+    )
+    .succeeds("explicitly close reviewer-1 before restarting");
+    report(
+        &deck,
+        &second,
+        "ON_DEMAND_TASK_2",
+        "ON_DEMAND_IDLE_BEFORE_RESTART",
+    );
+    let listed = cli(&deck, &orchestrator(&deck), &["instance", "list", "--json"]);
+    listed.succeeds("list the open idle instance before restart");
+    let entries: serde_json::Value = serde_json::from_str(&listed.output).unwrap();
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["name"], "reviewer-2");
+    assert_eq!(entries[0]["role"], "reviewer");
+    assert_eq!(entries[0]["state"], "idle");
+
+    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
+        deck.send_keys(b"\x04");
+        deck.wait_for_absence("[Command Mode Ctrl+D]");
+    }
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert_eq!(
+        deck.wait_for_exit_within(TIMEOUT),
+        Some(true),
+        "detach must save the orchestration"
+    );
+    assert!(session.exists(), "clean detach must leave a saved session");
+    assert!(
+        matches!(
+            common::stop_fixture_daemon(deck.workdir(), deck.attach_socket_path()),
+            common::FixtureDaemonStop::Stopped { .. }
+        ),
+        "stop the identified private daemon cleanly"
+    );
+    // The stand-in's command loop starts at 1 in the replacement process;
+    // remove only the completed synthetic commands so they cannot replay.
+    for entry in std::fs::read_dir(deck.workdir()).unwrap().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("actor-") {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let restored = TuiDeck::builder()
+        .with_pty_size(160, 45)
+        .with_env("DOT_AGENT_DECK_SESSION", session.to_string_lossy())
+        .with_env(
+            "DOT_AGENT_DECK_STATE_DIR",
+            deck.workdir().join("state").to_string_lossy(),
+        )
+        .with_env("HOME", deck.home_dir().to_string_lossy())
+        .with_env("PATH", path)
+        .with_env("SHELL", shell.to_string_lossy())
+        .with_env("DOT_AGENT_DECK_WORKER_RESPONSE_TIMEOUT_MS", "0")
+        .trusting_project(deck.workdir())
+        .launch_with_fixture("minimal");
+    assert!(
+        common::wait_until(TIMEOUT, || roles(&restored)
+            .iter()
+            .any(|(name, _)| name == "orchestrator")),
+        "the ordinary start role must restore before checking instances; live roles: {:?}\ngrid:\n{}",
+        roles(&restored),
+        restored.snapshot_grid()
+    );
+    // PRD decision: EVERY open instance returns, including this idle one.
+    // Judgement: preserve names/addressability and the monotonic counter, do
+    // not resurrect an explicitly closed instance or start unused roles.
+    assert!(
+        common::wait_until(TIMEOUT, || roles(&restored)
+            .iter()
+            .any(|(name, _)| name == "reviewer-2")),
+        "restart must restore the open idle reviewer-2 under its original name; live roles: {:?}\ngrid:\n{}",
+        roles(&restored),
+        restored.snapshot_grid()
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            let grid = restored.snapshot_grid();
+            grid.contains("The deck restarted.") && !grid.contains("Bringing agents back")
+        }),
+        "wait for the visible restart result before listing instances; grid:\n{}",
+        restored.snapshot_grid()
+    );
+    let listed = cli(
+        &restored,
+        &orchestrator(&restored),
+        &["instance", "list", "--json"],
+    );
+    listed.succeeds("instance list must work after restart");
+    let entries: serde_json::Value = serde_json::from_str(&listed.output).unwrap();
+    assert_eq!(
+        entries.as_array().unwrap().len(),
+        1,
+        "restored instance list must contain idle reviewer-2; output: {}",
+        listed.output
+    );
+    assert_eq!(entries[0]["name"], "reviewer-2");
+    assert_eq!(entries[0]["role"], "reviewer");
+    assert_eq!(entries[0]["state"], "idle");
+    let names: Vec<_> = roles(&restored).into_iter().map(|(name, _)| name).collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| ["reviewer-1", "reviewer", "coder"].contains(&name.as_str())),
+        "closed reviewer-1 and never-started roles must not return: {names:?}"
+    );
+    cli(
+        &restored,
+        &orchestrator(&restored),
+        &[
+            "delegate",
+            "--to",
+            "reviewer-2",
+            "--task",
+            "ON_DEMAND_RESTORED_FOLLOW_UP",
+        ],
+    )
+    .succeeds("named follow-up must reach the restored instance");
+    wait_for_instance(&restored, "reviewer-2", "ON_DEMAND_RESTORED_FOLLOW_UP");
+    delegate(&restored, 3);
+    wait_for_instance(&restored, "reviewer-3", "ON_DEMAND_TASK_3");
 }

@@ -91,3 +91,82 @@ fn on_demand_002_open_requires_an_advertising_daemon() {
     assert!(supported.require_on_demand_orchestration(true).is_ok());
     assert!(supported.require_on_demand_orchestration(false).is_ok());
 }
+
+/// Scenario: Compose the instructions for an on-demand orchestration and read the naming, follow-up, closing and shared-worktree guidance its orchestrator receives. Composing the same orchestration with the flag disabled retains ordinary role delegation without instance instructions.
+#[test]
+#[spec("orchestration/on-demand/009")]
+fn on_demand_009_context_explains_instances_and_shared_worktrees() {
+    let config: dot_agent_deck::project_config::ProjectConfig = toml::from_str(include_str!(
+        "fixtures/on-demand-workers/.dot-agent-deck.toml"
+    ))
+    .expect("parse the on-demand fixture");
+    let mut orchestration = config.orchestrations[0].clone();
+    orchestration.on_demand = false;
+    let ordinary = dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration);
+    for absent in [
+        "<role>-N",
+        "instance list",
+        "instance close",
+        "separate worktrees",
+    ] {
+        assert!(
+            !ordinary.contains(absent),
+            "flag-off instructions must not contain instance guidance {absent:?}:\n{ordinary}"
+        );
+    }
+    assert!(ordinary.contains("delegate --to <role-name>"));
+    assert!(ordinary.contains("starts fresh for every task"));
+
+    orchestration.on_demand = true;
+    let context = dot_agent_deck::orchestrator_context::build_orchestrator_context(&orchestration);
+    let lower = context.to_lowercase();
+    let bin = dot_agent_deck::platform::paths::binary_name();
+    let checks = [
+        (
+            "new instance names",
+            context.contains("<role>-N") && lower.contains("new instance"),
+        ),
+        (
+            "named follow-up",
+            context.contains("delegate --to <role>-N"),
+        ),
+        (
+            "list command",
+            context.contains(&format!("{bin} instance list")),
+        ),
+        (
+            "close command",
+            context.contains(&format!("{bin} instance close <name>")),
+        ),
+        (
+            "orchestrator owns closing",
+            lower.lines().any(|line| {
+                line.contains("only") && line.contains("orchestrator") && line.contains("close")
+            }) && lower.contains("no longer need"),
+        ),
+        (
+            "shared worktree",
+            lower.lines().any(|line| {
+                line.contains("share")
+                    && line.contains("orchestration")
+                    && line.contains("worktree")
+            }),
+        ),
+        (
+            "separate worktrees for overlapping edits",
+            lower.contains("separate worktrees") && lower.contains("same files"),
+        ),
+    ];
+    let missing: Vec<_> = checks
+        .into_iter()
+        .filter_map(|(name, present)| (!present).then_some(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "on-demand orchestrator instructions are missing {missing:?}:\n{context}"
+    );
+    assert!(
+        !context.contains("starts fresh for every task"),
+        "on-demand instructions must not promise that named follow-ups replace the agent:\n{context}"
+    );
+}

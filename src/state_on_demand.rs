@@ -104,6 +104,20 @@ impl OnDemandInstances {
         found
     }
 
+    /// Take `pane_id`, which the role maps hold under the instance name
+    /// `<role>-<number>`, as that instance: a restart brought its agent back
+    /// ([`AppState::adopt_restored_instances`]). The numbering of `role`
+    /// continues after `number`, so the next instance is not given a number
+    /// an open one has.
+    fn adopt(&mut self, pane_id: &str, instance: OnDemandInstance) {
+        let last = self
+            .last_number
+            .entry((instance.orchestration.clone(), instance.role.clone()))
+            .or_insert(0);
+        *last = (*last).max(instance.number);
+        self.by_pane.insert(pane_id.to_string(), instance);
+    }
+
     /// The pane went away ([`AppState::unregister_pane`]).
     pub fn forget_pane(&mut self, pane_id: &str) {
         self.by_pane.remove(pane_id);
@@ -116,6 +130,139 @@ impl OnDemandInstances {
         self.by_pane
             .retain(|_, instance| &instance.orchestration != orchestration);
     }
+}
+
+/// Issue #929: `name` read as an instance name, `<role>-<N>`, of one of the
+/// declared worker roles `workers`: that role and `N`. Only the spelling
+/// [`OnDemandInstances::allocate`] produces is accepted (`N` from 1, no
+/// leading zero), and a name that is itself declared (`declared`) is never an
+/// instance's.
+fn parse_instance_name<'a>(
+    name: &str,
+    workers: &'a [String],
+    declared: &HashSet<String>,
+) -> Option<(&'a str, u32)> {
+    if declared.contains(name) {
+        return None;
+    }
+    workers
+        .iter()
+        .filter_map(|role| {
+            let number: u32 = name
+                .strip_prefix(role.as_str())?
+                .strip_prefix('-')?
+                .parse()
+                .ok()?;
+            (number > 0 && format!("{role}-{number}") == name).then_some((role.as_str(), number))
+        })
+        // Roles `a` and `a-b` cannot both match one name with a number after
+        // the dash, but prefer the longer role should a config contrive it.
+        .max_by_key(|(role, _)| role.len())
+}
+
+impl AppState {
+    /// Issue #929, decision of 2026-12-09: every instance that was open comes
+    /// back after a deck restart. The automatic restore brings each agent back
+    /// in its seat, registered under the name it had
+    /// ([`crate::launch_records::RoleSeat`], `crate::agent_restore`), but the
+    /// instance registry lives in memory only. So the registry is rebuilt from
+    /// the role maps: a pane of `identity` registered under `<role>-<N>`, for
+    /// a declared worker role `<role>` of `orchestration`, that the registry
+    /// does not know is taken as that instance, and the numbering of `<role>`
+    /// continues after the highest such `N`.
+    ///
+    /// Nothing new is saved for this, so neither the saved-session format nor
+    /// the launch records change. A closed instance's pane is gone and does
+    /// not come back, so it is never adopted. Answers whether anything was.
+    pub(crate) fn adopt_restored_instances(
+        &mut self,
+        identity: &OrchestrationIdentity,
+        orchestration: &OrchestrationRoleNames,
+    ) -> bool {
+        let found = self.unadopted_instances(identity, orchestration);
+        let adopted = !found.is_empty();
+        for (pane, instance) in found {
+            tracing::info!(
+                pane_id = %pane,
+                instance = %instance.name,
+                "on-demand: took a restored pane as the instance it was"
+            );
+            self.on_demand_instances.adopt(&pane, instance);
+        }
+        adopted
+    }
+
+    /// The panes [`Self::adopt_restored_instances`] would take, with the
+    /// instance each one is.
+    fn unadopted_instances(
+        &self,
+        identity: &OrchestrationIdentity,
+        orchestration: &OrchestrationRoleNames,
+    ) -> Vec<(String, OnDemandInstance)> {
+        self.pane_role_map
+            .iter()
+            .filter(|(pane, _)| {
+                self.pane_orchestration_map.get(pane.as_str()) == Some(identity)
+                    && self.on_demand_instances.of_pane(pane).is_none()
+                    && !self.orchestrator_pane_ids.contains(pane.as_str())
+            })
+            .filter_map(|(pane, name)| {
+                let (role, number) =
+                    parse_instance_name(name, &orchestration.workers, &orchestration.declared)?;
+                Some((
+                    pane.clone(),
+                    OnDemandInstance {
+                        orchestration: identity.clone(),
+                        role: role.to_string(),
+                        number,
+                        name: name.clone(),
+                    },
+                ))
+            })
+            .collect()
+    }
+}
+
+/// The role names of an on-demand orchestration that
+/// [`AppState::adopt_restored_instances`] reads: every declared role, and the
+/// worker roles among them (all but the orchestrator).
+pub(crate) struct OrchestrationRoleNames {
+    declared: HashSet<String>,
+    workers: Vec<String>,
+}
+
+impl OrchestrationRoleNames {
+    pub(crate) fn of(orchestration: &crate::project_config::OrchestrationConfig) -> Self {
+        let orchestrator = orchestration.orchestrator_role_index();
+        Self {
+            declared: orchestration.roles.iter().map(|r| r.name.clone()).collect(),
+            workers: orchestration
+                .roles
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != orchestrator)
+                .map(|(_, role)| role.name.clone())
+                .collect(),
+        }
+    }
+}
+
+/// Read `state` with [`AppState::adopt_restored_instances`] applied first for
+/// `identity`: a write lock is taken only when there is a restored pane to
+/// adopt, and the read guard returned is taken after it.
+async fn read_with_restored_instances<'a>(
+    state: &'a SharedState,
+    guard: tokio::sync::RwLockReadGuard<'a, AppState>,
+    identity: &OrchestrationIdentity,
+    names: &OrchestrationRoleNames,
+) -> tokio::sync::RwLockReadGuard<'a, AppState> {
+    if guard.unadopted_instances(identity, names).is_empty() {
+        return guard;
+    }
+    drop(guard);
+    let mut write = state.write().await;
+    write.adopt_restored_instances(identity, names);
+    write.downgrade()
 }
 
 /// One role a delegate asked for that this delegate starts an instance of.
@@ -222,7 +369,7 @@ pub(super) async fn start_on_demand_instances(
     if planned.is_empty() {
         return Ok(signal);
     }
-    let declared: HashSet<String> = orchestration.roles.iter().map(|r| r.name.clone()).collect();
+    let names = OrchestrationRoleNames::of(orchestration);
     let display_title = guard.orchestration_display_title(&identity);
     drop(guard);
 
@@ -234,7 +381,7 @@ pub(super) async fn start_on_demand_instances(
             &identity,
             &cwd,
             display_title.clone(),
-            &declared,
+            &names,
             state,
             registry,
             event_tx,
@@ -284,14 +431,16 @@ async fn start_instance(
     identity: &OrchestrationIdentity,
     cwd: &str,
     display_title: Option<String>,
-    declared: &HashSet<String>,
+    names: &OrchestrationRoleNames,
     state: &SharedState,
     registry: &Arc<AgentPtyRegistry>,
     event_tx: &broadcast::Sender<BroadcastMsg>,
 ) -> Result<String, String> {
     let instance = {
         let mut guard = state.write().await;
-        let mut taken = declared.clone();
+        // A restart may have brought instances back: number after them.
+        guard.adopt_restored_instances(identity, names);
+        let mut taken = names.declared.clone();
         taken.extend(
             guard
                 .pane_role_map
@@ -389,7 +538,7 @@ pub async fn handle_instance_request(
     registry: &Arc<AgentPtyRegistry>,
     event_tx: &broadcast::Sender<BroadcastMsg>,
 ) -> crate::event::InstanceReply {
-    use crate::event::{InstanceAction, InstanceEntry, InstanceReply, InstanceState};
+    use crate::event::{InstanceAction, InstanceReply};
 
     let pane_id = request.pane_id.as_str();
     let (guard, configs) = read_guard_with_project_configs(state, |s| {
@@ -440,26 +589,17 @@ pub async fn handle_instance_request(
         );
     }
     let declared: Vec<String> = orchestration.roles.iter().map(|r| r.name.clone()).collect();
+    let guard = read_with_restored_instances(
+        state,
+        guard,
+        &identity,
+        &OrchestrationRoleNames::of(orchestration),
+    )
+    .await;
 
     match request.action {
         InstanceAction::List => {
-            let instances = guard
-                .on_demand_instances
-                .of_orchestration(&identity)
-                .into_iter()
-                .map(|(pane, instance)| InstanceEntry {
-                    name: instance.name.clone(),
-                    role: instance.role.clone(),
-                    // Busy while it holds a delegated task it has not
-                    // reported with `work-done`.
-                    state: if registry.inbox().open_tasks_of(pane).is_empty() {
-                        InstanceState::Idle
-                    } else {
-                        InstanceState::Busy
-                    },
-                    pane_id: Some(pane.to_string()),
-                })
-                .collect();
+            let instances = instance_entries(&guard, &identity, registry);
             InstanceReply {
                 ok: true,
                 instances,
@@ -506,6 +646,106 @@ pub async fn handle_instance_request(
             }
         }
     }
+}
+
+/// The open instances of `identity`, as `instance list` reports them.
+fn instance_entries(
+    state: &AppState,
+    identity: &OrchestrationIdentity,
+    registry: &AgentPtyRegistry,
+) -> Vec<crate::event::InstanceEntry> {
+    use crate::event::{InstanceEntry, InstanceState};
+    state
+        .on_demand_instances
+        .of_orchestration(identity)
+        .into_iter()
+        .map(|(pane, instance)| InstanceEntry {
+            name: instance.name.clone(),
+            role: instance.role.clone(),
+            // Busy while it holds a delegated task it has not reported with
+            // `work-done`.
+            state: if registry.inbox().open_tasks_of(pane).is_empty() {
+                InstanceState::Idle
+            } else {
+                InstanceState::Busy
+            },
+            pane_id: Some(pane.to_string()),
+        })
+        .collect()
+}
+
+/// Issue #929 (decision 6): the list of open instances that goes with the
+/// role message posted to the orchestrator in `pane_id`, at the start and
+/// again after its conversation is compacted or cleared, so an instance it
+/// forgot is in front of it again. `None` unless `pane_id` is the
+/// orchestrator of an orchestration whose config, as it reads now, sets
+/// `on_demand = true`.
+///
+/// Both re-arm paths reach it: the daemon's own re-arm
+/// ([`crate::daemon_protocol::rearm_orchestrator`]) and a client's post of the
+/// role message ([`crate::inbox_hub::PostOrigin::OrchestratorRemit`]). The
+/// list is daemon state, so it is added where the message is posted rather
+/// than written into the context file, which a re-arm copies forward.
+pub async fn orchestrator_remit_instances(
+    state: &SharedState,
+    registry: &AgentPtyRegistry,
+    pane_id: &str,
+) -> Option<String> {
+    let (guard, configs) = read_guard_with_project_configs(state, |s| {
+        if !s.is_orchestrator_caller(pane_id) {
+            return Vec::new();
+        }
+        s.orchestration_cwd_of(pane_id, registry)
+            .into_iter()
+            .collect()
+    })
+    .await;
+    if !guard.is_orchestrator_caller(pane_id) {
+        return None;
+    }
+    let identity = guard.pane_orchestration_map.get(pane_id)?.clone();
+    let cwd = guard.orchestration_cwd_of(pane_id, registry)?;
+    let orchestration = configs.get(&cwd).and_then(|config| {
+        config
+            .orchestrations
+            .iter()
+            .find(|o| o.name == identity.name() && o.on_demand)
+    })?;
+    let guard = read_with_restored_instances(
+        state,
+        guard,
+        &identity,
+        &OrchestrationRoleNames::of(orchestration),
+    )
+    .await;
+    Some(remit_instances_text(&instance_entries(
+        &guard, &identity, registry,
+    )))
+}
+
+/// The text [`orchestrator_remit_instances`] adds: one line per open
+/// instance with its name, role and state, or a line saying none is open.
+pub(crate) fn remit_instances_text(entries: &[crate::event::InstanceEntry]) -> String {
+    let bin = crate::platform::paths::binary_name();
+    if entries.is_empty() {
+        return format!(
+            "\n\nOpen instances: none. No instance of this orchestration is open right now; a \
+             delegate to a role name starts one (`{bin} instance list` shows them)."
+        );
+    }
+    let mut text = format!(
+        "\n\nOpen instances of this orchestration right now (name, role, state); each stays \
+         open until you close it with `{bin} instance close <name>`:\n"
+    );
+    for entry in entries {
+        text.push_str(&format!(
+            "\n- {}: role {}, {}",
+            crate::untrusted_text::escape_control_and_bidi(&entry.name),
+            crate::untrusted_text::escape_control_and_bidi(&entry.role),
+            entry.state.as_str()
+        ));
+    }
+    text
 }
 
 /// Stop the agent in an instance's pane and take the pane down, as a stop
@@ -604,6 +844,62 @@ mod tests {
                 ("p1", "reviewer-1"),
                 ("p4", "reviewer-2")
             ]
+        );
+    }
+
+    #[test]
+    fn only_an_instance_spelling_of_a_declared_worker_role_is_read_as_an_instance() {
+        let workers = vec!["reviewer".to_string(), "code-reviewer".to_string()];
+        let declared: HashSet<String> = ["orchestrator", "reviewer", "code-reviewer", "reviewer-9"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let parse = |name: &str| parse_instance_name(name, &workers, &declared);
+        assert_eq!(parse("reviewer-2"), Some(("reviewer", 2)));
+        assert_eq!(parse("code-reviewer-1"), Some(("code-reviewer", 1)));
+        for not_an_instance in [
+            "reviewer",
+            "reviewer-0",
+            "reviewer-02",
+            "reviewer-x",
+            "reviewer-",
+            "reviewer-9",
+            "orchestrator-1",
+            "coder-1",
+        ] {
+            assert_eq!(parse(not_an_instance), None, "{not_an_instance}");
+        }
+    }
+
+    #[test]
+    fn a_restored_instance_is_adopted_and_numbering_continues_after_it() {
+        let a = identity("a");
+        let mut state = AppState::default();
+        state.register_orchestration_role("p0", "orchestrator", true, a.clone(), None);
+        state.register_orchestration_role("p2", "reviewer-2", false, a.clone(), None);
+        state.register_orchestration_role("p9", "reviewer", false, a.clone(), None);
+        let names = OrchestrationRoleNames {
+            declared: ["orchestrator", "reviewer", "coder"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            workers: vec!["reviewer".into(), "coder".into()],
+        };
+        assert!(state.adopt_restored_instances(&a, &names));
+        assert!(!state.adopt_restored_instances(&a, &names), "adopted once");
+        let listed: Vec<(&str, &str)> = state
+            .on_demand_instances
+            .of_orchestration(&a)
+            .into_iter()
+            .map(|(pane, instance)| (pane, instance.name.as_str()))
+            .collect();
+        assert_eq!(listed, [("p2", "reviewer-2")]);
+        assert_eq!(
+            state
+                .on_demand_instances
+                .allocate(&a, "reviewer", &HashSet::new())
+                .name,
+            "reviewer-3"
         );
     }
 
