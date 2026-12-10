@@ -820,6 +820,18 @@ async fn reconcile_failed_start<D: OrchestrationDaemon + Sync>(
 /// form shows in place of the orchestration chips on such a deck.
 const CONFIGURED_ROLE_COMMAND_UNSUPPORTED: &str = "This daemon cannot start orchestration roles with their configured commands, so its orchestrations are not offered here. Nothing was started. Activate them from the TUI on that daemon's host, or upgrade the daemon.";
 
+/// Issue #929: what an orchestration launch aimed at a deck that does not
+/// advertise [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`]
+/// answers, and the reason the New agent form shows in place of the
+/// orchestration chips on such a deck.
+///
+/// The app refuses EVERY orchestration there, not only an `on_demand = true`
+/// one, because it cannot read the project config itself (linkage-check rule
+/// 12) and an older deck ignores the `on_demand` key: it would prepare the
+/// orchestration as an ordinary one and the app would start every role. The
+/// decision and its cost are recorded on the PRD, issue #929.
+const ON_DEMAND_ORCHESTRATION_UNSUPPORTED: &str = "This daemon predates on-demand orchestrations, so this app opens no orchestration on it. Nothing was started. Replace the daemon with the current release to open orchestrations here.";
+
 /// One role of a configured orchestration launch (PRD #1223 M6), as
 /// `StartPreparedAgent` with `use_configured_command` receives it: no
 /// `command`, no `agent_type` and no `seed`, because the deck takes all three
@@ -3629,10 +3641,16 @@ async fn desktop_new_agent_orchestrations(
 /// Why a deck cannot launch an orchestration from the New agent form, or
 /// `None` when it can (PRD #1223 M6).
 ///
-/// Two reasons, in this order. The deck lacks the project verbs, which the
+/// Three reasons, in this order. The deck lacks the project verbs, which the
 /// connection already words as `projectActionsReason` — the sentence the Runs
 /// screen shows. Or it lacks `prepared-role-command`, so it could not run a
-/// role's configured command.
+/// role's configured command. Or it lacks `on-demand-orchestration` (issue
+/// #929), so it would start every role of an `on_demand = true` orchestration
+/// at once, and this app cannot tell which orchestrations set that flag.
+///
+/// [`start_orchestration_on`] asks this before `PrepareOrchestration` is sent,
+/// so a launch refused for the third reason writes nothing and starts no role.
+/// It keeps a second check of the prepared `on_demand` flag after preparing.
 ///
 /// **A presentation read, not the gate.** It decides whether to offer the chips
 /// and whether a launch is worth preparing at all — a preparation publishes the
@@ -3655,9 +3673,12 @@ async fn orchestration_launch_unavailable(
         daemon.client.capabilities(),
     )
     .await?;
+    if !capabilities.supports(dot_agent_deck::daemon_protocol::CAP_PREPARED_ROLE_COMMAND) {
+        return Ok(Some(CONFIGURED_ROLE_COMMAND_UNSUPPORTED.to_string()));
+    }
     Ok(
-        (!capabilities.supports(dot_agent_deck::daemon_protocol::CAP_PREPARED_ROLE_COMMAND))
-            .then(|| CONFIGURED_ROLE_COMMAND_UNSUPPORTED.to_string()),
+        (!capabilities.supports(dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION))
+            .then(|| ON_DEMAND_ORCHESTRATION_UNSUPPORTED.to_string()),
     )
 }
 
@@ -7381,8 +7402,9 @@ async fn activate_orchestration_action(
 ///
 /// # Before preparing
 ///
-/// A deck that cannot start a role with its configured command is refused
-/// before `prepare-orchestration` — see [`orchestration_launch_unavailable`] — so it
+/// A deck that cannot start a role with its configured command, or that
+/// predates on-demand orchestrations (issue #929), is refused before
+/// `prepare-orchestration` — see [`orchestration_launch_unavailable`] — so it
 /// is not asked to publish a coordinator context nothing will read.
 async fn start_orchestration_action(
     state: &DesktopState,

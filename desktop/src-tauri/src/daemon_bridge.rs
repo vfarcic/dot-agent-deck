@@ -8509,6 +8509,34 @@ mod tests {
         );
     }
 
+    /// The lines `configured.log` holds once `expected` roles have written
+    /// theirs, waiting only when `launched` says the roles were started.
+    ///
+    /// The poll returns as soon as the lines are there, so its bound costs a
+    /// green run nothing; it is generous because the lines come from `sh`
+    /// children the deck forks on a PTY, and on a loaded box (load averages
+    /// near 7 measured on 2026-12-09, issue #929) the old 5 s bound expired
+    /// before either had run, which failed the assertion on an empty log. A
+    /// launch that failed waits for nothing, so its own error is what fails.
+    #[cfg(unix)]
+    async fn configured_log_lines(
+        log: &std::path::Path,
+        expected: usize,
+        launched: bool,
+    ) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let lines = std::fs::read_to_string(log).unwrap_or_default();
+            if !launched
+                || lines.lines().count() >= expected
+                || std::time::Instant::now() >= deadline
+            {
+                return lines;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// A project under `root` whose one orchestration, `m6`, has a Pi start
     /// role and an OpenCode worker — both DECLARED on `sh` stand-ins, so the
     /// deck's use of the declaration is observable — and whose commands each
@@ -8659,18 +8687,7 @@ start = true
             orchestration_start(&project_wire, Some("m6-project-orchestrator-1"), revision),
         )
         .await;
-        let log = project.join("configured.log");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .count()
-            < 2
-            && std::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = configured_log_lines(&project.join("configured.log"), 2, started.is_ok()).await;
         let on_local = named_records(&local);
         let on_remote = remote.registry.agent_records();
         let planner_seed = started.as_ref().ok().and_then(|started| {
@@ -9039,18 +9056,7 @@ start = true
             },
         )
         .await;
-        let log = project.join("configured.log");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .count()
-            < 2
-            && std::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        let lines = configured_log_lines(&project.join("configured.log"), 2, started.is_ok()).await;
         let records = named_records(&local);
         local.shutdown();
 
@@ -9129,6 +9135,165 @@ start = true
             "nothing reached the local deck: {on_local:?}"
         );
         assert!(!ran, "no role ran");
+    }
+
+    /// The project [`configured_orchestration_project`] writes, with
+    /// `on_demand = <on_demand>` set on its orchestration (issue #929).
+    #[cfg(unix)]
+    fn on_demand_orchestration_project(
+        root: &std::path::Path,
+        on_demand: bool,
+    ) -> std::path::PathBuf {
+        let project = configured_orchestration_project(root);
+        let config = project.join(".dot-agent-deck.toml");
+        let text = std::fs::read_to_string(&config).expect("read the project config");
+        let text = text.replacen(
+            "name = \"m6\"\n",
+            &format!("name = \"m6\"\non_demand = {on_demand}\n"),
+            1,
+        );
+        assert!(text.contains("on_demand = "), "the flag was written");
+        std::fs::write(&config, text).expect("write the project config");
+        approve_project(&project);
+        project
+    }
+
+    /// Scenario (issue #929): under **All Decks**, a remote row's deck is a
+    /// release from before on-demand orchestrations: it advertises everything
+    /// but `on-demand-orchestration`, and its project sets `on_demand = true`.
+    /// The New agent form shows the replace-the-daemon reason instead of the
+    /// chips, and both the New agent launch and the Runs launch are refused
+    /// with it. The deck receives nothing beyond the handshake, so nothing is
+    /// prepared and no role starts; the local deck gains nothing.
+    ///
+    /// **What it fails against.** A launch that prepared first and checked the
+    /// prepared flag afterwards: an older deck ignores the `on_demand` key, so
+    /// its preparation says `false` and every role would start at once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_orchestration_on_a_deck_without_on_demand_support_is_refused_before_anything_is_prepared()
+     {
+        use dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION;
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("929-old-local");
+        let older = OlderDeck::withholding("929-old-remote", &[CAP_ON_DEMAND_ORCHESTRATION]);
+        let project = on_demand_orchestration_project(&local.dir, true);
+        let project_wire = project.to_str().expect("a UTF-8 path").to_string();
+        let (settings, older_endpoint) = all_decks_with_one_remote_row("old-929.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let state = crate::terminal::DesktopState::default();
+        state
+            .tunnels
+            .insert_route(&older_endpoint, &older.socket)
+            .await;
+        let older_wire = deck_wire_id(&older_endpoint);
+
+        let query = crate::new_agent_orchestrations_on(&state, &older_wire, &project_wire).await;
+        let new_agent_launch = crate::start_orchestration_action(
+            &state,
+            &older_wire,
+            orchestration_start(&project_wire, Some("run"), None),
+        )
+        .await;
+        let runs_launch = crate::activate_orchestration_action(
+            &state,
+            crate::ActivateOrchestrationRequest {
+                deck_id: Some(older_wire.clone()),
+                name: "m6".into(),
+                display_title: None,
+                cwd: project_wire.clone(),
+                rows: Some(24),
+                cols: Some(80),
+                config_revision: None,
+            },
+        )
+        .await;
+        let refused = older.refused.load(Ordering::SeqCst);
+        let on_local = named_records(&local);
+        let ran = project.join("configured.log").exists();
+        local.shutdown();
+        older.shutdown();
+
+        match query.expect("an older deck answers, it does not fail") {
+            crate::dto::DesktopNewAgentOrchestrations::Unsupported { reason } => {
+                assert_eq!(reason, crate::ON_DEMAND_ORCHESTRATION_UNSUPPORTED);
+            }
+            other => panic!("the deck cannot open on-demand orchestrations, got {other:?}"),
+        }
+        for (case, launched) in [("New agent", new_agent_launch), ("Runs", runs_launch)] {
+            match launched {
+                Ok(started) => panic!(
+                    "{case}: the older deck cannot open on-demand orchestrations, yet {} started",
+                    started.start_agent_id
+                ),
+                Err(error) => assert_eq!(
+                    error.message(),
+                    crate::ON_DEMAND_ORCHESTRATION_UNSUPPORTED,
+                    "{case}"
+                ),
+            }
+        }
+        assert_eq!(
+            refused, 0,
+            "nothing but handshakes reached the older deck: no preparation was sent"
+        );
+        assert!(
+            on_local.is_empty(),
+            "nothing reached the local deck: {on_local:?}"
+        );
+        assert!(!ran, "no role ran");
+    }
+
+    /// Scenario (issue #929): the Runs screen activates an orchestration that
+    /// sets `on_demand = false` explicitly, on a current real daemon that
+    /// advertises `on-demand-orchestration`. Both roles start with their
+    /// configured commands, as an orchestration without the key does: the
+    /// capability check refuses an older deck, not an ordinary orchestration.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_orchestration_with_on_demand_false_opens_every_role_on_a_current_deck() {
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("929-off-local");
+        let (settings, _remote) = all_decks_with_one_remote_row("build-929.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let mut only_local = settings.clone();
+        only_local
+            .endpoints
+            .as_mut()
+            .expect("built with an [endpoints] section")
+            .selection = crate::settings::Selection::Local;
+        crate::dto::apply_settings_selection(&only_local);
+        let project = on_demand_orchestration_project(&local.dir, false);
+        let state = crate::terminal::DesktopState::default();
+
+        let started = crate::activate_orchestration_action(
+            &state,
+            crate::ActivateOrchestrationRequest {
+                deck_id: None,
+                name: "m6".into(),
+                display_title: Some("929-off-1".into()),
+                cwd: project.to_string_lossy().into_owned(),
+                rows: Some(24),
+                cols: Some(80),
+                config_revision: None,
+            },
+        )
+        .await;
+        let lines = configured_log_lines(&project.join("configured.log"), 2, started.is_ok()).await;
+        local.shutdown();
+
+        let started = match started {
+            Ok(started) => started,
+            Err(error) => panic!("the launch starts: {}", error.message()),
+        };
+        assert_eq!(started.agent_ids.len(), 2, "both roles started");
+        let mut lines: Vec<&str> = lines.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            ["builder-configured", "planner-configured"],
+            "each role ran its configured command"
+        );
     }
 
     /// Scenario (issue #824): under **All Decks**, the role-commands editor
