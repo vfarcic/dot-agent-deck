@@ -4082,51 +4082,45 @@ placement = \"card\" # on the card, on purpose
     }
 
     /// Issue #2399 final audit, section 2: the editor's bound covers the
-    /// whole request, not each wait in turn. While another writer holds the
-    /// config lock, an edit arrives and waits for it; another edit and a read
-    /// arrive meanwhile and are answered busy, saying to try again, by their
-    /// own request's deadline while the first is still waiting, rather than
-    /// queueing behind it. A request whose deadline is spent by the time it
-    /// has its turn tries the lock once instead of waiting a fresh bound, and
-    /// a read that cannot have its turn in time is answered busy.
+    /// whole request, not each wait in turn. While one edit has its turn and
+    /// holds the config lock, another edit and a read arrive and are answered
+    /// busy, saying to try again, by their own request's deadline while the
+    /// first is still going, rather than queueing behind it. A request whose
+    /// deadline is spent by the time it has its turn tries the lock once
+    /// instead of waiting a fresh bound, and a read that cannot have its turn
+    /// in time is answered busy.
     ///
     /// Issue #2769: what each request is measured against is an event (the
-    /// first one still waiting) or a deadline the test sets, not how long a
-    /// loaded runner took to run threads past a wall-clock bound.
+    /// first one still going) or a deadline the test sets, not how long a
+    /// loaded runner took to run threads past a wall-clock bound. Waiting a
+    /// held lock out is [`an_edit_refuses_when_the_config_stays_locked`]'s.
     #[test]
     fn a_held_lock_bounds_every_editor_request_that_arrives_meanwhile() {
         use std::time::{Duration, Instant};
         let dir = crate::test_temp::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, EDITED_CONFIG).unwrap();
-        let held = crate::config::lock_config_edit(&path, Duration::ZERO)
-            .expect("the test takes the lock");
 
-        // The first request waits for the lock until the test frees it.
+        // The first request has its turn and the config lock, and stays
+        // between its read and its save until the test lets it go.
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let first = {
             let path = path.clone();
             std::thread::spawn(move || {
                 let deploy = CatalogActionEdit::Add {
                     action: input("deploy"),
                 };
-                let far = Instant::now() + Duration::from_secs(30);
-                edit_user_catalog_by(&path, Some(&deploy), far, || {})
+                let far = Instant::now() + Duration::from_secs(60);
+                edit_user_catalog_by(&path, Some(&deploy), far, || {
+                    read_tx.send(()).unwrap();
+                    let _ = go_rx.recv_timeout(Duration::from_secs(30));
+                })
             })
         };
-        // It has its turn once this process's edit lock is taken. A guard
-        // this check takes is dropped at the end of its statement.
-        let gave_up = Instant::now() + Duration::from_secs(20);
-        while !matches!(
-            EDIT_LOCK.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ) {
-            assert!(!first.is_finished(), "the first request ended early");
-            assert!(
-                Instant::now() < gave_up,
-                "the first request never had its turn"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        read_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the first request had its turn and read the file");
         let others = [Some("release"), None].map(|name| {
             let path = path.clone();
             std::thread::spawn(move || {
@@ -4139,7 +4133,7 @@ placement = \"card\" # on the card, on purpose
         for handle in others {
             let (name, answer) = handle.join().unwrap();
             let what = name.unwrap_or("the read");
-            let busy = answer.expect_err(&format!("{what} had its turn while the first waited"));
+            let busy = answer.expect_err(&format!("{what} had its turn while the first went on"));
             assert!(
                 busy.contains("busy") && busy.contains("try again"),
                 "{what}: {busy}"
@@ -4147,14 +4141,11 @@ placement = \"card\" # on the card, on purpose
         }
         assert!(
             !first.is_finished(),
-            "the others were answered while the first still waited, not after it"
+            "the others were answered while the first still went on, not after it"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), EDITED_CONFIG);
-        drop(held);
-        first
-            .join()
-            .unwrap()
-            .expect("the first saves once the lock is free");
+        go_tx.send(()).unwrap();
+        first.join().unwrap().expect("the first saves");
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(resolve(Some(&saved)).action("deploy").is_some(), "{saved}");
 
@@ -4177,11 +4168,18 @@ placement = \"card\" # on the card, on purpose
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         drop(held);
 
-        // A read whose turn does not come by its deadline is answered busy.
+        // A read whose turn does not come by its deadline is answered busy,
+        // at once: waiting past a spent deadline would take the whole bound.
         let turn = EDIT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let busy = edit_user_catalog_by(&path, None, Instant::now(), || {})
+        let began = Instant::now();
+        let busy = edit_user_catalog_by(&path, None, began, || {})
             .expect_err("a read with no turn is busy");
+        let took = began.elapsed();
         drop(turn);
+        assert!(
+            took < crate::config::CONFIG_LOCK_WAIT,
+            "the turn wait ended at the request's deadline ({took:?})"
+        );
         assert!(
             busy.contains("busy") && busy.contains("try again"),
             "{busy}"
