@@ -21387,6 +21387,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** an agent changing its own copy after it is written, which the deck does not prevent (the copy is the agent's file).
 - **Platform coverage:** mac+linux.
 
+##### substrate/mail/014 — A long message's copy is named only once the host says it is there.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` registered for the inbox's `copy_for`, with no host (the test answers for it with `MailLink::copied`).
+- **Agent:** none.
+- **Asserts:** the first `copy_for` sends one `MAIL {copy}` and names no file, and asking again while it is on its way sends nothing more; after the host says the copy failed, the next one sends it again and names no file; after the host says it is written, `copy_for` names `<copies>/inbox-message-<id>.md` and sends nothing more (review Q9).
+- **Does not assert:** the hand-over's rendered text (`issue_to`, `render_marked`), or a copy forgotten past `MAX_COPIES`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/015 — The agent host says whether it kept a long message's copy.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`), the host's `Mailroom` with a copies directory and a spool for generation 1.
+- **Agent:** none.
+- **Asserts:** after a copy it can write and one whose id is not the deck's, the host's log holds `MAIL {copied}` for each, in order, `ok` for the first and not for the second, and the first file holds the whole message (review Q9).
+- **Does not assert:** a copy for a generation the host does not run (answered `false` by the same path), or the daemon reading the answer.
+- **Platform coverage:** mac+linux.
+
 #### substrate/doorbell
 
 ##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.

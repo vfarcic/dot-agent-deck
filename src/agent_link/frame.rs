@@ -309,6 +309,15 @@ pub enum Mail {
         msg: String,
         text: String,
     },
+    /// Host→daemon: what became of [`Mail::Copy`] `msg` of generation
+    /// `generation`: `ok` once the copy is written whole under its name,
+    /// `false` when it could not be. The daemon names a copy to the agent
+    /// only once it is told it is there (review Q9).
+    Copied {
+        generation: u32,
+        msg: String,
+        ok: bool,
+    },
 }
 
 /// One process of a hook connection's ancestry ([`Mail::Peer`]).

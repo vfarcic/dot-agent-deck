@@ -238,6 +238,15 @@ impl Core {
             Mail::Peer { conn, root, chain } => {
                 self.to_conn(conn, FromHost::Peer(RemotePeer { root, chain }))
             }
+            Mail::Copied {
+                generation,
+                msg,
+                ok,
+            } => {
+                if let Some(link) = link(generation) {
+                    link.copied(&msg, ok);
+                }
+            }
             Mail::Caps { .. }
             | Mail::Revoke { .. }
             | Mail::Remove { .. }

@@ -71,6 +71,9 @@ struct Copies {
     dir: Option<PathBuf>,
     /// The messages sent to it already, oldest first.
     sent: std::collections::VecDeque<String>,
+    /// Those of [`Self::sent`] the host said it wrote ([`Mail::Copied`]):
+    /// only these are named to the agent (review Q9).
+    stored: std::collections::HashSet<String>,
 }
 
 /// How many long messages' copies an agent host keeps, and one generation
@@ -172,11 +175,13 @@ impl MailLink {
     }
 
     /// Have the host keep `text`, message `msg` whole, as a file in the
-    /// agent's home, ahead of anything sent after it: the file's path on
-    /// the host, `None` when the host keeps no copies, did not say where, or
-    /// the link has no room for it, now or ever (heavier than the daemon's
-    /// log, or a frame past the largest one: review B3); the hand-over then
-    /// says how much did not fit. Sent once per message while it is remembered.
+    /// agent's home, ahead of anything sent after it: the path the file has
+    /// on the host once written, `None` when the host keeps no copies, did
+    /// not say where, or the link has no room for it, now or ever (heavier
+    /// than the daemon's log, or a frame past the largest one: review B3).
+    /// Sent once per message while it is remembered, and again once the
+    /// host says it could not write it. Whether it is there yet is
+    /// [`Self::stored`]: [`copy_for`] names it only then (review Q9).
     pub fn copy(&self, msg: &str, text: impl FnOnce() -> String) -> Option<PathBuf> {
         let name = copy_name(msg)?;
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
@@ -195,9 +200,39 @@ impl MailLink {
         }
         copies.sent.push_back(msg.to_string());
         while copies.sent.len() > MAX_COPIES {
-            copies.sent.pop_front();
+            if let Some(old) = copies.sent.pop_front() {
+                copies.stored.remove(&old);
+            }
         }
         Some(path)
+    }
+
+    /// Whether the host said message `msg`'s copy is written.
+    pub fn stored(&self, msg: &str) -> bool {
+        self.copies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stored
+            .contains(msg)
+    }
+
+    /// The host said what became of message `msg`'s copy ([`Mail::Copied`]).
+    /// A copy written is named from now on; one that could not be is
+    /// forgotten, so the next hand-over sends it again.
+    pub fn copied(&self, msg: &str, ok: bool) {
+        let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        if ok {
+            if copies.sent.iter().any(|sent| sent == msg) {
+                copies.stored.insert(msg.to_string());
+            }
+        } else {
+            tracing::debug!(
+                msg,
+                "agent link: the agent host could not keep a long message's copy"
+            );
+            copies.sent.retain(|sent| sent != msg);
+            copies.stored.remove(msg);
+        }
     }
 
     /// The host sent a record the agent published in `generation`'s spool:
@@ -461,8 +496,10 @@ pub fn on_agent_host(pane_id: &str, agent_id: &str) -> bool {
         .is_some()
 }
 
-/// [`MailLink::copy`] for `agent_id` in `pane_id`, `None` when it runs on
-/// no agent host. `text` is made only when the copy is sent.
+/// [`MailLink::copy`] for `agent_id` in `pane_id`: the copy's path once the
+/// host said it is written, `None` when it runs on no agent host or the
+/// host has not said so (the hand-over then says how much did not fit, and
+/// the agent fetches the rest). `text` is made only when the copy is sent.
 pub fn copy_for(
     pane_id: &str,
     agent_id: &str,
@@ -472,7 +509,8 @@ pub fn copy_for(
     let link = registry()
         .get(&(pane_id.to_string(), agent_id.to_string()))
         .and_then(Weak::upgrade)?;
-    link.copy(msg, text)
+    let path = link.copy(msg, text)?;
+    link.stored(msg).then_some(path)
 }
 
 /// Whether `agent_id` in `pane_id` runs on an agent host whose link takes
@@ -594,6 +632,53 @@ mod tests {
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         assert_eq!(link.copy("m-1", || "whole".into()), None);
         assert!(sent(&end).is_empty());
+    }
+
+    /// Scenario: The inbox hands a long message to an agent in Substrate. The first hand-over sends the host the message's copy but names no file, because the host has not said it wrote it; the host then says the copy failed, so the next hand-over sends it again and still names no file; once the host says the copy is written, hand-overs name its file and send nothing more.
+    #[spec("substrate/mail/014")]
+    #[test]
+    fn mail_014_a_copy_is_named_only_once_the_host_says_it_is_there() {
+        let (link, end) = link(MAIL_LINK_VERSION);
+        link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
+        let pane = link.pane_id.clone();
+        let copies = |end: &LinkEnd| {
+            sent(end)
+                .into_iter()
+                .filter(|mail| matches!(mail, Mail::Copy { .. }))
+                .count()
+        };
+        assert_eq!(
+            copy_for(&pane, "agent", "m-1", || "whole".into()),
+            None,
+            "not named before the host says it wrote it"
+        );
+        assert_eq!(copies(&end), 1, "sent ahead of the hand-over");
+        assert_eq!(
+            copy_for(&pane, "agent", "m-1", || panic!(
+                "not sent again while on its way"
+            )),
+            None
+        );
+        assert_eq!(copies(&end), 1);
+
+        link.copied("m-1", false);
+        assert_eq!(
+            copy_for(&pane, "agent", "m-1", || "whole".into()),
+            None,
+            "a copy the host could not write is not named"
+        );
+        assert_eq!(copies(&end), 2, "and is sent again");
+
+        link.copied("m-1", true);
+        assert_eq!(
+            copy_for(&pane, "agent", "m-1", || panic!(
+                "not sent again once there"
+            )),
+            Some(PathBuf::from(
+                "/home/agent/.dot-agent-deck/inbox-message-m-1.md"
+            ))
+        );
+        assert_eq!(copies(&end), 2);
     }
 
     /// The registry hands the inbox the generation's mirror while its link

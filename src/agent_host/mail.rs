@@ -335,14 +335,23 @@ impl Room {
                 msg,
                 text,
             } => {
-                if !self.gens.contains_key(&generation) {
-                    return;
-                }
-                if let Err(error) = self.copy(&msg, &text) {
+                let kept = if self.gens.contains_key(&generation) {
+                    self.copy(&msg, &text)
+                } else {
+                    Err(std::io::Error::other("its generation is not running here"))
+                };
+                if let Err(error) = &kept {
                     tracing::warn!(%error, "agent host: could not keep a long message's copy");
                 }
+                // Review Q9: the daemon names the copy to the agent only
+                // once this says it is there.
+                let _ = self.link.push(Sequenced::Mail(Mail::Copied {
+                    generation,
+                    msg,
+                    ok: kept.is_ok(),
+                }));
             }
-            Mail::Record { .. } | Mail::Peer { .. } | Mail::Synced { .. } => {
+            Mail::Record { .. } | Mail::Peer { .. } | Mail::Synced { .. } | Mail::Copied { .. } => {
                 tracing::warn!("agent host: the daemon sent mail only the host sends");
             }
         }
@@ -1033,6 +1042,55 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep me");
         assert_eq!(
             std::fs::read_to_string(copies.join(&name)).unwrap(),
+            "the whole message"
+        );
+    }
+
+    /// Scenario: The deck sends the host a long message's copy for a running generation, then one for a message whose id is not the deck's, which cannot be written. The host tells the deck the first copy is there and the second is not, each after it tried.
+    #[spec("substrate/mail/015")]
+    #[tokio::test]
+    async fn mail_015_the_host_says_whether_it_kept_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let copies = base.join("home/.dot-agent-deck");
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let room = Mailroom::start(Arc::clone(&link), base.clone(), Some(copies.clone()), None);
+        room.open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        for msg in ["m-ok", "m/../bad"] {
+            room.apply(Mail::Copy {
+                generation: 1,
+                msg: msg.into(),
+                text: "the whole message".into(),
+            })
+            .await;
+        }
+        let told: Vec<Mail> = link.with_out(|out| {
+            out.after(0)
+                .filter_map(|(_, body)| match body {
+                    Sequenced::Mail(mail @ Mail::Copied { .. }) => Some(mail.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        assert_eq!(
+            told,
+            vec![
+                Mail::Copied {
+                    generation: 1,
+                    msg: "m-ok".into(),
+                    ok: true,
+                },
+                Mail::Copied {
+                    generation: 1,
+                    msg: "m/../bad".into(),
+                    ok: false,
+                },
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(copies.join(copy_name("m-ok").unwrap())).unwrap(),
             "the whole message"
         );
     }
