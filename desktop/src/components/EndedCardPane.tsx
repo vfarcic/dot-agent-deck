@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { BellRing, ChevronLeft, ChevronRight, IdCard, SquareTerminal, Unplug, X } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
-import { cardStatusClass, cardStatusLabel } from "../lib/agentCards";
+import { cardStatusClass, cardStatusLabel, type PlacedCard } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity } from "../lib/displayText";
 import { usePaneCards, type PaneCardsChannel } from "../lib/paneCards";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -32,7 +32,7 @@ import { AgentCardPanel } from "./AgentCardPanel";
  * While the card's daemon is not answering, the Card tab stays and says the
  * card is not available (J2), under the name it last showed.
  */
-export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, onClose }: {
+export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, onClose, placementOf }: {
   view: Extract<DeckView, { kind: "agent" }>;
   paneCards: PaneCardsChannel;
   /** The shell's tab for this opening: Card unless the user switched to Terminal. */
@@ -41,6 +41,8 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
   /** Reports the tab shown, for voice's "close the card" (see `paneTab` in `DeckShell`). */
   onTabShown?: (tab: PanelTab) => void;
   onClose: () => void;
+  /** PRD #2662 — where the card's agent runs, as the Cards view finds it for the same card; absent for a local agent. */
+  placementOf?: (card: PlacedCard) => string | undefined;
 }) {
   const paneRef = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.pane);
   const cards = usePaneCards(paneCards);
@@ -49,6 +51,7 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
   const last = useRef<{ name: string; status: string }>({ name: view.agentId, status: "stopped" });
   if (card) last.current = { name: displayIdentity(card.entry.name, DISPLAY_LIMITS.name, card.entry.pane_id), status: card.entry.status };
   const { name, status } = last.current;
+  const placement = card ? placementOf?.(card) : undefined;
   const controls = cards?.controls;
   /* The panel's members with every card action refused (audit M1): the moves and the references still work. */
   const readOnlyControls = useMemo(() => (controls ? { ...controls, runCardAction: () => `${name} has ended, so nothing was sent.` } : undefined), [controls, name]);
@@ -77,6 +80,8 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
             <div>
               <div className="agent-title-line">
                 <h2 title={name}>{name}</h2>
+                {/* PRD #2662 — the Substrate mark the live pane's header and the card show, in the same words. */}
+                {placement && <span className="placement-badge" data-testid={`placement-badge-${view.agentId}`} title={`Runs in ${placement}`}>{placement}</span>}
                 <span className={`status-label ${cardStatusClass(status)} is-held`} data-testid="ended-pane-status">{`last seen: ${cardStatusLabel(status)}`}</span>
               </div>
             </div>
@@ -113,6 +118,7 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
                 results={card ? cards.resultsFor(card) : {}}
                 tree={card !== undefined && cards.treeFor(view.deckId)}
                 ended={card ? cards.endedFor(card) : undefined}
+                placement={placement}
                 notice={card ? cards.notice : undefined}
                 section={view.cardSection}
                 controls={readOnlyControls ?? cards.controls}

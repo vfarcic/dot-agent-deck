@@ -2054,7 +2054,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const shown = cardsOnScreen(deck);
     const deckId = deck.snapshot.connection.deckId;
     if (shown === undefined || deckId === undefined) return undefined;
-    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => deck.agents.find((candidate) => cardIsAgent(card.entry, candidate))?.placement} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
+    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry)} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
   };
   /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
      each dispatcher's view and, below them, its agents that belong to no
@@ -2897,6 +2897,16 @@ function cardMatchesFilter(card: PlacedCard, matching: readonly OverviewAgent[])
 function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, agent: Pick<OverviewAgent, "id" | "incarnation">): boolean {
   return agent.id === entry.agent_id
     && (agent.incarnation === undefined || entry.instance_id === "" || entry.instance_id === agent.incarnation);
+}
+
+/**
+ * PRD #2662 — where `entry`'s agent runs, as the deck lists that agent
+ * (`Substrate`, `Substrate · reconnecting`, …); `undefined` for a local agent
+ * and for a card whose agent the deck no longer lists. The Cards view and the
+ * ended pane a card opens both read it, so they mark the same cards.
+ */
+export function cardPlacement(agents: readonly Pick<OverviewAgent, "id" | "incarnation" | "placement">[], entry: Pick<AgentCardEntry, "agent_id" | "instance_id">): string | undefined {
+  return agents.find((candidate) => cardIsAgent(entry, candidate))?.placement;
 }
 
 /** One group as the filter leaves it: its matching agents, or a line saying none match. */
