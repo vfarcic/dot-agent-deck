@@ -8742,6 +8742,40 @@ async fn run_hook_loop_with_limits(
                                         }
                                     }
                                 }
+                                DaemonMessage::DelegateAddendum(signal) => {
+                                    info!(
+                                        pane_id = %escape_id_for_log(&signal.pane_id),
+                                        targets = ?signal.to,
+                                        "Received delegate addendum"
+                                    );
+                                    // Issue #1784: the sender the gate
+                                    // attested, as for `Delegate`, so the
+                                    // addendum's notices go to the
+                                    // orchestrator generation that sent it.
+                                    let sender_agent_id = match &provenance {
+                                        crate::hook_provenance::Provenance::Attested {
+                                            agent_id,
+                                            ..
+                                        } => Some(agent_id.clone()),
+                                        _ => None,
+                                    };
+                                    let reply = crate::state::handle_delegate_addendum(
+                                        signal,
+                                        &state,
+                                        &pty_registry,
+                                        sender_agent_id.as_deref(),
+                                    )
+                                    .await;
+                                    if let Ok(json) = serde_json::to_string(&reply) {
+                                        let line = format!("{json}\n");
+                                        if write_hook_reply(&mut write_half, &line, idle_timeout)
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
                                 DaemonMessage::RestartRole(signal) => {
                                     info!(
                                         pane_id = %escape_id_for_log(&signal.pane_id),
@@ -9222,6 +9256,11 @@ async fn run_hook_loop_with_limits(
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
+                                        // Issue #1784: addenda to an open
+                                        // task are taken.
+                                        delegate_addendum: Some(
+                                            crate::event::DELEGATE_ADDENDUM,
+                                        ),
                                         ..Default::default()
                                     };
                                     if let Ok(json) = serde_json::to_string(&reply) {
