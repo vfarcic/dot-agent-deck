@@ -22840,6 +22840,19 @@ impl FrameLayout {
     /// pane column once every other slot reserves zero rows, that is simply
     /// `panes_area` (dims shared with the pane that is actually expanded this
     /// frame).
+    /// PRD #2662 M4: the panes drawn this frame: those given a non-empty
+    /// rect. A stacked layout gives every pane but the expanded one an empty
+    /// rect; the dashboard with no pane column draws none.
+    fn drawn_pane_ids(&self) -> Vec<&str> {
+        match &self.content {
+            FrameContent::Cards { pane_rects, .. } => pane_rects
+                .iter()
+                .filter(|(_, rect)| rect.height > 0 && rect.width > 0)
+                .map(|(id, _)| id.as_str())
+                .collect(),
+        }
+    }
+
     fn pane_target_dims(&self) -> Vec<(&str, u16, u16)> {
         // Inner area of a bordered pane = outer minus 1 cell on each side,
         // then bounded by what the daemon will actually give the child
@@ -24164,6 +24177,8 @@ fn draw_frame<B: ratatui::backend::Backend>(
         );
         if let Some(embedded) = embedded_panes {
             resize_panes_to_layout(&frame_layout, embedded);
+            // PRD #2662 M4: which panes a person can see this frame.
+            embedded.set_shown_panes(&frame_layout.drawn_pane_ids());
         }
         render_frame(
             frame,

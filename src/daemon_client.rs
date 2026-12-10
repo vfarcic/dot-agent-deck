@@ -1729,6 +1729,15 @@ fn cached_capabilities_for(
 // Unix-socket transport
 // ---------------------------------------------------------------------------
 
+/// PRD #2662 M4 — what [`DaemonClient::set_viewer_shown`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownReport {
+    /// The daemon recorded the viewer as shown or hidden.
+    Recorded,
+    /// The daemon does not advertise `viewer-shown`, so nothing was sent.
+    Withheld,
+}
+
 /// PRD #1105 — what [`DaemonClient::focus_gained`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusReport {
@@ -6584,7 +6593,92 @@ impl DaemonClient {
     /// resizing afterwards would send that resize with no token, and the daemon
     /// would apply it as an unattributed override across every other client.
     pub async fn attach_pending_viewport(&self, id: &str) -> Result<AttachConnection, ClientError> {
-        self.attach_inner(id, None, true).await
+        self.attach_inner(id, None, true, None).await
+    }
+
+    /// PRD #2662 M4: [`Self::attach_pending_viewport`], saying whether this
+    /// client shows the pane now (sent only to a daemon that advertises
+    /// [`crate::daemon_protocol::CAP_VIEWER_SHOWN`]).
+    pub async fn attach_pending_viewport_shown(
+        &self,
+        id: &str,
+        shown: bool,
+    ) -> Result<AttachConnection, ClientError> {
+        let shown = self.viewer_shown_supported().await.then_some(shown);
+        self.attach_inner(id, None, true, shown).await
+    }
+
+    /// PRD #2662 M4: [`Self::attach_as_viewer`] with a viewport, saying
+    /// whether this client shows the pane now (sent only to a daemon that
+    /// advertises [`crate::daemon_protocol::CAP_VIEWER_SHOWN`]). A pane
+    /// attached but not on screen says `false`, so the agent may sleep.
+    pub async fn attach_as_viewer_shown(
+        &self,
+        id: &str,
+        viewport: (u16, u16),
+        shown: bool,
+    ) -> Result<AttachConnection, ClientError> {
+        let shown = self.viewer_shown_supported().await.then_some(shown);
+        self.attach_inner(id, Some(viewport), true, shown).await
+    }
+
+    /// PRD #2662 M4: [`Self::attach_as_viewer`] for a pane that is not drawn
+    /// yet: a viewer attach says it is hidden, and the frame that draws the
+    /// pane shows it ([`Self::set_viewer_shown`]). With no viewport this is
+    /// the plain attach, which registers no viewer to hide.
+    pub async fn attach_as_viewer_hidden(
+        &self,
+        id: &str,
+        viewport: Option<(u16, u16)>,
+    ) -> Result<AttachConnection, ClientError> {
+        match viewport {
+            Some(viewport) => self.attach_as_viewer_shown(id, viewport, false).await,
+            None => self.attach_as_viewer(id, None).await,
+        }
+    }
+
+    /// Whether the daemon reads the viewing signal; `false` when it cannot
+    /// be asked.
+    async fn viewer_shown_supported(&self) -> bool {
+        self.capabilities()
+            .await
+            .is_ok_and(|caps| caps.supports(crate::daemon_protocol::CAP_VIEWER_SHOWN))
+    }
+
+    /// PRD #2662 M4: viewer `viewer` (this client's token from its attach) of
+    /// agent `id` is now shown on screen, or no longer is. Showing a sleeping
+    /// agent wakes it.
+    ///
+    /// **Withholds unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_VIEWER_SHOWN`]**, answering
+    /// [`ShownReport::Withheld`] with nothing sent.
+    pub async fn set_viewer_shown(
+        &self,
+        id: &str,
+        viewer: &str,
+        shown: bool,
+    ) -> Result<ShownReport, ClientError> {
+        if !self.viewer_shown_supported().await {
+            return Ok(ShownReport::Withheld);
+        }
+        let (mut rd, mut wr) = self.connect().await?;
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::SetViewerShown {
+                id: id.to_string(),
+                viewer: viewer.to_string(),
+                shown,
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "set-viewer-shown failed".into()),
+            ));
+        }
+        Ok(ShownReport::Recorded)
     }
 
     /// PRD #882 — attach, optionally declaring the geometry this client can draw
@@ -6609,7 +6703,7 @@ impl DaemonClient {
         // A caller that names a viewport always participates; one that does not
         // is the legacy shape and stays out of the policy entirely.
         let participates = viewport.is_some();
-        self.attach_inner(id, viewport, participates).await
+        self.attach_inner(id, viewport, participates, None).await
     }
 
     async fn attach_inner(
@@ -6617,6 +6711,7 @@ impl DaemonClient {
         id: &str,
         viewport: Option<(u16, u16)>,
         geometry_updates: bool,
+        shown: Option<bool>,
     ) -> Result<AttachConnection, ClientError> {
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let resp = issue_command(
@@ -6628,6 +6723,7 @@ impl DaemonClient {
                 cols: viewport.map(|(_, c)| c),
                 geometry_updates,
                 client_id: self.client_id.clone(),
+                shown,
             },
         )
         .await?;
@@ -7885,6 +7981,7 @@ mod tests {
             crate::agent_pty::Viewer {
                 geometry: Some((22, 153)),
                 client_id: desktop.client_id().map(str::to_string),
+                shown: None,
             }
         );
         assert_eq!(
@@ -7892,6 +7989,7 @@ mod tests {
             crate::agent_pty::Viewer {
                 geometry: Some((42, 58)),
                 client_id: None,
+                shown: None,
             },
             "a client that sends no identity is recorded as having none"
         );
@@ -7905,6 +8003,7 @@ mod tests {
             crate::agent_pty::Viewer {
                 geometry: Some((30, 120)),
                 client_id: desktop.client_id().map(str::to_string),
+                shown: None,
             },
             "a resize moves the viewer's geometry and keeps the client it attached as"
         );
@@ -8039,6 +8138,153 @@ mod tests {
             );
             server.abort();
         }
+    }
+
+    /// Wait until `cond` holds of agent `id`'s viewing, for a release that
+    /// happens as the attach stream's task notices its connection closed.
+    #[cfg(unix)]
+    async fn wait_viewing(registry: &AgentPtyRegistry, id: &str, shown: bool, what: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while registry.shown_by_anyone(id) != shown {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: shown_by_anyone stayed {}",
+                !shown
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Scenario: Start a shell agent under a real daemon and attach to it as a viewer that says its pane is hidden, show and hide it, attach as an older client that says nothing, and attach with no viewport; then point the same client at an older daemon. The daemon advertises `viewer-shown`, counts a hidden viewer as not viewing, a shown one, a silent one and a plain attach as viewing, and stops counting each as it closes; the older daemon is sent no `set-viewer-shown` and no `shown` field.
+    #[cfg(unix)]
+    #[spec("substrate/sleep/006")]
+    #[tokio::test]
+    async fn sleep_006_viewers_say_whether_they_show_the_pane() {
+        let (_dir, path, registry) = spawn_test_server().await;
+        let client = DaemonClient::new(path).with_client_id(generate_client_id());
+        assert!(
+            client
+                .capabilities()
+                .await
+                .unwrap()
+                .supports(crate::daemon_protocol::CAP_VIEWER_SHOWN),
+            "the daemon advertises the verb"
+        );
+        let id = client
+            .start_agent(StartAgentOptions {
+                command: Some("/bin/sh".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("start");
+        assert!(
+            !registry.shown_by_anyone(&id),
+            "an agent nobody attached to is not viewed"
+        );
+
+        let hidden = client
+            .attach_as_viewer_shown(&id, (24, 80), false)
+            .await
+            .expect("a hydrate attach");
+        let token = hidden.viewer().expect("a viewer token").to_string();
+        assert_eq!(registry.viewers_of(&id)[&token].shown, Some(false));
+        assert!(
+            !registry.shown_by_anyone(&id),
+            "a viewer whose pane is not on screen does not view it"
+        );
+        assert_eq!(
+            client.set_viewer_shown(&id, &token, true).await.unwrap(),
+            ShownReport::Recorded
+        );
+        assert!(registry.shown_by_anyone(&id), "shown");
+        assert_eq!(
+            client.set_viewer_shown(&id, &token, false).await.unwrap(),
+            ShownReport::Recorded
+        );
+        assert!(!registry.shown_by_anyone(&id), "hidden again");
+        let err = client
+            .set_viewer_shown(&id, "v-no-such-viewer", true)
+            .await
+            .expect_err("an unknown viewer is refused");
+        assert!(matches!(err, ClientError::Server(_)), "{err:?}");
+
+        let older_client = client
+            .attach_as_viewer(&id, Some((24, 80)))
+            .await
+            .expect("an attach that says nothing");
+        let older_token = older_client.viewer().unwrap().to_string();
+        assert_eq!(registry.viewers_of(&id)[&older_token].shown, None);
+        assert!(
+            registry.shown_by_anyone(&id),
+            "a viewer that does not say counts as showing the pane"
+        );
+        drop(older_client);
+        wait_viewing(&registry, &id, false, "the silent viewer left").await;
+
+        let plain = client.attach(&id).await.expect("a plain attach");
+        assert!(plain.viewer().is_none());
+        assert!(
+            registry.shown_by_anyone(&id),
+            "an attach with no viewer counts as viewing"
+        );
+        drop(plain);
+        wait_viewing(&registry, &id, false, "the plain attach closed").await;
+        drop(hidden);
+        registry.shutdown_all();
+
+        // An older daemon: nothing new is sent to it.
+        let (_dir, path, listener) = {
+            let _guard = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("older-daemon.sock");
+            let listener = bind_attach_listener(&path).expect("bind older daemon");
+            (dir, path, listener)
+        };
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            loop {
+                let mut stream = listener.accept().await.expect("accept");
+                let (_, payload) = read_frame(&mut stream).await.unwrap().expect("request");
+                let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                let op = request["op"].as_str().unwrap().to_string();
+                seen_tx.send(request).unwrap();
+                let response = if op == "hello" {
+                    AttachResponse {
+                        capabilities: Some(vec![
+                            crate::daemon_protocol::CAP_FOCUS_GAINED.to_string(),
+                        ]),
+                        ..AttachResponse::hello(PROTOCOL_VERSION)
+                    }
+                } else {
+                    AttachResponse::err("not an agent here")
+                };
+                crate::daemon_protocol::write_resp(&mut stream, &response)
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = DaemonClient::new(path);
+        assert_eq!(
+            client.set_viewer_shown("a1", "v1", true).await.unwrap(),
+            ShownReport::Withheld
+        );
+        let _ = client.attach_as_viewer_shown("a1", (24, 80), false).await;
+        let mut ops = Vec::new();
+        while let Ok(request) = seen_rx.try_recv() {
+            if request["op"] == "attach-stream" {
+                assert!(
+                    request.get("shown").is_none(),
+                    "an older daemon is not sent `shown`: {request}"
+                );
+            }
+            ops.push(request["op"].as_str().unwrap().to_string());
+        }
+        assert!(ops.contains(&"attach-stream".to_string()), "{ops:?}");
+        assert!(
+            !ops.contains(&"set-viewer-shown".to_string()),
+            "the verb is withheld from an older daemon: {ops:?}"
+        );
+        server.abort();
     }
 
     /// Audit A2: a daemon that advertises `host-metrics` and answers it with

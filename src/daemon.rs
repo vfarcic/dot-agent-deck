@@ -1276,6 +1276,14 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         })
     };
 
+    // PRD #2662 M4: puts an idle, unviewed agent in Substrate to sleep. Does
+    // nothing for an agent whose host cannot sleep (every local agent).
+    #[cfg(unix)]
+    let sleep_monitor_handle = tokio::spawn(crate::substrate::sleep_monitor::run(
+        pty_registry.clone(),
+        state.clone(),
+    ));
+
     // Issue #714: unconditional for the same reason — a Codex turn that its
     // provider's usage limit ended says so only in its rollout, which no hook
     // reports. Idle unless a Codex turn is armed.
@@ -1420,6 +1428,8 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         h.abort();
     }
     shell_activity_handle.abort();
+    #[cfg(unix)]
+    sleep_monitor_handle.abort();
     codex_rollout_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();

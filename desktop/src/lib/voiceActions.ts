@@ -4,7 +4,7 @@ import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "
 import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
-import { requestSettingsSection, requestSubstrateTest } from "./settingsRequests";
+import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
 
 /**
  * PRD #802 M2 — the frontend action registry, and the app's one dispatch seam
@@ -1480,6 +1480,23 @@ export const VOICE_ACTIONS = {
         requestSettingsSection("substrate");
         context.openOverlay("settings");
       }
+    },
+  },
+
+  /* PRD #2662 M4 — the `set_agent_sleep` row: how long an idle agent in
+     Substrate waits before it sleeps, or off. Opens Settings on its
+     Substrate section and saves `sleep_after` on the deck it shows, as an
+     edit of that row would, so the answer (saved, or refused) shows there.
+     A delay is one of a fixed set of spoken choices, so unlike the free-text
+     values `editSubstrateSetting` keeps off voice, nothing has to be
+     transcribed exactly. */
+  setAgentSleep: {
+    label: "Let agents in Substrate sleep after a delay, or keep them awake",
+    voice: true,
+    needs: [],
+    run: (_context: unknown, target?: Pick<VoiceDispatchTarget, "sleepAfter">) => {
+      requestSettingsSection("substrate");
+      if (target?.sleepAfter) requestSubstrateSleep(target.sleepAfter);
     },
   },
 
@@ -2969,6 +2986,8 @@ export type VoiceDispatchTarget = AgentViewTarget & {
   dashboardFilter?: DashboardFilter;
   /** PRD #2374 — the dashboard view a `set_overview_mode` dispatch asks for. */
   overviewMode?: OverviewMode;
+  /** PRD #2662 M4 — the `sleep_after` value a `set_agent_sleep` dispatch asks for (`5m`, `off`, …). */
+  sleepAfter?: string;
   /** PRD #2374 — whether a `filter_needs_you_cards` dispatch asks for only the cards that need the user. */
   needsYouOnly?: boolean;
   /** PRD #2557 — the dispatcher a Fleet Refresh names, by its pane. */

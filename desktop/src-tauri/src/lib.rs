@@ -3850,6 +3850,19 @@ async fn desktop_terminal_resize(
     terminal::resize(&state, &session_id, cols, rows).await
 }
 
+/// PRD #2662 M4: whether this session's terminal is on screen (shown) or
+/// kept attached off screen (warm).
+#[tauri::command]
+async fn desktop_terminal_set_shown(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    session_id: String,
+    shown: bool,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    terminal::set_shown(&state, &session_id, shown).await
+}
+
 #[tauri::command]
 async fn desktop_terminal_detach(
     webview: Webview,
@@ -8797,6 +8810,7 @@ pub fn run() {
             desktop_terminal_attach,
             desktop_terminal_write,
             desktop_terminal_resize,
+            desktop_terminal_set_shown,
             desktop_terminal_detach,
             desktop_features,
             desktop_get_settings,

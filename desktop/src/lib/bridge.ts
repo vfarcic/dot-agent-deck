@@ -5532,16 +5532,22 @@ export class TauriDeckBridge implements DeckBridge {
 
     // Leaving a terminal does not detach it. It moves to the warm set, delete-
     // then-add so the tail is the most recently left and the head is the LRU.
+    const hidden: string[] = [];
     for (const [key, target] of this.shown) {
       if (next.has(key)) continue;
       this.warm.delete(key);
       this.warm.set(key, target);
+      hidden.push(key);
     }
     // A shown terminal is never an eviction candidate, so showing a warm one
     // takes it back out of the warm set. It stays in `attached`, so coming back
     // costs no attach and produces no replay — the whole point of warm.
-    for (const key of next.keys()) this.warm.delete(key);
+    const reshown: string[] = [];
+    for (const key of next.keys()) {
+      if (this.warm.delete(key)) reshown.push(key);
+    }
     this.shown = next;
+
 
     // Bounded against `warm.size` ALONE — never against the shown or the
     // attached count, which is what would kill visible panes.
@@ -5554,13 +5560,38 @@ export class TauriDeckBridge implements DeckBridge {
     // every evicted agent is out of `sessions` / `terminalChannels` /
     // `pendingAttachments` BEFORE the attach below writes its new entries.
     const evictions = Array.from(this.warm.keys()).slice(0, overflow).map((key) => this.evictTerminal(key));
+    // PRD #2662 M4: a warm terminal is attached but not on screen, so the
+    // daemon may let its agent sleep; showing it again wakes the agent. A
+    // fresh attach needs no call: it counts as shown. After the evictions, so
+    // a terminal being detached is not first told it is hidden.
+    const shownCalls = [
+      ...hidden.map((key) => this.setTerminalShown(key, false)),
+      ...reshown.map((key) => this.setTerminalShown(key, true)),
+    ];
 
     // Every shown target, not only the newly shown ones: `attachAgents` filters
     // out whatever is already attached, so re-declaring an unchanged set is a
     // no-op except where a shown terminal lost its session to a daemon
     // `end`/`error` state event and has to be brought back.
     const attaching = this.shown.size ? this.attachAgents(Array.from(this.shown.values())) : Promise.resolve();
-    await Promise.all([...replaced, ...evictions, attaching]);
+    await Promise.all([...replaced, ...evictions, attaching, ...shownCalls]);
+  }
+
+  /**
+   * PRD #2662 M4 — tell the daemon whether an attached terminal is on screen.
+   * Best effort: a failure only means an agent stays awake (or sleeps) a
+   * little longer, and the next change sends again.
+   */
+  private async setTerminalShown(key: string, shown: boolean): Promise<void> {
+    const session = this.sessions.get(key);
+    if (!session) return;
+    try {
+      const invoke = await this.getInvoke();
+      await invoke("desktop_terminal_set_shown", { sessionId: session.result.sessionId, shown });
+    } catch {
+      // Logged nowhere on purpose: an older daemon withholds the call in Rust,
+      // and anything else is retried by the next shown-set change.
+    }
   }
 
   /**

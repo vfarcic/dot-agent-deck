@@ -34,7 +34,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Pencil, PlugZap } from "lucide-react";
 import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
-import { onSubstrateTest } from "../lib/settingsRequests";
+import { onSubstrateSleep, onSubstrateTest } from "../lib/settingsRequests";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 
@@ -76,6 +76,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   const [unconfirmed, setUnconfirmed] = useState<string | undefined>(undefined);
   const [check, setCheck] = useState<Check>({ state: "idle" });
   const [testAsked, setTestAsked] = useState(false);
+  /** PRD #2662 M4 — a `sleep_after` value asked for by voice, saved once the deck's settings are in. */
+  const [sleepAsked, setSleepAsked] = useState<string | undefined>(undefined);
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
   const generation = useRef(0);
   /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
@@ -99,6 +101,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     // another deck drops it. (On the first reading this runs before the
     // listener below, so a request kept for the section still arrives.)
     setTestAsked(false);
+    setSleepAsked(undefined);
     viewRound.current = saveRound.current;
     api.settings(shownDeck).then(
       (reply) => {
@@ -148,7 +151,11 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   }, [testAsked, loaded.state, check.state, edit, runTest]);
 
   const save = () => {
-    if (!api || !shownDeck || !edit || edit.saving) return;
+    if (edit) saveEdit(edit);
+  };
+
+  const saveEdit = (edit: Edit) => {
+    if (!api || !shownDeck || edit.saving) return;
     const asked = generation.current;
     const round = ++saveRound.current;
     const current = () => asked === generation.current && round === saveRound.current;
@@ -196,6 +203,28 @@ export function SubstratePanel(_props: SettingsPanelProps) {
       },
     );
   };
+
+  // PRD #2662 M4 — `sleep_after` asked for by voice: saved as an edit of
+  // the row would be, on the deck shown, once its settings are in. A deck
+  // that cannot take it, or an edit in progress, drops the request, as a
+  // spoken check is dropped.
+  useEffect(() => onSubstrateSleep((value) => setSleepAsked(value)), []);
+  useEffect(() => {
+    if (sleepAsked === undefined) return;
+    if (loaded.state === "unsupported" || loaded.state === "failed" || edit !== undefined) {
+      setSleepAsked(undefined);
+      return;
+    }
+    if (loaded.state === "ready") {
+      setSleepAsked(undefined);
+      setSaved(undefined);
+      const spoken: Edit = { key: "sleep_after", value: sleepAsked, saving: false };
+      setEdit(spoken);
+      saveEdit(spoken);
+    }
+    // `saveEdit` reads the latest state through its own closure each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sleepAsked, loaded.state, edit]);
 
   const beginEdit = (entry: SubstrateEntry) => {
     setSaved(undefined);

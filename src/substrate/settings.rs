@@ -57,6 +57,7 @@ pub const KEYS: &[&str] = &[
     "size.cpu",
     "size.memory",
     "size.disk",
+    "sleep_after",
 ];
 
 /// The keys a connection needs before the check can pass. `image` is among
@@ -94,6 +95,9 @@ pub fn describe(key: &str) -> &'static str {
         "size.disk" => {
             "The disk of each agent by default (20Gi). Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."
         }
+        "sleep_after" => {
+            "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."
+        }
         _ => "",
     }
 }
@@ -120,6 +124,9 @@ pub struct SubstrateSettings {
     pub anthropic_key_secret: Option<String>,
     #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
     pub size: SizeSettings,
+    /// PRD #2662 M4: how long an idle agent waits before it sleeps, or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_after: Option<String>,
 }
 
 /// The `[size]` table.
@@ -154,6 +161,7 @@ impl SubstrateSettings {
             "size.cpu" => self.size.cpu.as_deref(),
             "size.memory" => self.size.memory.as_deref(),
             "size.disk" => self.size.disk.as_deref(),
+            "sleep_after" => self.sleep_after.as_deref(),
             _ => None,
         }
     }
@@ -171,6 +179,7 @@ impl SubstrateSettings {
             "size.cpu" => &mut self.size.cpu,
             "size.memory" => &mut self.size.memory,
             "size.disk" => &mut self.size.disk,
+            "sleep_after" => &mut self.sleep_after,
             _ => return None,
         })
     }
@@ -240,6 +249,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "anthropic_key_secret" => validate_secret_ref(value).map(|()| value.to_string()),
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
         "size.memory" | "size.disk" => parse_bytes(value).map(|_| value.to_string()),
+        "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
         _ => Err(unknown_key(key)),
     }
 }
@@ -480,6 +490,7 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
         "size.cpu" => Some(DEFAULT_CPU.into()),
         "size.memory" => Some(DEFAULT_MEMORY.into()),
         "size.disk" => Some(DEFAULT_DISK.into()),
+        "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
         _ => None,
     }
 }
@@ -497,6 +508,7 @@ fn has_default(key: &str) -> bool {
             | "size.cpu"
             | "size.memory"
             | "size.disk"
+            | "sleep_after"
     )
 }
 
@@ -698,4 +710,167 @@ pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSett
     crate::config::write_config_atomically(path, updated.as_bytes())
         .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
     parse(&updated)
+}
+
+/// PRD #2662 M4: the delay before an idle agent in Substrate sleeps, as the
+/// `sleep_after` key's default.
+pub const DEFAULT_SLEEP_AFTER: &str = "5m";
+
+/// PRD #2662 M4: the shortest `sleep_after`, so a typo cannot make the deck
+/// suspend and resume agents over and over.
+pub const MIN_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// PRD #2662 M4: a `sleep_after` value: `off` (`None`), or a duration with
+/// unit `s`, `m` or `h` of at least [`MIN_SLEEP_AFTER`].
+pub fn parse_sleep_after(value: &str) -> Result<Option<std::time::Duration>, String> {
+    if value.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    let refuse =
+        || format!("{value:?} is not a delay: give it as 90s, 5m or 1h (at least 1m), or off");
+    let (number, unit) = value.split_at(value.len().saturating_sub(1));
+    let seconds_per: u64 = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return Err(refuse()),
+    };
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(refuse());
+    }
+    let seconds = number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(seconds_per))
+        .ok_or_else(refuse)?;
+    let delay = std::time::Duration::from_secs(seconds);
+    if delay < MIN_SLEEP_AFTER {
+        return Err(format!(
+            "{value:?} is shorter than a minute: an agent that sleeps that soon would be suspended and woken over and over"
+        ));
+    }
+    Ok(Some(delay))
+}
+
+/// PRD #2662 M4: the delay in effect: the stored `sleep_after`, else
+/// [`DEFAULT_SLEEP_AFTER`]; `None` when sleep is off. A stored value that
+/// does not parse is treated as unset, as [`resolve`] treats every key.
+pub fn sleep_after(settings: &SubstrateSettings) -> Option<std::time::Duration> {
+    settings
+        .sleep_after
+        .as_deref()
+        .and_then(|value| parse_sleep_after(value).ok())
+        .unwrap_or_else(|| parse_sleep_after(DEFAULT_SLEEP_AFTER).expect("the default parses"))
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::*;
+    use spec::spec;
+    use std::time::Duration;
+
+    /// The delays the desktop's `set_agent_sleep` voice row offers
+    /// (`SLEEP_DELAYS` in `desktop/src-tauri/src/voice/outcome.rs`, whose own
+    /// test pins it to this list), with the duration each one means.
+    const VOICE_SLEEP_DELAYS: [(&str, Option<u64>); 7] = [
+        ("off", None),
+        ("1m", Some(60)),
+        ("5m", Some(300)),
+        ("10m", Some(600)),
+        ("15m", Some(900)),
+        ("30m", Some(1800)),
+        ("1h", Some(3600)),
+    ];
+
+    /// Scenario: Take each delay the desktop's "let agents sleep after…"
+    /// voice command can save, as the Substrate section saves it, and set it
+    /// as `sleep_after`. Every one is accepted as written and means the
+    /// delay its spoken name says, so a spoken choice never reaches the deck
+    /// as a value it refuses.
+    #[spec("substrate/sleep/012")]
+    #[test]
+    fn sleep_012_every_spoken_delay_is_a_sleep_after_the_deck_accepts() {
+        for (value, secs) in VOICE_SLEEP_DELAYS {
+            assert_eq!(
+                validate_value("sleep_after", value).as_deref(),
+                Ok(value),
+                "{value}"
+            );
+            assert_eq!(
+                parse_sleep_after(value),
+                Ok(secs.map(Duration::from_secs)),
+                "{value}"
+            );
+        }
+    }
+
+    /// Scenario: Parse `sleep_after` values, read a settings file with none, set it through the same edit `substrate set` makes, and set it to `off`. The default is five minutes, durations in seconds, minutes and hours parse, anything under a minute or not a duration is refused with a reason, `off` turns sleep off, and the edited file shows and applies the new value.
+    #[spec("substrate/sleep/007")]
+    #[test]
+    fn sleep_007_sleep_after_parses_defaults_and_round_trips() {
+        assert_eq!(parse_sleep_after("off"), Ok(None));
+        assert_eq!(parse_sleep_after("5m"), Ok(Some(Duration::from_secs(300))));
+        assert_eq!(parse_sleep_after("90s"), Ok(Some(Duration::from_secs(90))));
+        assert_eq!(parse_sleep_after("2h"), Ok(Some(Duration::from_secs(7200))));
+        for refused in ["30s", "0m", "5", "five minutes", "5d", "-5m", ""] {
+            let why = parse_sleep_after(refused).expect_err(refused);
+            assert!(!why.is_empty(), "{refused}");
+        }
+        assert!(KEYS.contains(&"sleep_after"), "a key clients list");
+        assert!(!describe("sleep_after").is_empty());
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let file = dir.path().join(SETTINGS_FILE);
+        let empty = SubstrateSettings::default();
+        assert_eq!(sleep_after(&empty), Some(Duration::from_secs(300)));
+        let shown = view(&empty, &file, "deck", Vec::new());
+        let entry = shown.entry("sleep_after").expect("listed");
+        assert_eq!(entry.value.as_deref(), Some(DEFAULT_SLEEP_AFTER));
+        assert_eq!(entry.source, SettingSource::Default);
+        assert!(!entry.required);
+
+        let mut refused = SubstrateSettings::default();
+        assert!(refused.apply("sleep_after", "10s").is_err());
+        assert_eq!(refused, SubstrateSettings::default());
+
+        let set = edit_at(
+            &file,
+            &SubstrateSettingEdit {
+                key: "sleep_after".into(),
+                value: "10m".into(),
+            },
+        )
+        .expect("set");
+        assert_eq!(sleep_after(&set), Some(Duration::from_secs(600)));
+        let reread = load_from(&file).expect("reads back");
+        assert_eq!(reread.get("sleep_after"), Some("10m"));
+        assert_eq!(
+            view(&reread, &file, "deck", Vec::new())
+                .entry("sleep_after")
+                .map(|e| (e.value.as_deref(), e.source)),
+            Some((Some("10m"), SettingSource::Set))
+        );
+        let off = edit_at(
+            &file,
+            &SubstrateSettingEdit {
+                key: "sleep_after".into(),
+                value: "off".into(),
+            },
+        )
+        .expect("off");
+        assert_eq!(sleep_after(&off), None);
+        let bad = SubstrateSettings {
+            sleep_after: Some("soon".into()),
+            ..SubstrateSettings::default()
+        };
+        assert_eq!(
+            sleep_after(&bad),
+            Some(Duration::from_secs(300)),
+            "a hand edit that does not parse falls back to the default"
+        );
+        assert!(
+            bad.problems().iter().any(|p| p.starts_with("sleep_after:")),
+            "and is reported"
+        );
+    }
 }

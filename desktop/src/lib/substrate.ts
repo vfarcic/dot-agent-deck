@@ -192,9 +192,10 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["size.cpu", false, "2", "The CPU of each agent by default, in cores (2) or millicores (500m)."],
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
   ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi). Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."],
+  ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
-const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk"]);
+const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after"]);
 
 /** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. */
 function fixtureRefusal(key: string, value: string): string | undefined {
@@ -205,6 +206,17 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if ((key === "size.memory" || key === "size.disk") && Number.parseFloat(value) === 0) return `"${value}" is not a usable size`;
   if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return `"${value}" is not a CPU amount: give cores (2, 1.5) or millicores (500m)`;
   if (key === "image") return imageRefusal(value);
+  if (key === "sleep_after") return sleepAfterRefusal(value);
+  return undefined;
+}
+
+/** The daemon's `parse_sleep_after`: off, or a delay of at least a minute. */
+function sleepAfterRefusal(value: string): string | undefined {
+  if (value.toLowerCase() === "off") return undefined;
+  const match = /^(\d+)([smh])$/.exec(value);
+  if (!match) return `${JSON.stringify(value)} is not a delay: give it as 90s, 5m or 1h (at least 1m), or off`;
+  const seconds = Number(match[1]) * { s: 1, m: 60, h: 3600 }[match[2] as "s" | "m" | "h"];
+  if (seconds < 60) return `${JSON.stringify(value)} is shorter than a minute: an agent that sleeps that soon would be suspended and woken over and over`;
   return undefined;
 }
 

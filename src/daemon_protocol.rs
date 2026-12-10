@@ -1454,6 +1454,16 @@ pub const CAP_SUBSTRATE_AGENTS: &str = "substrate-agents";
 /// Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
 pub const CAP_SUBSTRATE_ROLE_PLACEMENT: &str = "substrate-role-placement";
 
+/// Capability string for PRD #2662 M4's viewing signal: the daemon reads
+/// `AttachStream.shown` and answers [`AttachRequest::SetViewerShown`], and
+/// lets an agent in Substrate sleep only while no client shows its pane. A
+/// client sends either only to a daemon whose `Hello` named this. A viewer
+/// that says nothing (an older client) counts as showing the pane, so an
+/// older client keeps every agent it attaches to awake. No
+/// [`PROTOCOL_VERSION`] bump: an optional field and a withheld verb. On both
+/// lists: deck-wide, not Substrate-only.
+pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
+
 /// The sentence both clients refuse a Substrate role's start with when the
 /// daemon does not advertise [`CAP_SUBSTRATE_ROLE_PLACEMENT`].
 pub const ROLE_PLACEMENT_DAEMON_TOO_OLD: &str = "this deck's daemon is too old to run roles in \
@@ -1771,6 +1781,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_SUBSTRATE_SETTINGS,
     CAP_SUBSTRATE_AGENTS,
     CAP_SUBSTRATE_ROLE_PLACEMENT,
+    CAP_VIEWER_SHOWN,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1815,6 +1826,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
     CAP_SUBSTRATE_SETTINGS,
+    CAP_VIEWER_SHOWN,
 ];
 
 // ---------------------------------------------------------------------------
@@ -3145,6 +3157,25 @@ pub enum AttachRequest {
         /// `deny_unknown_fields`). Sending it needs no capability check.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
+        /// PRD #2662 M4: whether this client shows the pane now. `Some(false)`
+        /// on a hydrate attach for a pane not on screen; absent counts as
+        /// shown, so an older client keeps the agent awake. Meaningful only
+        /// on an attach that registers a viewer. Sent only to a daemon whose
+        /// `Hello` named [`CAP_VIEWER_SHOWN`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<bool>,
+    },
+    /// PRD #2662 M4: viewer `viewer` (the token from this client's
+    /// `AttachStream`) of agent `id` is now shown on screen, or no longer is.
+    /// Showing a sleeping agent wakes it. On its own short-lived connection,
+    /// like [`Self::Resize`].
+    ///
+    /// **Withheld unless the daemon advertises [`CAP_VIEWER_SHOWN`]**, so no
+    /// [`PROTOCOL_VERSION`] bump.
+    SetViewerShown {
+        id: String,
+        viewer: String,
+        shown: bool,
     },
     Snapshot {
         id: String,
@@ -10372,6 +10403,7 @@ async fn handle_connection(
             cols,
             geometry_updates,
             client_id,
+            shown,
         } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test(&format!("attach-stream {id}"));
@@ -10417,6 +10449,7 @@ async fn handle_connection(
                 viewport,
                 geometry_updates,
                 client_id,
+                shown,
             )
             .await?;
         }
@@ -10438,6 +10471,12 @@ async fn handle_connection(
             }
             Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
         },
+        AttachRequest::SetViewerShown { id, viewer, shown } => {
+            match registry.set_viewer_shown(&id, &viewer, shown) {
+                Ok(()) => write_resp(&mut stream, &AttachResponse::ok()).await?,
+                Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
+            }
+        }
         AttachRequest::FocusGained { client_id } => {
             // PRD #1105: accept the claim through the registry's coalescing
             // gate, which bounds how often claims re-apply sizes, and answer
@@ -13312,6 +13351,7 @@ impl AttachE2e {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_attach_stream(
     stream: IpcStream,
     registry: Arc<AgentPtyRegistry>,
@@ -13320,13 +13360,15 @@ async fn handle_attach_stream(
     viewport: Option<(u16, u16)>,
     geometry_updates: bool,
     client_id: Option<String>,
+    shown: Option<bool>,
 ) -> io::Result<()> {
     let attach_started = std::time::Instant::now();
-    let handle = match registry.subscribe_with_viewport_for_client(
+    let handle = match registry.subscribe_shown(
         &id,
         viewport,
         geometry_updates,
         client_id.as_deref(),
+        shown,
     ) {
         Ok(h) => h,
         Err(e) => {
@@ -13348,8 +13390,11 @@ async fn handle_attach_stream(
     }
     impl Drop for ViewerGuard {
         fn drop(&mut self) {
-            if let Some(token) = self.token.as_deref() {
-                self.registry.release_viewer(&self.agent_id, token);
+            match self.token.as_deref() {
+                Some(token) => self.registry.release_viewer(&self.agent_id, token),
+                // PRD #2662 M4: an attach with no viewer counted as viewing
+                // while it was open.
+                None => self.registry.plain_attach_closed(&self.agent_id),
             }
         }
     }
@@ -17396,6 +17441,7 @@ mod tests {
                 cols,
                 geometry_updates,
                 client_id,
+                shown: None,
             } => {
                 assert_eq!(id, "a1");
                 assert_eq!(
@@ -17445,6 +17491,7 @@ mod tests {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         })
         .unwrap();
         assert_eq!(json["op"], "attach-stream");
@@ -17463,6 +17510,7 @@ mod tests {
             cols: Some(100),
             geometry_updates: false,
             client_id: None,
+            shown: None,
         })
         .unwrap();
         assert_eq!(json["rows"], 30);
@@ -17700,6 +17748,7 @@ mod tests {
             cols: Some(46),
             geometry_updates: true,
             client_id: Some("c-desktop".into()),
+            shown: None,
         })
         .unwrap();
         assert_eq!(json["op"], "attach-stream");

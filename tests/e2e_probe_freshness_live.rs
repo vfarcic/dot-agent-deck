@@ -108,6 +108,7 @@ impl OutputLog {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         })
         .unwrap();
         stream.write_all(&[KIND_REQ]).unwrap();

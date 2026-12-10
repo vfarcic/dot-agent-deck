@@ -4597,6 +4597,23 @@ pub struct Viewer {
     /// Recorded at attach and not changed afterwards: a resize carries only the
     /// viewer token, so no later request names a client for this entry.
     pub client_id: Option<String>,
+    /// PRD #2662 M4: whether the client shows this viewer's pane now
+    /// (`AttachStream.shown`, then `SetViewerShown`). `None` is a client that
+    /// does not say, which counts as showing it: an older client keeps the
+    /// agent awake.
+    pub shown: Option<bool>,
+}
+
+/// PRD #2662 M4: what the registry knows of who views an agent, beside its
+/// [`RunningAgent::viewers`].
+#[derive(Debug, Clone, Default)]
+pub struct Viewing {
+    /// Attaches open now that registered no viewer (a `pane attach`, an
+    /// observer): each counts as viewing the agent.
+    pub plain_attaches: usize,
+    /// When the agent's viewing last changed: a viewer came, went, or was
+    /// shown or hidden. The sleep check waits its delay from it too.
+    pub changed_at: Option<std::time::Instant>,
 }
 
 /// One agent owned by the registry: child + master + shared writer + bus.
@@ -4987,6 +5004,8 @@ pub struct RunningAgent {
     /// PRD #2662 M2: the agent host this generation runs on, `None` for a
     /// local agent. Read for the record's [`AgentRecord::placement`].
     pub placement: Option<Arc<dyn PlacementSource>>,
+    /// PRD #2662 M4: who views the agent beyond its viewers.
+    pub viewing: Viewing,
 }
 
 /// Issue #714: the source of [`RunningAgent::quota_block`] epochs. Only
@@ -5268,6 +5287,26 @@ pub struct PlacementNotice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<String>,
     pub placement: PlacementView,
+}
+
+/// PRD #2662 M4: what asks a sleeping agent to wake, as the registry names
+/// it on every platform ([`AgentPtyRegistry::wake_agent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeReason {
+    /// A person: a client showing the pane.
+    Person,
+    /// Work for the agent: queued mail, a typed press.
+    Delivery,
+}
+
+impl WakeReason {
+    #[cfg(unix)]
+    fn trigger(self) -> crate::agent_link::remote_pty::WakeTrigger {
+        match self {
+            WakeReason::Person => crate::agent_link::remote_pty::WakeTrigger::Person,
+            WakeReason::Delivery => crate::agent_link::remote_pty::WakeTrigger::Delivery,
+        }
+    }
 }
 
 /// PRD #2662 M2: what a running agent's placement answers for its record.
@@ -17851,6 +17890,7 @@ impl AgentPtyRegistry {
             #[cfg(target_os = "linux")]
             composer: None,
             placement,
+            viewing: Viewing::default(),
         };
 
         // Use the id we pre-allocated above (before spawn) and injected
@@ -19153,6 +19193,8 @@ impl AgentPtyRegistry {
             // Issue #1650: dropped — the replacement boots afresh, and
             // `spawn_agent` stamps its own record.
             // The replacement gets a writer, and a PTY thread, of its own.
+            // PRD #2662 M4: dropped with the viewers, which do not carry over.
+            viewing: _,
         } = removed;
 
         // Drop this reference to the writer Arc; the slave half closes
@@ -19986,6 +20028,38 @@ impl AgentPtyRegistry {
         geometry_updates: bool,
         client_id: Option<&str>,
     ) -> Result<AttachHandle, AgentPtyError> {
+        self.subscribe_shown(id, viewport, geometry_updates, client_id, None)
+    }
+
+    /// PRD #2662 M4: [`Self::subscribe_with_viewport_for_client`], recording
+    /// whether the client shows the pane ([`Viewer::shown`]). An attach that
+    /// registers no viewer counts as viewing for as long as it is open
+    /// ([`Self::plain_attach_closed`] ends it). A viewer that may be shown
+    /// wakes a sleeping agent.
+    pub fn subscribe_shown(
+        &self,
+        id: &str,
+        viewport: Option<(u16, u16)>,
+        geometry_updates: bool,
+        client_id: Option<&str>,
+        shown: Option<bool>,
+    ) -> Result<AttachHandle, AgentPtyError> {
+        let handle =
+            self.subscribe_shown_locked(id, viewport, geometry_updates, client_id, shown)?;
+        if shown != Some(false) {
+            self.wake_agent(id, WakeReason::Person);
+        }
+        Ok(handle)
+    }
+
+    fn subscribe_shown_locked(
+        &self,
+        id: &str,
+        viewport: Option<(u16, u16)>,
+        geometry_updates: bool,
+        client_id: Option<&str>,
+        shown: Option<bool>,
+    ) -> Result<AttachHandle, AgentPtyError> {
         if let Some((rows, cols)) = viewport
             && (rows == 0 || cols == 0)
         {
@@ -20014,6 +20088,7 @@ impl AgentPtyRegistry {
                     Viewer {
                         geometry: seeded,
                         client_id: client_id.map(str::to_string),
+                        shown,
                     },
                 );
                 // Apply BEFORE the snapshot below.
@@ -20038,6 +20113,10 @@ impl AgentPtyRegistry {
             None => None,
         };
         let geometry_rx = viewer.as_ref().map(|_| agent.geometry_tx.subscribe());
+        if viewer.is_none() {
+            agent.viewing.plain_attaches += 1;
+        }
+        agent.viewing.changed_at = Some(std::time::Instant::now());
         let (snapshot, rx) = agent.bus.subscribe();
         let handle = AttachHandle {
             snapshot,
@@ -20174,9 +20253,99 @@ impl AgentPtyRegistry {
         if agent.viewers.remove(token).is_none() {
             return;
         }
+        agent.viewing.changed_at = Some(std::time::Instant::now());
         if let Err(e) = Self::apply_effective_locked(agent, focused) {
             tracing::debug!(agent_id = %id, error = %e, "releasing a viewer could not re-apply the effective geometry");
         }
+    }
+
+    /// PRD #2662 M4: an attach that registered no viewer closed. Called from
+    /// the attach stream's guard as it drops, so it takes the lock the
+    /// destructor way, as [`Self::release_viewer`] does.
+    pub fn plain_attach_closed(&self, id: &str) {
+        let Some(mut guard) = self.inner.lock_in_drop(crate::lock_rank::OnPoison::Skip) else {
+            return;
+        };
+        if let Some(agent) = guard.agents.get_mut(id) {
+            agent.viewing.plain_attaches = agent.viewing.plain_attaches.saturating_sub(1);
+            agent.viewing.changed_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// PRD #2662 M4: viewer `token` of agent `id` is now shown, or hidden.
+    /// Showing a sleeping agent wakes it.
+    pub fn set_viewer_shown(
+        &self,
+        id: &str,
+        token: &str,
+        shown: bool,
+    ) -> Result<(), AgentPtyError> {
+        {
+            let mut inner = self.inner.lock();
+            let agent = inner
+                .agents
+                .get_mut(id)
+                .ok_or_else(|| AgentPtyError::NotFound(id.to_string()))?;
+            let viewer = agent
+                .viewers
+                .get_mut(token)
+                .ok_or_else(|| AgentPtyError::NotFound(format!("viewer {token} of {id}")))?;
+            viewer.shown = Some(shown);
+            agent.viewing.changed_at = Some(std::time::Instant::now());
+        }
+        if shown {
+            self.wake_agent(id, WakeReason::Person);
+        }
+        Ok(())
+    }
+
+    /// PRD #2662 M4: whether any client shows agent `id`, or may: a viewer
+    /// that says it is shown or says nothing (an older client), or an attach
+    /// that registered no viewer. `true` for an agent not in the registry, the
+    /// safe answer for a caller deciding whether it may sleep.
+    pub fn shown_by_anyone(&self, id: &str) -> bool {
+        let inner = self.inner.lock();
+        let Some(agent) = inner.agents.get(id) else {
+            return true;
+        };
+        agent.viewing.plain_attaches > 0
+            || agent
+                .viewers
+                .values()
+                .any(|viewer| viewer.shown != Some(false))
+    }
+
+    /// PRD #2662 M4: how long ago agent `id`'s viewing last changed (a
+    /// viewer came, went, or was shown or hidden); `None` when it never has.
+    pub fn viewing_changed_ago(&self, id: &str) -> Option<std::time::Duration> {
+        let inner = self.inner.lock();
+        inner
+            .agents
+            .get(id)?
+            .viewing
+            .changed_at
+            .map(|at| at.elapsed())
+    }
+
+    /// PRD #2662 M4: ask agent `id`'s host to wake, when it runs on one that
+    /// sleeps; nothing for a local agent.
+    pub fn wake_agent(&self, id: &str, reason: WakeReason) {
+        #[cfg(unix)]
+        if let Some(launch) = self.remote_launch_of(id) {
+            launch.wake(reason.trigger());
+        }
+        #[cfg(not(unix))]
+        let _ = (id, reason);
+    }
+
+    /// PRD #2662 M4: the agent host agent `id` runs on, if it runs on one.
+    #[cfg(unix)]
+    pub fn remote_launch_of(
+        &self,
+        id: &str,
+    ) -> Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>> {
+        let placement = self.inner.lock().agents.get(id)?.placement.clone()?;
+        placement.remote_launch()
     }
 
     /// PRD #1105 — accept a `focus-gained` claim for `client_id`: the daemon's
@@ -22649,6 +22818,7 @@ impl AgentPtyRegistry {
                 #[cfg(target_os = "linux")]
                 composer: None,
                 placement: None,
+                viewing: Viewing::default(),
             },
         );
         id

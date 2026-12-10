@@ -180,6 +180,42 @@ describe("TauriDeckBridge", () => {
     expect(invoke).toHaveBeenCalledWith("desktop_terminal_detach", { sessionId: "session-7" });
   });
 
+  /** Scenario: show agent-1's terminal, then agent-2's, then agent-1's again (PRD #2662 M4, substrate/sleep/012). The terminal left on screen stays attached but is told to the daemon as hidden, so its agent may sleep; showing it again tells the daemon it is shown, which wakes it; a fresh attach needs no such call. */
+  it("tells the daemon which attached terminals are on screen", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      return { ok: true };
+    });
+    const shownCalls = () => invoke.mock.calls.filter(([command]) => command === "desktop_terminal_set_shown").map(([, args]) => args);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+
+    await bridge.setShownTerminals([on("agent-1")]);
+    expect(shownCalls()).toEqual([]);
+    await bridge.setShownTerminals([on("agent-2")]);
+    expect(shownCalls()).toEqual([{ sessionId: "session-agent-1", shown: false }]);
+    await bridge.setShownTerminals([on("agent-1")]);
+    expect(shownCalls()).toEqual([
+      { sessionId: "session-agent-1", shown: false },
+      { sessionId: "session-agent-2", shown: false },
+      { sessionId: "session-agent-1", shown: true },
+    ]);
+    // Nothing shown flushes every warm terminal: detached, not hidden.
+    invoke.mockClear();
+    await bridge.setShownTerminals([]);
+    expect(shownCalls()).toEqual([]);
+    expect(invoke).toHaveBeenCalledWith("desktop_terminal_detach", { sessionId: "session-agent-1" });
+    await bridge.dispose();
+  });
+
   // Issue #953's driver tier caught this in the real window: typing
   // `echo dad-driver-…` reached bash as `echo dadd-river-…`. Every keystroke is
   // its own `desktop_terminal_write` command, and Tauri runs each async command

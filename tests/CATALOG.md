@@ -21569,6 +21569,55 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real older client attached to this daemon (the cross-version job).
 - **Platform coverage:** mac+linux.
 
+##### substrate/sleep/006 — Viewers say whether they show the pane, and an older daemon is told nothing.
+- **Layer:** fast unit (`src/daemon_client.rs` tests), a real in-process daemon and a fake older one.
+- **Agent:** none (`/bin/sh`).
+- **Asserts:** the daemon advertises `viewer-shown`; an attach that says its pane is hidden does not count as viewing; `set-viewer-shown` shows and hides it, and an unknown viewer is refused; a viewer that says nothing (an older client) and an attach with no viewer each count as viewing until they close; a daemon that does not advertise the capability is sent no `set-viewer-shown` and no `shown` field.
+- **Does not assert:** that showing a pane wakes a sleeping agent (`substrate/sleep/008`), or what the TUI and desktop send (`substrate/sleep/009`, `substrate/sleep/012`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/007 — The `sleep_after` setting parses, defaults to five minutes and round-trips.
+- **Layer:** fast unit (`src/substrate/settings.rs`, `sleep_tests`).
+- **Agent:** none.
+- **Asserts:** `off`, seconds, minutes and hours parse; anything under a minute or not a duration is refused with a reason; the key is listed and described; an empty file shows `5m` from the default; the edit `substrate set` makes writes it, reads it back and shows it as set; `off` turns sleep off; a hand-edited value that does not parse falls back to the default and is reported.
+- **Does not assert:** the monitor reading the setting (the e2e tests use the millisecond override, since the setting cannot go below a minute).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/008 — An idle, unviewed agent sleeps; mail or showing its pane wakes it.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), the direct host with the stand-in suspend (`DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP=1`) and a 1.5 s delay.
+- **Agent:** none (a shell stand-in that reports itself idle).
+- **Asserts:** with only a hidden viewer, the agent sleeps once quiet past the delay (`e2e-sleep-state` reads `suspended`), the deck lists its link as `asleep`, and the host sees no new attach while it sleeps; mail posted to the pane wakes it, the daemon attaches again and the agent reads the mail; left alone it sleeps again; showing the pane wakes it, the link reads `connected`, and it stays awake while shown.
+- **Does not assert:** a hook from an in-process timer queued across the freeze (the host's log replays it as any offline hook, `substrate/host/003`), the real Substrate suspend (`substrate/kind/003`), or a client's badge (`substrate/sleep/009`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/010 — A command in its own session keeps the agent awake.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`.
+- **Agent:** none (a shell stand-in).
+- **Asserts:** an idle agent that started `sleep 300` in a session of its own (as Claude Code runs a Bash-tool command) stays awake well past the delay; once that command is killed it sleeps.
+- **Does not assert:** a helper in the agent's own session started after its first idle (that keeps it awake by design, and is covered by the unit `substrate/sleep/002`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/013 — The TUI shows the daemon the panes it draws and hides the rest.
+- **Layer:** fast unit (`src/embedded_pane.rs`, `focus_claims`), the TUI's pane controller against a real in-process daemon.
+- **Agent:** none (`/bin/cat`).
+- **Asserts:** every hydrate attach says its pane is hidden, so no agent counts as viewed until a frame draws it; each frame's drawn set shows exactly those panes and hides the others; after an agent is replaced under a drawn pane, the re-attach is hidden and the next frame shows it again.
+- **Does not assert:** which panes a real layout draws (the PTY-attached `substrate/sleep/009`), or the desktop (`substrate/sleep/012`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/012 — The desktop shows the daemon which terminals are on screen, shows the sleep badges, and sets `sleep_after` by voice.
+- **Layer:** fast unit (`src/substrate/settings.rs`: every spoken delay is a `sleep_after` the deck accepts), desktop Rust voice table and resolver (`desktop/src-tauri/src/voice/outcome.rs`, `set_agent_sleep` row in `commands.toml`) and vitest (`desktop/src/lib/bridge.test.ts` "tells the daemon which attached terminals are on screen", `desktop/src/components/SubstratePanel.test.tsx` "saves a sleep delay asked for by voice"); the asleep badge in the Playwright docs scene `substrate-team-asleep` (`desktop/screenshots/desktop.shot.ts`).
+- **Agent:** none.
+- **Asserts:** each delay the voice row offers (`off`, `1m`, `5m`, `10m`, `15m`, `30m`, `1h`) is accepted as `sleep_after` and means what its name says; a terminal moved off screen is reported hidden and one brought back is reported shown, each once; "let agents sleep after ten minutes" resolves to `set_agent_sleep` with `10m`, "keep agents awake" to `off`, and a delay nobody said is refused; the Substrate section saves the spoken value on the deck it shows and shows the deck's refusal for one it rejects.
+- **Does not assert:** the daemon's reading of the signal (`substrate/sleep/006`, `substrate/sleep/008`), or the TUI (`substrate/sleep/013`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/014 — `daemon status` shows where an agent runs and whether it sleeps.
+- **Layer:** fast unit (`src/daemon_status.rs`).
+- **Agent:** none (records built in the test).
+- **Asserts:** the PLACE column reads `-` for a local agent, `Substrate`, `Substrate · asleep`, and `Substrate · wake failed: <why>`; `--json` carries the badge as `placement` and the reason as `wake_error`, and omits both for a local agent.
+- **Does not assert:** that the daemon's records carry the placement (`substrate/sleep/005`, `substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/kind
 
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.

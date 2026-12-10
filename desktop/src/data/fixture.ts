@@ -827,16 +827,18 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  * to its sandbox; with `starting`, the deck has not reached either Substrate
  * role's sandbox yet, so neither has an agent to report; with `link-lost`, the
  * deck gave up reaching them, so both ended and only the orchestrator is at
- * work. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
+ * work; with `asleep` (PRD #2662 M4), the orchestrator and the coder are at
+ * work and the reviewer, idle with nobody viewing it, sleeps. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
  * `tests/e2e_docs_screenshots.rs`); change the two together.
  */
-export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost";
+export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep";
 
 /** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
 export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "reconnecting")) return "reconnecting";
   if (sceneParam("substrate-team", "starting")) return "starting";
   if (sceneParam("substrate-team", "link-lost")) return "link-lost";
+  if (sceneParam("substrate-team", "asleep")) return "asleep";
   return undefined;
 }
 
@@ -872,22 +874,30 @@ const SUBSTRATE_TEAM_ROLES = [
 function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string | undefined {
   if (role === "orchestrator" || scene === "link-lost") return undefined;
   if (scene === "starting") return "Substrate · starting";
+  if (scene === "asleep") return role === "reviewer" ? "Substrate · asleep" : "Substrate";
   return role === "coder" ? "Substrate · reconnecting" : "Substrate";
 }
 
 /** Whether `role` has an agent at work in the scene: a Substrate role has none before the deck reaches its sandbox. */
 function substrateTeamRoleStarted(scene: SubstrateTeamScene, role: string): boolean {
-  return scene === "reconnecting" || role === "orchestrator";
+  return scene === "reconnecting" || scene === "asleep" || role === "orchestrator";
+}
+
+/** Whether `role` is idle at its prompt in the scene: the sleeping reviewer. */
+function substrateTeamRoleIdle(scene: SubstrateTeamScene, role: string): boolean {
+  return scene === "asleep" && role === "reviewer";
 }
 
 function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
   /* With the link lost, the Substrate roles have ended: the deck lists only the orchestrator. */
   return SUBSTRATE_TEAM_ROLES.filter((seat) => scene !== "link-lost" || seat.name === "orchestrator").map((seat, index) => {
     const started = substrateTeamRoleStarted(scene, seat.name);
+    const idle = substrateTeamRoleIdle(scene, seat.name);
     const placement = substrateTeamPlacement(scene, seat.name);
     const agent = crowdedAgent({
-      id: seat.id, displayName: seat.name, role: seat.role, cli: started ? seat.cli : "", status: started ? "running" : "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 30, quietForMinutes: DOCS_QUIET_MINUTES,
-      ...(started ? { activeTool: seat.tool, activeToolDetail: seat.detail, lastUserPrompt: seat.prompt } : {}),
+      id: seat.id, displayName: seat.name, role: seat.role, cli: started ? seat.cli : "", status: started && !idle ? "running" : "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 30, quietForMinutes: DOCS_QUIET_MINUTES,
+      ...(started && !idle ? { activeTool: seat.tool, activeToolDetail: seat.detail } : {}),
+      ...(started ? { lastUserPrompt: seat.prompt } : {}),
       tab: orchestrationTab("checkout-team-instance", "checkout-team", "checkout-team", seat.name, index, index === 0, DOCS_CWD),
     });
     return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), ...(placement ? { placement } : {}) };
@@ -899,16 +909,17 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
   const group = { id: "orchestration:checkout-team", kind: "orchestration", label: "checkout-team" };
   const entries = SUBSTRATE_TEAM_ROLES.map((seat, index) => {
     const started = substrateTeamRoleStarted(scene, seat.name);
+    const idle = substrateTeamRoleIdle(scene, seat.name);
     /* With the link lost, the Substrate roles' cards are kept, stopped, as the daemon keeps an ended role's card. */
     const ended = scene === "link-lost" && index > 0;
-    const counts: Record<string, number> = scene === "reconnecting" ? { working: 2 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
+    const counts: Record<string, number> = scene === "reconnecting" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
     return docsCard(seat.id, seat.name, {
       agent_type: started || ended ? seat.agentType : null,
-      status: ended ? "stopped" : started ? "working" : "idle",
+      status: ended ? "stopped" : started && !idle ? "working" : "idle",
       group,
       ...(index === 0 ? { rollup: { total: 2, worst: scene === "link-lost" ? "stopped" : started ? "working" : "idle", counts, needs_you: 0 } } : { parent: "docs-pane-1/1" }),
       relations: { orchestration: { id: "checkout-team-instance", label: "checkout-team", role: seat.name, is_orchestrator: index === 0 } },
-      ...(started ? { fields: [{ name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: `${seat.tool} ${seat.detail}` }] } : {}),
+      ...(started && !idle ? { fields: [{ name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: `${seat.tool} ${seat.detail}` }] } : {}),
     });
   });
   return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true };

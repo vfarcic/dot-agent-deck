@@ -72,6 +72,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
+| `sleep_after` | no | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
 `kubeconfig`, `context` and `token_file` show "decided when connecting" when unset, because the deck works them out when it connects.
 
@@ -141,6 +142,9 @@ The agent's card and its pane carry a badge that says where it runs: in the TUI,
 | `Substrate · starting` | The deck is creating the agent's sandbox and waiting for it to come up. The first agent from a new image or size takes longest, up to a few minutes; later ones start faster. |
 | `Substrate` | The agent is running in Substrate and the deck is connected to it. |
 | `Substrate · reconnecting` | The deck lost its connection to the sandbox and is reconnecting. The agent keeps working; what you type waits and is delivered once, and its output arrives when the connection is back. If the deck was away long enough for the agent to write a lot, the pane says that part of the output was cut. |
+| `Substrate · asleep` | The agent is idle and asleep, freeing the cluster (see [Sleeping agents](#sleeping-agents)). Opening its pane, typing to it or sending it mail wakes it. |
+| `Substrate · waking` | The deck is waking the agent. What you type waits and is delivered once it is awake. |
+| `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own, after 30 seconds and then less often, down to once every five minutes. |
 | `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted, or because the sandbox never answered in the two minutes after it was created. The agent ends, the deck deletes the sandbox, and the pane's last line says why; an orchestration role's `Exited` card or row keeps this badge and shows that line. Start a new agent to carry on. |
 
 **Claude Code needs the Anthropic key in the cluster, not on the deck.** Put the key in a Kubernetes Secret, allow Substrate's credential provider to read it for the deck's atespace (its `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, described in Substrate's docs), and run `dot-agent-deck substrate set anthropic_key_secret <namespace>/<secret>/<key>`. The deck gives the sandbox only a placeholder, and Substrate's gateway puts the real key on the agent's requests to `api.anthropic.com` on their way out of the sandbox, so the agent never holds it. Claude Code is the only agent the deck sets up for Substrate in this release, and its card shows its status as a local agent's does.
@@ -153,6 +157,25 @@ The sandbox keeps the newest 64 such copies. A copy is the agent's own file, so 
 
 **The doorbell rings an agent in Substrate as it rings a local one.** An idle agent with no waiter running gets the doorbell, the one-line notice the deck types into its pane, when the deck has just checked from the sandbox that the agent shows an empty, ready prompt and its terminal takes keystrokes without echoing them. When the connection to the sandbox is down or slow to answer, the deck does not type, and the mail stays queued until it can check again. If the connection drops while the doorbell is being typed, the deck does not type it a second time and does not count the message as delivered; it stays queued. Once you type in the agent's pane yourself, the deck cannot check its input box from the sandbox, so it stops ringing and the message waits until the agent runs `dot-agent-deck inbox fetch` or you send it a prompt ([Message delivery](orchestration-delivery.md)).
 
+## Sleeping agents
+
+An idle agent in Substrate goes to sleep after a while, so it holds no CPU or memory in the cluster while nobody needs it, and wakes up where it left off when somebody does. Its card and pane read `Substrate · asleep`, as does the `PLACE` column of `dot-agent-deck daemon status`, and nothing else changes: its conversation, files and running state are all there when it wakes.
+
+The deck puts an agent to sleep once all of these have held for the `sleep_after` delay (five minutes unless you change it):
+
+- Its status is **Idle** or **Needs input**. An agent that is working, waiting on a command, **Blocked** or in **Error** stays awake.
+- No client shows its pane. In the TUI that is a pane on screen in the active tab; in the desktop app, an open pane. A pane you have left but that is still attached does not count, and neither does its card on the dashboard. A `dot-agent-deck pane attach` counts as viewing it while it is open.
+- No mail or typed message is waiting for it, and none of its own `dot-agent-deck` commands is still running.
+- Nothing it started is still running: a command Claude Code started that is still going, such as a dev server or a test run, keeps it awake until that command ends.
+
+**What wakes it:** opening its pane, typing in it, mail or a delegated task sent to it, a deck schedule that sends it a prompt, and restarting its pane. Waking usually takes a few seconds; the card reads `Substrate · waking` meanwhile, and what you type or send is delivered once it is awake. Stopping a sleeping agent, or closing its pane, deletes its sandbox without waking it.
+
+**Change the delay or turn it off** with the `sleep_after` setting, from the deck's Substrate settings in either client (desktop app: **Settings**, **Substrate**; by voice, say "let agents sleep after ten minutes" or "keep agents awake"; TUI: the Substrate settings form) or with `dot-agent-deck substrate set sleep_after 10m` (`off` to keep agents awake, empty to go back to five minutes). The deck checks every 15 seconds, so a new value applies within 15 seconds.
+
+**An agent's own timer does not wake it.** An agent that waits on a timer of its own, such as Claude Code's `/loop`, pauses with it while it sleeps, and carries on only when something above wakes it. Use a deck schedule, which sends it mail, for work that has to happen on time, or set `sleep_after` to `off`.
+
+**An older TUI or desktop app keeps agents awake.** A client from before this release cannot tell the deck which panes it shows, so every agent it is attached to counts as viewed and does not sleep. Update the client to let them sleep.
+
 **What happens to the agent when a client or the deck goes away:**
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
@@ -163,7 +186,6 @@ The sandbox keeps the newest 64 such copies. A copy is the agent's own file, so 
 
 - Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
 - `dispatch --dir`, `dispatch --list-targets --dir`, `schedule list` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. `dispatch` without `--dir` works, and starts the unit from the project the deck started the agent for, on the deck's machine. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
-- Suspending an idle agent to free the cluster.
 - Agents other than Claude Code: another agent starts, but the deck does not set it up to report its status or reach its model.
 
 ## The control API token

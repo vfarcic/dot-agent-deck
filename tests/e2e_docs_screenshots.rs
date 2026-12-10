@@ -359,6 +359,7 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-team",
     "substrate-team-starting",
     "substrate-team-link-lost",
+    "substrate-team-asleep",
 ];
 
 /// Every sandbox path in a rendered page, from its root to the end of its
@@ -4610,11 +4611,32 @@ fn substrate_team_working(deck: &TuiDeck, role: &str) {
 /// `hold_first_attach` keeps each Substrate role's host refusing the deck
 /// from the start, so those roles never connect.
 fn substrate_team(hold_first_attach: bool) -> TuiDeck {
+    substrate_team_with(hold_first_attach, false)
+}
+
+/// [`substrate_team`], with the direct host's stand-in sleeper switched on
+/// and a short delay when `sleepy` (PRD #2662 M4), so an idle role nobody
+/// views falls asleep within the capture.
+fn substrate_team_with(hold_first_attach: bool, sleepy: bool) -> TuiDeck {
     let deck = launch_fixture_with("docs-screenshots", |builder| {
         let builder = builder
             .with_launch_subdir(DOCS_PROJECT_DIR)
             .impersonating_pane_signals()
             .with_env(dot_agent_deck::agent_link::direct::DIRECT_ENV, "1");
+        let builder = if sleepy {
+            builder
+                .with_env(dot_agent_deck::agent_link::direct::SLEEP_ENV, "1")
+                .with_env(
+                    dot_agent_deck::substrate::sleep_monitor::E2E_SLEEP_AFTER_ENV,
+                    "1000",
+                )
+                .with_env(
+                    dot_agent_deck::substrate::sleep_monitor::E2E_SLEEP_TICK_ENV,
+                    "200",
+                )
+        } else {
+            builder
+        };
         if hold_first_attach {
             builder.with_env(
                 dot_agent_deck::agent_link::direct::HOLD_FIRST_ATTACH_ENV,
@@ -4815,6 +4837,69 @@ fn docs_screenshot_substrate_team_link_lost() {
         deck.snapshot_grid()
     );
     capture(&deck, "substrate-team-link-lost", lost);
+}
+
+/// Report `role` idle at its prompt, as its agent's hooks do once its turn
+/// ends: a session in the docs project that worked on its prompt and stopped.
+fn substrate_team_idle(deck: &TuiDeck, role: &str) {
+    let (_, agent_type, prompt, _) = SUBSTRATE_TEAM_ROLES
+        .iter()
+        .copied()
+        .find(|(name, _, _, _)| *name == role)
+        .expect("a team role");
+    let record = wait_for_record(deck, role, |r| r.pane_id_env.is_some());
+    let pane_id = record.pane_id_env.clone().expect("the role's pane id");
+    let session = format!("docs-substrate-{role}");
+    let now = Utc::now();
+    // The prompt rides on the turn's end only, so the card lists it once.
+    for (event_type, at, prompt) in [
+        ("session_start", now - ChronoDuration::minutes(30), None),
+        ("idle", now, Some(prompt)),
+    ] {
+        send(
+            deck,
+            serde_json::json!({
+                "session_id": session,
+                "agent_type": agent_type,
+                "event_type": event_type,
+                "timestamp": at.to_rfc3339(),
+                "cwd": "/home/dev/demo-project",
+                "pane_id": pane_id,
+                "agent_id": record.id,
+                "user_prompt": prompt,
+                "metadata": { "display_name": role },
+            }),
+        );
+    }
+}
+
+/// Scenario: Start the same team on a deck whose stand-in Substrate can
+/// sleep, with the orchestrator and the coder at work and the coder's pane
+/// open, and the reviewer idle at its prompt with nobody viewing it. Capture
+/// the reviewer's card once the deck has put it to sleep, reading
+/// `Substrate · asleep`, beside the coder's card and pane border saying
+/// `Substrate` and the local orchestrator with no mark.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team_asleep() {
+    html_dir();
+    let deck = substrate_team_with(false, true);
+    substrate_team_working(&deck, "orchestrator");
+    substrate_team_working(&deck, "coder");
+    focus_substrate_role(&deck, "coder");
+    deck.wait_for_string("Implementing the checkout retry");
+    substrate_team_idle(&deck, "reviewer");
+    let asleep = |grid: &str| {
+        substrate_team_cards(grid, "Substrate", "Substrate · asleep")
+            && common::role_pane_border_title(grid, "coder").as_deref() == Some("coder · Substrate")
+            && grid.contains("Implementing the checkout retry")
+    };
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(60), asleep),
+        "the deck did not put the idle reviewer to sleep:\n{}",
+        deck.snapshot_grid()
+    );
+    capture(&deck, "substrate-team-asleep", asleep);
 }
 
 /// The folder the stop-question scenes show for the asking agent, set as its

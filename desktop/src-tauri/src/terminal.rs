@@ -1468,6 +1468,45 @@ pub(crate) async fn resize(
         .map_err(|error| safe_message(error.to_string()))
 }
 
+/// PRD #2662 M4: tell the daemon whether this session's terminal is on
+/// screen, so an agent in Substrate whose terminal nobody sees may sleep and
+/// one shown again wakes. A daemon that does not read the signal is sent
+/// nothing (`DaemonClient::set_viewer_shown` withholds), and a session with no
+/// viewer token has nothing to name.
+pub(crate) async fn set_shown(
+    state: &DesktopState,
+    session_id: &str,
+    shown: bool,
+) -> Result<(), String> {
+    let (agent_id, viewer, endpoint, incarnation) = state
+        .sessions()?
+        .get(session_id)
+        .map(|session| {
+            (
+                session.agent_id.clone(),
+                session.viewer.clone(),
+                session.endpoint.clone(),
+                session.incarnation.clone(),
+            )
+        })
+        .ok_or_else(|| format!("terminal session not found: {}", safe_message(session_id)))?;
+    let Some(viewer) = viewer else {
+        return Ok(());
+    };
+    let daemon = state.daemon.trusted(&endpoint).await?;
+    daemon.require_compatible()?;
+    // Bound to the process that issued the token, as `resize` is.
+    let client = match incarnation {
+        Some(incarnation) => daemon.client.bound_to(incarnation),
+        None => (*daemon.client).clone(),
+    };
+    client
+        .set_viewer_shown(&agent_id, &viewer, shown)
+        .await
+        .map(|_| ())
+        .map_err(|error| safe_message(error.to_string()))
+}
+
 pub(crate) async fn detach(state: &DesktopState, session_id: &str) -> Result<bool, String> {
     let session = state.sessions()?.remove(session_id);
     let Some(session) = session else {

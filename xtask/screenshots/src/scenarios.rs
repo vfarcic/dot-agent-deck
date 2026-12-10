@@ -412,6 +412,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-team-asleep",
+        description: "The same team with its reviewer idle and nobody viewing it: the deck put it to sleep, and its card reads Substrate · asleep beside the coder at work in Substrate.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],

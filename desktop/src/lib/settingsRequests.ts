@@ -1,8 +1,9 @@
 /**
- * PRD #2662 — two requests a spoken command makes of the Settings sheet
- * before it is necessarily on screen: open on one section, and run the
+ * PRD #2662 — the requests a spoken command makes of the Settings sheet
+ * before it is necessarily on screen: open on one section, run the
  * Substrate connection check once that section shows a deck (the section's
- * own Test connection button makes the second one too, with the sheet open).
+ * own Test connection button makes that one too, with the sheet open), and
+ * (M4) save the `sleep_after` setting on the deck the section shows.
  *
  * A request made while nothing listens is kept until something does, so
  * "test the Substrate connection" said with the sheet closed opens it and the
@@ -41,6 +42,7 @@ function channel<T>() {
 
 const sections = channel<string>();
 const substrateTests = channel<true>();
+const substrateSleeps = channel<string>();
 
 /** Ask the Settings sheet to show section `id`. */
 export const requestSettingsSection = (id: string) => sections.request(id);
@@ -50,3 +52,7 @@ export const onSettingsSection = (listener: Listener<string>) => sections.listen
 export const requestSubstrateTest = () => substrateTests.request(true);
 /** The Substrate section's side of {@link requestSubstrateTest}. */
 export const onSubstrateTest = (listener: () => void) => substrateTests.listen(() => listener());
+/** PRD #2662 M4 — ask the Substrate section to save `sleep_after` as `value` (`5m`, `off`, …). */
+export const requestSubstrateSleep = (value: string) => substrateSleeps.request(value);
+/** The Substrate section's side of {@link requestSubstrateSleep}. */
+export const onSubstrateSleep = (listener: (value: string) => void) => substrateSleeps.listen(listener);

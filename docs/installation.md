@@ -304,9 +304,9 @@ dot-agent-deck daemon status
 ```
 
 ```text
-PANE	AGENT	ROLE	STATUS	TOOL	LABEL	CWD
-1	1	lead (orchestrator)	Thinking	-	api	/home/you/src/api
-2	2	-	Working	Bash	api	/home/you/src/api
+PANE	AGENT	ROLE	STATUS	TOOL	INBOX	WAKE	PLACE	LABEL	CWD
+1	1	lead (orchestrator)	Thinking	-	-	native	-	api	/home/you/src/api
+2	2	reviewer	Idle	-	-	native	Substrate · asleep	api	/home/you/src/api
 ```
 
 The columns are tab-separated (`column -t -s $'\t'` aligns them). `-` means no value.
@@ -318,6 +318,9 @@ The columns are tab-separated (`column -t -s $'\t'` aligns them). `-` means no v
 | `ROLE` | The [orchestration](orchestration.md) role, with `(orchestrator)` on the start role. |
 | `STATUS` | `Thinking`, `Working`, `Compacting`, `WaitingForInput` (Needs Input), `Waiting`, `Idle`, `Error`, `Blocked`, or `Unknown` ([Session statuses](session-management.md#session-statuses)). |
 | `TOOL` | The name of the tool running now, without its arguments. |
+| `INBOX` | Messages waiting for the agent: `2q 1f` is two queued and one fetched but not yet answered, with `stalled` after it when the agent is not taking its mail. |
+| `WAKE` | How a new message reaches the agent: `native`, `turn-end`, `doorbell` or `none`. |
+| `PLACE` | Where the agent runs when it is not on this machine, as its card's badge reads: `Substrate`, or `Substrate · starting`, `reconnecting`, `link lost`, `asleep`, `waking` or `wake failed`, the last followed by why ([Substrate](substrate.md)). |
 | `LABEL` | The pane's display name. |
 | `CWD` | The directory the agent was started in. |
 
@@ -336,12 +339,13 @@ dot-agent-deck daemon status --json
   "schema_version": 2,
   "agents": [
     { "agent_id": "1", "pane_id": "1", "label": "api", "cwd": "/home/you/src/api", "role": "lead (orchestrator)", "status": "Thinking" },
-    { "agent_id": "2", "pane_id": "2", "label": "api", "cwd": "/home/you/src/api", "status": "Working", "active_tool": { "name": "Bash" } }
+    { "agent_id": "2", "pane_id": "2", "label": "api", "cwd": "/home/you/src/api", "role": "reviewer", "status": "Idle", "placement": "Substrate · asleep" }
   ]
 }
 ```
 
 - `schema_version` increases when a field is removed or changes meaning; new fields can appear without it, so ignore keys you do not recognise.
+- `placement` is the `PLACE` column's badge, and `wake_error` says why the deck could not wake the agent; both are absent for an agent on this machine.
 - Every field except `agent_id` is omitted when it has no value, so read with a fallback, for example `jq -r '.agents[] | "\(.pane_id)\t\(.status // "unknown")\t\(.active_tool.name // "-")"'`.
 - With no agents it prints `{"schema_version":2,"agents":[]}` and exits 0. Neither form includes prompt text or tool arguments.
 

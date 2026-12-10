@@ -1281,6 +1281,7 @@ mod tests {
                 "orchestration_ref",
                 "overview_mode",
                 "reply_text",
+                "sleep_delay",
                 "spoken_prefix",
             ]
             .into_iter()

@@ -1130,7 +1130,15 @@ async fn run_tick(
     let mut keys: Vec<AgentKey> = Vec::new();
     for pane in hub.panes_with_queued() {
         if let Some(agent) = registry.pane_current_agent_id(&pane) {
+            // PRD #2662 M4: work waits for it, so a sleeping agent wakes.
+            // Nothing for an agent that is awake or cannot sleep.
+            registry.wake_agent(&agent, crate::agent_pty::WakeReason::Delivery);
             keys.push((pane, agent));
+        }
+    }
+    for (pane, agent) in registry.typed_deliveries().open_generations() {
+        if registry.pane_current_agent_id(&pane).as_deref() == Some(agent.as_str()) {
+            registry.wake_agent(&agent, crate::agent_pty::WakeReason::Delivery);
         }
     }
     {

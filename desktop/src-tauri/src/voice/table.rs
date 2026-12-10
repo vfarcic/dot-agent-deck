@@ -162,6 +162,10 @@ impl fmt::Display for Screen {
 /// is a reply to a card's agent, or (issue #2616) a message to a Fleet
 /// dispatcher, held to the transcript as a command is and taken from the
 /// transcript's own slice, so the words sent are the user's.
+///
+/// PRD #2662 M4 adds [`ParamKind::SleepDelay`]: how long an idle agent in
+/// Substrate waits before it sleeps, one of a closed set of delays (or `off`),
+/// held to the transcript by its names as the dashboard's view is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
@@ -180,10 +184,11 @@ pub enum ParamKind {
     NeedsYouFilter,
     CardAction,
     ReplyText,
+    SleepDelay,
 }
 
 impl ParamKind {
-    pub const ALL: [ParamKind; 15] = [
+    pub const ALL: [ParamKind; 16] = [
         ParamKind::AgentRef,
         ParamKind::DeckRef,
         ParamKind::DirRef,
@@ -199,6 +204,7 @@ impl ParamKind {
         ParamKind::NeedsYouFilter,
         ParamKind::CardAction,
         ParamKind::ReplyText,
+        ParamKind::SleepDelay,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -218,6 +224,7 @@ impl ParamKind {
             ParamKind::NeedsYouFilter => "needs_you_filter",
             ParamKind::CardAction => "card_action",
             ParamKind::ReplyText => "reply_text",
+            ParamKind::SleepDelay => "sleep_delay",
         }
     }
 
@@ -256,6 +263,9 @@ impl ParamKind {
             | ParamKind::NeedsYouFilter
             | ParamKind::CardAction
             | ParamKind::ReplyText => false,
+            // PRD #2662 M4 — how long an idle agent in Substrate waits before
+            // it sleeps: this app's own closed set of delays.
+            ParamKind::SleepDelay => false,
         }
     }
 }
@@ -1429,6 +1439,7 @@ mod tests {
                     "testSubstrateConnection",
                     vec!["overview"]
                 ),
+                ("set_agent_sleep", "setAgentSleep", vec!["overview"]),
                 ("add_daemon", "addDaemon", vec!["overview"]),
                 ("add_deck_with_agent", "addDeckWithAgent", vec!["overview"]),
                 ("show_host_metrics", "showHostMetrics", vec!["overview"]),
@@ -2731,6 +2742,7 @@ mod tests {
                 "open_settings",
                 "open_substrate_settings",
                 "test_substrate_connection",
+                "set_agent_sleep",
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",

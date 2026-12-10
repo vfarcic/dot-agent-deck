@@ -630,6 +630,31 @@ report      = "Testing the Substrate connection."
 asks_to     = "test the Substrate connection"
 try_saying  = "test the Substrate connection"
 
+# PRD #2662 M4 — how long an idle agent in Substrate waits before the deck
+# puts it to sleep, by voice: opens Settings on the Substrate section and saves
+# `sleep_after` on the deck that section shows, as editing that row would, so
+# the answer (saved, or the deck's refusal) shows there. The delay is one of a
+# fixed set of spoken choices; any other value is typed into the section.
+[[commands]]
+id          = "set_agent_sleep"
+description = """Set how long an idle agent running in Agent Substrate waits, with nobody viewing it, before the
+deck puts it to sleep, or keep such agents awake: opens Settings on the Substrate section and saves
+the deck's `sleep_after` setting. Use for let agents sleep after ten minutes, sleep idle agents after
+an hour, put Substrate agents to sleep after five minutes, keep agents awake, never let agents
+sleep, stop agents sleeping. Set `delay` to "1m", "5m", "10m", "15m", "30m" or "1h", or to "off" to
+keep them awake. Only agents in Substrate sleep; this changes nothing for an agent on this machine.
+Opening the section without changing anything is `open_substrate_settings`."""
+invoke      = "setAgentSleep"
+screens     = ["overview"]
+unavailable_hint = "settings open from the rail once the agent's pane is closed"
+report      = "Saving when agents in Substrate sleep."
+asks_to     = "change when agents in Substrate sleep"
+try_saying  = "let agents sleep after ten minutes"
+
+  [[commands.params]]
+  name = "delay"
+  kind = "sleep_delay"
+
 # Issue #2663 — Add a deck, by voice (PRD #2274's add_daemon row, which opened
 # the Add a daemon form until then). The Dashboard's "Add a deck" button and the
 # Daemon selector's "Add a deck…" entry dispatch the same registry entry
