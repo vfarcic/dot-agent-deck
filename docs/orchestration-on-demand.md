@@ -1,0 +1,71 @@
+# On-demand workers
+
+With `on_demand = true` on a DOT Deck (`dot-agent-deck`) orchestration, opening it starts only the orchestrator, and each task the orchestrator sends to a role starts a new worker for it, an **instance** named `<role>-<N>` such as `reviewer-2`. Two tasks for one role run side by side in two instances, and an instance stays open for follow-ups until the orchestrator closes it. The mode is off by default; turn it on with one line in `.dot-agent-deck.toml`.
+
+**On-demand workers will become the default in a later release.** To keep today's behaviour, where opening an orchestration starts every role and each role has one worker, set `on_demand = false` on the orchestration now.
+
+## Turn it on
+
+Add `on_demand = true` to the orchestration in `.dot-agent-deck.toml`:
+
+```toml
+[[orchestrations]]
+name = "team"
+on_demand = true
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "claude"
+start = true
+# prompt_template …
+
+[[orchestrations.roles]]
+name = "reviewer"
+command = "claude"
+description = "Reviews code changes"
+```
+
+The roles are written the same way as in any orchestration ([Orchestration configuration](orchestration-config.md#orchestrationsroles)). A block that `extends` another inherits its `on_demand` unless it sets its own. Start the orchestration as usual: the `Orch: team` mode in the desktop app's **New agent** or in the TUI's `Ctrl+n` form ([Orchestration](orchestration.md#3-start-the-orchestration)), or with `dot-agent-deck dispatch --orchestration team`.
+
+**What you see:** only the orchestrator starts. No worker runs until the orchestrator gives a role its first task.
+
+## What the orchestrator does
+
+The deck tells the orchestrator how the mode works, so you give it requests as you would in any orchestration. It runs these from its own pane:
+
+| Command | What it does |
+|---|---|
+| `dot-agent-deck delegate --to reviewer …` | Starts a new instance of `reviewer` (`reviewer-1`, then `reviewer-2`, …) with the task. A task to a role's name always starts a new instance, which knows only that task. |
+| `dot-agent-deck delegate --to reviewer-2 …` | Sends a follow-up into `reviewer-2`'s running conversation, which still holds its earlier work. |
+| `dot-agent-deck instance list` | Lists the open instances: `NAME`, `ROLE` and `STATE`, where `busy` means it still owes a report and `idle` means it is waiting. `--json` prints the same as JSON. |
+| `dot-agent-deck instance close reviewer-2` | Stops that instance's agent and removes it. Prints `Closed instance reviewer-2`. |
+
+Each worker's report names its instance and says that it stays open until closed, with the commands to send it a follow-up or close it. An idle instance costs memory, not provider requests.
+
+Only the orchestrator closes instances: the deck never closes one on its own, and `instance list` and `instance close` are refused from any other pane. `instance` commands in an orchestration without `on_demand = true` are refused too, because its workers are addressed by role name.
+
+## Instances sharing one working tree
+
+Every instance works in the orchestration's directory. The deck tells the orchestrator that when two instances would edit the same files at once, it should give each its own git worktree and say in the task which one to work in. The deck does not create those worktrees itself. To see that it does, ask the orchestrator, or add it to its `prompt_template`.
+
+## Seeing and closing instances yourself
+
+In both clients, ask the orchestrator in its pane: for "list your instances" it runs `instance list`, and for "close reviewer-2" it runs `instance close`. A forgotten instance stays open until it is closed, or until you close the whole orchestration (the group's **Close** button in the desktop app, `Ctrl+w` on the tab in the TUI).
+
+## After compaction and after a restart
+
+When the orchestrator's conversation is compacted or cleared, the instructions the deck sends it again include the instances that are open, with each one's role and state ([When the orchestrator's conversation is compacted or cleared](orchestration.md#when-the-orchestrators-conversation-is-compacted-or-cleared) lists which agents get them).
+
+When the deck's daemon restarts, every instance that was open comes back under its name, as other agents come back ([Interrupted Work](interrupted-work.md)), whether or not it had a task in progress. `instance list` and `instance close` wait until the restart has brought the instances back before answering.
+
+A known limitation: after a restart, a new instance can be given the name of one that was closed before the restart, when the closed one had the highest number of its role. A name the orchestrator closed earlier can then belong to a new instance that knows nothing of the old one's work.
+
+## When the daemon is older than the mode
+
+An on-demand orchestration needs a daemon that supports it. With an older daemon:
+
+- **TUI and `dispatch`:** opening an orchestration with `on_demand = true` is refused with ``this orchestration sets `on_demand = true`, which the running daemon does not support (it would start every role at once). Nothing was started.`` Orchestrations without the flag open as before.
+- **Desktop app:** opening **any** orchestration is refused with `This daemon predates on-demand orchestrations, so this app opens no orchestration on it. Nothing was started.`, including one without `on_demand`, so that an on-demand orchestration never opens with every role started. This differs from the TUI, which refuses only orchestrations that set `on_demand = true`. Single agents open as before.
+- **`instance list` and `instance close`:** exit with status 2 and `the running deck daemon predates on-demand instances`.
+
+In each case, restart the daemon on the current release: **Upgrade** or **Replace daemon** in the desktop app ([Daemons](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)), or relaunch the TUI from the current release and press `S` at its version prompt ([After upgrading](upgrading.md#after-upgrading)). Until you can, the TUI still opens orchestrations without `on_demand` on the older daemon.
