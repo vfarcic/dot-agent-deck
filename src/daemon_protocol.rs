@@ -7484,6 +7484,8 @@ fn substrate_placement_blocking(
         );
         let cleanup = transport.cleanup();
         let session_key = transport.session_key().to_string();
+        // PRD #2662 M4: the agent sleeps as its suspended actor.
+        let sleeper = Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::Sleeper>;
         let launch = crate::agent_link::remote_pty::RemoteLaunch::new(
             transport,
             false,
@@ -7491,7 +7493,8 @@ fn substrate_placement_blocking(
             cleanup,
         )
         .with_session_key(session_key)
-        .in_actor(atespace, actor);
+        .in_actor(atespace, actor)
+        .with_sleeper(sleeper);
         Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
     }
     #[cfg(not(unix))]

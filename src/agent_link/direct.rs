@@ -21,6 +21,18 @@
 //!   the first attach too: the agent stays `starting` until a test removes
 //!   the file, and its link is lost once the deck gives up on the first
 //!   attach.
+//! - PRD #2662 M4: [`SLEEP_ENV`]` = 1` in the DAEMON's environment gives each
+//!   direct host a stand-in for Substrate's suspend and resume
+//!   ([`DirectSleeper`]), so lane 1 can put an agent to sleep: a suspend
+//!   writes `e2e-drop-link` (a dial is refused, as the router would resume a
+//!   suspended actor instead) and `SIGSTOP`s the agent's process group and
+//!   the host; a resume `SIGCONT`s them and removes the file. The host
+//!   directory's [`SLEEP_STATE_FILE`] reads `suspended` or `running`, and a
+//!   test that writes a reason into [`RESUME_FAIL_FILE`] makes every resume
+//!   fail with it, as a cluster with no room does. Without the variable, a
+//!   direct host never sleeps. What it does not emulate: the frozen
+//!   monotonic clock, and freezing a command the agent started in a session
+//!   of its own (the deck's process check keeps such an agent awake).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,6 +52,18 @@ pub const RUNS_IN_ENV: &str = "DOT_AGENT_DECK_E2E_RUNS_IN";
 /// In the daemon's environment: any value holds every direct host's first
 /// attach (see the module docs).
 pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH";
+
+/// In the daemon's environment: `1` gives each direct host the stand-in
+/// sleeper (see the module docs).
+pub const SLEEP_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP";
+
+/// In a host's directory: `suspended` or `running`, written by the stand-in
+/// sleeper.
+pub const SLEEP_STATE_FILE: &str = "e2e-sleep-state";
+
+/// In a host's directory, written by a test: every resume fails with its
+/// text.
+pub const RESUME_FAIL_FILE: &str = "e2e-resume-fail";
 
 /// The directory under the state dir that holds the hosts.
 pub const HOSTS_DIR: &str = "sd";
@@ -175,16 +199,108 @@ pub fn provision(
         std::thread::sleep(Duration::from_millis(20));
     };
     tracing::info!(dir = %dir.display(), %addr, "direct agent host started");
+    let sleeper = Arc::new(DirectSleeper::new(child.id(), dir));
+    let thaw = Arc::clone(&sleeper);
     let cleanup = Box::new(move || {
+        // A host stopped by a suspend would sit out the `SIGTERM`, and its
+        // frozen agent would outlive the `SIGKILL` that follows.
+        thaw.thaw();
         stop_host(&mut child);
     });
-    Ok(RemoteLaunch::new(
+    let launch = RemoteLaunch::new(
         Arc::new(DirectTransport::Tcp(addr)),
         true,
         hook_socket,
         cleanup,
     )
-    .with_session_key(session_key))
+    .with_session_key(session_key);
+    Ok(if std::env::var(SLEEP_ENV).as_deref() == Ok("1") {
+        launch.with_sleeper(sleeper)
+    } else {
+        launch
+    })
+}
+
+/// PRD #2662 M4: the direct host's stand-in for Substrate's suspend and
+/// resume (see the module docs).
+#[derive(Debug)]
+pub struct DirectSleeper {
+    host_pid: u32,
+    dir: PathBuf,
+    /// The agent's process group while it is stopped.
+    frozen: std::sync::Mutex<Option<i32>>,
+}
+
+impl DirectSleeper {
+    pub fn new(host_pid: u32, dir: PathBuf) -> Self {
+        Self {
+            host_pid,
+            dir,
+            frozen: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn write_state(&self, state: &str) -> Result<(), String> {
+        std::fs::write(self.dir.join(SLEEP_STATE_FILE), state)
+            .map_err(|e| format!("the sleep state could not be written: {e}"))
+    }
+
+    /// `SIGCONT` the host and the agent's group, when a suspend stopped
+    /// them.
+    pub fn thaw(&self) {
+        let Some(pgid) = self.frozen.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        // SAFETY: `kill(2)` with a signal that only resumes; the host is our
+        // own child, not yet reaped, and the group is the one we stopped.
+        unsafe {
+            libc::kill(self.host_pid as libc::pid_t, libc::SIGCONT);
+            libc::kill(-pgid, libc::SIGCONT);
+        }
+    }
+}
+
+impl super::transport::Sleeper for DirectSleeper {
+    fn suspend(
+        &self,
+        hint: super::transport::SuspendHint,
+    ) -> super::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let pgid = hint
+                .agent_pgid
+                .filter(|pgid| *pgid > 1)
+                .ok_or("the agent's process group is not known")?;
+            if hint.host_pid.is_some_and(|pid| pid != self.host_pid) {
+                return Err("the process table is another host's".to_string());
+            }
+            std::fs::write(
+                self.dir.join(crate::agent_host::E2E_DROP_LINK_FILE),
+                "asleep",
+            )
+            .map_err(|e| format!("the host could not be held: {e}"))?;
+            // SAFETY: `kill(2)` on the agent's group, which the host started
+            // and reported, and on the host, our own child, not yet reaped.
+            unsafe {
+                libc::kill(-pgid, libc::SIGSTOP);
+                libc::kill(self.host_pid as libc::pid_t, libc::SIGSTOP);
+            }
+            *self.frozen.lock().unwrap_or_else(|e| e.into_inner()) = Some(pgid);
+            self.write_state("suspended")
+        })
+    }
+
+    fn resume(&self) -> super::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            if let Ok(why) = std::fs::read_to_string(self.dir.join(RESUME_FAIL_FILE)) {
+                return Err(why.trim().to_string());
+            }
+            // Removed before the host runs again, so it does not cut the
+            // next attach.
+            let _ = std::fs::remove_file(self.dir.join(crate::agent_host::E2E_DROP_LINK_FILE));
+            self.thaw();
+            self.write_state("running")
+        })
+    }
 }
 
 /// `SIGTERM` the host (which ends its agent's group), then `SIGKILL` it
@@ -211,6 +327,102 @@ fn stop_host(child: &mut std::process::Child) {
 #[cfg(test)]
 mod e2e_only_tests {
     use super::*;
+
+    /// A process's state letter in `/proc/<pid>/stat` (`T` when stopped).
+    #[cfg(target_os = "linux")]
+    fn proc_state(pid: u32) -> char {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let after = &stat[stat.rfind(')').unwrap() + 2..];
+        after.chars().next().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_state(pid: u32, want: char) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while proc_state(pid) != want {
+            assert!(Instant::now() < deadline, "{pid} never reached {want}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// PRD #2662 M4: the stand-in sleeper stops the agent's group and the
+    /// host, holds the link, and says so in its state file; a resume with a
+    /// failure written fails with it and leaves them stopped; a resume
+    /// without one continues them and lets the link go; the cleanup's thaw
+    /// continues a host left asleep.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_stand_in_sleeper_stops_and_continues_the_agent_and_its_host() {
+        use crate::agent_link::transport::{Sleeper, SuspendHint};
+        use std::os::unix::process::CommandExt;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let spawn = || {
+            std::process::Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let (mut host, mut agent) = (spawn(), spawn());
+        let sleeper = DirectSleeper::new(host.id(), dir.path().to_path_buf());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let hint = SuspendHint {
+            host_pid: Some(host.id()),
+            agent_pgid: Some(agent.id() as i32),
+        };
+        let state = || std::fs::read_to_string(dir.path().join(SLEEP_STATE_FILE)).unwrap();
+        let held = || {
+            dir.path()
+                .join(crate::agent_host::E2E_DROP_LINK_FILE)
+                .exists()
+        };
+
+        assert!(
+            runtime
+                .block_on(sleeper.suspend(SuspendHint::default()))
+                .is_err(),
+            "no group known: it stays awake"
+        );
+        runtime.block_on(sleeper.suspend(hint)).unwrap();
+        wait_state(host.id(), 'T');
+        wait_state(agent.id(), 'T');
+        assert_eq!(state(), "suspended");
+        assert!(held(), "the link is held while asleep");
+
+        std::fs::write(
+            dir.path().join(RESUME_FAIL_FILE),
+            "the cluster has no room for the agent\n",
+        )
+        .unwrap();
+        assert_eq!(
+            runtime.block_on(sleeper.resume()),
+            Err("the cluster has no room for the agent".to_string())
+        );
+        assert_eq!(
+            proc_state(agent.id()),
+            'T',
+            "a failed resume leaves it asleep"
+        );
+        std::fs::remove_file(dir.path().join(RESUME_FAIL_FILE)).unwrap();
+        runtime.block_on(sleeper.resume()).unwrap();
+        wait_state(host.id(), 'S');
+        wait_state(agent.id(), 'S');
+        assert_eq!(state(), "running");
+        assert!(!held(), "the link is let go");
+
+        runtime.block_on(sleeper.suspend(hint)).unwrap();
+        wait_state(agent.id(), 'T');
+        sleeper.thaw();
+        wait_state(host.id(), 'S');
+        wait_state(agent.id(), 'S');
+        for child in [&mut host, &mut agent] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 
     #[test]
     fn a_host_key_is_a_file_name() {

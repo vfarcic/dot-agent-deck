@@ -512,13 +512,31 @@ pub async fn provision(
         .resume_actor(&r.atespace, actor)
         .await
         .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + RUNNING_LIMIT;
+    wait_running(&mut control, &r.atespace, actor, RUNNING_LIMIT, "start").await
+}
+
+/// Wait until the actor `actor` runs, within `limit`; one that crashes
+/// meanwhile is an error carrying its crash message. `verb` names what it
+/// was doing (`start`, `wake`) in the errors.
+pub async fn wait_running(
+    control: &mut Control,
+    atespace: &str,
+    actor: &str,
+    limit: Duration,
+    verb: &str,
+) -> Result<(), String> {
+    let deadline = Instant::now() + limit;
     loop {
-        match control.actor_state(&r.atespace, actor).await {
+        match control.actor_state(atespace, actor).await {
             Ok((state, _)) if state == api::ActorState::Running as i32 => return Ok(()),
             Ok((state, crash)) if state == api::ActorState::Crashed as i32 => {
+                let doing = if verb == "start" {
+                    "starting"
+                } else {
+                    "waking"
+                };
                 return Err(format!(
-                    "the agent's actor crashed while starting: {}",
+                    "the agent's actor crashed while {doing}: {}",
                     crash.unwrap_or_else(|| "no reason given".into())
                 ));
             }
@@ -527,13 +545,16 @@ pub async fn provision(
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "the agent's actor did not start within {}s",
-                RUNNING_LIMIT.as_secs()
+                "the agent's actor did not {verb} within {}s",
+                limit.as_secs()
             ));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
+
+/// PRD #2662 M4: how long a woken actor has to run again.
+pub const WAKE_LIMIT: Duration = Duration::from_secs(60);
 
 /// The transport to an agent host in an actor: `prepare` creates the actor,
 /// `dial` reaches it through the router.
@@ -691,6 +712,39 @@ impl SubstrateTransport {
         let config = Arc::new(super::router::tls_config(&ready.conn.ca, Some(&identity))?);
         *held = Some((Arc::clone(&config), Instant::now()));
         Ok(config)
+    }
+}
+
+/// PRD #2662 M4: an agent in Substrate sleeps as its suspended actor. The
+/// suspend is synchronous ([`Control::suspend_actor`]); a resume waits up to
+/// [`WAKE_LIMIT`] for the actor to run, and one the cluster has no room for
+/// fails with "the cluster has no room for the agent".
+impl crate::agent_link::transport::Sleeper for SubstrateTransport {
+    fn suspend(
+        &self,
+        _hint: crate::agent_link::transport::SuspendHint,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let ready = self.ready().await?;
+            let mut control = ready.conn.control().await?;
+            control
+                .suspend_actor(&ready.conn.resolved.atespace, &self.actor)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn resume(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let ready = self.ready().await?;
+            let atespace = ready.conn.resolved.atespace.clone();
+            let mut control = ready.conn.control().await?;
+            control
+                .resume_actor(&atespace, &self.actor)
+                .await
+                .map_err(|e| e.to_string())?;
+            wait_running(&mut control, &atespace, &self.actor, WAKE_LIMIT, "wake").await
+        })
     }
 }
 
