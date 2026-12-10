@@ -850,6 +850,74 @@ function launcherBypassedDocsAgents(): AgentSession[] {
     }));
 }
 
+/**
+ * PRD #2662 M3 — the mixed team the `substrate-team*` docs scenes show
+ * (`substrate-team=reconnecting` or `substrate-team=starting` in the URL):
+ * `checkout-team` in `storefront`, whose `orchestrator` runs on this machine
+ * and whose `coder` and `reviewer` run in Substrate (`runs_in`). With
+ * `reconnecting`, all three are at work, the coder while the deck reconnects
+ * to its sandbox; with `starting`, the deck has not reached either Substrate
+ * role's sandbox yet, so neither has an agent to report. The TUI's images run
+ * the same team (`SUBSTRATE_TEAM_CONFIG` in `tests/e2e_docs_screenshots.rs`);
+ * change the two together.
+ */
+export type SubstrateTeamScene = "reconnecting" | "starting";
+
+/** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
+export function substrateTeamScene(): SubstrateTeamScene | undefined {
+  if (sceneParam("substrate-team", "reconnecting")) return "reconnecting";
+  if (sceneParam("substrate-team", "starting")) return "starting";
+  return undefined;
+}
+
+const SUBSTRATE_TEAM_ROLES = [
+  { id: "1", name: "orchestrator", role: "Orchestrator", cli: "claude", agentType: "claude_code", prompt: "Ship the checkout retry: plan it, build it, review it.", tool: "Read", detail: "src/checkout/flow.ts", transcript: "Planning the checkout retry\r\n" },
+  { id: "2", name: "coder", role: "Coder", cli: "codex", agentType: "codex", prompt: "Implement the checkout retry flow.", tool: "Read", detail: "src/checkout/RetryPayment.tsx", transcript: "Implementing the checkout retry\r\n" },
+  { id: "3", name: "reviewer", role: "Reviewer", cli: "claude", agentType: "claude_code", prompt: "Review the checkout retry flow.", tool: "Read", detail: "tests/checkout_retry_test.rs", transcript: "Reviewing the checkout retry\r\n" },
+] as const;
+
+/** Each role's badge in the scene: none for the local orchestrator. */
+function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string | undefined {
+  if (role === "orchestrator") return undefined;
+  if (scene === "starting") return "Substrate · starting";
+  return role === "coder" ? "Substrate · reconnecting" : "Substrate";
+}
+
+/** Whether `role` has an agent at work in the scene: a Substrate role has none before the deck reaches its sandbox. */
+function substrateTeamRoleStarted(scene: SubstrateTeamScene, role: string): boolean {
+  return scene === "reconnecting" || role === "orchestrator";
+}
+
+function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
+  return SUBSTRATE_TEAM_ROLES.map((seat, index) => {
+    const started = substrateTeamRoleStarted(scene, seat.name);
+    const placement = substrateTeamPlacement(scene, seat.name);
+    const agent = crowdedAgent({
+      id: seat.id, displayName: seat.name, role: seat.role, cli: started ? seat.cli : "", status: started ? "running" : "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 30, quietForMinutes: DOCS_QUIET_MINUTES,
+      ...(started ? { activeTool: seat.tool, activeToolDetail: seat.detail, lastUserPrompt: seat.prompt } : {}),
+      tab: orchestrationTab("checkout-team-instance", "checkout-team", "checkout-team", seat.name, index, index === 0, DOCS_CWD),
+    });
+    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), ...(placement ? { placement } : {}) };
+  });
+}
+
+/** PRD #2662 M3 — the scene's cards: one per role, grouped under the orchestrator. */
+export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapshot {
+  const group = { id: "orchestration:checkout-team", kind: "orchestration", label: "checkout-team" };
+  const entries = SUBSTRATE_TEAM_ROLES.map((seat, index) => {
+    const started = substrateTeamRoleStarted(scene, seat.name);
+    return docsCard(seat.id, seat.name, {
+      agent_type: started ? seat.agentType : null,
+      status: started ? "working" : "idle",
+      group,
+      ...(index === 0 ? { rollup: { total: 2, worst: started ? "working" : "idle", counts: scene === "reconnecting" ? { working: 2 } : { idle: 2 }, needs_you: 0 } } : { parent: "docs-pane-1/1" }),
+      relations: { orchestration: { id: "checkout-team-instance", label: "checkout-team", role: seat.name, is_orchestrator: index === 0 } },
+      ...(started ? { fields: [{ name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: `${seat.tool} ${seat.detail}` }] } : {}),
+    });
+  });
+  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true };
+}
+
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
 export function fleetViewScene(): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
@@ -1818,6 +1886,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         ? autoRestoredDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-team")
         ? autoRestoredTeamAgents()
+      : state === "docs" && substrateTeamScene() !== undefined
+        ? substrateTeamAgents(substrateTeamScene()!)
         /* Held: the deck brought none of them back. */
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []

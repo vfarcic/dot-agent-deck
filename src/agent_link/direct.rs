@@ -16,6 +16,11 @@
 //!   (`tcp:127.0.0.1:<port>`), `host.log` (the host's stderr), `h.sock` (the
 //!   agent's hook socket), `home/`, `work/`, and — while a test creates it —
 //!   `e2e-drop-link`, which cuts the link and holds it down until removed.
+//! - [`HOLD_FIRST_ATTACH_ENV`] in the DAEMON's environment writes that file
+//!   into each host's directory before the host starts, so the host refuses
+//!   the first attach too: the agent stays `starting` until a test removes
+//!   the file, and its link is lost once the deck gives up on the first
+//!   attach.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +36,10 @@ pub const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
 /// In an agent's environment: `substrate` places it on a direct host when
 /// [`DIRECT_ENV`] is `1`.
 pub const RUNS_IN_ENV: &str = "DOT_AGENT_DECK_E2E_RUNS_IN";
+
+/// In the daemon's environment: any value holds every direct host's first
+/// attach (see the module docs).
+pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH";
 
 /// The directory under the state dir that holds the hosts.
 pub const HOSTS_DIR: &str = "sd";
@@ -108,6 +117,10 @@ pub fn provision(
     let root = crate::config::state_dir().join(HOSTS_DIR);
     let dir = host_dir(&root, &host_key(key)).map_err(|e| fail("no directory", &e))?;
     let log = std::fs::File::create(dir.join("host.log")).map_err(|e| fail("no log", &e))?;
+    if std::env::var_os(HOLD_FIRST_ATTACH_ENV).is_some() {
+        std::fs::write(dir.join(crate::agent_host::E2E_DROP_LINK_FILE), "held")
+            .map_err(|e| fail("no hold", &e))?;
+    }
     let work = cwd
         .filter(|c| Path::new(c).is_dir())
         .map(PathBuf::from)

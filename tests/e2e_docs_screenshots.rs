@@ -356,6 +356,9 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-run-in",
     "substrate-pane",
     "substrate-reconnecting",
+    "substrate-team",
+    "substrate-team-starting",
+    "substrate-team-link-lost",
 ];
 
 /// Every sandbox path in a rendered page, from its root to the end of its
@@ -4504,6 +4507,294 @@ fn docs_screenshot_substrate_reconnecting() {
     capture(&deck, "substrate-reconnecting", |grid| {
         grid.contains("Substrate · reconnecting") && grid.contains("Running cargo test checkout")
     });
+}
+
+/// PRD #2662 M3: the mixed team the `substrate-team*` scenes start from the
+/// docs project's config. `orchestrator` runs on this machine and `coder` and
+/// `reviewer` run in Substrate (`runs_in`), placed on the deck's direct test
+/// host. Each stand-in prints one line of work and reports itself working.
+/// The desktop fixture's `substrate-team` state shows the same roles
+/// (`docsSubstrateTeamAgents` in `desktop/src/data/fixture.ts`); change the
+/// two together.
+const SUBSTRATE_TEAM_CONFIG: &str = r#"[[orchestrations]]
+name = "checkout-team"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+start = true
+command = "sh -c 'printf \"Planning the checkout retry\\n\"; exec sleep 600'"
+
+[[orchestrations.roles]]
+name = "coder"
+runs_in = "substrate"
+command = "sh -c 'printf \"Implementing the checkout retry\\n\"; exec sleep 600'"
+
+[[orchestrations.roles]]
+name = "reviewer"
+runs_in = "substrate"
+command = "sh -c 'printf \"Reviewing the checkout retry\\n\"; exec sleep 600'"
+"#;
+
+/// The team's roles, in the order its cards are drawn, each with its agent,
+/// the prompt it works on and the file its tool reads.
+const SUBSTRATE_TEAM_ROLES: [(&str, &str, &str, &str); 3] = [
+    (
+        "orchestrator",
+        "claude_code",
+        "Ship the checkout retry: plan it, build it, review it.",
+        "src/checkout/flow.ts",
+    ),
+    (
+        "coder",
+        "codex",
+        "Implement the checkout retry flow.",
+        "src/checkout/RetryPayment.tsx",
+    ),
+    (
+        "reviewer",
+        "claude_code",
+        "Review the checkout retry flow.",
+        "tests/checkout_retry_test.rs",
+    ),
+];
+
+/// Report `role` working, as its agent's hooks do: a session in the docs
+/// project, at work on its prompt.
+fn substrate_team_working(deck: &TuiDeck, role: &str) {
+    let (_, agent_type, prompt, detail) = SUBSTRATE_TEAM_ROLES
+        .iter()
+        .copied()
+        .find(|(name, _, _, _)| *name == role)
+        .expect("a team role");
+    let record = wait_for_record(deck, role, |r| r.pane_id_env.is_some());
+    let pane_id = record.pane_id_env.clone().expect("the role's pane id");
+    let session = format!("docs-substrate-{role}");
+    let now = Utc::now();
+    send(
+        deck,
+        serde_json::json!({
+            "session_id": session,
+            "agent_type": agent_type,
+            "event_type": "session_start",
+            "timestamp": (now - ChronoDuration::minutes(30)).to_rfc3339(),
+            "cwd": "/home/dev/demo-project",
+            "pane_id": pane_id,
+            "agent_id": record.id,
+            "metadata": { "display_name": role },
+        }),
+    );
+    send(
+        deck,
+        serde_json::json!({
+            "session_id": session,
+            "agent_type": agent_type,
+            "event_type": "tool_start",
+            "timestamp": now.to_rfc3339(),
+            "cwd": "/home/dev/demo-project",
+            "pane_id": pane_id,
+            "agent_id": record.id,
+            "user_prompt": prompt,
+            "tool_name": "Read",
+            "tool_detail": detail,
+        }),
+    );
+    wait_for_record(deck, role, |r| {
+        r.live
+            .as_ref()
+            .is_some_and(|live| live.last_user_prompt.as_deref() == Some(prompt))
+    });
+}
+
+/// Start [`SUBSTRATE_TEAM_CONFIG`]'s team from the New agent form, as a user
+/// does, on a deck whose direct test host stands in for Substrate.
+/// `hold_first_attach` keeps each Substrate role's host refusing the deck
+/// from the start, so those roles never connect.
+fn substrate_team(hold_first_attach: bool) -> TuiDeck {
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        let builder = builder
+            .with_launch_subdir(DOCS_PROJECT_DIR)
+            .impersonating_pane_signals()
+            .with_env(dot_agent_deck::agent_link::direct::DIRECT_ENV, "1");
+        if hold_first_attach {
+            builder.with_env(
+                dot_agent_deck::agent_link::direct::HOLD_FIRST_ATTACH_ENV,
+                "1",
+            )
+        } else {
+            builder
+        }
+    });
+    let project = deck.workdir().join(DOCS_PROJECT_DIR);
+    std::fs::write(project.join(".dot-agent-deck.toml"), SUBSTRATE_TEAM_CONFIG)
+        .expect("write the mixed team's config");
+    deck.approve_project_trust(&project);
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C");
+    deck.wait_for_string("Orch: checkout-team");
+    deck.send_keys(b"\r");
+    deck.send_keys(&[0x7f; 40]);
+    deck.send_keys(b"checkout-team");
+    deck.send_keys(b"\r");
+    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
+        wait_for_record(&deck, role, |_| true);
+    }
+    deck
+}
+
+/// The directory of the direct test host that runs `role`'s agent.
+fn substrate_team_host(deck: &TuiDeck, role: &str) -> PathBuf {
+    let pane = wait_for_record(deck, role, |r| r.pane_id_env.is_some())
+        .pane_id_env
+        .expect("the role's pane id");
+    let pointer = deck
+        .home_dir()
+        .parent()
+        .expect("the sandbox root")
+        .join("state/sd")
+        .join(format!(
+            "{}.current",
+            dot_agent_deck::agent_link::direct::host_key(&pane)
+        ));
+    assert!(
+        common::wait_for_path(&pointer, Duration::from_secs(20)),
+        "{role}'s direct host pointer: {}",
+        pointer.display()
+    );
+    PathBuf::from(
+        std::fs::read_to_string(&pointer)
+            .expect("read the host pointer")
+            .trim(),
+    )
+}
+
+/// Focus `role`'s pane by clicking its card, as a user does.
+fn focus_substrate_role(deck: &TuiDeck, role: &str) {
+    let (col, row) = deck.wait_for_in_grid(&format!("· {role}"));
+    deck.click(col, row);
+}
+
+/// The sidebar card line of `role` in `grid`, cut at the card's own
+/// top-right corner so the pane beside it is not read.
+fn substrate_team_card(grid: &str, role: &str) -> Option<String> {
+    let needle = format!("· {role} ");
+    grid.lines()
+        .find(|line| line.contains(&needle))
+        .map(|line| {
+            let mut card = String::new();
+            for ch in line.chars() {
+                card.push(ch);
+                if card.chars().count() > 1 && matches!(ch, '┐' | '┓') {
+                    break;
+                }
+            }
+            card
+        })
+}
+
+/// Whether the team's cards read `orchestrator` with no Substrate mark and
+/// `coder` and `reviewer` with the given badges.
+fn substrate_team_cards(grid: &str, coder: &str, reviewer: &str) -> bool {
+    let card = |role: &str| substrate_team_card(grid, role).unwrap_or_default();
+    let orchestrator = card("orchestrator");
+    !orchestrator.is_empty()
+        && !orchestrator.contains("Substrate")
+        && card("coder").contains(&format!("coder  {coder} "))
+        && card("reviewer").contains(&format!("reviewer  {reviewer} "))
+}
+
+/// Scenario: Start a team whose `orchestrator` runs on this machine and
+/// whose `coder` and `reviewer` run in Substrate, cut the coder's link to its
+/// sandbox and hold it down, and focus the coder's pane. Capture the
+/// orchestrator's card with no mark, the reviewer's card saying Substrate,
+/// and the coder's card and pane border saying `Substrate · reconnecting`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team() {
+    html_dir();
+    let deck = substrate_team(false);
+    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
+        substrate_team_working(&deck, role);
+    }
+    let coder = substrate_team_host(&deck, "coder");
+    focus_substrate_role(&deck, "coder");
+    deck.wait_for_string("Implementing the checkout retry");
+    std::fs::write(
+        coder.join(dot_agent_deck::agent_host::E2E_DROP_LINK_FILE),
+        "cut",
+    )
+    .expect("cut the coder's link");
+    capture(&deck, "substrate-team", |grid| {
+        substrate_team_cards(grid, "Substrate · reconnecting", "Substrate")
+            && common::role_pane_border_title(grid, "coder").as_deref()
+                == Some("coder · Substrate · reconnecting")
+            && grid.contains("Implementing the checkout retry")
+            && grid.contains("src/checkout/RetryPayment.tsx")
+            && grid.matches("Working").count() == 3
+    });
+}
+
+/// Scenario: Start the same team on a deck whose Substrate sandboxes do not
+/// answer yet, and focus the coder's pane. Capture both Substrate roles'
+/// cards and the coder's pane border saying `Substrate · starting`, beside
+/// the local orchestrator at work.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team_starting() {
+    html_dir();
+    let deck = substrate_team(true);
+    deck.wait_for_string("Planning the checkout retry");
+    substrate_team_working(&deck, "orchestrator");
+    focus_substrate_role(&deck, "coder");
+    capture(&deck, "substrate-team-starting", |grid| {
+        substrate_team_cards(grid, "Substrate · starting", "Substrate · starting")
+            && common::role_pane_border_title(grid, "coder").as_deref()
+                == Some("coder · Substrate · starting")
+    });
+}
+
+/// How long the deck keeps trying to reach a Substrate agent's sandbox
+/// before its link is lost (`FIRST_ATTACH_LIMIT`, 120s), with room to spare
+/// inside the capture's nextest window (`.config/nextest.toml`).
+const SUBSTRATE_FIRST_ATTACH_WAIT: Duration = Duration::from_secs(170);
+
+/// Whether `role`'s card is its ended card, saying the deck could not reach
+/// its sandbox.
+fn substrate_role_lost(grid: &str, role: &str) -> bool {
+    let mut lines = grid
+        .lines()
+        .skip_while(|line| !(line.contains(&format!(" {role} ")) && line.contains("Exited")));
+    lines.next().is_some()
+        && lines
+            .take(4)
+            .any(|line| line.contains("the agent host could not be reached"))
+}
+
+/// Scenario: Start the same team on a deck whose Substrate sandboxes never
+/// answer, and wait until the deck gives up reaching them. Capture what the
+/// user sees then: the local orchestrator still at work, and both Substrate
+/// roles' cards ended, each saying its sandbox could not be reached.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team_link_lost() {
+    html_dir();
+    let deck = substrate_team(true);
+    deck.wait_for_string("Planning the checkout retry");
+    substrate_team_working(&deck, "orchestrator");
+    let lost = |grid: &str| {
+        substrate_role_lost(grid, "coder")
+            && substrate_role_lost(grid, "reviewer")
+            && grid.contains("Planning the checkout retry")
+    };
+    assert!(
+        deck.wait_for_grid_predicate_within(SUBSTRATE_FIRST_ATTACH_WAIT, lost),
+        "the deck did not give up on the Substrate roles:\n{}",
+        deck.snapshot_grid()
+    );
+    capture(&deck, "substrate-team-link-lost", lost);
 }
 
 /// The folder the stop-question scenes show for the asking agent, set as its

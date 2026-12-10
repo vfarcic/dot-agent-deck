@@ -19681,6 +19681,12 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Asserts:** opened inside a box with `overflow: hidden`, the menu is `position: fixed` at the left and top the button and the menu's measured boxes give, not offset from the button; a scroll of the page moves it with the button, a scroll inside the menu does not place it again (which would reset a long menu's scroll), and a scroll that takes the button outside its clipping box closes it. Issue #2379: a Table row's menu in a deck section with one agent had its second item, the card's primary action, cut off at the section's foot.
 - **Does not assert:** real layout (jsdom measures nothing); a transformed ancestor, which would make `fixed` relative to it (no ⋯ menu has one when this was written).
 
+##### desktop/agent-cards/147 — A long Substrate mark on a card ends with an ellipsis inside its status line.
+- **Test:** Playwright `desktop/agent-cards/147 — …` in `desktop/e2e/agent-cards-tree.spec.ts` (375 and 1440 px), against the fixture's `substrate-team=reconnecting` scene, chromium and webkit.
+- **Layer:** desktop browser (production build, `vite preview`).
+- **Asserts:** in the mixed team's Cards view, with the orchestrator's tree open, the coder's card draws its status whole, its `Substrate · reconnecting` mark has width and ends inside the status line, a mark that does not fit carries `text-overflow: ellipsis`, the line's accessible name still says it runs in `Substrate · reconnecting`, and the page never scrolls sideways (PRD #2662 M3: the mark used to keep its full width and ran past the card's edge, where the line cut it mid-word).
+- **Does not assert:** other widths; the Table view, whose row has room for the mark.
+
 ##### desktop/agent-cards/111 — The top bar's ⋯ holds Needs you only, a chip turns it off, and the Cards toolbar row is gone.
 - **Test:** vitest `desktop/agent-cards/111: …` in `desktop/src/components/DashboardMoreMenus.test.tsx`; Playwright `desktop/agent-cards/111 — …` in `desktop/e2e/dashboard-more-menus.spec.ts` (375 and 1440 px), against `cards=tree`, chromium and webkit.
 - **Layer:** desktop overview (jsdom); real browser.

@@ -231,6 +231,15 @@ priority = 40
 filter = 'test(route_001_two_tabs_same_cwd_do_not_cross_deliver)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# PRD #2662 M3: the `substrate-team-link-lost` docs capture waits for the deck
+# to give up on a Substrate sandbox that never answers, which takes the deck's
+# first-attach limit (120s) after the team starts, so its honest wall clock is
+# past the default 3 x 60s kill window. It runs only under
+# `cargo docs-screenshots` (it is `#[ignore]`d). Scoped by name; still bounded.
+[[profile.default.overrides]]
+filter = 'test(docs_screenshot_substrate_team_link_lost)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # Issue #699: `opencode_auto_submits_daemon_injected_prompt` now waits in named
 # phases, each with its own bound: the OpenCode preflight probe (60s), the
 # composer paint (90s), the injected prompt rendering (20s) and the reply (90s).

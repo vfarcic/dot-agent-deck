@@ -2091,3 +2091,62 @@ desktopScenario("substrate-reconnecting", async (page) => {
   await startInSubstrate(page, "reconnecting");
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · reconnecting");
 });
+
+// PRD #2662 M3 — the mixed team the TUI's `substrate-team*` images run
+// (`substrate-team=<scene>`, `substrateTeamAgents` in the fixture):
+// `checkout-team`'s orchestrator on this machine, its coder and reviewer in
+// Substrate. The Table view first, each Substrate role's row wearing its badge.
+async function substrateTeamTable(page: Page, scene: "reconnecting" | "starting"): Promise<void> {
+  await overview(page, "docs", `&substrate-team=${scene}`);
+  await expect(page.locator(".overview-row")).toHaveCount(3);
+}
+
+// The orchestrator unmarked, the reviewer marked Substrate and the coder
+// Substrate · reconnecting, as the TUI's cards show them.
+desktopScenario("substrate-team", async (page) => {
+  await substrateTeamTable(page, "reconnecting");
+  const badges = page.getByTestId("overview-placement-badge");
+  await expect(badges).toHaveCount(2);
+  await expect(page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-placement-badge")).toHaveText("Substrate · reconnecting");
+  await expect(page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-placement-badge")).toHaveText("Substrate");
+  await expect(page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-placement-badge")).toHaveCount(0);
+});
+
+// Desktop-only: the TUI has no Cards view. The same team's cards, the
+// orchestrator's tree opened to show its two Substrate roles.
+async function substrateTeamCardsView(page: Page): Promise<void> {
+  await substrateTeamTable(page, "reconnecting");
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  await expect(page.locator("article[data-card-key]")).toHaveCount(3);
+}
+
+desktopScenario("substrate-team-cards", async (page) => {
+  await substrateTeamCardsView(page);
+  const card = (name: string) => page.locator("article[data-card-key]").filter({ hasText: name });
+  await expect(card("coder").getByTestId("agent-card-placement")).toHaveText("Substrate · reconnecting");
+  await expect(card("reviewer").getByTestId("agent-card-placement")).toHaveText("Substrate");
+  await expect(card("orchestrator").getByTestId("agent-card-placement")).toHaveCount(0);
+});
+
+// Desktop-only: the coder's card opened on its Card tab, the badge beside its status.
+desktopScenario("substrate-team-card", async (page) => {
+  await useDomTerminal(page);
+  await substrateTeamCardsView(page);
+  await page.locator("article[data-card-key]").filter({ hasText: "coder" }).getByTestId("agent-card-details").click();
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await pane.getByRole("tab", { name: /^Card/ }).click();
+  const panel = pane.getByTestId("agent-card-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId("agent-card-panel-placement")).toHaveText("Substrate · reconnecting");
+});
+
+// The team just started: the deck has not reached either Substrate role's
+// sandbox, so both read Substrate · starting beside the local orchestrator.
+desktopScenario("substrate-team-starting", async (page) => {
+  await substrateTeamTable(page, "starting");
+  const badges = page.getByTestId("overview-placement-badge");
+  await expect(badges).toHaveCount(2);
+  for (const badge of await badges.all()) await expect(badge).toHaveText("Substrate · starting");
+});

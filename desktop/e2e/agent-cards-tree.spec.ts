@@ -1934,3 +1934,41 @@ test.describe("desktop/agent-cards/088 — action icons are grouped in a box tha
     });
   }
 });
+
+/*
+ * PRD #2662 M3 — a card's Substrate mark is part of its status line, so a
+ * mark too wide for the line yields with an ellipsis like the text around it,
+ * and never runs past the card's edge, where the line cuts it mid-word.
+ */
+test.describe("desktop/agent-cards/147 — a long Substrate mark yields inside the card's status line", () => {
+  for (const width of [375, 1440] as const) {
+    /// Scenario: At this width, open the mixed team's Cards view (a local orchestrator, a coder in Substrate whose deck is reconnecting to it, a reviewer in Substrate) and its orchestrator's tree. The coder's status is drawn whole, its mark `Substrate · reconnecting` ends inside its status line with an ellipsis when it does not fit, and the line still names where it runs in full for assistive technology; the page never scrolls sideways.
+    test(`the coder's Substrate · reconnecting mark stays inside its card at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/?fixture=1&state=docs&substrate-team=reconnecting");
+      await page.getByTestId("open-overview").click();
+      await page.getByTestId("overview-mode-cards").click();
+      await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+      const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+      const badge = card.getByTestId("agent-card-placement");
+      await expect(badge).toHaveText("Substrate · reconnecting");
+      await expect(card.getByTestId("agent-card-details")).toHaveAttribute("aria-label", /runs in Substrate · reconnecting/);
+      const geometry = await card.evaluate((node) => {
+        const meta = node.querySelector<HTMLElement>("[data-testid='agent-card-details']")!;
+        const status = node.querySelector<HTMLElement>("[data-testid='agent-card-status']")!;
+        const mark = node.querySelector<HTMLElement>("[data-testid='agent-card-placement']")!;
+        const box = (element: Element) => element.getBoundingClientRect();
+        return {
+          meta: box(meta), status: box(status), mark: box(mark),
+          markClipped: mark.scrollWidth > mark.clientWidth,
+          markEllipsis: getComputedStyle(mark).textOverflow,
+        };
+      });
+      expect(geometry.status.right, "the status is drawn whole on its line").toBeLessThanOrEqual(geometry.meta.right + TOLERANCE);
+      expect(geometry.mark.width, "the mark is drawn").toBeGreaterThan(0);
+      expect(geometry.mark.right, "the mark ends inside the status line").toBeLessThanOrEqual(geometry.meta.right + TOLERANCE);
+      if (geometry.markClipped) expect(geometry.markEllipsis, "a mark that does not fit ends with an ellipsis").toBe("ellipsis");
+      await expectNoSidewaysScroll(page);
+    });
+  }
+});

@@ -387,6 +387,31 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-team",
+        description: "A team whose orchestrator runs on this machine and whose coder and reviewer run in Substrate: the orchestrator unmarked, the reviewer marked Substrate, and the coder, whose pane is open, Substrate · reconnecting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-cards",
+        description: "The same team on the desktop's Cards view, each Substrate role's card wearing its badge.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-card",
+        description: "The same team's coder opened on its Card tab in the desktop app, the badge reading Substrate · reconnecting.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-starting",
+        description: "The same team just started, before the deck has reached the Substrate roles' sandboxes: both read Substrate · starting.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-team-link-lost",
+        description: "The same team after the deck gave up reaching the Substrate roles' sandboxes: both roles ended, each card saying its sandbox could not be reached.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],
