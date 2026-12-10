@@ -5,6 +5,9 @@ import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from
 import { StopRefusedError } from "../lib/actionError";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
 import { AgentOverview, agentKey } from "./AgentOverview";
+import { dispatchVoiceAction, VOICE_ACTIONS } from "../lib/voiceActions";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 /**
  * PRD #1223 U4 — closing what the New agent flow creates, from the overview:
@@ -56,6 +59,61 @@ function runtime(runAction: DeckRuntimeState["runAction"], fleet: DeckFleet = fl
 
 const row = (deckId: string, agentId: string) => screen.getByTestId(`overview-agent-${agentKey({ daemonId: deckId, id: agentId })}`);
 const confirmation = () => screen.queryByRole("alertdialog");
+
+describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
+  function instances(): DeckFleet {
+    return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
+      ...deck,
+      agents: [
+        role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0),
+        { ...role(FIXTURE_REMOTE_DAEMON_ID, "first", "reviewer-1", 1), status: "idle" as const, daemonStatus: "idle" as const },
+        role(FIXTURE_REMOTE_DAEMON_ID, "second", "reviewer-2", 1),
+      ],
+    }));
+  }
+
+  /// Scenario: The daemon lists the orchestrator and two reviewer instances sharing the declared reviewer's role index. The orchestration view shows both by name, including the first's Idle status, and a later listing without reviewer-1 removes only its row.
+  it("shows both instance names and removes a closed instance without a declared-role slot", () => {
+    const fleet = instances();
+    const runAction = vi.fn();
+    const view = render(<AgentOverview runtime={runtime(runAction, fleet)} onNavigate={vi.fn()} />);
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "orch")).toHaveTextContent("orchestrator");
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "first")).toHaveTextContent("reviewer-1");
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "first")).toHaveTextContent(/idle/i);
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "second")).toHaveTextContent("reviewer-2");
+    expect(screen.queryByText("reviewer", { exact: true })).toBeNull();
+    expect(screen.queryByText("coder", { exact: true })).toBeNull();
+    const remaining = fleet.map((deck) => ({ ...deck, agents: deck.agents.filter((agent) => agent.id !== "first") }));
+    view.rerender(<AgentOverview runtime={runtime(runAction, remaining)} onNavigate={vi.fn()} />);
+    expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "first" })}`)).toBeNull();
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "second")).toHaveTextContent("reviewer-2");
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "orch")).toHaveTextContent("orchestrator");
+  });
+
+  /// Scenario: Close reviewer-2 using its orchestration row or the existing stop-agent voice action. Both open a confirmation naming that instance, send nothing until Close agent is pressed, and then stop only reviewer-2 on its own daemon.
+  it.each(["button", "voice"] as const)("closes only the chosen instance through %s", async (via) => {
+    const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
+    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
+    render(<AgentOverview runtime={runtime(runAction, instances())} onNavigate={vi.fn()} voiceChannel={channel as never} />);
+    if (via === "button") {
+      fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "second")).getByTestId("overview-stop-agent"));
+    } else {
+      expect(VOICE_ACTIONS.confirmStopAgent.voice).toBe(true);
+      const source = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
+      const command = source.split(/^\[\[commands\]\]\s*$/m).find((chunk) => /^id\s*=\s*"stop_agent"/m.test(chunk));
+      expect(command).toMatch(/^invoke\s*=\s*"confirmStopAgent"/m);
+      expect(command).toMatch(/kind\s*=\s*"agent_ref"/);
+      act(() => {
+        expect(dispatchVoiceAction("confirmStopAgent", { ...channel.current, navigate: vi.fn(), closeAgentView: vi.fn(), reportRefused: vi.fn() }, { deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "second", from: "overview", incarnation: "listed-process-a" })).toBe(true);
+      });
+    }
+    expect(confirmation()).toHaveTextContent("reviewer-2");
+    expect(runAction).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close agent" })));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, agentId: "second", incarnation: "listed-process-a" });
+    expect(confirmation()).toBeNull();
+  });
+});
 
 describe("desktop/config-gen/002: generating configuration from an agent", () => {
   type GenerationResult = { outcome: "sent"; message: string; messageId: string } | { outcome: "unsupported" | "failed"; message: string };

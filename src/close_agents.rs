@@ -963,6 +963,16 @@ async fn facts(
                 .chain(registry.respawning_members())
                 .any(|r| r.id != members[0].record.id && instance_of(&r) == Some(instance))
         });
+    // Issue #929: an on-demand instance is not a role the orchestration needs
+    // — a delegate started it and the next delegate to its role starts
+    // another — so closing it alone strands nothing.
+    let strands = strands
+        && !match members[0].record.pane_id_env.as_deref() {
+            Some(pane) => {
+                crate::state::on_demand::pane_is_on_demand_instance(state, registry, pane).await
+            }
+            None => false,
+        };
     (
         TargetFacts {
             unit_reported: unit.map(|u| u.completed_at_ms.is_some()),

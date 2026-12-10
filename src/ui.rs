@@ -3984,8 +3984,11 @@ pub fn orchestration_config_drift_warning(
             roles = running.join(", "),
         ));
     };
+    // Issue #929: an on-demand instance sits at its declared role's index under
+    // its own name (`reviewer-2` at `reviewer`'s), which is not a rename.
     let diverged = slots.iter().any(|s| {
         !s.role_name.is_empty()
+            && on_demand_instance_role(local, s.role_index, &s.role_name).is_none()
             && local.roles.get(s.role_index).map(|r| r.name.as_str()) != Some(s.role_name.as_str())
     });
     if !diverged {
@@ -4017,6 +4020,75 @@ pub fn orchestration_config_drift_warning(
         running = running.join(", "),
         configured = configured.join(", "),
     ))
+}
+
+/// Issue #929: whether `name` is the name of an on-demand instance of the
+/// declared role `declared` — `<declared>-<N>`, `N` counted from 1 with no
+/// leading zero, the only spelling the daemon gives an instance.
+pub fn is_instance_name_of(declared: &str, name: &str) -> bool {
+    name.strip_prefix(declared)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|number| number.parse::<u32>().ok())
+        .is_some_and(|number| number > 0 && format!("{declared}-{number}") == name)
+}
+
+/// Issue #929: the role config of an on-demand instance the daemon reports at
+/// `role_index` under `role_name` — the declared worker role at that index,
+/// renamed to the instance — or `None` when `config` is not on-demand, the
+/// index is the orchestrator's, or `role_name` is not an instance of the role
+/// there. An instance shares its role's index, so the tab gives it a slot of
+/// its own under this name instead of the role's single slot.
+pub fn on_demand_instance_role(
+    config: &crate::project_config::OrchestrationConfig,
+    role_index: usize,
+    role_name: &str,
+) -> Option<crate::project_config::OrchestrationRoleConfig> {
+    if !config.on_demand || role_index == config.orchestrator_role_index() {
+        return None;
+    }
+    let declared = config.roles.get(role_index)?;
+    if !is_instance_name_of(&declared.name, role_name) {
+        return None;
+    }
+    let mut instance = declared.clone();
+    instance.name = role_name.to_string();
+    Some(instance)
+}
+
+/// Issue #929: whether slot `slot` of an orchestration tab built from `config`
+/// holds an on-demand instance — a slot the tab added under an instance name
+/// of one of its declared roles ([`on_demand_instance_role`]).
+pub fn tab_slot_is_instance(
+    config: &crate::project_config::OrchestrationConfig,
+    slot: usize,
+) -> bool {
+    config.on_demand
+        && config.roles.get(slot).is_some_and(|role| {
+            config
+                .roles
+                .iter()
+                .any(|declared| is_instance_name_of(&declared.name, &role.name))
+        })
+}
+
+/// Issue #929: the role panes an orchestration tab shows cards and panes for.
+/// An on-demand orchestration shows what is running — its orchestrator and
+/// each open instance — so a declared worker role's dead slot, which only says
+/// that no instance of the role was started at open, is left out. Every other
+/// tab shows every slot, as before.
+fn shown_role_pane_ids(
+    config: &crate::project_config::OrchestrationConfig,
+    role_pane_ids: &[String],
+    start_role_index: usize,
+) -> Vec<String> {
+    role_pane_ids
+        .iter()
+        .enumerate()
+        .filter(|(slot, id)| {
+            !config.on_demand || *slot == start_role_index || !is_dead_slot_pane_id(id)
+        })
+        .map(|(_, id)| id.clone())
+        .collect()
 }
 
 /// Issue #554: the names of an orchestration tab's roles that are backed by a
@@ -4059,10 +4131,18 @@ pub fn grown_orchestration_tab_drift_warning(
     cwd: &str,
 ) -> Option<String> {
     let configured: Vec<&str> = local.roles.iter().map(|r| r.name.as_str()).collect();
+    // Issue #929: an on-demand instance (`reviewer-2`) is named after a role
+    // the file still lists, so it is not drift.
     let missing: Vec<&str> = tab_role_names
         .iter()
         .copied()
-        .filter(|role| !configured.contains(role))
+        .filter(|role| {
+            !configured.contains(role)
+                && !(local.on_demand
+                    && configured
+                        .iter()
+                        .any(|declared| is_instance_name_of(declared, role)))
+        })
         .collect();
     if missing.is_empty() {
         return None;
@@ -4977,7 +5057,12 @@ fn drive_orchestrator_remits(
                 // continue. The former reads that section back off the
                 // existing file first and carries it forward, falling back to
                 // the no-task behavior when there is none.
-                match reassert_orchestrator_prompt(config, cwd, context_path.as_deref()) {
+                // Issue #929: from the declared roles, not the instances.
+                match reassert_orchestrator_prompt(
+                    &split_instance_roles(config).0,
+                    cwd,
+                    context_path.as_deref(),
+                ) {
                     Some(published) => {
                         report_rearm_without_brief(
                             ui,
@@ -5132,9 +5217,11 @@ fn drive_orchestrator_remits(
                     // rewriting, so a dispatched orchestration's task
                     // survives a `/clear` re-assertion instead of being
                     // silently replaced with the no-task pointer.
-                    if let Some(published) =
-                        reassert_orchestrator_prompt(config, cwd, context_path.as_deref())
-                    {
+                    if let Some(published) = reassert_orchestrator_prompt(
+                        &split_instance_roles(config).0,
+                        cwd,
+                        context_path.as_deref(),
+                    ) {
                         report_rearm_without_brief(
                             ui,
                             &config.name,
@@ -6035,7 +6122,16 @@ fn surface_one_orchestration(
                 );
                 continue;
             }
-            let role_config = &orch_config.roles[role.role_index];
+            // Issue #929: an on-demand instance arrives at its declared role's
+            // index under its own name (`reviewer-2`). It gets a slot of its
+            // own under that name rather than taking the role's one slot, so
+            // two instances of one role show side by side.
+            let instance_role =
+                on_demand_instance_role(&orch_config, role.role_index, &role.role_name);
+            let is_instance = instance_role.is_some();
+            let role_config = instance_role
+                .as_ref()
+                .unwrap_or(&orch_config.roles[role.role_index]);
             if !embedded.hydrate_pane(&crate::pane::BoundPane::new(
                 role.pane_id.clone(),
                 learned_from.clone(),
@@ -6202,16 +6298,27 @@ fn surface_one_orchestration(
                 // not need. `mark_session_dirty()` stays on both outcomes: a
                 // replace still changes which pane backs the role, which is
                 // worth persisting even though the role LIST didn't change.
-                if let Some(Tab::Orchestration {
-                    start_role_index,
-                    role_pane_ids,
-                    config: tab_config,
-                    ..
-                }) = tab_manager.tabs().get(existing_tab_index)
+                //
+                // Issue #929: an on-demand instance is not saved here. The
+                // snapshot's roles are the file's, which a restore checks for
+                // drift; the instances come back through the daemon's own
+                // restore and grow the tab through this path again.
+                if !is_instance
+                    && let Some(Tab::Orchestration {
+                        start_role_index,
+                        role_pane_ids,
+                        config: tab_config,
+                        ..
+                    }) = tab_manager.tabs().get(existing_tab_index)
                     && let Some(start_pane_id) = role_pane_ids.get(*start_role_index).cloned()
                 {
-                    let display_roles: Vec<String> =
-                        tab_config.roles.iter().map(|r| r.name.clone()).collect();
+                    let display_roles: Vec<String> = tab_config
+                        .roles
+                        .iter()
+                        .enumerate()
+                        .filter(|(slot, _)| !tab_slot_is_instance(tab_config, *slot))
+                        .map(|(_, r)| r.name.clone())
+                        .collect();
                     let start_index = *start_role_index;
                     if let Some(saved) = ui.pane_metadata.get_mut(&start_pane_id)
                         && let Some(snapshot) = saved.orchestration.as_mut()
@@ -8156,6 +8263,9 @@ pub enum CloseScope {
     Pane,
     /// A whole orchestration tab: every pane it owns.
     Tab,
+    /// Issue #929: one on-demand instance of an orchestration and its card;
+    /// the tab and every other agent in it stay open.
+    Instance,
 }
 
 /// PRD #241 review F1: the STABLE identity of whatever a close confirmation was
@@ -8275,6 +8385,10 @@ fn close_confirm_options(state: &CloseConfirmState) -> Vec<(&'static str, &'stat
             ("Cancel", "keep it open"),
             ("Close", "stop all agents and remove the tab"),
         ],
+        CloseScope::Instance => vec![
+            ("Cancel", "keep it open"),
+            ("Close", "stop this instance; the rest of the tab stays"),
+        ],
     };
     if state.dispatched_worktree.is_some() {
         options.push(match state.scope {
@@ -8285,6 +8399,12 @@ fn close_confirm_options(state: &CloseConfirmState) -> Vec<(&'static str, &'stat
             CloseScope::Tab => (
                 CLOSE_KEEP_WORKTREE_LABEL,
                 "stop all agents, keep the worktree",
+            ),
+            // Never armed: an instance shares its orchestration's worktree,
+            // which the rest of the tab still uses ([`close_preview_for_plan`]).
+            CloseScope::Instance => (
+                CLOSE_KEEP_WORKTREE_LABEL,
+                "stop this instance, keep the worktree",
             ),
         });
     }
@@ -8299,6 +8419,7 @@ fn close_confirm_header(scope: CloseScope) -> &'static str {
     match scope {
         CloseScope::Pane => "  Close selected agent?",
         CloseScope::Tab => "  Close this tab and all its agents?",
+        CloseScope::Instance => "  Close this instance only?",
     }
 }
 
@@ -8416,7 +8537,15 @@ fn resolve_close_plan(
             // orchestration tab. Closing it closes the tab — every pane in
             // it — which is exactly why the dialog cannot read the target
             // variant and call it a day.
+            // Issue #929: except an on-demand instance, which the
+            // orchestration does not need: it closes alone.
             match tab_manager.tab_index_for_pane(&pane_id) {
+                Some(_) if pane_is_tab_instance(tab_manager, &pane_id) => {
+                    Some(ClosePlan::Instance {
+                        session_id: sid.clone(),
+                        pane_id,
+                    })
+                }
                 Some(index) => Some(ClosePlan::Tab { index }),
                 None => Some(ClosePlan::Pane {
                     session_id: sid.clone(),
@@ -8450,6 +8579,9 @@ const CLOSE_PREVIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_mil
 fn close_plan_pane_ids(plan: &ClosePlan, tab_manager: &TabManager) -> Vec<String> {
     match plan {
         ClosePlan::Pane { pane_id, .. } => vec![pane_id.clone()],
+        // Issue #929: an instance shares its orchestration's worktree with the
+        // panes that stay open, so its close previews no worktree.
+        ClosePlan::Instance { .. } => Vec::new(),
         ClosePlan::Tab { index } => match tab_manager.tabs().get(*index) {
             Some(Tab::Orchestration { role_pane_ids, .. }) => role_pane_ids
                 .iter()
@@ -8684,6 +8816,9 @@ enum ClosePlan {
     Tab { index: usize },
     /// Tear down exactly one plain dashboard pane and drop its card.
     Pane { session_id: String, pane_id: String },
+    /// Issue #929: tear down one on-demand instance of an orchestration tab
+    /// and drop its card and slot, leaving the tab and its other agents.
+    Instance { session_id: String, pane_id: String },
 }
 
 impl ClosePlan {
@@ -8692,8 +8827,56 @@ impl ClosePlan {
         match self {
             ClosePlan::Tab { .. } => CloseScope::Tab,
             ClosePlan::Pane { .. } => CloseScope::Pane,
+            ClosePlan::Instance { .. } => CloseScope::Instance,
         }
     }
+}
+
+/// Issue #929: whether `pane_id` fills an on-demand instance's slot in the
+/// orchestration tab that holds it ([`tab_slot_is_instance`]).
+fn pane_is_tab_instance(tab_manager: &TabManager, pane_id: &str) -> bool {
+    let Some(index) = tab_manager.tab_index_for_pane(pane_id) else {
+        return false;
+    };
+    let Some(Tab::Orchestration {
+        role_pane_ids,
+        config,
+        ..
+    }) = tab_manager.tabs().get(index)
+    else {
+        return false;
+    };
+    role_pane_ids
+        .iter()
+        .position(|id| id == pane_id)
+        .is_some_and(|slot| tab_slot_is_instance(config, slot))
+}
+
+/// Issue #929: the card of the on-demand instance focused on the active tab,
+/// as a close target, or `None` when the active tab is not an orchestration,
+/// or its focused pane is not an instance or has no card.
+fn focused_instance_target(
+    tab_manager: &TabManager,
+    snapshot: &AppState,
+    focused_pane: Option<&str>,
+) -> Option<CloseTarget> {
+    let pane_id = focused_pane?;
+    if tab_manager.tab_index_for_pane(pane_id) != Some(tab_manager.active_index())
+        || !pane_is_tab_instance(tab_manager, pane_id)
+    {
+        return None;
+    }
+    // Prefer the card the agent's own hooks made over the placeholder the
+    // pane was given when it appeared; either one closes the same pane.
+    let (session_id, session) = snapshot
+        .sessions
+        .iter()
+        .filter(|(_, s)| s.pane_id.as_deref() == Some(pane_id))
+        .max_by_key(|(_, s)| s.agent_id.is_some())?;
+    Some(CloseTarget::Session {
+        session_id: session_id.clone(),
+        agent_id: session.agent_id.clone(),
+    })
 }
 
 /// PRD #241 M3: what would a close act on right now — and nothing, if nothing?
@@ -8715,8 +8898,15 @@ fn resolve_close_target(
     tab_manager: &TabManager,
     snapshot: &AppState,
     filtered: &[(&String, &SessionState)],
+    focused_pane: Option<&str>,
 ) -> Option<CloseTarget> {
     if let Some(id) = tab_id_of(tab_manager.active_tab()) {
+        // Issue #929: on an on-demand tab whose focused pane is an instance,
+        // the close takes that instance alone; anywhere else on the tab it
+        // takes the tab, as before.
+        if let Some(target) = focused_instance_target(tab_manager, snapshot, focused_pane) {
+            return Some(target);
+        }
         return Some(CloseTarget::Tab(id));
     }
     ui.selected_index
@@ -10413,7 +10603,14 @@ fn tab_scoped_cards<'a>(
                 })
                 .collect()
         }
-        Tab::Orchestration { role_pane_ids, .. } => {
+        Tab::Orchestration {
+            role_pane_ids,
+            config,
+            start_role_index,
+            ..
+        } => {
+            // Issue #929: the same slots the frame draws.
+            let role_pane_ids = &shown_role_pane_ids(config, role_pane_ids, *start_role_index);
             let mut orch_filtered: Vec<_> = all_filtered
                 .into_iter()
                 .filter(|(_, s)| {
@@ -13313,7 +13510,9 @@ fn dispatch_action(
         // handler; the tab strip's `×` is the third door and arms the identical
         // transition from `Action::CloseTab`.
         Action::CloseSelected => {
-            let target = resolve_close_target(ui, tab_manager, snapshot, filtered);
+            let focused_pane = pane.focused_pane_id();
+            let target =
+                resolve_close_target(ui, tab_manager, snapshot, filtered, focused_pane.as_deref());
             // `close_confirmation_for_action` stays the seam that decides whether
             // this action confirms at all and seeds the dialog
             // (`prompt/close-confirm/003`); the identity of what it confirms
@@ -13379,6 +13578,7 @@ fn dispatch_action(
             let plan = target
                 .as_ref()
                 .and_then(|target| resolve_close_plan(target, tab_manager, snapshot));
+            let closing_instance = matches!(plan, Some(ClosePlan::Instance { .. }));
             match plan {
                 // PRD #241 review F1: something WAS armed and it no longer
                 // resolves — its tab or its session went away while the dialog
@@ -13404,10 +13604,16 @@ fn dispatch_action(
                 // Plain dashboard pane — close just this one and inspect the
                 // result. PRD #92 F4: preserve the card / session on failure so
                 // the user can see the error and retry.
-                Some(ClosePlan::Pane {
-                    session_id,
-                    pane_id,
-                }) => {
+                Some(
+                    ClosePlan::Pane {
+                        session_id,
+                        pane_id,
+                    }
+                    | ClosePlan::Instance {
+                        session_id,
+                        pane_id,
+                    },
+                ) => {
                     // PRD #1666 part 2 (G-fix6): the close carries the daemon
                     // process the armed card was learned from, so a card with
                     // no local pane stops nothing on a restarted daemon that
@@ -13439,8 +13645,25 @@ fn dispatch_action(
                             ui.pane_metadata.remove(&pane_id);
                             ui.forget_held_pane_match(&pane_id);
                             ui.pane_declared_agent.remove(&pane_id);
+                            // Issue #929: an instance also leaves its tab's
+                            // slot; the tab and its other agents stay.
+                            let closed_name = if closing_instance {
+                                let name = ui.pane_display_names.get(&pane_id).cloned();
+                                if tab_manager
+                                    .forget_externally_closed_pane(&pane_id)
+                                    .is_some_and(|outcome| outcome.tab_removed)
+                                {
+                                    ui.forget_closed_orchestration_tabs(tab_manager);
+                                }
+                                name
+                            } else {
+                                None
+                            };
                             ui.status_message = Some((
-                                format!("Closed agent {pane_id}"),
+                                match closed_name {
+                                    Some(name) => format!("Closed instance {name}"),
+                                    None => format!("Closed agent {pane_id}"),
+                                },
                                 std::time::Instant::now(),
                             ));
                         }
@@ -18375,7 +18598,10 @@ fn rearm_trust_gate(
     config: &mut OrchestrationConfig,
     cwd: &str,
 ) -> bool {
-    let name = config.name.clone();
+    // Issue #929: the approved text is the file's, which lists declared roles
+    // only; the instances the tab added are checked without, and kept.
+    let (declared, instances) = split_instance_roles(config);
+    let name = declared.name.clone();
     let dir = std::path::Path::new(cwd);
     let answer = pane.project_trust_state(cwd, &name);
     let reread = || {
@@ -18384,9 +18610,10 @@ fn rearm_trust_gate(
             .flatten()
             .and_then(|c| c.orchestrations.into_iter().find(|o| o.name == name))
     };
-    match crate::trust_prompt::decide_rearm_for_dir(answer, dir, config, reread) {
+    match crate::trust_prompt::decide_rearm_for_dir(answer, dir, &declared, reread) {
         crate::trust_prompt::Rearm::Publish => true,
-        crate::trust_prompt::Rearm::PublishApproved(fresh) => {
+        crate::trust_prompt::Rearm::PublishApproved(mut fresh) => {
+            fresh.roles.extend(instances);
             *config = fresh;
             true
         }
@@ -18399,6 +18626,34 @@ fn rearm_trust_gate(
             false
         }
     }
+}
+
+/// Issue #929: an orchestration tab's config split into the declared
+/// orchestration — the file's roles, which the context, its approval and the
+/// saved session describe — and the role configs of the on-demand instances
+/// the tab added after them ([`tab_slot_is_instance`]), in tab order.
+fn split_instance_roles(
+    config: &OrchestrationConfig,
+) -> (
+    OrchestrationConfig,
+    Vec<crate::project_config::OrchestrationRoleConfig>,
+) {
+    let mut declared = config.clone();
+    let mut instances = Vec::new();
+    declared.roles = config
+        .roles
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, role)| {
+            if tab_slot_is_instance(config, slot) {
+                instances.push(role.clone());
+                None
+            } else {
+                Some(role.clone())
+            }
+        })
+        .collect();
+    (declared, instances)
 }
 
 /// PRD #82: who re-arms the coordinator on `start_pane_id` after a compaction
@@ -20111,15 +20366,25 @@ pub fn run_tui(
                         "hydration: {warning}"
                     );
                 }
-                let orch_config = resolve_orch_config_for_hydration(local_orch_config, bucket);
+                let mut orch_config = resolve_orch_config_for_hydration(local_orch_config, bucket);
                 // Build a Vec<Option<String>> of length config.roles.len()
                 // from the role-slot entries. Out-of-range indices are
                 // config drift (design decision 5): log loudly and leave
                 // the pane on the dashboard.
                 let mut role_pane_ids: Vec<Option<String>> = vec![None; orch_config.roles.len()];
+                // Issue #929: each on-demand instance gets a slot of its own
+                // after the declared roles, under its instance name, as a
+                // live tab gives it one when it starts.
+                let mut instance_slots = Vec::new();
                 for slot in &bucket.role_slots {
                     let role_index = slot.role_index;
                     let pane_id = &slot.pane_id;
+                    if let Some(instance) =
+                        on_demand_instance_role(&orch_config, role_index, &slot.role_name)
+                    {
+                        instance_slots.push((instance, pane_id.clone()));
+                        continue;
+                    }
                     if role_index >= orch_config.roles.len() {
                         tracing::error!(
                             cwd = %bucket.cwd,
@@ -20142,6 +20407,17 @@ pub fn run_tui(
                         continue;
                     }
                     role_pane_ids[role_index] = Some(pane_id.clone());
+                }
+                instance_slots.sort_by_key(|(instance, _)| {
+                    let (role, number) = instance.name.rsplit_once('-').unwrap_or_default();
+                    (role.to_string(), number.parse::<u32>().unwrap_or_default())
+                });
+                for (instance, pane_id) in instance_slots {
+                    if orch_config.roles.len() > crate::agent_pty::ORCHESTRATION_ROLE_INDEX_MAX {
+                        break;
+                    }
+                    orch_config.roles.push(instance);
+                    role_pane_ids.push(Some(pane_id));
                 }
                 // M2.12 fixup auditor #2: if every claimed role slot was
                 // rejected above (out-of-range / duplicate), don't rebuild
@@ -21284,9 +21560,13 @@ pub fn run_tui(
                     role_pane_ids,
                     split_narrow,
                     zoomed,
+                    config,
+                    start_role_index,
                     ..
                 } => ActiveTabView::Orchestration {
-                    role_pane_ids: role_pane_ids.clone(),
+                    // Issue #929: an on-demand tab leaves out its declared
+                    // roles that were never started.
+                    role_pane_ids: shown_role_pane_ids(config, role_pane_ids, *start_role_index),
                     // PRD #336: carry the split into the render snapshot so
                     // `compute_frame_layout` resolves the ratio from data. Every
                     // orchestration tab holds the same (global) value — see
@@ -60946,6 +61226,120 @@ mod config_drift_tests {
         assert_eq!(
             grown_orchestration_tab_drift_warning(&["lead", "coder"], &local, "review", "/w"),
             None
+        );
+    }
+
+    fn on_demand_config() -> crate::project_config::OrchestrationConfig {
+        let mut local = config("od", &["orchestrator", "reviewer", "coder"]);
+        local.on_demand = true;
+        local
+    }
+
+    /// Issue #929: only the daemon's spelling `<role>-<N>` names an instance.
+    #[test]
+    fn instance_names_are_role_dash_positive_number() {
+        assert!(is_instance_name_of("reviewer", "reviewer-1"));
+        assert!(is_instance_name_of("reviewer", "reviewer-12"));
+        for name in [
+            "reviewer",
+            "reviewer-0",
+            "reviewer-01",
+            "reviewer-x",
+            "coder-1",
+        ] {
+            assert!(!is_instance_name_of("reviewer", name), "{name}");
+        }
+    }
+
+    /// Issue #929: an instance surfaced at its role's index becomes a role of
+    /// its own under its name; never on the orchestrator's index, under a name
+    /// of another role, or with the flag off.
+    #[test]
+    fn on_demand_instance_role_renames_the_declared_role() {
+        let local = on_demand_config();
+        let instance = on_demand_instance_role(&local, 1, "reviewer-2").expect("an instance");
+        assert_eq!(instance.name, "reviewer-2");
+        assert_eq!(instance.command, local.roles[1].command);
+        assert!(on_demand_instance_role(&local, 1, "reviewer").is_none());
+        assert!(on_demand_instance_role(&local, 1, "coder-1").is_none());
+        assert!(on_demand_instance_role(&local, 0, "orchestrator-1").is_none());
+        let mut eager = local.clone();
+        eager.on_demand = false;
+        assert!(on_demand_instance_role(&eager, 1, "reviewer-1").is_none());
+    }
+
+    /// Issue #929: instances in a bucket or on an open tab are not drift, and
+    /// the tab's config splits back into the declared roles and its instances.
+    #[test]
+    fn on_demand_instances_are_not_drift_and_split_from_declared_roles() {
+        let local = on_demand_config();
+        let b = bucket(
+            "od",
+            &[(0, "orchestrator"), (1, "reviewer-1"), (1, "reviewer-2")],
+        );
+        assert_eq!(
+            orchestration_config_drift_warning(LocalOrchestrationConfig::Loaded(Some(&local)), &b),
+            None
+        );
+        assert_eq!(
+            grown_orchestration_tab_drift_warning(
+                &["orchestrator", "reviewer-1", "reviewer-2"],
+                &local,
+                "od",
+                "/w"
+            ),
+            None
+        );
+        let mut tab_config = local.clone();
+        tab_config
+            .roles
+            .push(on_demand_instance_role(&local, 1, "reviewer-1").unwrap());
+        assert!(tab_slot_is_instance(&tab_config, 3));
+        assert!(!tab_slot_is_instance(&tab_config, 1));
+        let (declared, instances) = split_instance_roles(&tab_config);
+        assert_eq!(declared, local);
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].name, "reviewer-1");
+    }
+
+    /// Issue #929: an on-demand tab hides its unstarted declared workers'
+    /// dead slots but keeps its orchestrator's; an eager tab shows them all.
+    #[test]
+    fn on_demand_tab_shows_only_running_slots() {
+        let local = on_demand_config();
+        let identity = crate::state::OrchestrationIdentity {
+            id: "orch-od".to_string(),
+            name: "od".into(),
+        };
+        let ids = vec![
+            dead_slot_pane_id(&identity, 0),
+            dead_slot_pane_id(&identity, 1),
+            dead_slot_pane_id(&identity, 2),
+            "p-reviewer-1".to_string(),
+        ];
+        assert_eq!(
+            shown_role_pane_ids(&local, &ids, 0),
+            vec![ids[0].clone(), ids[3].clone()]
+        );
+        let mut eager = local;
+        eager.on_demand = false;
+        assert_eq!(shown_role_pane_ids(&eager, &ids, 0), ids);
+    }
+
+    /// Issue #929: the close dialog says an instance closes alone.
+    #[test]
+    fn instance_close_dialog_says_only_the_instance_closes() {
+        assert_eq!(
+            close_confirm_header(CloseScope::Instance),
+            "  Close this instance only?"
+        );
+        let state = CloseConfirmState {
+            scope: CloseScope::Instance,
+            ..Default::default()
+        };
+        assert_eq!(
+            close_confirm_options(&state)[1],
+            ("Close", "stop this instance; the rest of the tab stays")
         );
     }
 

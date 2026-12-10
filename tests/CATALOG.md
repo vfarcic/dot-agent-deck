@@ -7570,7 +7570,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and declared shell or `cat` workers; no credential.
-- **Asserts:** the TUI new-pane flow visibly starts the orchestrator and the daemon's live pane list contains that role without either declared worker.
+- **Asserts:** the TUI new-pane flow visibly starts the orchestrator, the daemon's live pane list contains that role without either declared worker, and the tab has no declared-but-unstarted reviewer or coder slot.
 - **Test:** `on_demand_003_open_starts_only_the_orchestrator`.
 - **Does not assert:** real-agent operation, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -7579,7 +7579,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator issuing the real delegate CLI with its own pane credentials, and shell reviewer instances; no agent credential.
-- **Asserts:** successive delegates to reviewer create reviewer-1 and reviewer-2, each gets its own bound inbox task, and the original reviewer agent remains open despite the role's `clear = true`. The second task does not reach the first instance.
+- **Asserts:** successive delegates to reviewer create reviewer-1 and reviewer-2, each gets its own bound inbox task, and the original reviewer agent remains open despite the role's `clear = true`. The second task does not reach the first instance, and both instance names appear together in the visible tab.
 - **Test:** `on_demand_004_each_delegate_starts_a_new_instance_and_preserves_its_predecessor`.
 - **Does not assert:** real-agent task consumption, idle-instance reuse, per-role counter independence, direct instance addressing or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -7606,7 +7606,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and shell reviewer instances running the real CLI with their own pane credentials; no agent credential.
-- **Asserts:** `instance close` refuses unknown instance and declared role names with nonzero status and an explanation; closing idle reviewer-1 removes its agent and pane from the TUI, `roles` and `instance list`. A subsequent delegate starts reviewer-2; repeating the reviewer-1 close refuses without disturbing it. Closing busy reviewer-2 removes its agent and pane from the TUI and leaves an empty JSON instance array.
+- **Asserts:** reviewer-1 has a visible card before closing, and `instance close` refuses unknown instance and declared role names with nonzero status and an explanation; closing idle reviewer-1 removes its agent and pane from the TUI, `roles` and `instance list`. A subsequent delegate starts reviewer-2; repeating the reviewer-1 close refuses without disturbing it. Closing busy reviewer-2 removes its agent and pane from the TUI and leaves an empty JSON instance array.
 - **Test:** `on_demand_007_close_removes_the_instance_and_does_not_reuse_its_number`.
 - **Does not assert:** cross-orchestration authorization, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -7629,6 +7629,15 @@ without depending on the config struct API.
 - **Does not assert:** real-agent compaction, agent compliance with the instructions or worktree creation (which the deck does not manage for instances).
 - **Platform coverage:** mac+linux (L2 uses a Unix shell stand-in).
 
+##### orchestration/on-demand/010 — Instance cards show their names and idle state, and users can close one instance.
+
+- **Layer:** L1 TestBackend + insta (`tests/render_on_demand_instances.rs`), L2 synthetic lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), and desktop vitest (`desktop/src/components/AgentOverviewStop.test.tsx`).
+- **Agent:** shell orchestrator and reviewer instances for L2; no agent credential.
+- **Asserts:** each supplied instance renders a named Idle card; flag-off widget rendering retains declared roles. A reported reviewer-1 is visibly Idle in the real tab; focus its card, press Ctrl+W and confirm to remove only that instance from the tab and instance list. The ordinary person's `close --pane` does the same without forcing a whole-orchestration close. Desktop lists two instances sharing one declared role index, removes a closed row on refresh, and its existing close control and registered stop-agent voice action open a confirmation and stop only the named instance on its own daemon. The voice action has an agent_ref command-table row.
+- **Tests:** `on_demand_010_render_named_idle_instance_cards_and_flag_off_roles`, `on_demand_010_user_closes_an_idle_instance_from_its_tab`, `on_demand_010_user_close_cli_removes_only_the_selected_instance`; desktop describe `orchestration/on-demand/010: open instances in the orchestration view`.
+- **Does not assert:** the L1 seam accepts already selected names and does not assemble the live instance set; L2 covers that assembly. Desktop vitest supplies daemon snapshots and resolved voice targets, so it does not assert daemon-to-desktop conversion or natural-language recognition. No real agents or restart restoration.
+- **Platform coverage:** mac+linux (L2 uses a Unix shell stand-in).
+
 ##### orchestration/on-demand/011 — A restart brings back every open instance, including an idle one.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
@@ -7642,7 +7651,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator, shell reviewer and `cat` coder; no agent credential.
-- **Asserts:** the same fixture with `on_demand = false` eagerly starts its three declared roles; a reviewer delegate reaches the existing role pane and creates no reviewer-1. `instance list` refuses with nonzero status and an explanation.
+- **Asserts:** the same fixture with `on_demand = false` eagerly starts its three declared roles and shows them in the tab; a reviewer delegate reaches the existing role pane and creates no reviewer-1. `instance list` refuses with nonzero status and an explanation.
 - **Test:** `on_demand_013_flag_off_keeps_eager_roles_and_ordinary_delegation`.
 - **Does not assert:** an omitted flag, which orchestration/on-demand/001 covers, real-agent operation, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).

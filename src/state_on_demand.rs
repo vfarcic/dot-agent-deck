@@ -757,6 +757,52 @@ pub async fn orchestrator_remit_instances(
     )))
 }
 
+/// Issue #929: whether `pane_id` holds an open on-demand instance — a worker
+/// a delegate started, which the orchestration does not need the way it needs
+/// a declared role, so a person's `close --pane` may take it alone. A pane a
+/// restart brought back is adopted first ([`AppState::adopt_restored_instances`]),
+/// so an instance is recognised before anything has listed it since.
+pub async fn pane_is_on_demand_instance(
+    state: &SharedState,
+    registry: &AgentPtyRegistry,
+    pane_id: &str,
+) -> bool {
+    let (guard, configs) = read_guard_with_project_configs(state, |s| {
+        if s.on_demand_instances.of_pane(pane_id).is_some() {
+            return Vec::new();
+        }
+        s.orchestration_cwd_of(pane_id, registry)
+            .into_iter()
+            .collect()
+    })
+    .await;
+    if guard.on_demand_instances.of_pane(pane_id).is_some() {
+        return true;
+    }
+    let (Some(identity), Some(cwd)) = (
+        guard.pane_orchestration_map.get(pane_id).cloned(),
+        guard.orchestration_cwd_of(pane_id, registry),
+    ) else {
+        return false;
+    };
+    let Some(orchestration) = configs.get(&cwd).and_then(|config| {
+        config
+            .orchestrations
+            .iter()
+            .find(|o| o.name == identity.name() && o.on_demand)
+    }) else {
+        return false;
+    };
+    let guard = read_with_restored_instances(
+        state,
+        guard,
+        &identity,
+        &OrchestrationRoleNames::of(orchestration),
+    )
+    .await;
+    guard.on_demand_instances.of_pane(pane_id).is_some()
+}
+
 /// The text [`orchestrator_remit_instances`] adds: one line per open
 /// instance with its name, role and state, or a line saying none is open.
 pub(crate) fn remit_instances_text(entries: &[crate::event::InstanceEntry]) -> String {

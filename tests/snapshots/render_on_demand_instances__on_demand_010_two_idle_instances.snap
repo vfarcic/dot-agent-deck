@@ -1,0 +1,44 @@
+---
+source: tests/render_on_demand_instances.rs
+expression: before
+---
+ orchestration
+ dot-agent-deck — 3 agent(s)             ┏orchestrator━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┏ ▸ 1 ClaudeCode · orchestrator  ● Idle ┓┃                                                                             ┃
+┃Dir:  —                                ┃┃                                                                             ┃
+┃                                       ┃┃                                                                             ┃
+┃                                       ┃┃                                                                             ┃
+┃                                       ┃┃                                                                             ┃
+┃                                       ┃┃                                                                             ┃
+┃                                       ┃┃                                                                             ┃
+┃                                       ┃┃                                                                             ┃
+┃                                       ┃┃                                                                             ┃
+┗━━━━━━━━━━━━━━━━━━━ Last: 2h  Tools: 0 ┛┃                                                                             ┃
+┌ 2 ClaudeCode · reviewer-1 ──── ● Idle ┐┃                                                                             ┃
+│Dir:  —                                │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+└─────────────────── Last: 2h  Tools: 0 ┘┃                                                                             ┃
+┌ 3 ClaudeCode · reviewer-2 ──── ● Idle ┐┃                               Ctrl+D to type                                ┃
+│Dir:  —                                │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+│                                       │┃                                                                             ┃
+└─────────────────── Last: 2h  Tools: 0 ┘┃                                                                             ┃
+                                         ┃                                                                             ┃
+                                         ┃                                                                             ┃
+                                         ┃                                                                             ┃
+                                         ┃                                                                             ┃
+                                         ┃                                                                             ┃
+ 3 active  │  3 idle  │  0 tools         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ COMMAND  [Back to Pane d/Ctrl+D] [New Agent n/Ctrl+N] [Close w/Ctrl+W] [Help ?] [Quit Ctrl+C] [Filter /] [Rename r]
+[Generate g] [Schedules s]

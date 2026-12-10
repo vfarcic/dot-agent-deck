@@ -14,6 +14,11 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+fn has_role_card(grid: &str, name: &str) -> bool {
+    let label = format!("· {name} ");
+    grid.lines().any(|line| line.contains(&label))
+}
+
 fn launch() -> TuiDeck {
     launch_with(TuiDeck::builder())
 }
@@ -58,6 +63,27 @@ fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\r"); // Name field.
     deck.send_keys(b"\r"); // Open the orchestration.
     deck.wait_for_string("ON_DEMAND_ORCHESTRATOR_READY");
+}
+
+// This synthetic shell reports the same lifecycle hooks as an interactive
+// agent. No real agent or credential is used. Without these hooks a shell
+// correctly displays No agent, so it cannot test the Idle status word.
+fn enable_worker_status_hooks(deck: &TuiDeck) {
+    let path = deck.workdir().join("worker.sh");
+    let original = std::fs::read_to_string(&path).expect("read synthetic worker");
+    let binary = common::contained_deck_binary()
+        .to_string_lossy()
+        .replace('\'', "'\\''");
+    let preamble = format!(
+        "#!/bin/sh\nstatus_hook() {{\n    printf '{{\"hook_event_name\":\"%s\",\"session_id\":\"on-demand-status-%s\"}}' \"$1\" \"$DOT_AGENT_DECK_AGENT_ID\" | '{binary}' hook --agent claude-code >/dev/null 2>&1 || exit 97\n}}\nstatus_hook SessionStart\n"
+    );
+    std::fs::write(
+        path,
+        original
+            .replacen("#!/bin/sh\n", &preamble, 1)
+            .replace("result=$?\n", "result=$?\n    status_hook Stop\n"),
+    )
+    .expect("install synthetic status hooks");
 }
 
 fn open_prepared_orchestration(deck: &TuiDeck) {
@@ -258,7 +284,7 @@ fn wait_for_instance(deck: &TuiDeck, name: &str, task: &str) -> AgentRecord {
     record
 }
 
-/// Scenario: Open an on_demand orchestration through the TUI's new-pane form. Its orchestrator becomes visible, and the daemon's live pane list contains the orchestrator without the declared reviewer or coder workers.
+/// Scenario: Open an on_demand orchestration through the TUI's new-pane form. Its orchestrator becomes visible, and neither the tab nor the daemon's live pane list contains the declared-but-unstarted reviewer or coder workers.
 #[test]
 #[spec("orchestration/on-demand/003")]
 fn on_demand_003_open_starts_only_the_orchestrator() {
@@ -271,9 +297,14 @@ fn on_demand_003_open_starts_only_the_orchestrator() {
         "on_demand opening must not spawn declared worker panes; grid:\n{}",
         deck.snapshot_grid()
     );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !has_role_card(&grid, "reviewer") && !has_role_card(&grid, "coder"),
+        "on-demand tab must not show declared-but-unstarted role slots:\n{grid}"
+    );
 }
 
-/// Scenario: Open an on_demand orchestration and have its synthetic orchestrator delegate twice to reviewer through the real CLI. Each task reaches a distinct reviewer-1 or reviewer-2 pane, and the first agent remains open with its original task despite clear = true.
+/// Scenario: Open an on_demand orchestration and have its synthetic orchestrator delegate twice to reviewer through the real CLI. Each task reaches a distinct reviewer-1 or reviewer-2 pane, both instance cards are visible in the tab, and the first agent remains open with its original task despite clear = true.
 #[test]
 #[spec("orchestration/on-demand/004")]
 fn on_demand_004_each_delegate_starts_a_new_instance_and_preserves_its_predecessor() {
@@ -305,6 +336,122 @@ fn on_demand_004_each_delegate_starts_a_new_instance_and_preserves_its_predecess
     assert_eq!(
         view::count_containing(deck.attach_socket_path(), first_pane, "ON_DEMAND_TASK_2"),
         0
+    );
+    assert!(
+        deck.wait_for_grid_predicate_within(TIMEOUT, |grid| {
+            has_role_card(grid, "reviewer-1") && has_role_card(grid, "reviewer-2")
+        }),
+        "both reviewer instances must be visible together in the orchestration tab:\n{}",
+        deck.snapshot_grid()
+    );
+}
+
+/// Scenario: Delegate twice to synthetic workers emitting normal lifecycle hooks and let reviewer-1 report so its card becomes Idle, then focus its card and press Ctrl+W and confirm Close. Only reviewer-1 disappears from the tab and instance list; the orchestrator and reviewer-2 remain open.
+#[test]
+#[spec("orchestration/on-demand/010")]
+fn on_demand_010_user_closes_an_idle_instance_from_its_tab() {
+    let deck = launch();
+    enable_worker_status_hooks(&deck);
+    open_orchestration(&deck);
+    delegate(&deck, 1);
+    let first = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    delegate(&deck, 2);
+    let second = wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    report(
+        &deck,
+        &first,
+        "ON_DEMAND_TASK_1",
+        "ON_DEMAND_IDLE_FOR_USER_CLOSE",
+    );
+    assert!(
+        deck.wait_for_grid_predicate_within(TIMEOUT, |grid| {
+            grid.lines()
+                .any(|line| line.contains("· reviewer-1") && line.contains("Idle"))
+        }),
+        "a forgotten reviewer-1 must be visibly Idle in its own card:\n{}",
+        deck.snapshot_grid()
+    );
+    let (col, row) = deck.wait_for_in_grid("reviewer-1");
+    deck.click(col, row);
+    if !deck.snapshot_grid().contains("COMMAND") {
+        deck.send_keys(b"\x04"); // Ctrl+D: leave typing before closing.
+        deck.wait_for_string("COMMAND");
+    }
+    deck.send_keys(b"\x17"); // Ctrl+W: close the focused instance.
+    deck.wait_for_string("Cancel");
+    deck.send_keys(b"\x1b[B\r"); // Move from Cancel to Close and confirm.
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            !roles(&deck).iter().any(|(name, _)| name == "reviewer-1")
+                && !has_role_card(&deck.snapshot_grid(), "reviewer-1")
+        }),
+        "user close must remove the instance card and agent:\n{}",
+        deck.snapshot_grid()
+    );
+    assert_live(&deck, "reviewer-2", &second);
+    let actor = orchestrator(&deck);
+    let listed = cli(&deck, &actor, &["instance", "list", "--json"]);
+    listed.succeeds("the orchestrator remains available after closing one instance");
+    let entries: serde_json::Value = serde_json::from_str(&listed.output).expect("JSON list");
+    assert_eq!(
+        entries.as_array().unwrap().len(),
+        1,
+        "only the second instance remains: {}",
+        listed.output
+    );
+    assert_eq!(entries[0]["name"], "reviewer-2");
+}
+
+/// Scenario: Delegate two instances, finish reviewer-1's task and close its pane with the ordinary user close CLI. The instance leaves both instance list and the visible tab while reviewer-2 and the orchestrator stay open.
+#[test]
+#[spec("orchestration/on-demand/010")]
+fn on_demand_010_user_close_cli_removes_only_the_selected_instance() {
+    let deck = launch();
+    open_orchestration(&deck);
+    delegate(&deck, 1);
+    let first = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    delegate(&deck, 2);
+    let second = wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    report(
+        &deck,
+        &first,
+        "ON_DEMAND_TASK_1",
+        "ON_DEMAND_USER_CLOSE_CLI",
+    );
+    let result = deck.run_deck_cli(
+        deck.workdir(),
+        &[
+            "close",
+            "--pane",
+            first.pane_id_env.as_deref().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "user close --pane must close one instance: {}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || !roles(&deck)
+            .iter()
+            .any(|(name, _)| name == "reviewer-1")),
+        "closed instance agent remains"
+    );
+    assert_live(&deck, "reviewer-2", &second);
+    let listed = cli(&deck, &orchestrator(&deck), &["instance", "list", "--json"]);
+    listed.succeeds("list after a user close");
+    assert!(
+        !listed.output.contains("reviewer-1") && listed.output.contains("reviewer-2"),
+        "user close must update the instance list: {}",
+        listed.output
+    );
+    assert!(
+        deck.wait_for_grid_predicate_within(TIMEOUT, |grid| !has_role_card(grid, "reviewer-1")
+            && has_role_card(grid, "reviewer-2")),
+        "user close must leave only the open instance visible:\n{}",
+        deck.snapshot_grid()
     );
 }
 
@@ -454,6 +601,11 @@ fn on_demand_007_close_removes_the_instance_and_does_not_reuse_its_number() {
     delegate(&deck, 1);
     let first = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
     report(&deck, &first, "ON_DEMAND_TASK_1", "ON_DEMAND_BEFORE_CLOSE");
+    assert!(
+        deck.wait_for_grid_predicate_within(TIMEOUT, |grid| has_role_card(grid, "reviewer-1")),
+        "the instance must have a visible card before the orchestrator closes it:\n{}",
+        deck.snapshot_grid()
+    );
     let orchestrator = orchestrator(&deck);
     for name in ["reviewer-99", "reviewer"] {
         cli(&deck, &orchestrator, &["instance", "close", name])
@@ -467,7 +619,7 @@ fn on_demand_007_close_removes_the_instance_and_does_not_reuse_its_number() {
             !common::agent_records_on(deck.attach_socket_path())
                 .iter()
                 .any(|record| record.id == first.id || record.pane_id_env == first.pane_id_env)
-                && !deck.snapshot_grid().contains("reviewer-1")
+                && !has_role_card(&deck.snapshot_grid(), "reviewer-1")
         }),
         "closed instance agent and pane must disappear; roles: {:?}\ngrid:\n{}",
         roles(&deck),
@@ -503,7 +655,7 @@ fn on_demand_007_close_removes_the_instance_and_does_not_reuse_its_number() {
             !common::agent_records_on(deck.attach_socket_path())
                 .iter()
                 .any(|record| record.id == second.id || record.pane_id_env == second.pane_id_env)
-                && !deck.snapshot_grid().contains("reviewer-2")
+                && !has_role_card(&deck.snapshot_grid(), "reviewer-2")
         }),
         "busy instance agent and pane must disappear; roles: {:?}\ngrid:\n{}",
         roles(&deck),
@@ -602,7 +754,7 @@ fn on_demand_008_list_tracks_busy_and_idle_in_text_and_json() {
     assert_list_state(&deck, &orchestrator, "busy");
 }
 
-/// Scenario: Set on_demand = false in the same fixture, open it from the TUI, and see every declared role start. Delegating to reviewer reaches its existing role pane without creating reviewer-1, and instance list refuses with an explanation.
+/// Scenario: Set on_demand = false in the same fixture, open it from the TUI, and see every declared role start and appear in the tab. Delegating to reviewer reaches its existing role pane without creating reviewer-1, and instance list refuses with an explanation.
 #[test]
 #[spec("orchestration/on-demand/013")]
 fn on_demand_013_flag_off_keeps_eager_roles_and_ordinary_delegation() {
@@ -624,6 +776,13 @@ fn on_demand_013_flag_off_keeps_eager_roles_and_ordinary_delegation() {
     let mut names: Vec<_> = roles(&deck).into_iter().map(|(name, _)| name).collect();
     names.sort();
     assert_eq!(names, ["coder", "orchestrator", "reviewer"]);
+    assert!(
+        deck.wait_for_grid_predicate_within(TIMEOUT, |grid| ["coder", "orchestrator", "reviewer"]
+            .iter()
+            .all(|role| has_role_card(grid, role))),
+        "flag-off tab still shows every declared role:\n{}",
+        deck.snapshot_grid()
+    );
     let original = roles(&deck)
         .into_iter()
         .find(|(name, _)| name == "reviewer")

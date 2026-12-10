@@ -42,7 +42,7 @@ The deck tells the orchestrator how the mode works, so you give it requests as y
 
 Each worker's report names its instance and says that it stays open until closed, with the commands to send it a follow-up or close it. An idle instance costs memory, not provider requests.
 
-Only the orchestrator closes instances: the deck never closes one on its own, and `instance list` and `instance close` are refused from any other pane. `instance` commands in an orchestration without `on_demand = true` are refused too, because its workers are addressed by role name.
+Of the agents, only the orchestrator closes instances: the deck never closes one on its own, and `instance list` and `instance close` are refused from any other pane. You can close one yourself ([Seeing and closing instances yourself](#seeing-and-closing-instances-yourself)). `instance` commands in an orchestration without `on_demand = true` are refused too, because its workers are addressed by role name.
 
 ## Instances sharing one working tree
 
@@ -50,7 +50,13 @@ Every instance works in the orchestration's directory. The deck tells the orches
 
 ## Seeing and closing instances yourself
 
-In both clients, ask the orchestrator in its pane: for "list your instances" it runs `instance list`, and for "close reviewer-2" it runs `instance close`. A forgotten instance stays open until it is closed, or until you close the whole orchestration (the group's **Close** button in the desktop app, `Ctrl+w` on the tab in the TUI).
+The orchestration shows what is running: its orchestrator and one card per open instance, named like `reviewer-2`, with the instance's status, such as **Idle** for one that reported and waits. A declared role with no open instance has no card. An instance the orchestrator closed disappears.
+
+- **In the desktop app**, the orchestration's group has a row for each instance. Press **Close** on the row, then **Close agent**, to stop that instance alone; **Close** on the group header stops the whole orchestration. With voice on, say "stop reviewer two" to open the same confirmation for `reviewer-2`.
+- **In the TUI**, the orchestration's tab has a card for each instance. To close one, click its card or pane, press `Ctrl+d` if you are typing, then `Ctrl+w`. The confirmation reads `Close this instance only?`; choose **Close**, and only that instance stops. `Ctrl+w` on the orchestrator's card or pane still closes the whole tab, with `Close this tab and all its agents?`.
+- **From a shell**, `dot-agent-deck close --pane <PANE_ID>` closes one instance, without the `strands-orchestration` refusal a declared role of a running orchestration gets ([Closing Agents](closing-agents.md)). `dot-agent-deck instance list --json`, run by the orchestrator, gives each instance's pane id.
+
+You can also ask the orchestrator in its pane: for "list your instances" it runs `instance list`, and for "close reviewer-2" it runs `instance close`. A forgotten instance stays open until one of these closes it, or until you close the whole orchestration.
 
 ## After compaction and after a restart
 

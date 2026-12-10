@@ -76,7 +76,7 @@ With no confirmation dialog, `close` refuses what a dialog would make you think 
 |---|---|---|
 | `not-reported` | The unit has not run `work-done --done`. | Wait for its report, or pass `--force`. |
 | `busy` | An agent is Thinking, Working, Compacting, **Needs Input**, Blocked or **Waiting**, or Idle with background work. | Let it finish or answer it, or pass `--force` (which also stops background work). |
-| `strands-orchestration` | `--pane` named one role of a running orchestration. | Use `--orchestration-of <PANE_ID>`, or pass `--force`. |
+| `strands-orchestration` | `--pane` named one role of a running orchestration. An instance of an on-demand orchestration is not refused this way ([On-demand workers](orchestration-on-demand.md#seeing-and-closing-instances-yourself)). | Use `--orchestration-of <PANE_ID>`, or pass `--force`. |
 | `not-your-unit` | An agent asked to close something it did not dispatch. | Close it from a shell, or ask its dispatcher. |
 | `own-pane` | An agent asked to close itself or its own team. | Close it from a shell or a client. |
 | `not-attested` / `superseded` | The request came from a pane the deck cannot confirm, or from a replaced agent. | Run `close` from the agent now in that pane, or from a shell. |
