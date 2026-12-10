@@ -8473,18 +8473,20 @@ agent = "opencode"
         project
     }
 
-    /// A deck at a new socket under `dir` that relays every connection to
-    /// `deck`'s, with `withheld` left out of each `Hello` reply's
-    /// capabilities: the real daemon, as an older one that does not name
-    /// that capability would look. Returns the socket and the ops relayed.
+    /// A deck at a new socket in a scratch directory of its own that relays
+    /// every connection to `deck`'s, with `withheld` left out of each
+    /// `Hello` reply's capabilities: the real daemon, as an older one that
+    /// does not name that capability would look. Returns the socket and the
+    /// ops relayed. The socket is not under `deck`'s directory: that path is
+    /// already near the Unix socket length limit, and macOS's temp root
+    /// pushed a socket below it past it.
     #[cfg(unix)]
     fn withholding_relay(
-        dir: &std::path::Path,
         deck: &RealDeck,
         withheld: &'static str,
     ) -> (std::path::PathBuf, Arc<std::sync::Mutex<Vec<String>>>) {
         use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
-        let socket = dir.join("withholding.sock");
+        let (_dir, socket) = scratch_socket("relay");
         let listener =
             crate::test_listener::bind_owner_only(&socket).expect("bind the relaying deck");
         let upstream = deck
@@ -8550,7 +8552,6 @@ agent = "opencode"
         let remote_wire = deck_wire_id(&remote_endpoint);
 
         let (withholding, ops) = withholding_relay(
-            &remote.dir,
             &remote,
             dot_agent_deck::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT,
         );
@@ -8583,7 +8584,7 @@ agent = "opencode"
         assert!(named_records(&remote).is_empty(), "the deck holds no agent");
 
         // Control: the same launch through a relay that withholds nothing.
-        let (open, _) = withholding_relay(&remote.dir.join("open"), &remote, "no-such-capability");
+        let (open, _) = withholding_relay(&remote, "no-such-capability");
         let state = crate::terminal::DesktopState::default();
         state.tunnels.insert_route(&remote_endpoint, &open).await;
         let started = crate::start_orchestration_action(
