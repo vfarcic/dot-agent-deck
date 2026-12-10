@@ -14,6 +14,8 @@ dot_agent_deck_test_harness::link!();
 
 #[path = "support/substrate_kind.rs"]
 mod substrate_kind;
+#[path = "support/substrate_team.rs"]
+mod team;
 
 use std::time::{Duration, Instant};
 
@@ -69,6 +71,7 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"));
     let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
+    let events = daemon.subscribe_events();
     let cwd = daemon.home.clone();
     for (key, value) in settings(&cluster, &image) {
         let set = daemon.run_deck_cli(&cwd, &["substrate", "set", key, &value]);
@@ -136,11 +139,16 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
         !seen.contains("refusing the daemon connection"),
         "the hook client refused the host's socket: {seen:?}"
     );
+    let event = events.wait_for(
+        |event| {
+            event.pane_id.as_deref() == Some("kind-001")
+                && event.event_type == dot_agent_deck::event::EventType::Thinking
+        },
+        remaining(Duration::from_secs(30)),
+    );
     assert!(
-        common::wait_until(remaining(Duration::from_secs(30)), || {
-            std::fs::read_to_string(&log.0).is_ok_and(|text| text.contains("relayed a status hook"))
-        }),
-        "no relayed status hook in the daemon's log"
+        !event.is_unproven(),
+        "the actor's hook must retain its pane capability"
     );
 
     let records = rt.block_on(client.list_agents()).expect("list");
@@ -194,5 +202,122 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     });
 
     rt.block_on(client.stop_agent(&id)).expect("stop");
+    wait_deleted(&cluster, &actor, remaining(DELETED));
+}
+
+/// Scenario: Attach the TUI to a local orchestrator and a configured Substrate shell worker on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, its fresh pane and card still say Substrate and use the same actor; stopping the worker deletes that actor. Prints SKIP without the cluster or image.
+#[spec("substrate/kind/002")]
+#[test]
+fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
+    let Some(cluster) = kind_cluster() else {
+        eprintln!("SKIP: [e2e] no KinD Substrate cluster is configured");
+        return;
+    };
+    let Some(image) = cluster.image.clone() else {
+        eprintln!("SKIP: [e2e] no KinD agent image is configured");
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(420);
+    let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
+    let log = DaemonLog::new("kind-002");
+    let mut builder = common::TuiDeck::builder()
+        .with_pty_size(220, 60)
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540");
+    for (key, value) in log.env() {
+        builder = builder.with_env(key, value);
+    }
+    let deck = builder.launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    for (key, value) in settings(&cluster, &image) {
+        let set = deck.run_deck_cli(deck.workdir(), &["substrate", "set", key, &value]);
+        assert!(set.status.success(), "set {key}: {}", text(&set));
+    }
+    let command = team::shell_command();
+    team::configure(&deck, &command, true);
+    let orchestrator = team::start(&deck, "orchestrator", &command);
+    team::wait_output(&deck, &orchestrator, "TEAM-READY:", team::LIMIT);
+    let worker = team::start(&deck, "worker", &command);
+    team::wait_output(&deck, &worker, "TEAM-READY:", remaining(FIRST_START));
+    let actor = team::role(&deck, "worker")["placement"]["actor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (col, row) = deck.wait_for_in_grid("substrate-team");
+    deck.click(col, row);
+    team::badge(&deck, "worker", true, &format!("TEAM-READY:{worker}"));
+    team::badge(
+        &deck,
+        "orchestrator",
+        false,
+        &format!("TEAM-READY:{orchestrator}"),
+    );
+    let mut current = worker;
+    for marker in ["KIND-TEAM-FIRST-2662", "KIND-TEAM-CLEAR-2662"] {
+        team::idle(&deck, &current);
+        team::type_line(
+            &deck,
+            &orchestrator,
+            &format!(
+                "\"$DOT_AGENT_DECK_EXE\" delegate --to worker --task {marker}; printf 'DELEGATED-{marker}\\n'"
+            ),
+        );
+        team::wait_output(
+            &deck,
+            &orchestrator,
+            &format!("DELEGATED-{marker}"),
+            remaining(FIRST_START),
+        );
+        assert!(
+            common::wait_until(remaining(team::LIMIT), || {
+                team::role(&deck, "worker")["id"].as_str() != Some(&current)
+            }),
+            "clear delegation must replace the worker generation"
+        );
+        current = team::role(&deck, "worker")["id"].as_str().unwrap().into();
+        team::wait_output(
+            &deck,
+            &current,
+            &format!("TEAM-READY:{current}"),
+            remaining(team::LIMIT),
+        );
+        let task = team::messages(&deck, "worker")
+            .into_iter()
+            .find(|m| m.to_string().contains(marker))
+            .expect("the delegate is queued for the worker");
+        let task_id = task["id"].as_str().unwrap();
+        team::type_line(
+            &deck,
+            &current,
+            &format!(
+                "\"$DOT_AGENT_DECK_EXE\" inbox fetch; \"$DOT_AGENT_DECK_EXE\" work-done --task-id {task_id} --task REPORT-{marker}"
+            ),
+        );
+        team::wait_output(&deck, &current, marker, remaining(team::LIMIT));
+        assert!(
+            common::wait_until(remaining(team::LIMIT), || {
+                team::messages(&deck, "orchestrator").iter().any(|m| {
+                    m["provenance"]["task_id"] == task_id
+                        && m.to_string().contains(&format!("REPORT-{marker}"))
+                })
+            }),
+            "the worker's correlated work-done must arrive at the local orchestrator"
+        );
+        team::type_line(&deck, &orchestrator, "\"$DOT_AGENT_DECK_EXE\" inbox fetch");
+        team::wait_output(
+            &deck,
+            &orchestrator,
+            &format!("REPORT-{marker}"),
+            remaining(team::LIMIT),
+        );
+        assert_eq!(
+            team::role(&deck, "worker")["placement"]["actor"],
+            actor,
+            "clear must reuse the actor"
+        );
+        team::badge(&deck, "worker", true, &format!("TEAM-READY:{current}"));
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(DaemonClient::new(deck.attach_socket_path().into()).stop_agent(&current))
+        .unwrap();
     wait_deleted(&cluster, &actor, remaining(DELETED));
 }

@@ -21240,6 +21240,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real agent or the Anthropic key's route (`substrate/live/001`), either client's form (`substrate/pane/001`), reconnecting across a cut (`substrate/host/003`), or a cluster other than KinD.
 - **Platform coverage:** linux (Docker Engine; the script refuses Docker Desktop).
 
+##### substrate/kind/002 — A mixed KinD team exchanges mail and retains its actor and Substrate badge after clear.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster and image.
+- **Agent:** shell stand-ins, with a local orchestrator and a configured runs_in=substrate worker.
+- **Asserts:** the worker's own card and focused pane say Substrate, the local orchestrator's do not, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the actor.
+- **Does not assert:** real-agent execution or credentials in the cluster.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
 #### substrate/secret
 
 ##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
@@ -21292,3 +21299,10 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** the TUI's New agent form starts Claude Code with Run in: Substrate; the agent's prompt shows in the pane; a directive prompt takes the card through Thinking to Idle; the sentinel file holds the expected nonce, read from inside the actor through the pane; closing the agent deletes the actor; the Secret is deleted when the test ends.
 - **Does not assert:** the desktop app, delegation or mail between agents, suspend, or an agent other than Claude Code.
 - **Platform coverage:** linux (Docker Engine).
+
+##### substrate/live/002 — A real Haiku worker on the direct host completes a local orchestrator's delegate.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_team_live.rs`).
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001, with the developer's scratch OAuth credentials in its isolated host HOME; local shell orchestrator.
+- **Asserts:** runs_in=substrate provisions the worker through the direct agent host; its own card and pane say Substrate while the local role does not. A delegated directive visibly advances Thinking → Working/Bash → Idle, writes a uniquely named sentinel and delivers a correlated work-done report read back in the orchestrator's pane.
+- **Does not assert:** cluster provisioning, Substrate's credential gateway or an in-cluster real agent.
+- **Platform coverage:** mac+linux with an authenticated Claude Code.

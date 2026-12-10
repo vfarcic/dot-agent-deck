@@ -1022,8 +1022,9 @@ slow-timeout = { period = "60s", terminate-after = 14 }
 # 300s in the test, then waits up to 90s for the stopped agent's actor to go.
 # The sequential waits share 420s; the daemon's explicit lifetime is 540s,
 # beyond this 480s nextest window and within the reaper's 900s ceiling.
+# M3's mixed-team kind/002 uses the same shared budget and lifetime.
 [[profile.default.overrides]]
-filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it)'
+filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_mixed_team_mail_badges_clear_and_actor_cleanup)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #2662 M2: `substrate/live/001` (lane 2) runs Claude Code on Haiku in a
@@ -1034,6 +1035,12 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = 'test(live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui)'
 slow-timeout = { period = "60s", terminate-after = 15 }
+
+# The direct-host Haiku mixed team needs no cluster startup. Its model turn
+# has 180s; 480s leaves room for setup, under the daemon's 540s lifetime.
+[[profile.default.overrides]]
+filter = 'test(live_002_mixed_team_direct_host_haiku_delegate_and_work_done)'
+slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #1886: `tests/e2e_antigravity_live.rs` drives real interactive `agy` on
 # `gemini-4-hydrogen-low`, and its wall time is the model's, not the deck's.
