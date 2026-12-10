@@ -232,7 +232,7 @@ function CardRollup({ rollup }: { rollup: AgentCardRollup }) {
  * every action. Three, with `+N`, leave room for the roll-up beside them on a
  * 224-pixel card.
  */
-export const CARD_ICON_LIMIT = 3;
+const CARD_ICON_LIMIT = 3;
 
 /**
  * The actions a card draws as icons: every prompt action its agent offers now,

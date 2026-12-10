@@ -67,7 +67,7 @@ export function placeMenu(button: MenuBox, natural: MenuBox, viewport: { width: 
  * ancestor that clips what overflows it (a scrolled-away Table row is outside
  * its section's scroll region, though still inside the window).
  */
-export function shownInItsContainers(node: Element): boolean {
+function shownInItsContainers(node: Element): boolean {
   const box = node.getBoundingClientRect();
   const doc = document.documentElement;
   const within = (area: { left: number; top: number; right: number; bottom: number }) =>
