@@ -1,15 +1,12 @@
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { VoiceNumber } from "./VoiceNumber";
 import {
   AlertTriangle,
   BellRing,
-  BookOpenText,
   ChevronLeft,
   ChevronRight,
   CircleStop,
   FileCog,
   IdCard,
-  Maximize2,
   SquareTerminal,
   Unplug,
   X,
@@ -17,7 +14,6 @@ import {
 import { UNREPORTED } from "../types";
 import { statusWord, statusWordLabel } from "../lib/statusWords";
 import type {
-  AgentPanePresentation,
   AgentSession,
   AgentTarget,
   InboxAttentionItem,
@@ -32,7 +28,6 @@ import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHel
 import { displayBackgroundWork, displayUptime } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
-import { OutputReader } from "./OutputReader";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenPullRequest } from "../lib/prBrowser";
 import { questionBadgeText } from "../lib/questionAge";
@@ -110,13 +105,6 @@ function isTerminalSwitchKey(event: KeyboardEvent): boolean {
   return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d";
 }
 
-/**
- * The tile whose terminal `Ctrl+D` last left: with no pane open, `Ctrl+D`
- * goes back to it, as the TUI's goes back to the pane you came from. One for
- * the whole app, because the keyboard is one.
- */
-let terminalLeft: HTMLElement | undefined;
-
 /** The shared tile clock, subscribed only while `ticking` — a tile with no uptime to count does not repaint on the tick. */
 function useTileClock(ticking: boolean): number {
   return useSyncExternalStore(ticking ? tileClock.subscribe : noSubscription, tileClock.now);
@@ -138,91 +126,19 @@ export interface AgentTileProps {
    * never resizes it.
    */
   cardTab?: { panel: ReactNode; needsYou: boolean };
-  /**
-   * PR #1451 round 3, change 3 — the number this tile shows while voice is
-   * on: first in its header and in its accessible name. The 1–4 keys focus
-   * the same tiles in the same order.
-   */
-  voiceNumber?: number;
-  /**
-   * PRD #1105 M1 — which of this component's two presentations to render.
-   *
-   * Required rather than defaulted to `"tile"`, so a new render site has to
-   * say which of the two it is instead of inheriting one silently. M3 made
-   * `App.tsx`'s `AgentPaneFrame` the only thing that renders this component,
-   * at either presentation, so the prop is set in exactly one place and the
-   * cost of requiring it stayed one line.
-   *
-   * The four differences M1 established, recorded here because this prop is
-   * where a later implementer will look for them:
-   *
-   * 1. **Panel tabs — the same set at BOTH sizes** (Terminal, and Card
-   *    beside it wherever `cardTab` is given). The tab set is a property of
-   *    the agent, not of the box. `tab` is controlled by `App` and keyed by
-   *    agent id, so the overlay inherits the tile's tab and hands it back on
-   *    close; a presentation that dropped tabs would have to coerce that
-   *    shared state behind the user's back. What the presentation DOES change
-   *    is the strip's labels — today they are shown by a `min-width: 1450px`
-   *    media query, which asks about the WINDOW when the question is how wide
-   *    this pane is.
-   * 2. **Header — same content, relaxed clamps.** Everything in the header
-   *    identifies the agent, and identity matters MORE in the overlay, where
-   *    the grid position that used to say which agent you are looking at is
-   *    gone. So nothing is removed; `.agent-assignment`'s two-line clamp is
-   *    relaxed because it exists for a half-width tile. The close control is
-   *    NOT derived from this prop — closing acts on the view, not on the
-   *    agent, so it arrives as an optional `onClose` callback gating an
-   *    affordance.
-   * 3. **The terminal's box — CSS only, no measurement change.**
-   *    `TerminalViewport` measures its host with `FitAddon` under a
-   *    `ResizeObserver`, so a bigger box reports a bigger geometry through the
-   *    path that already exists. `"overlay"` drops `.agent-panel`'s fixed
-   *    `height: 42vh` band for `flex: 1 1 auto`. Note the overlay must
-   *    override the tile's media queries too, `max-width: 680px`'s
-   *    `.agent-panel, .agent-tabs { display: none }` above all — an overlay
-   *    that inherited it would show no terminal at all.
-   * 4. **The Reader launcher — `"tile"` only.** `OutputReader` binds `Escape`
-   *    on `window`, and so will the overlay; two listeners on the same target
-   *    both fire, so one `Escape` inside the overlay would close the Reader
-   *    AND the overlay. Beyond that the overlay already IS reading width, with
-   *    colour and a cursor. Hiding the button is not sufficient on its own:
-   *    `readerOpen` is local state reset only on `agent.id`, so the overlay
-   *    must also not RENDER `<OutputReader>`.
-   *
-   *    **This difference is necessary and was not sufficient**, which is the
-   *    correction the PR review made. It governs the tile being promoted and
-   *    says nothing about the other tiles the pane is drawn over, which stay at
-   *    `"tile"` and keep any Reader they already had — a second `window`
-   *    listener, behind the scrim, answering the same `Escape`. The screen-wide
-   *    half is {@link AgentTileProps.panePresent}, and the two are deliberately
-   *    separate: one is a fact about this box, the other a fact about the
-   *    screen, and only the first is a presentation.
-   *
-   * What this prop deliberately CANNOT express: that the tile and the overlay
-   * share one xterm instance. That is a property of where the element sits in
-   * the React tree, not of what it is rendered with — which is why M3 has to
-   * promote the tile's element in place rather than re-parent it.
-   */
-  presentation: AgentPanePresentation;
   mode: RuntimeMode;
-  selected: boolean;
   tab: PanelTab;
   terminalFeed?: TerminalFeed;
   /**
    * PRD #1105 — set when this pane has no terminal at all, and why.
    *
-   * Absent means one is attached, which is every tile on the deck and every
-   * overview-origin pane whose agent is on the selected deck. Set, the terminal
+   * Absent means one is attached. Set, the terminal
    * tab renders the state and its sentence INSTEAD of a `TerminalViewport`:
    * mounting one that will receive no bytes paints a black rectangle reading
    * "this agent is producing no output", which is false about an agent working
    * normally elsewhere. See {@link NoTerminalState} for why it is not a value
-   * inside the `SendResult` input vocabulary.
-   *
-   * A capability-shaped prop rather than a `presentation` branch, for the
-   * reason {@link AgentTileProps.onOpen} is one: it describes what this render
-   * site can honour, and only a caller that can see both the agent's deck and
-   * the selected one is able to answer it.
+   * inside the `SendResult` input vocabulary. Only a caller that can see both
+   * the agent's deck and the selected one is able to answer it.
    */
   noTerminal?: NoTerminalState;
   /**
@@ -239,9 +155,6 @@ export interface AgentTileProps {
    * and they do not decay the way a status does.
    */
   recordFreshness?: AgentRecordFreshness;
-  /** Increments when the command palette asks this tile's terminal to focus. */
-  terminalFocusToken?: number;
-  onSelect: () => void;
   onTabChange: (tab: PanelTab) => void;
   /**
    * Both take the COMPOSITE identity since PRD #1105's cross-deck pane: this
@@ -253,34 +166,8 @@ export interface AgentTileProps {
   /** PRD #882 — the geometry the daemon has applied for this agent, if known. */
   appliedGeometry?: { rows: number; cols: number };
   /**
-   * PRD #1105 M5 — enlarge this agent, supplied only by a parent that owns the
-   * view. A capability rather than a `presentation` branch, so the affordance exists exactly when somebody can honour
-   * it, and a tile rendered by a caller with no navigation must not offer a
-   * control that does nothing.
-   */
-  onOpen?: () => void;
-  /**
-   * True while an agent pane is open ANYWHERE in this screen — including over
-   * a different agent's tile.
-   *
-   * This is not `presentation === "overlay"` and cannot be derived from it. The
-   * promoted tile renders no Reader, but the tiles it is drawn over stay at
-   * `presentation="tile"`, and a background tile whose Reader was already open
-   * keeps an `OutputReader` mounted behind the scrim with its own `window`
-   * `keydown` listener. Two listeners on one target both answer one `Escape` —
-   * `stopPropagation` does nothing between them — so opening the Reader on tile
-   * A and then the pane on tile B made one `Escape` close both. Dismissing a
-   * Reader nobody can see costs the user nothing and is what makes
-   * `DeckShell`'s "exactly one listener" true rather than documented-as-false.
-   */
-  panePresent?: boolean;
-  /**
-   * PRD #1105 M2 — close the pane, the mirror of {@link AgentTileProps.onOpen}.
-   *
-   * Deliberately NOT derived from `presentation`: closing acts on the VIEW and
-   * this component holds no view state, so "is this rendered as an overlay" and
-   * "can this be closed" are two facts and only one of them is a presentation.
-   * The wrapper that positions the tile is what supplies it.
+   * PRD #1105 M2 — close the pane. Closing acts on the VIEW and this component
+   * holds no view state, so the wrapper that positions the pane supplies it.
    */
   onClose?: () => void;
   /** Ask to end the agent, separately from the view-only Back control (issue #1402). */
@@ -317,22 +204,15 @@ export function AgentTile({
   agent,
   cardHeader,
   cardTab,
-  voiceNumber,
-  presentation,
   mode,
-  selected,
   tab: storedTab,
   terminalFeed,
   noTerminal,
   recordFreshness = "live",
-  terminalFocusToken,
-  onSelect,
   onTabChange,
   onTerminalInput,
   onTerminalResize,
   appliedGeometry,
-  onOpen,
-  panePresent,
   onClose,
   stopContext,
   generateConfig,
@@ -356,23 +236,8 @@ export function AgentTile({
   const input = terminalInputState(agent);
   const fixture = mode === "fixture";
   const tab = shownPanelTab(storedTab, cardTab !== undefined);
-  /* The tabs on offer: Terminal; Card where the pane has the agent's card;
-     the other four with the agent details shown. */
+  /* The tabs on offer: Terminal, and Card where the pane has the agent's card. */
   const offeredTabs = tabs.filter(({ id }) => id === "terminal" || cardTab !== undefined);
-  /**
-   * PRD #1105 M1 difference 4. The Reader launcher is `"tile"`-only, and
-   * hiding the BUTTON is not enough: `readerOpen` is reset only when
-   * `agent.id` changes, so a user with the Reader open on this tile who then
-   * enlarges this same agent would carry `true` across and mount an
-   * `OutputReader` inside the overlay — whose `window` `keydown` listener and
-   * the overlay's would both answer one `Escape`, closing the Reader AND the
-   * pane behind it. So the render is gated too, and the state is simply
-   * unreachable at overlay presentation.
-   *
-   * That closes the SAME-tile route and no other; the cross-tile one is
-   * `panePresent`, folded in at `readerSuppressed` below.
-   */
-  const overlay = presentation === "overlay";
   /* Issue #1143 — read once, so the header's two live-colour cues and its
      wording cannot disagree about the same record. */
   const held = recordFreshness === "held";
@@ -397,26 +262,6 @@ export function AgentTile({
   const now = useTileClock(counting || background?.sinceMs !== undefined || question?.raisedAtMs !== undefined);
   const uptime = counting ? displayUptime(agent.spawnedAtMs, now) : undefined;
   const backgroundText = displayBackgroundWork(background, now);
-  /**
-   * The Reader is suppressed at overlay presentation (M1 difference 4, above)
-   * AND whenever any pane is open over this screen (see `panePresent`). The
-   * second term is the cross-tile half the first cannot express: it is a fact
-   * about the screen, not about this tile's own box.
-   *
-   * Gating the render as well as the state is deliberate. The effect below
-   * dismisses an open Reader, but effects run after the commit, so for one
-   * commit both listeners would still be bound without this.
-   */
-  const readerSuppressed = overlay || Boolean(panePresent);
-  const [readerOpen, setReaderOpen] = useState(false);
-  /* A deck restart can hand this tile another agent under the same id (PRD
-     #1666 part 2): the draft goes with the agent it was opened on. */
-  useEffect(() => { setReaderOpen(false); }, [agent.id, agent.incarnation]);
-  // Dismissed, not merely hidden: a Reader that came back when the pane closed
-  // would answer the NEXT `Escape` instead of the deck, which is the same
-  // surprise one step later.
-  useEffect(() => { if (readerSuppressed) setReaderOpen(false); }, [readerSuppressed]);
-
   // Issue #2411: the daemon's word, the one the TUI's card uses (CLAUDE.md
   // rule 22), never the column the deck merges it into.
   const tileStatus = statusWord(agent);
@@ -461,14 +306,13 @@ export function AgentTile({
   /*
    * Issue #2685 — opening an agent's pane puts the keyboard in its terminal,
    * so the user types a prompt without clicking the terminal first. Every way
-   * into one agent's view (a row, a card, a tile's Open, voice, the New agent
-   * dialog) ends in this tile at overlay presentation, so this is the one
-   * place that has to ask, and it asks through the viewport's `focusToken`, as
-   * the palette's "Focus" entry does.
+   * into one agent's view (a row, a card, voice, the New agent dialog) mounts
+   * this pane, so this is the one place that has to ask, and it asks through
+   * the viewport's `focusToken`.
    *
-   * Asked once per opening, when the presentation becomes `overlay`. The
-   * dashboard pane's Previous / Next / Next needing you keep the same tile
-   * open with another agent in it, so they ask nothing: `[`, `]` and `n` step
+   * Asked once per opening, when the pane mounts. The dashboard pane's
+   * Previous / Next / Next needing you keep the same pane open with another
+   * agent in it, so they ask nothing: `[`, `]` and `n` step
    * through agents only while the keyboard is outside the terminal, and
    * pulling it in after each step would make the second key a keystroke for
    * the agent.
@@ -490,40 +334,27 @@ export function AgentTile({
    * One focus request at a time, handed to the viewport for ONE commit and
    * then withdrawn (PR #2686 review). The viewport focuses whenever its token
    * changes to a positive value, including on mount, so a token left standing
-   * would be replayed by any later remount of the terminal — a closed tile's
-   * tab switched away and back — and a token derived from the palette's
-   * per-agent value would change again when the palette targets another
-   * agent. `live` is cleared by the effect below, which runs after the
+   * would be replayed by any later remount of the terminal, such as one that
+   * comes back after its daemon stopped answering. `live` is cleared by the effect below, which runs after the
    * viewport's own effect has focused (children's effects run first), so the
    * viewport sees N, then 0, then N+1 for the next request.
    */
   const [focusRequest, setFocusRequest] = useState({ token: 0, live: false });
   const request = useCallback(() => setFocusRequest((current) => ({ token: current.token + 1, live: true })), []);
   useEffect(() => {
-    if (!overlay || !focusOnOpen.current) return;
+    if (!focusOnOpen.current) return;
     const dialog = document.activeElement?.closest("[aria-modal='true']");
     if (dialog && !(tileRef.current && dialog.contains(tileRef.current))) return;
     request();
-  }, [overlay, request]);
-  /* The palette's request: a NEW positive value for this tile. Its value going
-     back to zero, when the palette targets another agent, asks nothing. */
-  const paletteToken = useRef(0);
-  useEffect(() => {
-    const token = terminalFocusToken ?? 0;
-    const asked = token > 0 && token !== paletteToken.current;
-    paletteToken.current = token;
-    if (asked) request();
-  }, [terminalFocusToken, request]);
+  }, [request]);
   useEffect(() => {
     if (focusRequest.live) setFocusRequest((current) => ({ ...current, live: false }));
   }, [focusRequest]);
   /*
    * `Ctrl+D` out of the terminal (see `isTerminalSwitchKey`). A capture
    * listener on the tile, so it runs before xterm's own on its helper textarea
-   * and the agent never sees the key. In the open pane the keyboard goes to the
-   * pane itself, where `Escape`, `Tab` and `[` `]` `n` are the pane's again;
-   * in a tile on the daemon's screen it goes back to the app, whose keys
-   * (`?`, `1`–`4`, `⌘K`) then work.
+   * and the agent never sees the key. The keyboard goes to the pane itself,
+   * where `Escape`, `Tab` and `[` `]` `n` are the pane's again.
    */
   useEffect(() => {
     const tileNode = tileRef.current;
@@ -534,19 +365,17 @@ export function AgentTile({
       if (!(focused instanceof HTMLElement) || !tileNode.contains(focused) || !focused.closest(".agent-terminal-stack")) return;
       event.preventDefault();
       event.stopPropagation();
-      terminalLeft = tileNode;
-      const pane = overlay ? tileNode.closest<HTMLElement>("[aria-modal='true']") : null;
+      const pane = tileNode.closest<HTMLElement>("[aria-modal='true']");
       if (pane) pane.focus({ preventScroll: true });
       else focused.blur();
     };
     tileNode.addEventListener("keydown", onKeyDown, true);
     return () => tileNode.removeEventListener("keydown", onKeyDown, true);
-  }, [overlay]);
+  }, []);
   /*
-   * `Ctrl+D` back into the terminal: the open pane's, from anywhere in that
-   * pane, or with no pane open the one `Ctrl+D` last left. Not from a text
-   * field or another terminal, whose keys they are, nor from a dialog over
-   * them or a control beside the open pane, and only into a terminal that
+   * `Ctrl+D` back into the pane's terminal, from anywhere in the pane. Not
+   * from a text field or another terminal, whose keys they are, nor from a
+   * dialog over the pane or a control beside it, and only into a terminal that
    * would take focus on opening (the Terminal tab, writable).
    */
   useEffect(() => {
@@ -556,26 +385,22 @@ export function AgentTile({
       const focused = document.activeElement;
       if (focused instanceof Element && focused.closest(".xterm, input, textarea, select, [contenteditable='true']")) return;
       const dialog = focused?.closest("[aria-modal='true']");
-      if (overlay) {
-        /* From inside this pane, or with nothing focused; not from another
-           dialog, nor from a control beside the pane that it leaves
-           reachable (voice's), which keeps its own keys. */
-        const inPane = dialog ? dialog.contains(tileNode) : !focused || focused === document.body;
-        if (!inPane) return;
-      } else if (terminalLeft !== tileNode || dialog || document.querySelector(".agent-pane-overlay")) {
-        return;
-      }
+      /* From inside this pane, or with nothing focused; not from another
+         dialog, nor from a control beside the pane that it leaves reachable
+         (voice's), which keeps its own keys. */
+      const inPane = dialog ? dialog.contains(tileNode) : !focused || focused === document.body;
+      if (!inPane) return;
       event.preventDefault();
       request();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [overlay, request]);
+  }, [request]);
 
   return (
     <article
       ref={tileRef}
-      className={`agent-tile ${selected ? "is-selected" : ""}`}
+      className="agent-tile"
       data-testid={`agent-tile-${agent.role.toLowerCase().replaceAll(" ", "-")}`}
       data-status={agent.status}
       /*
@@ -587,16 +412,13 @@ export function AgentTile({
         was true earlier. Two facts, two attributes.
       */
       data-agent-record={recordFreshness}
-      /* The seam the presentation differences key off. An attribute selector
-         outranks a bare class even inside a media query, so
-         `[data-presentation="overlay"]` can override the tile's own responsive
-         rules with no stylesheet reordering. Nothing matches it yet. */
-      data-presentation={presentation}
-      /* Its name, so the tile can be told apart without its contents — with
-         the voice number first while one is shown. */
-      aria-label={voiceNumber === undefined ? title.shown : `${voiceNumber}. ${title.shown}`}
-      data-voice-number={voiceNumber}
-      onMouseDown={onSelect}
+      /* The seam the stylesheet's pane rules key off, shared with
+         `EndedCardPane`. An attribute selector outranks a bare class even
+         inside a media query, so `[data-presentation="overlay"]` overrides the
+         `.agent-*` base rules with no stylesheet reordering. */
+      data-presentation="overlay"
+      /* Its name, so the pane can be told apart without its contents. */
+      aria-label={title.shown}
     >
       <header className="agent-header">
         <div className="agent-identity">
@@ -607,7 +429,6 @@ export function AgentTile({
               say what it is, and its badges and status.
             */}
             <div className="agent-title-line">
-              <VoiceNumber number={voiceNumber} hidden />
                   <h2 title={title.full}>{title.shown}</h2>
                   {/* Issue #856: the binary the daemon named, dropped entirely
                       when it named none — each separator goes with the part it
@@ -738,23 +559,6 @@ export function AgentTile({
               ><BellRing size={13} aria-hidden="true" /><span className="agent-pane-needs-you-words">Next needing you</span></button>
             </div>
           )}
-          {/*
-            PRD #1105 M5's deck entry point, and M2's way back out. Both are
-            native `<button>`s in the header rather than a click handler on the
-            article, because the article already owns `onMouseDown` for
-            selection and a whole-tile activation would have no keyboard
-            equivalent, no role and no accessible name. The name carries the
-            agent so a deck of nine reads as nine distinct controls.
-          */}
-          {onOpen && (
-            <button
-              className="agent-pane-control"
-              aria-label={`Open ${title.shown} agent`}
-              title={`Open ${title.shown} in a full-window pane`}
-              onMouseDown={(event) => event.stopPropagation()}
-              onClick={onOpen}
-            ><Maximize2 size={13} /></button>
-          )}
           {/* PRD #2119 — Update config when the daemon reports the project already has one; each label written out whole for the voice table's label check. */}
           {generateContext && (configActionVerb(agent) === "Update" ? (
             <button
@@ -833,21 +637,7 @@ export function AgentTile({
             </button>
           );
         })}
-        {!readerSuppressed && (
-          <button
-            className="reader-open"
-            data-testid={`reader-open-${agent.id}`}
-            title="Open a large readable view of this agent's output"
-            onMouseDown={(event) => event.stopPropagation()}
-            onClick={() => setReaderOpen(true)}
-          >
-            <BookOpenText size={13} aria-hidden="true" />
-            <span>Reader</span>
-          </button>
-        )}
       </div>
-
-      {!readerSuppressed && readerOpen && <OutputReader agent={agent} onClose={() => setReaderOpen(false)} />}
 
       <div className="agent-panel" role="tabpanel" aria-label={tab === "card" ? `${title.shown}'s card` : undefined}>
         {(tab === "terminal" || tab === "card") && (
@@ -910,7 +700,6 @@ export function AgentTile({
                   onInput={handleInput}
                   onResize={handleResize}
                   applied={appliedGeometry}
-                  onFocus={onSelect}
                 />
                 {input.notice && (
                   <p

@@ -115,9 +115,6 @@ export type AgentViewTarget = {
   cardSection?: CardTabSection;
 };
 
-/** One agent, named the way every caller here names one. */
-export type AgentTarget = { agentId: string };
-
 /**
  * Everything a registry action can ask the app to do.
  *
@@ -2758,8 +2755,7 @@ void NEEDS_COVERS_RUN;
  * which is the same latitude every `Pick<VoiceActionContext, …>` above already
  * takes with the context.
  *
- * It is `AgentViewTarget` because that is the widest target any entry takes;
- * `AgentTarget`'s single member is a subset of it.
+ * It is `AgentViewTarget` because that is the widest target any entry takes.
  */
 /**
  * Whether `transcript` says the word "command" — `voice::table::spoken_words`'
@@ -2967,7 +2963,7 @@ export type VoiceDispatchContext = Pick<VoiceActionContext, "navigate" | "closeA
  * The members the VOICE SURFACE itself serves, and the channel it publishes
  * them through (PRD #802, the `voice_off` row).
  *
- * {@link VoiceContextChannel} below is a screen publishing upward to its
+ * {@link VoiceOverviewChannel} below is a screen publishing upward to its
  * parent; this is the same mechanism pointed the other way round the screen
  * switch. The voice surface is a sibling of that switch (see `App.tsx`'s
  * `DeckShell`), so it is mounted on every screen — which is precisely what a
@@ -2975,9 +2971,8 @@ export type VoiceDispatchContext = Pick<VoiceActionContext, "navigate" | "closeA
  * the shell can offer.
  *
  * A narrow `Pick` rather than a `Partial<VoiceActionContext>`, so the split is
- * legible at both ends and enforced at one: {@link VoiceScreenContext} is this
- * set's complement, so a screen that tried to serve one of these members would
- * not type-check, and neither would a panel that left one out.
+ * legible at both ends and enforced at one: a panel that left one out would
+ * not type-check.
  */
 export type VoicePanelContext = Pick<VoiceActionContext, "stopVoice" | "showVoiceCommands" | "typeIntoAgent" | "submitAgentPrompt" | "startDictation" | "stopDictation" | "interruptAgent" | "clearAgentPrompt" | "scratchLastDictation" | "startReading" | "stopReading" | "quietSpeech" | "dismissVoiceOverlay" | "reportNothingToClose" | "reportRefused" | "reportPending" | "askVoiceChoice">;
 
@@ -3006,19 +3001,6 @@ export interface VoiceChoiceAsk {
 export type VoicePanelChannel = { current: Partial<VoicePanelContext> | undefined };
 
 /**
- * Everything the DECK screen is expected to serve: the context minus the voice
- * surface's own members and the overview's (PRD #1223 split the second set out;
- * see {@link VoiceOverviewContext}).
- *
- * `Omit<…, keyof VoicePanelContext | …>` rather than a second hand-written
- * list — the halves are complements by construction, so moving a member from
- * one to another is one edit and cannot leave a member served twice or not at
- * all. Before `stopVoice` existed a screen served the whole context and this
- * was `VoiceActionContext` itself.
- */
-export type VoiceScreenContext = Omit<VoiceActionContext, keyof VoicePanelContext | keyof VoiceOverviewContext | keyof VoiceShellContext>;
-
-/**
  * The members only the SHELL serves (issue #1197): closing Settings, which is
  * the shell's overlay rather than a screen's, since it opens over the overview
  * as well as the deck — published only while the sheet is open, see
@@ -3042,10 +3024,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 /**
  * The members only the OVERVIEW serves (PRD #1223): opening the New agent
  * dialog, which lives on that screen because its deck step lists the fleet the
- * overview shows, and — while it is open — closing it (U5). Split out of {@link VoiceScreenContext} — which is what the
- * DECK screen publishes — so the deck is not made to serve a member it has no
- * dialog for; a dispatch of `openNewAgent` there is refused against its
- * `needs`, the way the overview refuses a deck overlay.
+ * overview shows, and — while it is open — closing it (U5).
  */
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | AgentCardMember>;
 
@@ -3107,7 +3086,7 @@ export type NewAgentVoiceChannel = { current: NewAgentVoice | undefined };
  * `closeNewAgent` while the dialog is open, `openNewAgent` while it is closed,
  * and the three directory members always, each refusing in words when there
  * is no browser to move — to the shell that dispatches, the way
- * {@link VoiceContextChannel} carries the deck's.
+ * the pane and New agent channels carry theirs.
  */
 export type VoiceOverviewChannel = { current: VoiceOverviewPublished | undefined };
 
@@ -3117,22 +3096,6 @@ export type VoiceOverviewChannel = { current: VoiceOverviewPublished | undefined
  * declares with each utterance on the dashboard. Not a member: no action runs it.
  */
 export type VoiceOverviewPublished = Partial<VoiceOverviewContext> & { dashboardState?: () => import("./bridge").VoiceDashboardDto };
-
-/**
- * How a screen publishes its half of the context up to the host that dispatches
- * (PRD #802 M7).
- *
- * A mutable slot rather than a callback prop, and the shape is the decision. The
- * context a screen can serve is rebuilt on every render — it closes over that
- * render's setters and props — so a host holding a *copy* would dispatch through
- * stale closures. A host reading the slot at DISPATCH time always gets the last
- * committed one, and gets `undefined` the moment the screen unmounts, which is
- * exactly the question {@link dispatchVoiceAction} has to answer.
- *
- * Deliberately not a React context: the consumer is `DeckShell`, which is the
- * screen's PARENT, and a context travels the other way.
- */
-export type VoiceContextChannel = { current: VoiceScreenContext | undefined };
 
 /**
  * Dispatch the action an outcome's `invoke` names (PRD #802 M6).

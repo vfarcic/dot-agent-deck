@@ -1044,7 +1044,7 @@ type OrchestrationStopRole = { agentId: string; name: string; incarnation?: stri
  * own Close and an orchestration role's Close dialog (issue #2436) read the
  * same copy, so both name the orchestration and every role it stops.
  */
-export function orchestrationCloseOf(group: OverviewGroup, connection: ConnectionView): { title: string; body: string; label: string; roles: OrchestrationStopRole[] } {
+function orchestrationCloseOf(group: OverviewGroup, connection: ConnectionView): { title: string; body: string; label: string; roles: OrchestrationStopRole[] } {
   const roles = group.agents.map((agent) => ({ agentId: agent.id, name: stopTargetName(agent), ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) }));
   const title = displayIdentity(group.title, DISPLAY_LIMITS.name, unnamedGroupLabel(group));
   const count = roles.length === 1 ? "its 1 role" : `all ${roles.length} of its roles`;

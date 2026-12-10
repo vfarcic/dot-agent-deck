@@ -429,21 +429,6 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * `Escape`, bound at `window` because the pane has no single focusable owner
    * — focus is usually inside xterm's helper textarea, which swallows keys
    * before React sees them.
-   *
-   * Exactly ONE `window` `keydown` listener exists for the pane, and that is a
-   * property of the pane's contents rather than of this line: `OutputReader`
-   * binds one too, `stopPropagation` does nothing between two listeners on the
-   * same target, and the order is registration order.
-   *
-   * It takes TWO gates in `AgentTile` to make that true, and the PR review
-   * found the second missing. `presentation="overlay"` renders no Reader, which
-   * covers the tile being promoted; the other tiles the pane is drawn OVER stay
-   * at `"tile"` and kept any Reader they already had, so opening the Reader on
-   * one tile and the pane on another left two listeners answering one
-   * `Escape` — closing the pane and that Reader together. `panePresent` is the
-   * screen-wide gate that closes it, and it dismisses rather than hides: a
-   * Reader restored on close would answer the next `Escape` instead of the
-   * deck.
    */
   /* PRD #1401 — not while the pull request browser is open over the pane: the
      browser takes `Escape` first, and while one of the app's dialogs covers the
@@ -1926,12 +1911,10 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
     : undefined;
   return (
     <AgentPaneFrame
-      open
       cardHeader={cardHeader}
       cardTab={cardTab}
       agent={agent}
       mode={runtime.mode}
-      selected
       tab={tab}
       terminalFeed={runtime.terminalFeed}
       /* The deck named by the fleet entry this pane resolved through — so the
@@ -1959,7 +1942,6 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
          rejection notice under this agent's heading, and that deck's cached
          grid would be submitted to this agent's PTY — reflowing it, and every
          other viewer attached to it, from a viewport on another machine. */
-      onSelect={() => undefined}
       onTabChange={onTabChange}
       onTerminalInput={keyboardInput}
       onTerminalResize={runtime.resizeTerminal}
@@ -1972,70 +1954,39 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
 }
 
 /**
- * PRD #1105 M3 — the pane's WRAPPER, and the reason it is rendered whether or
- * not the pane is open.
- *
- * It positions {@link AgentTile} and carries the dialog chrome AROUND it; it
- * renders no part of the pane itself. That line is what keeps the PRD's "no
- * `AgentTileLarge`" criterion checkable — everything inside the box is one
- * component at two presentations, and everything outside it is position and
- * role.
- *
- * **Always rendered, because promote-in-place is a property of the React
- * tree.** React reconciles children by position, key and TYPE, so this element
- * has to exist at the tile's position in both states: flipping `open` then
- * changes this `div`'s attributes and the tile's `presentation`, and React
- * keeps the same `AgentTile` fiber, the same `TerminalViewport` beneath it and
- * therefore the same xterm instance with its scrollback, selection and cursor.
- * Rendering the wrapper only when open would swap a `div` in where an
- * `AgentTile` was, which is an unmount — a rebuilt xterm and a client-side
- * transcript re-write on every open and every close.
- *
- * Closed, the wrapper is `display: contents`, so `.agent-tile` remains the
- * grid item it has always been and the deck's layout is untouched.
+ * PRD #1105 M3 — the pane's WRAPPER. It positions {@link AgentTile} and
+ * carries the dialog chrome AROUND it; it renders no part of the pane itself.
  */
-function AgentPaneFrame({ open, offPage, onOpen, onClose, stopContext, generateConfig, ...tile }: Omit<AgentTileProps, "presentation"> & { open: boolean; offPage?: boolean }) {
+function AgentPaneFrame(tile: AgentTileProps) {
   /*
-    The `aria-modal` below is a claim about the whole interface, and until the
-    PRD's security audit it was false: the base screen is deliberately still
-    mounted underneath, so every control on it — the rail, the other tiles, and
-    the `DeckSelector` that can retarget the app to another deck — stayed
-    keyboard-reachable behind a full-window dialog. `useInertBackground` is what
-    makes the attribute true, by marking every element that is not an ancestor
-    of this one inert and moving focus inside. See that hook for why it walks
-    siblings rather than marking one subtree.
+    The `aria-modal` below is a claim about the whole interface: the screen the
+    pane was opened from is still mounted underneath, so without a fence every
+    control on it, the rail and the `DeckSelector` that can retarget the app to
+    another deck included, would stay keyboard-reachable behind a full-window
+    dialog. `useInertBackground` is what makes the attribute true, by marking
+    every element that is not an ancestor of this one inert and moving focus
+    inside. See that hook for why it walks siblings rather than marking one
+    subtree.
   */
-  const paneRef = useInertBackground<HTMLDivElement>(open, OVERLAY_LAYER.pane);
+  const paneRef = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.pane);
   return (
     <div
       ref={paneRef}
-      className={open ? "agent-pane-overlay" : "agent-pane-slot"}
-      data-testid={open ? "agent-pane-overlay" : undefined}
-      /* On another page of tiles while voice pages them (change 4): mounted, not shown. */
-      style={offPage && !open ? { display: "none" } : undefined}
-      role={open ? "dialog" : undefined}
-      aria-modal={open ? "true" : undefined}
-      aria-label={open ? `${tile.agent.role} agent` : undefined}
+      className="agent-pane-overlay"
+      data-testid="agent-pane-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${tile.agent.role} agent`}
       /* Focusable only as a focus TARGET, never as a tab stop: the hook moves
          focus here when the pane opens over a control that had it, and Tab then
          proceeds into the pane's own controls. */
-      tabIndex={open ? -1 : undefined}
+      tabIndex={-1}
     >
-      <AgentTile
-        {...tile}
-        presentation={open ? "overlay" : "tile"}
-        /* The open pane offers Back to dashboard; the tiles behind it offer Open.
-           Its agent-ending control is separate from that view-only navigation. */
-        onOpen={open ? undefined : onOpen}
-        onClose={open ? onClose : undefined}
-        stopContext={open ? stopContext : undefined}
-        generateConfig={open ? generateConfig : undefined}
-      />
+      <AgentTile {...tile} />
     </div>
   );
 }
 
-/** A deck tile's identity: its deck, agent id and the daemon process that listed it. */
 /**
  * PRD #743: the Appearance choice, put on the document root on LOAD as well as
  * on change. One effect keyed on the stored value means the panel only has to

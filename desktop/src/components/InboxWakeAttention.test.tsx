@@ -50,8 +50,8 @@ function runtime(snapshot: DeckSnapshot): DeckRuntimeState {
 }
 
 function tile(mapped: DeckSnapshot, tab: PanelTab = "terminal") {
-  return <AgentTile agent={mapped.agents[0]} presentation="tile" mode="live"
-    selected={false} tab={tab} onSelect={vi.fn()} onTabChange={vi.fn()}
+  return <AgentTile agent={mapped.agents[0]} mode="live"
+    tab={tab} onTabChange={vi.fn()}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
 }
 

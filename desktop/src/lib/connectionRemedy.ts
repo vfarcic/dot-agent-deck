@@ -12,15 +12,6 @@ export function startDaemonConfirmCopy(host: string): { title: string; body: str
 }
 
 /**
- * Issue #1490 — which single remedy a disconnected deck offers. The desktop
- * crate decides it (`disconnectedReason.action`); a deck without a reason —
- * fixture data, or an older snapshot — gets `fallback`.
- */
-export function disconnectedRemedy(connection: ConnectionView, fallback: "start-daemon" | "reconnect"): "start-daemon" | "reconnect" {
-  return connection.disconnectedReason?.action ?? fallback;
-}
-
-/**
  * PR #1623 review — the technical half of a disconnected deck, for its
  * disclosure: the reason's own detail, the connection's error detail and, with
  * `message`, the connection's own error — the untrusted socket, the refused

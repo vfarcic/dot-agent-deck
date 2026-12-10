@@ -26,8 +26,8 @@ function liveAgent(overrides: Partial<DtoAgent>): AgentSession {
 }
 
 function tile(agent: AgentSession) {
-  return render(<AgentTile agent={agent} presentation="tile" mode="live"
-    selected={false} tab="terminal" onSelect={vi.fn()}
+  return render(<AgentTile agent={agent} mode="live"
+    tab="terminal"
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
     onTerminalResize={vi.fn(async () => {})} />);
 }

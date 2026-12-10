@@ -90,7 +90,7 @@ const disposesFor = (agentId: string) => terminalDisposed.mock.calls.filter(([id
  * per agent at any moment, and it is a correctness requirement rather than a
  * preference: `terminalRegistry` is a module-level `Map` keyed by BARE agent
  * id, so a second viewport's `registerTerminal` overwrites the first's entry
- * and the first's unmount then cleans up nothing — the Reader would snapshot
+ * and the first's unmount then cleans up nothing — voice's scroll would reach
  * whichever mounted last, and `registerRefit` has the same shape, so a zoom
  * would re-fit only one of the two. Two WebGL contexts and two
  * `ResizeObserver`s reporting different geometries into one per-agent coalesced
@@ -107,10 +107,10 @@ describe("agent pane overlay", () => {
 
   /**
    * Scenario: start directly in Planner's pane over the dashboard. The real
-   * AgentTile component mounts once, at overlay presentation, so a parallel
-   * large-pane component cannot impersonate it with matching DOM.
+   * AgentTile component mounts once, so a parallel large-pane component cannot
+   * impersonate it with matching DOM.
    */
-  it("renders the real AgentTile component at overlay presentation", () => {
+  it("renders the real AgentTile component in the pane", () => {
     const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" as const };
     render(<DeckShell runtime={runtime()} initialView={view} />);
 
@@ -148,19 +148,6 @@ describe("agent pane overlay", () => {
   });
 
   /**
-   * Scenario: open Planner's pane from the dashboard. The pane renders neither
-   * the Reader launcher nor the Reader itself, so a Reader's own `window`
-   * `keydown` listener can never answer the `Escape` that closes the pane.
-   */
-  it("carries no Output Reader into the pane, launcher or panel", () => {
-    render(<DeckShell runtime={runtime()} />);
-    fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
-    const overlay = screen.getByTestId("agent-pane-overlay");
-    expect(within(overlay).queryByTestId("reader-open-planner")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("reader-planner")).not.toBeInTheDocument();
-  });
-
-  /**
    * Scenario: open Planner's pane from the dashboard and read its tab strip
    * and header. The Terminal tab is there, and the header keeps the agent's
    * name and its status.
@@ -174,16 +161,15 @@ describe("agent pane overlay", () => {
   });
 
   /**
-   * Scenario: open Planner from the dashboard and read back the pane tile's
-   * presentation attribute. It is the seam every overlay CSS rule keys off, so
-   * a pane without it would be a full-window box still wearing a tile's fixed
-   * terminal band.
+   * Scenario: open Planner from the dashboard and read back the pane's
+   * presentation attribute. It is the seam every pane CSS rule keys off, so
+   * a pane without it would be a full-window box still wearing the base
+   * rules' fixed terminal band.
    */
-  it("marks the pane's tile with the overlay presentation and selects it", () => {
+  it("marks the pane with the overlay presentation", () => {
     render(<DeckShell runtime={runtime()} />);
     fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     expect(screen.getByTestId("agent-tile-planner")).toHaveAttribute("data-presentation", "overlay");
-    expect(screen.getByTestId("agent-tile-planner")).toHaveClass("is-selected");
   });
 
   /**
@@ -669,8 +655,7 @@ describe("idle and needs input are two states (issue #1676)", () => {
 
 /**
  * Issue #1678. After an agent's turn ends with work it started still running,
- * the tile and the enlarged agent screen — one `AgentTile` header at two
- * presentations — show the TUI card's words under the status, the duration
+ * the agent screen shows the TUI card's words under the status, the duration
  * keeps counting on the shared tile clock, and a held record claims none.
  */
 describe("background work on the tile and the agent screen", () => {
@@ -777,11 +762,8 @@ describe("background work on the tile and the agent screen", () => {
     const agent = backgroundSnapshot({ commands: 1, subagents: 2, sinceMs: Date.now() - 60_000 }).agents[0]!;
     const props = {
       agent,
-      presentation: "tile" as const,
       mode: "live" as const,
-      selected: false,
       tab: "terminal" as const,
-      onSelect: vi.fn(),
       onTabChange: vi.fn(),
       onTerminalInput: vi.fn(async () => undefined),
       onTerminalResize: vi.fn(async () => undefined),

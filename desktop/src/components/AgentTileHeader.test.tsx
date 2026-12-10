@@ -5,7 +5,6 @@ import { mapDesktopSnapshot, type DesktopSnapshotDto } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayIdentity, displayTitle } from "../lib/displayText";
 import type { AgentSession, RuntimeMode } from "../types";
 import { AgentTile } from "./AgentTile";
-import { OutputReader } from "./OutputReader";
 import { tuiStatusWords } from "../test/tuiStatusWords";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>terminal</pre> }));
@@ -31,9 +30,9 @@ function liveAgent(overrides: Partial<DtoAgent>): AgentSession {
   }).agents[0];
 }
 
-function tile(agent: AgentSession, mode: RuntimeMode = "live", voiceNumber?: number) {
-  render(<AgentTile agent={agent} presentation="tile" mode={mode} voiceNumber={voiceNumber}
-    selected={false} tab="terminal" onSelect={vi.fn()}
+function tile(agent: AgentSession, mode: RuntimeMode = "live") {
+  render(<AgentTile agent={agent} mode={mode}
+    tab="terminal"
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
     onTerminalResize={vi.fn(async () => {})} />);
   return screen.getByRole("article");
@@ -132,13 +131,13 @@ describe("the agent tile's header (issue #2001)", () => {
     expect(within(card).getByRole("heading", { level: 2 })).toHaveTextContent(/^Claude code$/);
   });
 
-  /// Scenario: An orchestration's coder role is on the deck with voice number 3; a screen reader names its tile "3. team / coder" and its controls after "team / coder", the way its title reads, not after its role alone.
+  /// Scenario: An orchestration's coder role is on the deck; a screen reader names its pane "team / coder" and its controls after "team / coder", the way its title reads, not after its role alone.
   it("names the tile and its controls the way the title reads", () => {
     const card = tile(liveAgent({
       displayName: "coder",
       tab: { kind: "orchestration", name: "team", roleIndex: 1, roleName: "coder", isStartRole: false },
-    }), "live", 3);
-    expect(card).toHaveAccessibleName("3. team / coder");
+    }));
+    expect(card).toHaveAccessibleName("team / coder");
     expect(within(card).getByRole("tablist")).toHaveAccessibleName("team / coder details");
   });
 
@@ -176,13 +175,10 @@ describe("the agent tile's header (issue #2001)", () => {
 });
 
 describe("the tile's status word (issue #2411)", () => {
-  /// Scenario: A live agent in each status the daemon reports is on the deck, one at a time; its tile, and the output reader opened on it, show the word the TUI's card shows for that status (Thinking, Working and Compacting by name, Error rather than Failed).
-  it("shows the daemon's word on the tile and in the output reader", () => {
+  /// Scenario: A live agent in each status the daemon reports is on the deck, one at a time; its pane shows the word the TUI's card shows for that status (Thinking, Working and Compacting by name, Error rather than Failed).
+  it("shows the daemon's word on the tile", () => {
     for (const [wire, word] of Object.entries(tuiStatusWords())) {
       const agent = liveAgent({ status: wire as DtoAgent["status"] });
-      const { unmount } = render(<OutputReader agent={agent} onClose={vi.fn()} />);
-      expect(screen.getByRole("dialog").querySelector(".status-label")?.textContent, `reader: ${wire}`).toBe(word);
-      unmount();
       const card = tile(agent);
       expect(card.querySelector("header .status-label")?.textContent, `tile: ${wire}`).toBe(word);
       expect(card.querySelector(`header .agent-state-mark.status-${word.replace(" ", "_")}`), `tile mark: ${wire}`).not.toBeNull();

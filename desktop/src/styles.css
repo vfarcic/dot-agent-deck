@@ -138,8 +138,7 @@
   --status-error: #d57971;
 
   /* Instrument chrome — the dark surfaces wrapped around the terminals: the
-     rail, the tab strip, the agent footer, the output panels and the reader
-     overlay. Per PRD #743 these stay dark in both appearances. */
+     rail, the tab strip, the agent footer and the output panels. Per PRD #743 these stay dark in both appearances. */
   --terminal: #141817;
   --shell-deep: #14201d;
   --shell-line-deep: #131816;
@@ -156,7 +155,6 @@
   --shell-teal-surface: #1d3a30;
   --shell-teal-edge: #3a6a5f;
   --shell-teal: #72c3b3;
-  --shell-teal-text: #9fd8c8;
   --shell-teal-text-strong: #d5f3ea;
 
   /* Channel forms, for the colours also used at partial alpha:
@@ -343,7 +341,6 @@
     --shell-teal-surface: #1d3a30;
     --shell-teal-edge: #3a6a5f;
     --shell-teal: #72c3b3;
-    --shell-teal-text: #9fd8c8;
     --shell-teal-text-strong: #d5f3ea;
     /* Channel forms. --paper-rgb and --teal-rgb track their own token, as in */
     /* light. --scrim-rgb tracks nothing, which is what its name says: every */
@@ -464,7 +461,6 @@
   --shell-teal-surface: #1d3a30;
   --shell-teal-edge: #3a6a5f;
   --shell-teal: #72c3b3;
-  --shell-teal-text: #9fd8c8;
   --shell-teal-text-strong: #d5f3ea;
   /* Channel forms. --paper-rgb and --teal-rgb track their own token, as in */
   /* light. --scrim-rgb tracks nothing, which is what its name says: every */
@@ -628,7 +624,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 
 .section-kicker, .eyebrow { color: var(--teal); font-size: var(--text-sm); font-weight: 800; letter-spacing: .15em; }
 .agent-tile { min-width: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper-strong); transition: border-color .12s, box-shadow .12s; }
-.agent-tile.is-selected { border-color: var(--teal-focus); box-shadow: 0 0 0 1px var(--teal-focus); }
 .agent-header { min-height: 58px; padding: 9px 11px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .agent-identity { min-width: 0; display: flex; align-items: flex-start; gap: 8px; }
 /* The text column may shrink below its longest line, so a one-line notice ends in
@@ -757,25 +752,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .terminal-absent span { max-width: 52ch; font-size: var(--text-base); line-height: 1.5; }
 .button.compact { padding: 3px 9px; font-size: var(--text-base); gap: 4px; }
 
-/* ---- Output Reader: a large readable rendering of an agent's CLI output ---- */
-.reader-open { margin-left: auto; align-self: center; min-width: 0; padding: 3px 10px; display: flex; align-items: center; gap: 5px; border: 1px solid var(--shell-teal-edge); border-radius: 12px; color: var(--shell-teal-text); background: var(--shell-teal-surface); cursor: pointer; font-size: var(--text-base); font-weight: 700; letter-spacing: .06em; }
-.reader-open:hover { color: var(--shell-teal-text-strong); background: var(--shell-teal-surface); }
-/* Outrank the .agent-tabs button span {display:none} tab-label rule. */
-.agent-tabs .reader-open span { display: inline; }
-/* The bottom padding is 3vh plus the voice row (see `.voice-row`): the scrim
-   still covers the window, and the reader inside it stops above the row. */
-.reader-overlay { position: fixed; inset: 0; z-index: 85; display: flex; justify-content: center; padding: 3vh 3vw calc(3vh + var(--voice-reserved)); background: rgb(var(--scrim-rgb) / .74); backdrop-filter: blur(2px); }
-.reader-panel { position: relative; width: min(1040px, 100%); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--shell-line); border-radius: 12px; background: var(--shell-deep); box-shadow: 0 28px 70px rgb(var(--scrim-rgb) / .55); }
-.reader-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--shell-line); background: var(--shell-deep); }
-.reader-title { display: flex; align-items: center; gap: 9px; color: var(--shell-ink); }
-.reader-title strong { margin-right: 8px; font-size: var(--text-xl); }
-.reader-controls { display: flex; align-items: center; gap: 8px; }
-.reader-tail { padding: 2px 7px; border-radius: 9px; color: var(--shell-faint); background: var(--shell); font-size: var(--text-sm); font-weight: 800; letter-spacing: .1em; }
-.reader-tail.is-live { color: var(--shell-teal); background: var(--shell-teal-surface); }
-.reader-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 18px 26px 22px; scrollbar-color: var(--shell-thumb) var(--shell-deep); scrollbar-width: thin; }
-.reader-text { margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--shell-ink); font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; font-size: var(--text-xl); line-height: 1.7; user-select: text; }
-.reader-jump { position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 6px 14px; border: 1px solid var(--shell-teal-edge); border-radius: 16px; color: var(--shell-teal-text-strong); background: var(--shell); cursor: pointer; font-size: var(--text-base); box-shadow: 0 6px 18px rgb(var(--scrim-rgb) / .4); }
-.reader-jump:hover { background: var(--shell-teal-surface); }
 .terminal-host .xterm { height: 100%; }
 .terminal-host .xterm-viewport { scrollbar-color: var(--shell-thumb) var(--terminal); scrollbar-width: thin; }
 /* Issue #1492: xterm shows its scrollbar only while the terminal is hovered or
@@ -1242,9 +1218,9 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* From 1240px down to the phone layout the dashboard's actions do not fit
    beside its title with room to spare (measured locally they fit to about
    990px; CI's wider fallback font overflowed at 961px; with the Table | Cards
-   switch, PRD #2374, to about 1135px; and 1180px became 1240px for the Open
-   daemons button the experimental flag shows, issue #1308), so they take a
-   row of their own under it. */
+   switch, PRD #2374, to about 1135px; and 1180px became 1240px for an Open
+   daemons button that issue #1308 later removed with the Daemons screen; the
+   breakpoint stayed at 1240px), so they take a row of their own under it. */
 @media (max-width: 1240px) and (min-width: 681px) {
   .topbar.overview-topbar { grid-template-columns: minmax(0, 1fr); row-gap: 0; padding-bottom: 10px; }
   .overview-topbar .top-actions { justify-content: flex-start; flex-wrap: wrap; }
@@ -1293,7 +1269,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .fixture-bar { padding: 6px 10px; flex-wrap: wrap; }
   .fixture-bar p { width: calc(100% - 88px); }
   .connection-banner { margin-inline: 8px; }
-  .agent-tile:not(.is-selected) { display: none; }
   .agent-panel, .agent-tabs { display: none; }
   .agent-footer { height: 34px; }
   .agent-instruments { min-height: 32px; }
@@ -1623,30 +1598,19 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 }
 
 /* ---- PRD #1105: one agent's pane, over the screen it was opened from ---- */
-/* The frame around every tile, open or not. Closed it is `display: contents`,
-   so `.agent-tile` stays the grid item it has always been and nothing about the
-   deck's layout moves — the element exists only so React has a stable position
-   to promote the tile IN, rather than unmounting it into an overlay. */
-.agent-pane-slot { display: contents; }
-/* Open, the same element is the dialog. `position: fixed` takes it out of the
-   grid's flow entirely, so the tiles behind it re-flow one cell and keep their
-   size — `.agent-grid`'s columns are a fixed template, and `ResizeObserver`
-   fires on box size rather than position, so this costs no extra geometry
-   report. `inset: 0` with no margin is what makes the box the window, which is
-   what the browser tier measures. Between `.reader-overlay` (85) and
-   `.dialog-backdrop` (100): a modal dialog still belongs on top of a pane. */
+/* The pane is a dialog. `inset: 0` with no
+   margin is what makes the box the window, which is what the browser tier
+   measures. Beneath `.dialog-backdrop` (100): a modal dialog still belongs on
+   top of a pane. */
 .agent-pane-overlay { position: fixed; z-index: 90; inset: 0; margin: 0; display: flex; padding: 14px 14px calc(14px + var(--voice-reserved)); background: rgb(var(--scrim-rgb) / .74); }
-/* Every rule below is keyed off `data-presentation`, the seam M1 put on the
-   tile, and every one of them exists to outrank something. The compound
-   `.agent-tile[data-presentation="overlay"]` is (0,2,0) rather than the (0,1,0)
-   an attribute selector alone would be, which is what it takes to beat
-   `@media (max-width: 680px)`'s `.agent-tile:not(.is-selected)` — `:not()`
-   carries its argument's specificity, so that rule is (0,2,0) too and this one
-   wins on source order, being last in the file. Media queries add no
+/* Every rule below is keyed off `data-presentation`, the seam the pane and
+   `EndedCardPane` carry, and every one of them exists to outrank a base
+   `.agent-*` rule or one of its media queries: each carries one attribute
+   selector more than the rule it overrides, and media queries add no
    specificity of their own. */
 .agent-tile[data-presentation="overlay"] { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; border-color: var(--teal-focus); box-shadow: 0 28px 70px rgb(var(--scrim-rgb) / .55); }
 /* The terminal's box, and the whole of "enlarging really enlarges": drop the
-   tile's fixed 42vh band for whatever the window leaves after the header,
+   base rule's fixed 42vh band for whatever the window leaves after the header,
    assignment, instruments, tabs and footer. `TerminalViewport` measures its own
    host under a `ResizeObserver`, so the bigger box reports a bigger geometry
    through the path that already exists and no measurement code changes.
@@ -1660,14 +1624,12 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    is the case where the two answers differ. */
 [data-presentation="overlay"] .agent-tabs button span { display: inline; }
 [data-presentation="overlay"] .agent-tabs button { min-width: 61px; }
-/* The two-line clamp exists for a half-width tile. Nothing else in the header
-   is removed or compacted: in the grid, position tells a reader which tile they
-   are looking at, and in the pane that context is gone, so identity matters
-   MORE here rather than less. */
+/* The base rule's two-line clamp is lifted: the pane has the width for the
+   whole assignment. Nothing else in the header is removed or compacted. */
 [data-presentation="overlay"] .agent-assignment p { display: block; -webkit-line-clamp: none; }
 
-/* The header's right-hand group: the attempt read-out and whichever of Open and
-   Close this tile was given. One `<div>` so the header's `space-between` still
+/* The header's right-hand group: the moves between agents, Generate config,
+   Close agent and Back to dashboard. One `<div>` so the header's `space-between` still
    has exactly two children and the identity block keeps the whole left side. */
 .agent-header-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
 .agent-pane-control { width: 26px; height: 26px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 4px; color: var(--faint); background: transparent; cursor: pointer; }
@@ -1714,7 +1676,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 
    **A row can, and `--voice-row-height` is the contract.** Every surface below
    that would otherwise reach the bottom edge subtracts it: `.deck-main` (both
-   screens), `.agent-pane-overlay`, `.reader-overlay`, `.sheet-backdrop`,
+   screens), `.agent-pane-overlay`, `.sheet-backdrop`,
    `.evidence-drawer` and `.toast-stack`. Each of those edits is marked `voice row` where it sits, so a later
    full-height surface can be checked against this list.
 
@@ -1731,7 +1693,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    width where the rail becomes a bottom bar the row sits on top of it, which is
    what `--bottom-rail-height` is for.
 
-   **z-index 95** — above `.agent-pane-overlay` (90) and `.reader-overlay` (85),
+   **z-index 95** — above `.agent-pane-overlay` (90),
    below `.dialog-backdrop` (100) for the reason above. The row is opaque, so it
    is the pane's scrim that stops at its top edge rather than the pane's box: the
    overlay still covers the window, which is what a modal scrim should do, and

@@ -5662,7 +5662,7 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
 
       A row can. `--voice-row-height` in `styles.css` is a constant this row
       occupies and every surface that would otherwise reach the bottom edge sets
-      aside: the screen content, the agent pane overlay, the reader overlay, the
+      aside: the screen content, the agent pane overlay, the
       evidence drawer and the toast. The row is above the agent pane in z-order
       and outside its content box, so neither can cover the other — see the
       block comment on `.voice-row` for which surfaces reserve it and which

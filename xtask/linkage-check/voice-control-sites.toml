@@ -335,18 +335,6 @@ reason = "Clicking a dashboard row: `openFromRow` calls the `OpenAgentContext` v
 # --- desktop/src/components/AgentTile.tsx ---
 
 [[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onMouseDown"
-code = "onSelect"
-reason = "Pressing anywhere on a tile selects it: forwards `onSelect`. The Daemons screen's tile grid wired it to VOICE_ACTIONS.focusAgent until issue #1308 removed that screen; the Dashboard's pane passes a no-op, and voice opens an agent with `open_agent`."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = "onOpen"
-reason = "The tile's expand button: forwards `onOpen`, shown only on a tile that is not the open pane. The Daemons screen's tile grid wired it to VOICE_ACTIONS.openAgent (`open_agent`) until issue #1308 removed that screen; the Dashboard's pane never shows it."
-
-[[site]]
 file = "desktop/src/components/EndedCardPane.tsx"
 handler = "onClick"
 code = "onClose"
@@ -362,19 +350,13 @@ reason = "The open pane's close X: forwards `onClose`, which DeckShell wires to 
 file = "desktop/src/components/AgentTile.tsx"
 handler = "onClick"
 code = "() => onTabChange(id)"
-reason = "Gap: switches the tile's tab. The pane's Card and Terminal tabs are voice's `show_card_tab` and `show_terminal_tab` (VOICE_ACTIONS.showCardTab / showTerminalTab, through the shell's `choosePaneTab`, PR #2491 decision 2026-11-26), but no row picks the experimental Diff, Checks, Delegations or Artifacts tab."
+reason = "Switches the pane between its Terminal and Card tabs (PR #2491 decision 2026-11-26), the two tabs voice switches with `show_terminal_tab` and `show_card_tab` (VOICE_ACTIONS.showTerminalTab / showCardTab, through the shell's `choosePaneTab`)."
 
 [[site]]
 file = "desktop/src/components/EndedCardPane.tsx"
 handler = "onClick"
 code = "() => onTabChange(id)"
 reason = "Switches the ended pane between its Terminal and Card tabs (PR #2491 decision 2026-11-26), the two tabs voice switches with `show_terminal_tab` and `show_card_tab` (VOICE_ACTIONS.showTerminalTab / showCardTab, through the shell's `choosePaneTab`, which serves the ended pane too)."
-
-[[site]]
-file = "desktop/src/components/AgentTile.tsx"
-handler = "onClick"
-code = "() => setReaderOpen(true)"
-reason = "Gap: opens the tile's large output reader. Voice reads an agent's output aloud with `reading_on`, but no row opens the reader itself."
 
 [[site]]
 file = "desktop/src/components/AgentTile.tsx"
@@ -682,32 +664,6 @@ file = "desktop/src/components/NotificationsPanel.tsx"
 handler = "onChange"
 code = "(event) => onSave({ ...settings, questions: { notify: Number(event.target.value) } })"
 reason = "Settings → Notifications question-wait select (issue #2075); a per-field preference edit inside the Settings sheet, which voice opens (`open_settings`, whose description names notifications) — like the Zoom and Appearance rows, no row sets the value itself."
-
-# --- desktop/src/components/OutputReader.tsx ---
-
-[[site]]
-file = "desktop/src/components/OutputReader.tsx"
-handler = "onMouseDown"
-code = "(event) => { if (event.target === event.currentTarget) onClose(); }"
-reason = "Output reader backdrop click: a dismissal, not a capability."
-
-[[site]]
-file = "desktop/src/components/OutputReader.tsx"
-handler = "onClick"
-code = "copyAll"
-reason = "Output reader Copy all: copies an agent's output to the clipboard; reading it aloud is `reading_on`, a clipboard copy is not a spoken capability."
-
-[[site]]
-file = "desktop/src/components/OutputReader.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Output reader close X: a dismissal."
-
-[[site]]
-file = "desktop/src/components/OutputReader.tsx"
-handler = "onClick"
-code = "jumpToLatest"
-reason = "Gap: the output reader's Jump to latest, which re-pins the scroll to the live tail. The reader has no voice screen of its own, and the dashboard scroll rows do not drive it."
 
 # --- desktop/src/components/PullRequestBadge.tsx ---
 

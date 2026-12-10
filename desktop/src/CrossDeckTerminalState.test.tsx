@@ -274,7 +274,7 @@ describe("cross-deck terminal state", () => {
 
     // The output is visibly isolated above. These two assertions pin the
     // registry lifetime that makes the pair stay independently addressable by
-    // Reader/zoom after both have mounted.
+    // voice's scroll and zoom after both have mounted.
     const getCompositeTerminal = getTerminal as unknown as (deckId: string, agentId: string) => unknown;
     expect(getCompositeTerminal(FIXTURE_DAEMON_ID, "planner")).toBe(terminalInstances[0]);
     expect(getCompositeTerminal(REMOTE_DECK_ID, "planner")).toBe(terminalInstances[1]);

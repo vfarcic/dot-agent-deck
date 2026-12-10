@@ -21,7 +21,7 @@
 //!
 //! 1. **Setter ownership.** A *registry-owned setter* is a `set*` identifier
 //!    named inside an **action context construction site** — an object literal
-//!    annotated with a context type (`const x: VoiceScreenContext = { … }`,
+//!    annotated with a context type (`const x: VoiceDispatchContext = { … }`,
 //!    `useMemo<RailContext>(() => ({ … }))`, optionally through `Partial<…>`).
 //!    The context types are themselves derived, never listed: every type alias
 //!    in production `desktop/src` whose right-hand side names
@@ -1105,12 +1105,7 @@ export function Shell() {
         let mut findings = Vec::new();
         let types = context_types(&sources, &mut findings);
         assert!(findings.is_empty(), "{findings:#?}");
-        for expected in [
-            "VoiceActionContext",
-            "VoiceScreenContext",
-            "VoiceDispatchContext",
-            "RailContext",
-        ] {
+        for expected in ["VoiceActionContext", "VoiceDispatchContext", "RailContext"] {
             assert!(
                 types.contains(expected),
                 "{expected} not derived: {types:?}"

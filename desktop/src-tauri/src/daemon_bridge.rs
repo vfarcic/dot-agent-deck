@@ -8929,12 +8929,11 @@ start = true
     /// Scenario (issue #824 review): a project's commands hold a tab, a
     /// literal backslash followed by `t`, quotes, and a line break, and one
     /// role's name holds a space, quotes, an accent and a text-direction
-    /// character. The review's raw projection gives each command exactly as
-    /// the file holds it (the multi-line one not at all), while the shown
-    /// command and name are escaped.
+    /// character. The review shows every command and name escaped, quotes as
+    /// written.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_review_projects_the_raw_commands_as_the_file_holds_them() {
+    async fn the_review_shows_the_commands_and_names_escaped() {
         use crate::trust_review::{DesktopProjectTrust, project_trust_state_on};
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
         let local = RealDeck::start("824-raw-local");
@@ -8968,40 +8967,26 @@ start = true
         let role = |name: &str| {
             view.roles
                 .iter()
-                .find(|role| role.edit.name == name)
+                .find(|role| role.name == name)
                 .unwrap_or_else(|| panic!("role {name:?} is in the review"))
                 .clone()
         };
         let planner = role("planner");
         let builder = role("builder");
         let notes = role("notes");
-        let unusual = role("r\u{f4}le \"x\" \u{202e}y");
+        let unusual = role("r\u{f4}le \"x\" \\u{202e}y");
         local.shutdown();
 
         assert_eq!(planner.command, "claude\\t--model sonnet", "shown escaped");
         assert_eq!(
-            planner.edit.command.as_deref(),
-            Some("claude\t--model sonnet")
-        );
-        assert_eq!(builder.command, "echo a\\tb \"quoted\"");
-        assert_eq!(
-            builder.edit.command.as_deref(),
-            Some("echo a\\tb \"quoted\""),
-            "a literal backslash-t and quotes arrive as written"
-        );
-        assert_eq!(
-            notes.edit.command, None,
-            "a multi-line command is read-only"
+            builder.command, "echo a\\tb \"quoted\"",
+            "a literal backslash-t and quotes are shown as written"
         );
         assert_eq!(
             notes.command, "first line\\nsecond line",
-            "and shown escaped"
+            "a multi-line command is shown escaped"
         );
-        assert_eq!(
-            unusual.name, "r\u{f4}le \"x\" \\u{202e}y",
-            "the name is shown escaped"
-        );
-        assert_eq!(unusual.edit.command.as_deref(), Some("cat"));
+        assert_eq!(unusual.command, "cat", "the name is found shown escaped");
     }
 
     /// A daemon from an older release, run from its own binary in a private

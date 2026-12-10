@@ -364,9 +364,6 @@ export function isUsableRunName(name: string): boolean {
 /** The daemon's `DISPLAY_NAME_MAX_LEN`, in bytes. */
 const RUN_NAME_MAX_BYTES = 128;
 
-/** Why {@link isUsableRunName} refused a name, for the field that holds it. */
-export const RUN_NAME_UNUSABLE = "A run name must be at most 128 bytes and contain no control or text-direction characters.";
-
 /**
  * The title a launch will actually take — the TUI's `resolved_title`: the Name
  * when it is not empty, otherwise the orchestration's own name, which is what
