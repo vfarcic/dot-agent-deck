@@ -1524,16 +1524,20 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         return;
       }
       if (message.kind === "preview-scroll") {
-        /* Page Down or Page Up on the focused button: its preview scrolls by most of what it shows, so a text longer than the preview is read without pressing. */
+        /* Page Down or Page Up on the focused button: its preview scrolls by what it shows above its sticky hint, less a line read again, so no line passes behind the hint unseen (PR #2759 review). */
         const preview = now.pageElements?.previews.get(node.id);
-        if (preview) preview.scrollTop += message.by * Math.max(preview.clientHeight * 0.9, 1);
+        if (preview) {
+          const hint = preview.querySelector<HTMLElement>(".fleet-page-hover-more")?.offsetHeight ?? 0;
+          preview.scrollTop += message.by * Math.max(preview.clientHeight - hint - FLEET_PREVIEW_OVERLAP, 1);
+        }
         return;
       }
       if (message.kind === "prompt") {
-        /* A press refused before it was sent (the button's last press still waits for the deck, or was not confirmed) says so in the dock; a send's own answer is already drawn there as its line or its Not confirmed block. */
+        /* A press refused before it was sent (the button's last press still waits for the deck, or was not confirmed, or its prompt is longer than a press may send) says so in the dock; a send's own answer is already drawn there as its line or its Not confirmed block. */
         now.setPageRefused?.(node.id, undefined);
         void VOICE_ACTIONS.pressFleetPageAction.run({
-          pressFleetPageAction: (text) => now.controls.press(now.dispatcher, node.id, text, {}),
+          /* The daemon refuses a press longer than a control may send: the frame refuses it first and says why, so the preview and the receipts always show the whole of what went out. */
+          pressFleetPageAction: (text) => codePointPrefix(text, FLEET_LIMITS.sentText).cut ? FLEET_PAGE_TOO_LONG : now.controls.press(now.dispatcher, node.id, text, {}),
           reportRefused: (why) => {
             const after = latest.current;
             if (why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED || why === after.controls.lineFor?.(after.dispatcher, node.id)) return;
@@ -1606,6 +1610,9 @@ const FLEET_SCROLL_REGION = ".overview-body";
 /** How soon after an input method's composition ends an Enter is still its confirmation rather than a send (issue #2735, PR #2759 review). */
 const FLEET_COMPOSITION_ENTER_MS = 100;
 
+/** What a press of a page's button says when its prompt is longer than a press may send, which the daemon refuses too. */
+const FLEET_PAGE_TOO_LONG = `Nothing was sent: this button's prompt is longer than ${FLEET_LIMITS.sentText} characters, more than a press may send. Ask the dispatcher for a shorter one.`;
+
 /** What a page's link button says when nothing on this screen can open a web page. */
 const FLEET_CANNOT_OPEN_PAGE = "This window cannot open a web page in your browser.";
 
@@ -1669,6 +1676,8 @@ const FLEET_PREVIEW_GRACE_MS = 500;
 const FLEET_PREVIEW_SHARE = 0.6;
 /** The room kept between a preview and the button it describes, and the edge of the view, in CSS pixels. */
 const FLEET_PREVIEW_GAP = 6;
+/** How much of what a preview showed is shown again after a Page Down or Page Up, about a line, in CSS pixels. */
+const FLEET_PREVIEW_OVERLAP = 20;
 
 /**
  * Where a page button's preview is drawn, laid over the page and the dock and
@@ -1755,7 +1764,12 @@ function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
     place();
     region?.addEventListener("scroll", place, { passive: true });
     window.addEventListener("resize", place);
+    /* A receipt that grows or shrinks the dock moves its top, which the preview is placed from: it is placed again, so it never comes to cover its button (PR #2759 review). The preview itself never sizes the dock. */
+    const dock = typeof ResizeObserver === "function" ? preview.parentElement : null;
+    const observer = dock ? new ResizeObserver(place) : undefined;
+    if (dock) observer?.observe(dock);
     return () => {
+      observer?.disconnect();
       region?.removeEventListener("scroll", place);
       window.removeEventListener("resize", place);
       if (elements?.previews.get(node.id) === preview) elements.previews.delete(node.id);
@@ -1776,7 +1790,7 @@ function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
       }}
     >
       {hovered.kind === "prompt"
-        ? <><span className="fleet-page-hover-label">Sends to {name}:</span><span className="fleet-delivery-text"><ExactText text={clampText(hovered.text, FLEET_LIMITS.sentText)} /></span></>
+        ? <><span className="fleet-page-hover-label">Sends to {name}:</span><span className="fleet-delivery-text"><ExactText text={hovered.text} /></span></>
         : <><span className="fleet-page-hover-label">Opens in your browser:</span><span className="fleet-delivery-text">{displayText(hovered.url, FLEET_LIMITS.sentText)}</span></>}
       {more && <span className="fleet-page-hover-more" data-testid={`fleet-view-page-hover-more-${domIdentity(node.id)}`}>Longer than this box: scroll it, or press Page Down and Page Up while the button has focus.</span>}
     </div>

@@ -849,12 +849,15 @@ describe("desktop/fleet-view — a long page prompt is read whole before a press
   const LONG = Array.from({ length: 25 }, (_, line) => `Line ${line + 1} of a long instruction — keep café and \`main\`.`).join("\n");
 
   function pagePreview() {
-    render(<AgentOverview runtime={fleetRuntime(htmlPageViews())} onNavigate={() => undefined} />);
+    const runtime = fleetRuntime(htmlPageViews());
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
     const iframe = screen.getByTestId(`fleet-view-dispatcher-${PANE}`).querySelector("iframe")!;
     const post = (data: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { componentId: "page", ...data } })); });
     return {
+      runtime,
       iframe,
+      press: async (text: string) => { await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: "long", kind: "prompt", text } })); }); },
       hover: (text = LONG) => post({ type: "dot-agent-deck:fleet-hover", kind: "prompt", text, top: 300, bottom: 330 }),
       leave: () => post({ type: "dot-agent-deck:fleet-hover", kind: "none" }),
       pageDown: (by: 1 | -1) => post({ type: "dot-agent-deck:fleet-preview-scroll", by }),
@@ -909,5 +912,70 @@ describe("desktop/fleet-view — a long page prompt is read whole before a press
     expect(preview.scrollTop, "Page Down scrolls the preview by most of what it shows").toBe(180);
     page.pageDown(-1);
     expect(preview.scrollTop, "Page Up scrolls it back").toBe(0);
+  });
+
+  /// Scenario: tab to a page button whose prompt is longer than its preview's room, where the preview's sticky "Longer than this box" hint covers the foot of what it shows, and press Page Down. Each step moves the text by what shows above the hint less about a line, so every line is seen above the hint before it scrolls away.
+  it("desktop/fleet-view/047: Page Down never moves a line past the hint unseen", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 1000 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 200 : 0; });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover-more") ? 60 : 0; });
+    const page = pagePreview();
+    vi.spyOn(page.iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    page.hover();
+    const preview = page.preview()!;
+    page.pageDown(1);
+    expect(preview.scrollTop, "a step is what shows above the 60px hint, less a line read again").toBe(200 - 60 - 20);
+    expect(preview.scrollTop, "no text passes behind the hint unseen").toBeLessThan(200 - 60);
+    page.pageDown(1);
+    expect(preview.scrollTop).toBe(2 * (200 - 60 - 20));
+  });
+
+  /// Scenario: point at a page button while its preview is open, then a receipt grows the dock, moving its top. The preview is placed again from the dock's new size, as it is on a scroll or a resize of the window, so it stays clear of the button it describes.
+  it("desktop/fleet-view/047: the preview is placed again when the dock changes size", () => {
+    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+    class RecordingObserver {
+      readonly targets: Element[] = [];
+      constructor(readonly callback: ResizeObserverCallback) { observers.push(this); }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() { this.targets.length = 0; }
+      takeRecords() { return []; }
+    }
+    /* The setup's stand-in is writable but not configurable: replaced by assignment, and put back after. */
+    const stand = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = window.ResizeObserver = RecordingObserver as unknown as typeof ResizeObserver;
+    try {
+      const page = pagePreview();
+      vi.spyOn(page.iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+      page.hover();
+      const preview = page.preview()!;
+      const dock = preview.parentElement!;
+      const watching = observers.filter((observer) => observer.targets.includes(dock));
+      expect(watching, "the open preview watches the dock's size").toHaveLength(1);
+      const before = preview.style.top;
+      const real = Element.prototype.getBoundingClientRect;
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return this === dock ? new DOMRect(0, 500, 800, 200) : real.call(this); });
+      act(() => { watching[0].callback([], watching[0] as unknown as ResizeObserver); });
+      expect(preview.style.top, "a dock whose top moved places the preview again").not.toBe(before);
+      expect(preview.style.top, "below its button, within the dock that moved").toBe("8px");
+    } finally {
+      globalThis.ResizeObserver = window.ResizeObserver = stand;
+    }
+  });
+
+  /// Scenario: a page button's prompt is 4001 characters, one more than a press may send, and another's is exactly 4000 characters of emoji. The preview shows the longer prompt whole, with no ellipsis; pressing it sends nothing and the dock says why; the 4000-character prompt is sent.
+  it("desktop/fleet-view/047: a prompt just over the press limit is shown whole and refused before it is sent", async () => {
+    const page = pagePreview();
+    const over = `${"a".repeat(3999)}bc`;
+    page.hover(over);
+    expect(page.preview()!.querySelector(".fleet-delivery-text")!.textContent, "the preview holds the whole prompt, never an ellipsis").toBe(over);
+    await page.press(over);
+    expect(page.runtime.sendFleetControl, "the daemon refuses a press over the limit, so the frame sends nothing").not.toHaveBeenCalled();
+    expect(screen.getByTestId("fleet-view-page-refused-page")).toHaveTextContent("longer than 4000 characters");
+    const exact = "😀".repeat(4000);
+    await page.press(exact);
+    expect(screen.queryByTestId("fleet-view-page-refused-page"), "a new press clears the refusal").toBeNull();
+    expect(page.runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(page.runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "page", text: exact }));
   });
 });

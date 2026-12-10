@@ -234,13 +234,13 @@ describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
 
 describe("desktop/fleet-view — a long prompt's preview is read with the keyboard (PR #2759 review)", () => {
   /** The real bridge in an iframe's DOM, whose parent is this window, so a message the app sends the page comes from its parent. */
-  function keyedPage() {
+  function keyedPage(html = '<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="other">Other</button>') {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const doc = iframe.contentDocument!;
     const win = iframe.contentWindow! as Window & typeof globalThis;
     doc.documentElement.setAttribute("data-fleet-component", "page");
-    doc.body.innerHTML = '<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="other">Other</button>';
+    doc.body.innerHTML = html;
     const posted = vi.spyOn(window, "postMessage").mockImplementation(() => undefined);
     new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, window, win.Element, win.getComputedStyle.bind(win), undefined);
     const tell = (scrollable: boolean, source: Window = window) => win.dispatchEvent(new win.MessageEvent("message", { source, data: { type: FLEET_PAGE_PREVIEW, scrollable } }));
@@ -276,6 +276,35 @@ describe("desktop/fleet-view — a long prompt's preview is read with the keyboa
       button.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
       page.tell(false);
       expect(page.press(button, "PageDown"), "a preview that shows everything leaves Page Down to the view").toBe(false);
+      expect(page.scrolls()).toEqual([1, -1]);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: tab to a page button with a long prompt, then move the pointer over the page's own text and later onto another button, and press Page Down each time. The pointer still clears or replaces the preview, but Page Down on the focused button first brings that button's preview back, and once the frame says it has more, scrolls it; it never scrolls another button's preview.
+  it("desktop/fleet-view/047: the pointer moving elsewhere does not take the focused button's preview keys", () => {
+    const page = keyedPage('<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="next" data-fleet-prompt="Next">Next</button><p id="prose">Notes</p>');
+    const hovers = () => page.posted.mock.calls.map(([message]) => message as { type?: string; kind?: string; text?: string }).filter((message) => message.type === FLEET_PAGE_HOVER);
+    try {
+      const button = page.doc.getElementById("long")!;
+      button.focus();
+      button.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      page.tell(true);
+      page.doc.getElementById("prose")!.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      expect(hovers().at(-1), "the pointer on the page's text clears the preview, as before").toMatchObject({ kind: "none" });
+      expect(page.press(button, "PageDown"), "Page Down on the focused button is still the preview's").toBe(true);
+      expect(hovers().at(-1), "it brings the focused button's preview back").toMatchObject({ kind: "prompt", text: "Line 1\nLine 2" });
+      expect(page.scrolls(), "what the frame said of the cleared preview is not about the restored one").toEqual([]);
+      page.tell(true);
+      expect(page.press(button, "PageDown")).toBe(true);
+      expect(page.scrolls()).toEqual([1]);
+      page.doc.getElementById("next")!.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      expect(hovers().at(-1), "the pointer on another button shows that button's preview").toMatchObject({ kind: "prompt", text: "Next" });
+      page.tell(true);
+      expect(page.press(button, "PageUp"), "Page Up on the focused button is still the preview's").toBe(true);
+      expect(page.scrolls(), "the other button's preview is never scrolled by the focused button's keys").toEqual([1]);
+      expect(hovers().at(-1)).toMatchObject({ kind: "prompt", text: "Line 1\nLine 2" });
+      page.tell(true);
+      expect(page.press(button, "PageUp")).toBe(true);
       expect(page.scrolls()).toEqual([1, -1]);
     } finally { page.remove(); }
   });

@@ -257,6 +257,23 @@ test("desktop/fleet-view/047 — the whole of a long prompt is read with the key
   await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual([prompt]);
 });
 
+/// Scenario: in a 600px-tall window, tab to a page button that sends a thirty-line prompt, then move the pointer over the page's own content beside the button, which clears the Sends to preview. In Chromium and WebKit, Page Down on the still-focused button brings its preview back and scrolls it to the prompt's last line, without scrolling the view or sending anything.
+test("desktop/fleet-view/047 — the focused button's Page Down survives the pointer moving over the page", async ({ page }) => {
+  const { prompt, dispatcher, button, box, preview } = await longPromptPage(page);
+  const regionTop = () => dispatcher.evaluate((el) => (el.closest(".overview-body") as HTMLElement).scrollTop);
+  const scrolled = await regionTop();
+  await button.focus();
+  await expect(preview.locator(".fleet-delivery-text")).toHaveText(prompt, { useInnerText: false });
+  await page.mouse.move(box.right + 150, (box.top + box.bottom) / 2);
+  await expect(preview, "the pointer on the page's own content clears the preview, as before").toHaveCount(0);
+  await page.keyboard.press("PageDown");
+  await expect(preview, "Page Down on the focused button brings its preview back").toBeVisible();
+  for (let turn = 0; turn < 10 && !(await lastLineShown(preview, box)).shown; turn++) await page.keyboard.press("PageDown");
+  expect((await lastLineShown(preview, box)).shown, "Page Down reaches the prompt's last line").toBe(true);
+  expect(await regionTop(), "Page Down scrolled the preview, not the view").toBe(scrolled);
+  expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
+});
+
 /// Scenario: publish an HTML page containing benign script markers and requests to fixture app-origin resources, under a fixture server with no app CSP. In Chromium and WebKit the page's own policy blocks those scripts and resource loads while the deck's real bridge still sizes the iframe and delivers a button press.
 test("desktop/fleet-view/042 — the page policy allows the bridge and blocks agent scripts and app resources", async ({ page }) => {
   const app = await dashboard(page, true);

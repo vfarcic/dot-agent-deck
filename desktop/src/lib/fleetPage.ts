@@ -27,7 +27,8 @@
  *   the focused button's preview has more than it shows
  *   ({@link FLEET_PAGE_PREVIEW}, heard only from the page's parent), Page Down
  *   and Page Up on that button post {@link FLEET_PAGE_PREVIEW_SCROLL} instead
- *   of scrolling. The frame acts only on a message whose source is its own
+ *   of scrolling; when the pointer has since cleared that button's preview or
+ *   shown another's, the key first brings the focused button's back. The frame acts only on a message whose source is its own
  *   frame's window and whose origin is the sandbox's opaque `"null"`.
  *
  * The frame's sandbox allows scripts and nothing else: no same-origin access,
@@ -130,6 +131,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   function show(el) {
     if (el === hovered) return;
     hovered = el;
+    /* What the frame said about the last preview is not about this one. */
+    previewScrolls = false;
     if (!el) { post({ type: "dot-agent-deck:fleet-hover", componentId: component, kind: "none" }); return; }
     var prompt = el.getAttribute("data-fleet-prompt");
     /* Where the button is in the frame, so the frame draws its preview beside it and never over it. */
@@ -143,9 +146,13 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     if (event.source !== parent || !event.data || event.data.type !== "dot-agent-deck:fleet-preview") return;
     previewScrolls = event.data.scrollable === true;
   });
+  /* The keys follow the focused button, not the pointer: when the pointer has since cleared its preview or moved to another button's, the key brings the focused button's preview back first, and the next one scrolls it. */
   document.addEventListener("keydown", function (event) {
-    if (!previewScrolls || !hovered || document.activeElement !== hovered || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key !== "PageDown" && event.key !== "PageUp") return;
+    if (event.altKey || event.ctrlKey || event.metaKey || (event.key !== "PageDown" && event.key !== "PageUp")) return;
+    var el = action(document.activeElement);
+    if (!el) return;
+    if (el !== hovered) { event.preventDefault(); show(el); return; }
+    if (!previewScrolls) return;
     event.preventDefault();
     post({ type: "dot-agent-deck:fleet-preview-scroll", componentId: component, by: event.key === "PageDown" ? 1 : -1 });
   }, true);
@@ -179,7 +186,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-UHCmSo8pjM5oPJStMOg6Grb7g6Tlr4PcBzoz1HgAOlI='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-q8NSR4VA6NRuilza0WdFm1+WWDF4m1yhcuj35D+2FIk='";
 
 /**
  * The page's own content security policy, the first element of its head:
