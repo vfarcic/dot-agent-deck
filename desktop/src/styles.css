@@ -2767,8 +2767,9 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-dock-receipts:has(> .fleet-dock-receipts-list:empty) { display: none; }
 .fleet-dock-receipts-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .fleet-dock.has-page .fleet-message-receipts { max-height: 12vh; overflow-y: auto; overscroll-behavior: contain; }
-/* The preview of the button under the pointer is drawn over the dock's own top, never added to its height: a dock that grew as the pointer reached a button would rise over that button and take its press. */
-.fleet-dock.has-page .fleet-page-hover { position: absolute; top: 8px; left: 4px; right: 4px; z-index: 1; max-height: calc(100% - 12px); overflow-y: auto; overscroll-behavior: contain; align-content: flex-start; background: var(--canvas); box-shadow: 0 6px 14px -10px rgb(var(--scrim-rgb) / .35); }
+/* The preview of the button under the pointer or focus is laid over the dock and, for a long text, the page above it, never added to the dock's height: a dock that grew as the pointer reached a button would rise over that button and take its press. The script (FleetView's placePreview) sets its top and height so it never covers that button; a text longer than its room scrolls. */
+.fleet-dock.has-page .fleet-page-hover { position: absolute; top: 8px; left: 4px; right: 4px; z-index: 1; max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; align-content: flex-start; background: var(--canvas); box-shadow: 0 6px 14px -10px rgb(var(--scrim-rgb) / .35); }
+.fleet-page-hover-more { position: sticky; bottom: -4px; flex-basis: 100%; padding: 2px 0; font-size: var(--text-xs); color: var(--ink-soft); background: var(--canvas); }
 /* A long sent text in the dock is drawn to its first lines; the whole text is in the DOM and its title, and is drawn in full under the pointer or the keyboard's focus. */
 .fleet-delivery-text.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; min-width: 0; }
 .fleet-delivery-text.is-clamped:hover, .fleet-delivery-text.is-clamped:focus { -webkit-line-clamp: none; line-clamp: none; overflow: visible; }

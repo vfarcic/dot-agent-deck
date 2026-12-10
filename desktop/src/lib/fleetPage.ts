@@ -20,11 +20,15 @@
  *   a part of the page scrolls this document there instead, and posts
  *   {@link FLEET_PAGE_SCROLL} so the frame scrolls the view it is in there
  *   too), the button the pointer or focus is on is posted
- *   as {@link FLEET_PAGE_HOVER} (and `kind: "none"` once the pointer and
- *   focus have left it), so the frame can show the exact text it sends, and
- *   the page's height is posted as it changes, so the frame is as tall as its
- *   page. The frame acts only on a message whose source is its own frame's
- *   window and whose origin is the sandbox's opaque `"null"`.
+ *   as {@link FLEET_PAGE_HOVER} with where it is in the frame (and
+ *   `kind: "none"` once the pointer and focus have left it), so the frame can
+ *   show the exact text it sends beside it, and the page's height is posted
+ *   as it changes, so the frame is as tall as its page. While the frame says
+ *   the focused button's preview has more than it shows
+ *   ({@link FLEET_PAGE_PREVIEW}, heard only from the page's parent), Page Down
+ *   and Page Up on that button post {@link FLEET_PAGE_PREVIEW_SCROLL} instead
+ *   of scrolling. The frame acts only on a message whose source is its own
+ *   frame's window and whose origin is the sandbox's opaque `"null"`.
  *
  * The frame's sandbox allows scripts and nothing else: no same-origin access,
  * forms, popups or top navigation. A `srcdoc` document also inherits the
@@ -41,6 +45,10 @@ export const FLEET_PAGE_COMPONENT = "HtmlPage";
 export const FLEET_PAGE_ACTION = "dot-agent-deck:fleet-action";
 /** The message type a page posts when the pointer or focus reaches or leaves one of its buttons. */
 export const FLEET_PAGE_HOVER = "dot-agent-deck:fleet-hover";
+/** The message type the frame posts to its page: whether the preview of the focused button has more text than it shows. */
+export const FLEET_PAGE_PREVIEW = "dot-agent-deck:fleet-preview";
+/** The message type a page posts when Page Down or Page Up on its focused button should scroll that button's preview. */
+export const FLEET_PAGE_PREVIEW_SCROLL = "dot-agent-deck:fleet-preview-scroll";
 /** The message type a page's height is posted as. */
 export const FLEET_PAGE_HEIGHT = "dot-agent-deck:fleet-height";
 /** The message type a page posts when a link to a part of it was followed: where that part now is, below the top of what the frame shows. */
@@ -124,9 +132,23 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     hovered = el;
     if (!el) { post({ type: "dot-agent-deck:fleet-hover", componentId: component, kind: "none" }); return; }
     var prompt = el.getAttribute("data-fleet-prompt");
-    if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt });
-    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)) });
+    /* Where the button is in the frame, so the frame draws its preview beside it and never over it. */
+    var rect = el.getBoundingClientRect();
+    if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt, top: rect.top, bottom: rect.bottom });
+    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)), top: rect.top, bottom: rect.bottom });
   }
+  /* The frame says whether the preview of the focused button has more text than it shows; while it does, Page Down and Page Up on that button scroll the preview instead of the view, so the whole text is read before a press. */
+  var previewScrolls = false;
+  window.addEventListener("message", function (event) {
+    if (event.source !== parent || !event.data || event.data.type !== "dot-agent-deck:fleet-preview") return;
+    previewScrolls = event.data.scrollable === true;
+  });
+  document.addEventListener("keydown", function (event) {
+    if (!previewScrolls || !hovered || document.activeElement !== hovered || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== "PageDown" && event.key !== "PageUp") return;
+    event.preventDefault();
+    post({ type: "dot-agent-deck:fleet-preview-scroll", componentId: component, by: event.key === "PageDown" ? 1 : -1 });
+  }, true);
   document.addEventListener("mouseover", function (event) { show(action(event.target)); }, true);
   document.addEventListener("focusin", function (event) { show(action(event.target)); }, true);
   document.addEventListener("focusout", function (event) { show(action(event.relatedTarget)); }, true);
@@ -157,7 +179,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-ypwS4mU3Ei6nCwiZYl+/tA97iZB1ar0cSC0dKll6hXs='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-UHCmSo8pjM5oPJStMOg6Grb7g6Tlr4PcBzoz1HgAOlI='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -329,7 +351,22 @@ export type FleetPageMessage =
   | { kind: "open"; actionId: string; url: string }
   | { kind: "height"; height: number }
   | { kind: "scroll"; top: number }
-  | { kind: "hover"; hovered: { kind: "prompt"; text: string } | { kind: "open"; url: string } | undefined };
+  | { kind: "hover"; hovered: ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt } | undefined }
+  | { kind: "preview-scroll"; by: 1 | -1 };
+
+/** Where a hovered or focused button is, in CSS pixels below the top of what its frame shows. */
+export interface FleetPageButtonAt {
+  top: number;
+  bottom: number;
+}
+
+/** A button's place as its page posted it, when both edges are finite and in order, kept within the tallest frame. */
+function buttonAt(record: Record<string, unknown>): { at?: FleetPageButtonAt } {
+  const { top, bottom } = record;
+  if (typeof top !== "number" || typeof bottom !== "number" || !Number.isFinite(top) || !Number.isFinite(bottom) || bottom < top) return {};
+  const clamp = (value: number) => Math.min(FLEET_PAGE_MAX_HEIGHT, Math.max(-FLEET_PAGE_MAX_HEIGHT, value));
+  return { at: { top: clamp(top), bottom: clamp(bottom) } };
+}
 
 /** A page's message, or `undefined` when it is not one the frame acts on. */
 export function fleetPageMessage(data: unknown): FleetPageMessage | undefined {
@@ -343,9 +380,12 @@ export function fleetPageMessage(data: unknown): FleetPageMessage | undefined {
     return typeof record.top === "number" && Number.isFinite(record.top) ? { kind: "scroll", top: Math.min(FLEET_PAGE_MAX_HEIGHT, Math.max(0, record.top)) } : undefined;
   }
   if (record.type === FLEET_PAGE_HOVER) {
-    if (record.kind === "prompt" && typeof record.text === "string" && record.text.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "prompt", text: record.text } };
-    if (record.kind === "open" && typeof record.url === "string" && record.url.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "open", url: record.url } };
+    if (record.kind === "prompt" && typeof record.text === "string" && record.text.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "prompt", text: record.text, ...buttonAt(record) } };
+    if (record.kind === "open" && typeof record.url === "string" && record.url.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "open", url: record.url, ...buttonAt(record) } };
     return { kind: "hover", hovered: undefined };
+  }
+  if (record.type === FLEET_PAGE_PREVIEW_SCROLL) {
+    return record.by === 1 || record.by === -1 ? { kind: "preview-scroll", by: record.by } : undefined;
   }
   if (record.type !== FLEET_PAGE_ACTION) return undefined;
   if (record.kind === "prompt") {

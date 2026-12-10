@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
@@ -229,5 +229,66 @@ describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
     for (const refused of ["javascript:alert(1)", "file:///etc/passwd", "/relative", "https://u:p@example.com", "data:text/html,x", ""]) {
       expect(fleetWebAddress(refused), refused).toBeUndefined();
     }
+  });
+});
+
+describe("desktop/fleet-view — a long prompt's preview is read with the keyboard (PR #2759 review)", () => {
+  /** The real bridge in an iframe's DOM, whose parent is this window, so a message the app sends the page comes from its parent. */
+  function keyedPage() {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const win = iframe.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = '<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="other">Other</button>';
+    const posted = vi.spyOn(window, "postMessage").mockImplementation(() => undefined);
+    new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, window, win.Element, win.getComputedStyle.bind(win), undefined);
+    const tell = (scrollable: boolean, source: Window = window) => win.dispatchEvent(new win.MessageEvent("message", { source, data: { type: FLEET_PAGE_PREVIEW, scrollable } }));
+    const press = (target: Element, key: string) => {
+      const event = new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const scrolls = () => posted.mock.calls.map(([message]) => message as { type?: string; by?: number }).filter((message) => message.type === FLEET_PAGE_PREVIEW_SCROLL).map((message) => message.by);
+    return { doc, win, posted, tell, press, scrolls, remove: () => iframe.remove() };
+  }
+
+  /// Scenario: tab to a page button whose preview the frame says has more than it shows, and press Page Down and Page Up. The bridge keeps the keys from scrolling the view and asks the frame to scroll the preview instead; with no such word from the frame, from anything but the page's parent, or on an element that is not the previewed button, the keys do what they always do.
+  it("desktop/fleet-view/047: Page Down and Page Up on the focused button scroll its preview", () => {
+    const page = keyedPage();
+    try {
+      const button = page.doc.getElementById("long")!;
+      button.focus();
+      button.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      expect(page.posted).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Line 1\nLine 2" }), "*");
+      expect(page.press(button, "PageDown"), "with no word from the frame, Page Down scrolls as usual").toBe(false);
+      page.tell(true, page.win);
+      expect(page.press(button, "PageDown"), "a word from anything but the page's parent is not heard").toBe(false);
+      page.tell(true);
+      expect(page.press(button, "PageDown"), "Page Down scrolls the preview, not the view").toBe(true);
+      expect(page.press(button, "PageUp")).toBe(true);
+      expect(page.press(button, "ArrowDown"), "other keys are the page's").toBe(false);
+      expect(page.scrolls()).toEqual([1, -1]);
+      const other = page.doc.getElementById("other")!;
+      other.focus();
+      expect(page.press(other, "PageDown"), "an element that is not the previewed button keeps its keys").toBe(false);
+      button.focus();
+      button.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      page.tell(false);
+      expect(page.press(button, "PageDown"), "a preview that shows everything leaves Page Down to the view").toBe(false);
+      expect(page.scrolls()).toEqual([1, -1]);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page posts where its hovered button is, and asks for its preview to scroll. The frame takes the button's place only as two finite edges in order, kept within the tallest frame, and a scroll only by one step either way.
+  it("desktop/fleet-view/047: the frame reads a button's place and a preview scroll only in bounds", () => {
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge", top: 40, bottom: 70 })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge", at: { top: 40, bottom: 70 } } });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "open", url: "https://example.com", top: -1e9, bottom: 1e9 })).toEqual({ kind: "hover", hovered: { kind: "open", url: "https://example.com", at: { top: -FLEET_PAGE_MAX_HEIGHT, bottom: FLEET_PAGE_MAX_HEIGHT } } });
+    for (const [top, bottom] of [[70, 40], [Number.NaN, 4], [0, Number.POSITIVE_INFINITY], ["0", 4]]) {
+      expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge", top, bottom })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge" } });
+    }
+    expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: 1 })).toEqual({ kind: "preview-scroll", by: 1 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: -1 })).toEqual({ kind: "preview-scroll", by: -1 });
+    for (const by of [0, 2, 1e9, "1", undefined]) expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by })).toBeUndefined();
   });
 });

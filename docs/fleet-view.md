@@ -33,7 +33,7 @@ A dispatcher usually sends a **page** it designed for what is going on, laid out
 
 The page acts through its buttons and links, and nothing else in it runs:
 
-- **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** line under the page. Pressing it sends that text to the dispatcher, the way any [press](#act-on-it) goes.
+- **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** box laid over the foot of the page, beside the button and never over it. A long text shows whole. When it is longer than the window has room for, the box says so: move the pointer onto it and scroll, or press Page Down and Page Up while the button has focus. Pressing the button sends that text to the dispatcher, the way any [press](#act-on-it) goes.
 - **A link** opens its web page in your browser, and shows its address the same way before you press it. Only `http` and `https` addresses open; if one does not, the page says why under it. A link to a part of the page scrolls there.
 
 A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispatcher for a smaller one; the message box still works.

@@ -844,3 +844,70 @@ describe("desktop/fleet-view — a page's section links scroll only the dashboar
     for (const spy of [...otherWindow, ...windowScrolls]) expect(spy).not.toHaveBeenCalled();
   });
 });
+
+describe("desktop/fleet-view — a long page prompt is read whole before a press (PR #2759 review)", () => {
+  const LONG = Array.from({ length: 25 }, (_, line) => `Line ${line + 1} of a long instruction — keep café and \`main\`.`).join("\n");
+
+  function pagePreview() {
+    render(<AgentOverview runtime={fleetRuntime(htmlPageViews())} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const iframe = screen.getByTestId(`fleet-view-dispatcher-${PANE}`).querySelector("iframe")!;
+    const post = (data: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { componentId: "page", ...data } })); });
+    return {
+      iframe,
+      hover: (text = LONG) => post({ type: "dot-agent-deck:fleet-hover", kind: "prompt", text, top: 300, bottom: 330 }),
+      leave: () => post({ type: "dot-agent-deck:fleet-hover", kind: "none" }),
+      pageDown: (by: 1 | -1) => post({ type: "dot-agent-deck:fleet-preview-scroll", by }),
+      preview: () => screen.queryByTestId("fleet-view-page-hover-page"),
+    };
+  }
+
+  /// Scenario: a page button that sends a prompt of twenty-five lines is pointed at. Its Sends to preview holds the whole prompt, every line of it, exactly as the button sends it.
+  it("desktop/fleet-view/047: a prompt of more than twenty lines is in the preview whole", () => {
+    const page = pagePreview();
+    page.hover();
+    const text = page.preview()!.querySelector(".fleet-delivery-text")!;
+    expect(text.textContent, "the preview holds the exact, whole prompt").toBe(LONG);
+    expect(text.textContent!.split("\n")).toHaveLength(25);
+  });
+
+  /// Scenario: point at a page button with a long prompt, then move the pointer off the page and onto its preview. The preview stays through the grace period and for as long as the pointer is on it, so it can be scrolled, and goes once the pointer leaves it; a pointer that leaves the page for anywhere else lets it go after the grace period.
+  it("desktop/fleet-view/047: the preview survives the pointer moving from the page into it", () => {
+    const page = pagePreview();
+    vi.useFakeTimers();
+    try {
+      page.hover();
+      page.leave();
+      expect(page.preview(), "leaving the page does not drop the preview at once").not.toBeNull();
+      fireEvent.mouseEnter(page.preview()!);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(page.preview(), "the preview stays while the pointer is on it").not.toBeNull();
+      expect(page.preview()!.querySelector(".fleet-delivery-text")!.textContent).toBe(LONG);
+      fireEvent.mouseLeave(page.preview()!);
+      expect(page.preview(), "leaving the preview lets it go").toBeNull();
+      page.hover();
+      page.leave();
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(page.preview(), "a pointer that went elsewhere lets the preview go after the grace period").toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /// Scenario: tab to a page button whose prompt is longer than its preview's room and press Page Down, then Page Up. The frame tells the page the preview has more than it shows, the preview says how to read the rest, and each key scrolls the preview by most of what it shows.
+  it("desktop/fleet-view/047: Page Down on the focused button reaches the rest of the text", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 1000 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 200 : 0; });
+    const page = pagePreview();
+    const told = vi.spyOn(page.iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    page.hover();
+    const preview = page.preview()!;
+    expect(told, "the page is told its focused button's preview has more than it shows").toHaveBeenLastCalledWith({ type: "dot-agent-deck:fleet-preview", scrollable: true }, "*");
+    expect(within(preview).getByTestId("fleet-view-page-hover-more-page")).toHaveTextContent(/Page Down/);
+    expect(preview.scrollTop).toBe(0);
+    page.pageDown(1);
+    expect(preview.scrollTop, "Page Down scrolls the preview by most of what it shows").toBe(180);
+    page.pageDown(-1);
+    expect(preview.scrollTop, "Page Up scrolls it back").toBe(0);
+  });
+});

@@ -20852,6 +20852,13 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** the hover and focus expansion of a clamped text, or the order of the receipts once scrolled.
 - **Platform coverage:** browser-independent React behavior; Chromium and WebKit for layout and hit testing.
 
+##### desktop/fleet-view/047 — A long page prompt is read whole, with the pointer and the keyboard, before a press.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`, real overview; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; a catalog-three HTML page whose button sends a prompt of 25 (jsdom) or 30 (browser) lines.
+- **Asserts:** the Sends to preview holds the whole prompt; it survives the pointer leaving the page for its grace period and for as long as the pointer is on it, and goes once the pointer leaves it or, having gone elsewhere, after the grace period; the frame tells the page when the focused button's preview has more than it shows, the preview says how to read the rest, and Page Down and Page Up then scroll the preview by most of what it shows instead of the view, heard only from the page's parent and only on the previewed button; the frame reads a button's place and a preview scroll only in bounds; in a 600px-tall browser window, with the button right above the dock, the preview never covers the button or moves the dock's top, the prompt's last line is reached by the wheel over the preview and by Page Down on the focused button without scrolling the view, reading sends nothing, and the button then takes a pointer press and an Enter that reach the dispatcher.
+- **Does not assert:** screen-reader output, a button whose place the page cannot report (an image map's area), or a preview kept in place while the view scrolls under it.
+- **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for layout, hit testing and keys.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.

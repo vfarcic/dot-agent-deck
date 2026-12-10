@@ -6,7 +6,7 @@ import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentC
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge, type FleetPageButtonAt } from "../lib/fleetPage";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -1232,10 +1232,18 @@ interface DrawContext {
   /** PRD #2737 — a page press refused before anything was sent, by the page's component id, drawn in the dock. */
   pageRefused?: ReadonlyMap<string, string>;
   setPageRefused?: (componentId: string, why: string | undefined) => void;
+  /** PRD #2737 — each page's frame and the preview drawn for it, by the page's component id, so the preview is placed beside the button it describes and the page's keys can scroll it. */
+  pageElements?: FleetPageElements;
+}
+
+/** A dispatcher's page frames and their previews, by the page's component id. */
+interface FleetPageElements {
+  frames: Map<string, HTMLIFrameElement>;
+  previews: Map<string, HTMLElement>;
 }
 
 /** PRD #2737 — a page button under the pointer or focus: the exact prompt it sends, or the address it opens. */
-type FleetPageHovered = { kind: "prompt"; text: string } | { kind: "open"; url: string };
+type FleetPageHovered = ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt };
 
 /** The latest delivery of the text a control sent. */
 function latestDelivery(deliveries: readonly FleetDelivery[], sourceComponentId: string): FleetDelivery | undefined {
@@ -1515,6 +1523,12 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         now.setPageHover?.(node.id, message.hovered);
         return;
       }
+      if (message.kind === "preview-scroll") {
+        /* Page Down or Page Up on the focused button: its preview scrolls by most of what it shows, so a text longer than the preview is read without pressing. */
+        const preview = now.pageElements?.previews.get(node.id);
+        if (preview) preview.scrollTop += message.by * Math.max(preview.clientHeight * 0.9, 1);
+        return;
+      }
       if (message.kind === "prompt") {
         /* A press refused before it was sent (the button's last press still waits for the deck, or was not confirmed) says so in the dock; a send's own answer is already drawn there as its line or its Not confirmed block. */
         now.setPageRefused?.(node.id, undefined);
@@ -1535,8 +1549,12 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       }, { text: message.url });
     };
     window.addEventListener("message", listen);
+    const frames = latest.current.pageElements?.frames;
+    const drawn = frame.current;
+    if (drawn) frames?.set(node.id, drawn);
     return () => {
       window.removeEventListener("message", listen);
+      if (drawn && frames?.get(node.id) === drawn) frames?.delete(node.id);
       /* A page replaced or removed takes its Sends to preview and its refusal with it: the dock never describes a button that is gone. */
       latest.current.setPageHover?.(node.id, undefined);
       latest.current.setPageRefused?.(node.id, undefined);
@@ -1645,23 +1663,122 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   );
 }
 
+/** How long a page button's preview stays once the pointer has left the page, so the pointer can reach the preview and scroll it (PR #2759 review). */
+const FLEET_PREVIEW_GRACE_MS = 500;
+/** The tallest a page button's preview is drawn, as a share of the window. */
+const FLEET_PREVIEW_SHARE = 0.6;
+/** The room kept between a preview and the button it describes, and the edge of the view, in CSS pixels. */
+const FLEET_PREVIEW_GAP = 6;
+
+/**
+ * Where a page button's preview is drawn, laid over the page and the dock and
+ * never adding to the dock's height. Its foot stays at the dock's foot and its
+ * top rises as far as the text needs, up to {@link FLEET_PREVIEW_SHARE} of the
+ * window, but never over the button it describes: when the text does not fit
+ * between that button and the dock's foot and more room is above the button,
+ * it is drawn above the button instead. A button whose place is not known
+ * keeps the preview within the dock. A text longer than its room scrolls.
+ */
+function placePreview(preview: HTMLElement, dock: HTMLElement, region: HTMLElement | null, frame: HTMLIFrameElement | undefined, at: FleetPageButtonAt | undefined) {
+  preview.style.top = "";
+  preview.style.maxHeight = "none";
+  const natural = preview.offsetHeight;
+  const dockBox = dock.getBoundingClientRect();
+  const viewTop = Math.max(region?.getBoundingClientRect().top ?? 0, 0) + FLEET_PREVIEW_GAP;
+  const floor = dockBox.bottom - 4;
+  const cap = window.innerHeight * FLEET_PREVIEW_SHARE;
+  const frameBox = frame?.getBoundingClientRect();
+  const button = frame && frameBox && at ? { top: frameBox.top + frame.clientTop + at.top, bottom: frameBox.top + frame.clientTop + at.bottom } : undefined;
+  const dockTop = dockBox.top + 8;
+  const belowTop = Math.max(viewTop, button ? button.bottom + FLEET_PREVIEW_GAP : dockTop);
+  const below = floor - belowTop;
+  const above = button ? button.top - FLEET_PREVIEW_GAP - viewTop : 0;
+  let top: number;
+  let height: number;
+  if (natural <= Math.min(below, cap) || below >= above || button === undefined) {
+    height = Math.max(0, Math.min(natural, cap, below));
+    top = Math.max(belowTop, Math.min(dockTop, floor - height));
+  } else {
+    height = Math.max(0, Math.min(natural, cap, above));
+    top = button.top - FLEET_PREVIEW_GAP - height;
+  }
+  preview.style.top = `${top - dockBox.top}px`;
+  preview.style.maxHeight = `${height}px`;
+}
+
 /**
  * PRD #2737 — the exact text of the page button under the pointer or focus,
- * drawn by the frame over the top of the dock, so what a press sends is read
- * before it is pressed, however many receipts the dock keeps. It is laid over
- * the dock rather than added to it: a dock that grew as the pointer reached a
- * button would rise over that button and take its press (PR #2759 review). A
- * text longer than the dock scrolls inside it.
+ * drawn by the frame over the page and the dock, so what a press sends is read
+ * whole before it is pressed, however many receipts the dock keeps. It is
+ * laid over them rather than added to the dock: a dock that grew as the
+ * pointer reached a button would rise over that button and take its press, so
+ * the preview is never drawn over the button either ({@link placePreview}).
+ * A text longer than even that room scrolls, and stays readable (PR #2759
+ * review): the preview stays a moment after the pointer leaves the page, and
+ * for as long as the pointer is on it, so the pointer can scroll it; and
+ * while the button has the keyboard's focus, Page Down and Page Up scroll it
+ * (the page's bridge), and the preview says so.
  */
 function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
-  const hovered = ctx.pageHover?.get(node.id);
+  const reported = ctx.pageHover?.get(node.id);
+  /* What the page last reported, held for the grace period after it reports nothing, and while the pointer is on the preview. */
+  const [seen, setSeen] = useState(reported);
+  const [held, setHeld] = useState<FleetPageHovered | undefined>(undefined);
+  /* What was reported when this preview was drawn for a new revision of the view belongs to the page it replaced, whose frame is clearing it: never held. */
+  const [replaced] = useState(reported);
+  if (seen !== reported) {
+    setSeen(reported);
+    setHeld(reported === undefined && seen !== replaced ? seen : undefined);
+  }
+  const inside = useRef(false);
+  useEffect(() => {
+    if (held === undefined || reported !== undefined) return;
+    const timer = window.setTimeout(() => { if (!inside.current) setHeld(undefined); }, FLEET_PREVIEW_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [held, reported]);
+  const hovered = reported ?? held;
+  const [more, setMore] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const elements = ctx.pageElements;
+  useLayoutEffect(() => {
+    const preview = box.current;
+    if (!preview) return;
+    elements?.previews.set(node.id, preview);
+    const region = preview.closest<HTMLElement>(FLEET_SCROLL_REGION);
+    const place = () => {
+      const frame = elements?.frames.get(node.id);
+      if (preview.parentElement) placePreview(preview, preview.parentElement, region, frame, hovered?.at);
+      const scrollable = preview.scrollHeight > preview.clientHeight + 1;
+      setMore(scrollable);
+      frame?.contentWindow?.postMessage({ type: FLEET_PAGE_PREVIEW, scrollable }, "*");
+    };
+    place();
+    region?.addEventListener("scroll", place, { passive: true });
+    window.addEventListener("resize", place);
+    return () => {
+      region?.removeEventListener("scroll", place);
+      window.removeEventListener("resize", place);
+      if (elements?.previews.get(node.id) === preview) elements.previews.delete(node.id);
+      elements?.frames.get(node.id)?.contentWindow?.postMessage({ type: FLEET_PAGE_PREVIEW, scrollable: false }, "*");
+    };
+  }, [hovered, more, elements, node.id]);
   if (hovered === undefined) return null;
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   return (
-    <div className="fleet-page-hover" data-testid={`fleet-view-page-hover-${domIdentity(node.id)}`}>
+    <div
+      ref={box}
+      className="fleet-page-hover"
+      data-testid={`fleet-view-page-hover-${domIdentity(node.id)}`}
+      onMouseEnter={() => { inside.current = true; }}
+      onMouseLeave={() => {
+        inside.current = false;
+        if (reported === undefined) setHeld(undefined);
+      }}
+    >
       {hovered.kind === "prompt"
         ? <><span className="fleet-page-hover-label">Sends to {name}:</span><span className="fleet-delivery-text"><ExactText text={clampText(hovered.text, FLEET_LIMITS.sentText)} /></span></>
         : <><span className="fleet-page-hover-label">Opens in your browser:</span><span className="fleet-delivery-text">{displayText(hovered.url, FLEET_LIMITS.sentText)}</span></>}
+      {more && <span className="fleet-page-hover-more" data-testid={`fleet-view-page-hover-more-${domIdentity(node.id)}`}>Longer than this box: scroll it, or press Page Down and Page Up while the button has focus.</span>}
     </div>
   );
 }
@@ -2270,6 +2387,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   }, [values, view.data]);
   const [pageHover, setPageHoverMap] = useState<ReadonlyMap<string, FleetPageHovered>>(() => new Map());
   const setPageHover = (componentId: string, hovered: FleetPageHovered | undefined) => setPageHoverMap((current) => keyedSet(current, componentId, hovered));
+  const pageElements = useRef<FleetPageElements>({ frames: new Map(), previews: new Map() }).current;
   const [pageRefused, setPageRefusedMap] = useState<ReadonlyMap<string, string>>(() => new Map());
   const setPageRefused = (componentId: string, why: string | undefined) => setPageRefusedMap((current) => keyedSet(current, componentId, why));
   const ctx: DrawContext = {
@@ -2277,6 +2395,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
     setPageHover,
     pageRefused,
     setPageRefused,
+    pageElements,
     dispatcher,
     group: `fleet:${domIdentity(dispatcher.view?.viewId ?? "")}:${instance}`,
     view,
@@ -2302,7 +2421,8 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
       {/* PRD #2737 — the frame's own dock, outside what the dispatcher composed: a page press's progress, then the message box, kept in view as the page scrolls. However many outcomes it keeps, the progress scrolls in its own area of at most a share of the window, newest at the foot, so it never covers the page or pushes the message box away (PR #2759 review). */}
       <div className={`fleet-dock${pages.length > 0 ? " has-page" : ""}`}>
-        {dispatcher.view && pages.map((page) => <PagePreview key={page.id} node={page} ctx={ctx} />)}
+        {/* Keyed by the view's revision too: a preview held after the pointer left never describes a page the dispatcher has since replaced. */}
+        {dispatcher.view && pages.map((page) => <PagePreview key={`${page.id}\u0000${dispatcher.view?.viewId}\u0000${dispatcher.view?.revision}`} node={page} ctx={ctx} />)}
         {dispatcher.view && pages.length > 0 && (
           <div className="fleet-dock-receipts" data-testid={`fleet-view-dock-receipts-${domIdentity(dispatcher.dispatcherPaneId)}`}>
             <div className="fleet-dock-receipts-list">{pages.map((page) => <PageProgress key={page.id} node={page} ctx={ctx} />)}</div>
