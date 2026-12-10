@@ -509,6 +509,11 @@ pub(crate) struct LineFilter {
     mail: bool,
     /// A receiver's request went: every later line is one of its controls.
     controls: bool,
+    /// A line went to the daemon. Review S4: a mail verb goes only as a
+    /// connection's first line, the one the relay sends the host's word on
+    /// who opened the connection before ([`opens_with_mail`]); later on the
+    /// same connection the daemon would read it without that word.
+    forwarded: bool,
 }
 
 impl LineFilter {
@@ -519,6 +524,7 @@ impl LineFilter {
             partial: Vec::new(),
             mail: false,
             controls: false,
+            forwarded: false,
         }
     }
 
@@ -551,10 +557,25 @@ impl LineFilter {
                     return out;
                 }
             };
+            // Review N3: the bound holds for a line whose newline came in the
+            // same chunk as its excess, not only for one still waiting for it.
+            if line.strip_suffix(b"\n").unwrap_or(&line).len() > MAX_HOOK_BYTES {
+                tracing::warn!(
+                    limit = MAX_HOOK_BYTES,
+                    "agent link: refused a hook line longer than the deck reads"
+                );
+                out.refusal = Some(Vec::new());
+                return out;
+            }
             let sorted = if self.controls {
                 control_line(&line)
             } else {
-                classify_with(&line, &self.owner, self.agent_type.as_deref(), self.mail)
+                classify_with(
+                    &line,
+                    &self.owner,
+                    self.agent_type.as_deref(),
+                    self.mail && !self.forwarded,
+                )
             };
             match sorted {
                 Line::Skip => {}
@@ -562,6 +583,7 @@ impl LineFilter {
                     if !self.controls && opens_receiver(&bytes) {
                         self.controls = true;
                     }
+                    self.forwarded = true;
                     out.forward.extend_from_slice(&bytes)
                 }
                 Line::Drop(why) => tracing::warn!(
@@ -785,6 +807,7 @@ fn bind_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     fn owner() -> StatusOwner {
         StatusOwner {
@@ -896,5 +919,63 @@ mod tests {
         let out = filter.feed(&input, false);
         assert!(out.forward.is_empty());
         assert_eq!(out.refusal, Some(Vec::new()));
+    }
+
+    /// `substrate/mail/005`: a mail verb goes only as the first line of its
+    /// hook connection, the one the relay sends the host's word on who opened
+    /// it before (review S4).
+    ///
+    /// Scenario: Feed a mail-capable hook connection a mail verb as its first line, and another connection a status line followed by a mail verb. The first goes to the daemon; on the second the status line goes, and the mail verb is refused and ends the connection, so it never reaches the daemon without the host's word on who sent it.
+    #[spec("substrate/mail/005")]
+    #[test]
+    fn mail_005_a_mail_verb_goes_only_as_the_first_line() {
+        let mail = br#"{"message_type":"inbox_list"}"#;
+        let mut filter = LineFilter::new(owner(), None).mail(true);
+        let mut input = mail.to_vec();
+        input.push(b'\n');
+        let out = filter.feed(&input, false);
+        assert!(out.refusal.is_none(), "{out:?}");
+        assert!(
+            opens_with_mail(&out.forward),
+            "the first-line mail verb goes"
+        );
+
+        let status = br#"{"session_id":"s","agent_type":"claude_code","event_type":"thinking","timestamp":"2026-12-08T00:00:00Z"}"#;
+        let mut filter = LineFilter::new(owner(), None).mail(true);
+        let mut input = status.to_vec();
+        input.push(b'\n');
+        input.extend_from_slice(mail);
+        input.push(b'\n');
+        let out = filter.feed(&input, false);
+        assert!(
+            out.refusal.is_some(),
+            "a later mail verb is refused: {out:?}"
+        );
+        let forwarded = String::from_utf8(out.forward).unwrap();
+        assert_eq!(forwarded.lines().count(), 1, "{forwarded}");
+        assert!(!forwarded.contains("inbox_list"), "{forwarded}");
+    }
+
+    /// `substrate/commands/003`: a hook line longer than the deck reads is
+    /// refused whether or not its newline came in the same chunk (review N3).
+    ///
+    /// Scenario: Feed a hook connection a line just under the deck's hook limit without its newline, then a chunk that ends the line with a newline and takes it past the limit. The line is refused and nothing is forwarded; a line of exactly the limit still goes.
+    #[spec("substrate/commands/003")]
+    #[test]
+    fn commands_003_an_over_long_line_is_refused_when_its_newline_arrives() {
+        let mut filter = LineFilter::new(owner(), None);
+        let head = vec![b' '; MAX_HOOK_BYTES - 10];
+        assert_eq!(filter.feed(&head, false), Filtered::default());
+        let mut tail = vec![b' '; 100];
+        tail.push(b'\n');
+        let out = filter.feed(&tail, false);
+        assert!(out.forward.is_empty());
+        assert_eq!(out.refusal, Some(Vec::new()), "the long line is refused");
+
+        let mut filter = LineFilter::new(owner(), None);
+        let mut exact = vec![b' '; MAX_HOOK_BYTES];
+        exact.push(b'\n');
+        let out = filter.feed(&exact, false);
+        assert!(out.refusal.is_none(), "a line at the limit is read");
     }
 }
