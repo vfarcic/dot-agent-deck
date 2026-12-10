@@ -21446,7 +21446,7 @@ impl AgentPtyRegistry {
         agent_id: &str,
         termination: Option<crate::inbox_display::PaneTermination>,
     ) {
-        let (bytes, rows, cols) = {
+        let (bytes, rows, cols, placement) = {
             let inner = self.inner.lock();
             let Some(agent) = inner.agents.get(agent_id) else {
                 return;
@@ -21459,7 +21459,14 @@ impl AgentPtyRegistry {
             {
                 return;
             }
-            (agent.bus.snapshot(), agent.pty_rows, agent.pty_cols)
+            // PRD #2662 M3: read now, as the pane ends, so a link lost
+            // later does not say it ended this role.
+            (
+                agent.bus.snapshot(),
+                agent.pty_rows,
+                agent.pty_cols,
+                agent.placement.as_ref().map(|source| source.view()),
+            )
         };
         let last_output = crate::pane_screen_text::visible_tail_lines(
             &bytes,
@@ -21474,6 +21481,7 @@ impl AgentPtyRegistry {
             agent.ending = Some(crate::ended_role::PaneEnding {
                 termination,
                 last_output,
+                placement: crate::ended_role::placement_at_end(placement),
             });
         }
     }
@@ -21570,7 +21578,18 @@ impl AgentPtyRegistry {
                 if pane_has_live_agent(pane_id) {
                     return None;
                 }
-                let ending = agent.ending.clone().unwrap_or_default();
+                // PRD #2662 M3: an ending not settled yet reads the
+                // placement as it is now.
+                let ending =
+                    agent
+                        .ending
+                        .clone()
+                        .unwrap_or_else(|| crate::ended_role::PaneEnding {
+                            placement: crate::ended_role::placement_at_end(
+                                agent.placement.as_ref().map(|source| source.view()),
+                            ),
+                            ..Default::default()
+                        });
                 Some((
                     id.parse::<u64>().unwrap_or(0),
                     crate::ended_role::EndedRole {
@@ -21583,6 +21602,7 @@ impl AgentPtyRegistry {
                         display_title: display_title.clone(),
                         termination: ending.termination,
                         last_output: ending.last_output,
+                        placement: ending.placement,
                     },
                 ))
             })
@@ -26382,6 +26402,111 @@ mod spawn_tests {
              that follows must find nothing registered and must not fabricate a crashed record"
         );
 
+        registry.shutdown_all();
+    }
+
+    /// PRD #2662 M3: a placement a test sets, standing in for a remote
+    /// agent's link.
+    struct SetPlacement(std::sync::Mutex<PlacementView>);
+
+    impl PlacementSource for SetPlacement {
+        fn view(&self) -> PlacementView {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// PRD #2662 M3: an ended Substrate role keeps its mark, read when its
+    /// pane ended: `link lost` for the role whose link the deck lost for good,
+    /// plain `Substrate` for the one that ended any other way, even when its
+    /// link is lost after it ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ended_roles_keep_the_substrate_mark_and_say_link_lost_only_for_a_lost_link() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let gate = tempfile::tempdir().unwrap();
+        let release = gate.path().join("release");
+        let command: &'static str = Box::leak(
+            format!(
+                "sh -c 'while [ ! -f {} ]; do sleep 0.02; done; exit 1'",
+                release.display()
+            )
+            .into_boxed_str(),
+        );
+        let role = |pane: &str, index: usize, name: &str| SpawnOptions {
+            command: Some(command),
+            env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
+            tab_membership: Some(TabMembership::Orchestration {
+                name: "mixed".to_string(),
+                role_index: index,
+                role_name: name.to_string(),
+                is_start_role: index == 0,
+                orchestration_cwd: None,
+                display_title: None,
+                orchestration_id: Some("orch-2662".to_string()),
+            }),
+            ..SpawnOptions::default()
+        };
+        let lost = registry
+            .spawn_agent(role("pane-coder", 1, "coder"))
+            .expect("spawn the role whose link is lost");
+        let other = registry
+            .spawn_agent(role("pane-reviewer", 2, "reviewer"))
+            .expect("spawn the role that ends otherwise");
+        let set = |link| {
+            Arc::new(SetPlacement(std::sync::Mutex::new(PlacementView {
+                link,
+                ..PlacementView::starting_in_substrate()
+            })))
+        };
+        let lost_link = set(LinkView::Failed);
+        let other_link = set(LinkView::Connected);
+        {
+            let mut inner = registry.inner.lock();
+            inner.agents.get_mut(&lost).unwrap().placement =
+                Some(lost_link.clone() as Arc<dyn PlacementSource>);
+            inner.agents.get_mut(&other).unwrap().placement =
+                Some(other_link.clone() as Arc<dyn PlacementSource>);
+        }
+        std::fs::write(&release, "go").unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let settled = |registry: &AgentPtyRegistry| {
+            let ended = registry.ended_roles();
+            (ended.len() == 2 && ended.iter().all(|role| role.termination.is_some()))
+                .then_some(ended)
+        };
+        let ended = loop {
+            if let Some(ended) = settled(&registry) {
+                break ended;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "both roles end: {:?}",
+                registry.ended_roles()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let badge = |ended: &[crate::ended_role::EndedRole], id: &str| {
+            ended
+                .iter()
+                .find(|role| role.agent_id == id)
+                .and_then(|role| role.placement.as_ref())
+                .map(PlacementView::badge)
+        };
+        assert_eq!(
+            badge(&ended, &lost).as_deref(),
+            Some("Substrate · link lost")
+        );
+        assert_eq!(badge(&ended, &other).as_deref(), Some("Substrate"));
+
+        // A link lost after the role ended did not end it.
+        *other_link.0.lock().unwrap() = PlacementView {
+            link: LinkView::Failed,
+            ..PlacementView::starting_in_substrate()
+        };
+        assert_eq!(
+            badge(&registry.ended_roles(), &other).as_deref(),
+            Some("Substrate")
+        );
         registry.shutdown_all();
     }
 

@@ -388,8 +388,11 @@ export function AgentCard({ card, controls, results, place, ended, placement }: 
   const icons = iconActions.slice(0, CARD_ICON_LIMIT);
   const moreActions = iconActions.length - icons.length;
   const endedText = ended ? endedRoleLine(ended) : undefined;
-  const placementText = placement ? displayText(placement, DISPLAY_LIMITS.name) : undefined;
-  const metaTitle = `${place.kind} · ${statusText}${placementText ? ` · runs in ${placementText}` : ""}${endedText ? ` · ${endedText}` : ""} — show ${name}'s card`;
+  /* PRD #2662 M3: an ended role's card keeps where its agent ran, which the deck no longer lists. */
+  const shownPlacement = placement ?? ended?.placement;
+  const placementText = shownPlacement ? displayText(shownPlacement, DISPLAY_LIMITS.name) : undefined;
+  const placementVerb = placement ? "runs in" : "ran in";
+  const metaTitle = `${place.kind} · ${statusText}${placementText ? ` · ${placementVerb} ${placementText}` : ""}${endedText ? ` · ${endedText}` : ""} — show ${name}'s card`;
   return (
     <article
       className={`agent-card tone-${tone}${entry.needs_you ? " needs-you" : ""}${place.faded ? " is-faded" : ""}${place.selected ? " is-selected" : ""}`}
@@ -457,7 +460,7 @@ export function AgentCard({ card, controls, results, place, ended, placement }: 
       <div className="agent-card-meta-row">
         {/* No handler of its own: its click (a press of Enter or Space included) is the card's, which opens the agent's pane on its Terminal tab.
             Its name starts with the kind and status it shows, so a screen reader announces them and a spoken label of what is visible matches it (round 2 review). */}
-        <button type="button" className="agent-card-meta" data-testid="agent-card-details" aria-label={`${place.kind} ${statusText}${placementText ? `, runs in ${placementText}` : ""}${endedText ? `, ${endedText}` : ""}: open ${name}`} title={displayTitle(metaTitle)}>
+        <button type="button" className={`agent-card-meta${placementText ? " has-placement" : ""}`} data-testid="agent-card-details" aria-label={`${place.kind} ${statusText}${placementText ? `, ${placementVerb} ${placementText}` : ""}${endedText ? `, ${endedText}` : ""}: open ${name}`} title={displayTitle(metaTitle)}>
           <span className="agent-card-kind" data-testid="agent-card-kind">{place.kind}</span>
           <span className={`status-label card-status ${cardStatusClass(entry.status)}`} data-testid="agent-card-status">{statusText}</span>
           {placementText && <span className="placement-badge" data-testid="agent-card-placement">{placementText}</span>}

@@ -7206,7 +7206,15 @@ note).
 - **Layer:** L1 (in-process `TestBackend` via `render_orchestration_frame_with_placements_to_buffer`, the orchestration frame seam with a placement per role, recorded as a daemon notice records it; no PTY, no subprocess). Structural assertions first, an `insta` snapshot of the connected frame after them.
 - **Agent:** none (two synthetic role panes, `orchestrator` local and `worker` in Substrate and focused, at 180x30).
 - **Asserts:** for each state of the worker's link, the worker's pane border title reads exactly `worker · ` and its mark (`Substrate · starting`, `Substrate`, `Substrate · reconnecting`, `Substrate · link lost`), the worker's sidebar card shows the same mark after its name, and the orchestrator's card shows no `Substrate`.
-- **Does not assert:** the live TUI through a clear restart (covered by the PTY-attached `substrate/pane/001`); the desktop's Table and Cards marks (`substrate/pane/001`'s desktop half); a card narrow enough to cut the mark.
+- **Does not assert:** the live TUI through a clear restart (covered by the PTY-attached `substrate/pane/001`); the desktop's Table and Cards marks (`substrate/pane/001`'s desktop half); a card too narrow for its name and mark on one line (`render/layout/009`).
+- **Platform coverage:** mac+linux+windows.
+
+##### render/layout/009 — A Substrate role's card too narrow for its name and its mark on one line keeps both whole, the mark on a row of its own (PRD #2662 M3).
+- **Layer:** L1 (in-process `TestBackend` via `render_orchestration_frame_with_placements_to_buffer`; no PTY, no subprocess). Structural assertions first, an `insta` snapshot after them.
+- **Agent:** none (two synthetic role panes at 150x30: `reviewer` in Substrate, reconnecting, as card 1, selected (`▸ `) and focused; `orchestrator` local).
+- **Asserts:** the reviewer's card title keeps `▸ 1 ClaudeCode · reviewer` and its status whole, its `Substrate · reconnecting` mark is drawn whole with no ellipsis inside the card, and the orchestrator's card carries no mark.
+- **Companion unit tests:** `ui::tests::a_substrate_card_with_no_row_to_spare_cuts_the_name_before_the_mark` (a Minimal card whose one row a reason holds keeps the mark in its title, its state word whole, and cuts the role name; the Normal card gives the mark a row), and the ended card's `ui::tests::an_ended_substrate_role_card_says_its_link_was_lost`, `…_that_ended_otherwise_reads_substrate` and `a_cramped_ended_substrate_card_cuts_the_name_before_the_mark`.
+- **Does not assert:** the live TUI (covered by `substrate/pane/001` and `substrate/pane/002`); the desktop's Cards view (`desktop/agent-cards/147`).
 - **Platform coverage:** mac+linux+windows.
 
 #### render/seam-bound
@@ -19681,11 +19689,11 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Asserts:** opened inside a box with `overflow: hidden`, the menu is `position: fixed` at the left and top the button and the menu's measured boxes give, not offset from the button; a scroll of the page moves it with the button, a scroll inside the menu does not place it again (which would reset a long menu's scroll), and a scroll that takes the button outside its clipping box closes it. Issue #2379: a Table row's menu in a deck section with one agent had its second item, the card's primary action, cut off at the section's foot.
 - **Does not assert:** real layout (jsdom measures nothing); a transformed ancestor, which would make `fixed` relative to it (no ⋯ menu has one when this was written).
 
-##### desktop/agent-cards/147 — A long Substrate mark on a card ends with an ellipsis inside its status line.
+##### desktop/agent-cards/147 — A long Substrate mark on a card stays whole, on a line of its own when the status line cannot hold it.
 - **Test:** Playwright `desktop/agent-cards/147 — …` in `desktop/e2e/agent-cards-tree.spec.ts` (375 and 1440 px), against the fixture's `substrate-team=reconnecting` scene, chromium and webkit.
 - **Layer:** desktop browser (production build, `vite preview`).
-- **Asserts:** in the mixed team's Cards view, with the orchestrator's tree open, the coder's card draws its status whole, its `Substrate · reconnecting` mark has width and ends inside the status line, a mark that does not fit carries `text-overflow: ellipsis`, the line's accessible name still says it runs in `Substrate · reconnecting`, and the page never scrolls sideways (PRD #2662 M3: the mark used to keep its full width and ran past the card's edge, where the line cut it mid-word).
-- **Does not assert:** other widths; the Table view, whose row has room for the mark.
+- **Asserts:** in the mixed team's Cards view, with the orchestrator's tree open, the coder's card draws its status whole and uncut, its `Substrate · reconnecting` mark has width, is drawn whole with nothing cut (no ellipsis), and lies inside the card's status line, which wraps it onto a line of its own when it does not fit beside the kind and the status; the line's accessible name says it runs in `Substrate · reconnecting`, and the page never scrolls sideways (PRD #2662 M3: the mark first ran past the card's edge, then ended in an ellipsis that hid its state word).
+- **Does not assert:** other widths; a card narrower than the mark itself, where the mark is cut with an ellipsis; the Table view, whose row has room for the mark.
 
 ##### desktop/agent-cards/111 — The top bar's ⋯ holds Needs you only, a chip turns it off, and the Cards toolbar row is gone.
 - **Test:** vitest `desktop/agent-cards/111: …` in `desktop/src/components/DashboardMoreMenus.test.tsx`; Playwright `desktop/agent-cards/111 — …` in `desktop/e2e/dashboard-more-menus.spec.ts` (375 and 1440 px), against `cards=tree`, chromium and webkit.
@@ -21391,6 +21399,15 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: a mixed orchestration keeps the worker's Substrate mark after clear` in `AgentOverviewStop.test.tsx` covers a mixed team's table, the local unmarked orchestrator and a replaced worker, using supplied desktop agent snapshots.
 - **Desktop Table/Cards parity:** `substrate/pane/001: %s shows a mixed team's worker placement after clear` in `OverviewCards.test.tsx` supplies identical mixed-team agent/card snapshots to both selectable views and requires Substrate on the worker's own surface before and after a replacement, with the local orchestrator as the unmarked control in both views.
 - **Does not assert:** the desktop form, the desktop's daemon-to-snapshot placement mapping or clear command, real Substrate provisioning or a real agent. The L1 whole-orchestration seam accepts role names but no placement state, so it cannot snapshot a mixed team's placement badges.
+- **Platform coverage:** mac+linux.
+
+##### substrate/pane/002 — A Substrate role whose link the deck loses for good ends with its card marked `Substrate · link lost`, in both clients (PRD #2662 M3).
+- **Layer:** L2 PTY-attached, lane 1 (`pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost` in `tests/e2e_control_plane.rs`).
+- **Agent:** the control-plane stand-in; the worker on a direct agent host that refuses every attach (`DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH`), the orchestrator local. The test waits out the deck's 120s first-attach limit, so it carries a scoped nextest window.
+- **Asserts:** the attached TUI first shows the worker's card as `Substrate · starting`; once the deck gives up, the worker's card is its `Exited` card titled `worker  Substrate · link lost`, saying the agent host could not be reached; the local orchestrator's card carries no mark; and the daemon's `ListAgents` reply lists the worker among `ended_roles` with `placement.runs_in = substrate` and `placement.link = failed`, the record the desktop renders.
+- **Desktop parity:** the desktop's DTO maps that record to the badge (`dto::tests::an_ended_substrate_role_carries_its_badge_to_the_webview`), and vitest renders it on the Table's Exited row (`keeps an ended Substrate role's badge on its row, link lost when the deck lost its link` in `AgentOverview.test.tsx`), the Cards view's card and the ended pane's header and Card tab (`an ended Substrate role keeps its mark (PRD #2662 M3)` in `SubstratePlacementPanes.test.tsx`).
+- **Daemon unit tests:** `agent_pty::spawn_tests::ended_roles_keep_the_substrate_mark_and_say_link_lost_only_for_a_lost_link` (link lost vs ended otherwise, read when the pane ended) and `ended_role::tests::an_ended_role_keeps_its_substrate_mark_and_says_link_lost_only_for_a_lost_link`, `…::an_ended_roles_placement_is_additive_on_the_wire`.
+- **Does not assert:** a link lost after the first attach (a host restart), which takes the same path from `fail_for_good`; real Substrate; the desktop app driven live.
 - **Platform coverage:** mac+linux.
 
 #### substrate/kind

@@ -1,5 +1,5 @@
 import type { VoiceCommandDto, VoiceReadingStateDto, VoiceResolvedParamDto, VoiceResultDto, VoiceScreen, VoiceStatusDto, VoiceTranscriptionDto } from "../lib/bridge";
-import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
+import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
 import type { PendingQuestionDto, QuestionResultDto } from "../lib/voiceQuestion";
 import type { ProjectTrustRole } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
@@ -857,28 +857,52 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  * and whose `coder` and `reviewer` run in Substrate (`runs_in`). With
  * `reconnecting`, all three are at work, the coder while the deck reconnects
  * to its sandbox; with `starting`, the deck has not reached either Substrate
- * role's sandbox yet, so neither has an agent to report. The TUI's images run
- * the same team (`SUBSTRATE_TEAM_CONFIG` in `tests/e2e_docs_screenshots.rs`);
- * change the two together.
+ * role's sandbox yet, so neither has an agent to report; with `link-lost`, the
+ * deck gave up reaching them, so both ended and only the orchestrator is at
+ * work. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
+ * `tests/e2e_docs_screenshots.rs`); change the two together.
  */
-export type SubstrateTeamScene = "reconnecting" | "starting";
+export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost";
 
 /** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
 export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "reconnecting")) return "reconnecting";
   if (sceneParam("substrate-team", "starting")) return "starting";
+  if (sceneParam("substrate-team", "link-lost")) return "link-lost";
   return undefined;
+}
+
+/**
+ * PRD #2662 M3 — the scene's ended roles: in `link-lost`, the coder and the
+ * reviewer, each ended when the deck gave up reaching its sandbox, in the
+ * daemon's words, and marked as the daemon marks them.
+ */
+export function substrateTeamEndedRoles(scene: SubstrateTeamScene): EndedRole[] {
+  if (scene !== "link-lost") return [];
+  return SUBSTRATE_TEAM_ROLES.filter((seat) => seat.name !== "orchestrator").map((seat, index) => ({
+    paneId: `docs-pane-${seat.id}`,
+    agentId: seat.id,
+    roleIndex: index + 1,
+    roleName: seat.name,
+    orchestrationId: "checkout-team-instance",
+    orchestrationName: "checkout-team",
+    displayTitle: "checkout-team",
+    reason: "its command exited (code 1)",
+    headline: `${seat.name} exited: its command exited (code 1)`,
+    lastOutput: ["[dot-agent-deck] the agent host could not be reached within 120s: Service Unavailable"],
+    placement: "Substrate · link lost",
+  }));
 }
 
 const SUBSTRATE_TEAM_ROLES = [
   { id: "1", name: "orchestrator", role: "Orchestrator", cli: "claude", agentType: "claude_code", prompt: "Ship the checkout retry: plan it, build it, review it.", tool: "Read", detail: "src/checkout/flow.ts", transcript: "Planning the checkout retry\r\n" },
-  { id: "2", name: "coder", role: "Coder", cli: "codex", agentType: "codex", prompt: "Implement the checkout retry flow.", tool: "Read", detail: "src/checkout/RetryPayment.tsx", transcript: "Implementing the checkout retry\r\n" },
+  { id: "2", name: "coder", role: "Coder", cli: "claude", agentType: "claude_code", prompt: "Implement the checkout retry flow.", tool: "Read", detail: "src/checkout/RetryPayment.tsx", transcript: "Implementing the checkout retry\r\n" },
   { id: "3", name: "reviewer", role: "Reviewer", cli: "claude", agentType: "claude_code", prompt: "Review the checkout retry flow.", tool: "Read", detail: "tests/checkout_retry_test.rs", transcript: "Reviewing the checkout retry\r\n" },
 ] as const;
 
 /** Each role's badge in the scene: none for the local orchestrator. */
 function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string | undefined {
-  if (role === "orchestrator") return undefined;
+  if (role === "orchestrator" || scene === "link-lost") return undefined;
   if (scene === "starting") return "Substrate · starting";
   return role === "coder" ? "Substrate · reconnecting" : "Substrate";
 }
@@ -889,7 +913,8 @@ function substrateTeamRoleStarted(scene: SubstrateTeamScene, role: string): bool
 }
 
 function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
-  return SUBSTRATE_TEAM_ROLES.map((seat, index) => {
+  /* With the link lost, the Substrate roles have ended: the deck lists only the orchestrator. */
+  return SUBSTRATE_TEAM_ROLES.filter((seat) => scene !== "link-lost" || seat.name === "orchestrator").map((seat, index) => {
     const started = substrateTeamRoleStarted(scene, seat.name);
     const placement = substrateTeamPlacement(scene, seat.name);
     const agent = crowdedAgent({
@@ -906,11 +931,14 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
   const group = { id: "orchestration:checkout-team", kind: "orchestration", label: "checkout-team" };
   const entries = SUBSTRATE_TEAM_ROLES.map((seat, index) => {
     const started = substrateTeamRoleStarted(scene, seat.name);
+    /* With the link lost, the Substrate roles' cards are kept, stopped, as the daemon keeps an ended role's card. */
+    const ended = scene === "link-lost" && index > 0;
+    const counts: Record<string, number> = scene === "reconnecting" ? { working: 2 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
     return docsCard(seat.id, seat.name, {
-      agent_type: started ? seat.agentType : null,
-      status: started ? "working" : "idle",
+      agent_type: started || ended ? seat.agentType : null,
+      status: ended ? "stopped" : started ? "working" : "idle",
       group,
-      ...(index === 0 ? { rollup: { total: 2, worst: started ? "working" : "idle", counts: scene === "reconnecting" ? { working: 2 } : { idle: 2 }, needs_you: 0 } } : { parent: "docs-pane-1/1" }),
+      ...(index === 0 ? { rollup: { total: 2, worst: scene === "link-lost" ? "stopped" : started ? "working" : "idle", counts, needs_you: 0 } } : { parent: "docs-pane-1/1" }),
       relations: { orchestration: { id: "checkout-team-instance", label: "checkout-team", role: seat.name, is_orchestrator: index === 0 } },
       ...(started ? { fields: [{ name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: `${seat.tool} ${seat.detail}` }] } : {}),
     });
@@ -1923,6 +1951,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     // The docs scenarios show the host panel the dashboard now carries; the
     // other single-deck states stay as the unit tests were written against.
     ...(docs ? { hostMetrics: fixtureHostMetrics("local") } : {}),
+    // PRD #2662 M3: the mixed team's roles that ended when the deck lost their links.
+    ...(state === "docs" && substrateTeamScene() === "link-lost" ? { endedRoles: substrateTeamEndedRoles("link-lost") } : {}),
   };
 }
 

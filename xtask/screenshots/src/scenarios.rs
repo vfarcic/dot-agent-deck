@@ -408,8 +408,8 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "substrate-team-link-lost",
-        description: "The same team after the deck gave up reaching the Substrate roles' sandboxes: both roles ended, each card saying its sandbox could not be reached.",
-        clients: &[Client::Tui],
+        description: "The same team after the deck gave up reaching the Substrate roles' sandboxes: both roles ended, each Exited card or row marked Substrate · link lost and saying its sandbox could not be reached.",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "add-deck",

@@ -51,7 +51,8 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
   const last = useRef<{ name: string; status: string }>({ name: view.agentId, status: "stopped" });
   if (card) last.current = { name: displayIdentity(card.entry.name, DISPLAY_LIMITS.name, card.entry.pane_id), status: card.entry.status };
   const { name, status } = last.current;
-  const placement = card ? placementOf?.(card) : undefined;
+  /* PRD #2662 M3: once the deck no longer lists the agent, its ended role says where it ran. */
+  const placement = card ? placementOf?.(card) ?? cards?.endedFor(card)?.placement : undefined;
   const controls = cards?.controls;
   /* The panel's members with every card action refused (audit M1): the moves and the references still work. */
   const readOnlyControls = useMemo(() => (controls ? { ...controls, runCardAction: () => `${name} has ended, so nothing was sent.` } : undefined), [controls, name]);

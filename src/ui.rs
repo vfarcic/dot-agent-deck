@@ -9818,6 +9818,38 @@ pub fn card_stats_border_label(usable_width: u16, last: &str, tools: usize) -> O
     .find(|form| form.width() <= usable_width as usize)
 }
 
+/// PRD #2662 M3: a card title that ends with a Substrate mark, cut to
+/// `max_width` so the mark's state word survives: where the title is too wide,
+/// the name in `segments[yielding]` (`" · reviewer "` on a live card,
+/// `"reviewer "` on an ended one) gives way first, down to one character and
+/// an ellipsis, and only then is the line cut from its end as
+/// [`truncate_styled_segments`] cuts any title.
+fn truncate_title_keeping_mark(
+    mut segments: Vec<(String, Style)>,
+    yielding: usize,
+    max_width: usize,
+) -> Vec<Span<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let total: usize = segments.iter().map(|(text, _)| text.width()).sum();
+    if total > max_width
+        && let Some((text, _)) = segments.get_mut(yielding)
+    {
+        let lead = if text.starts_with(" · ") { " · " } else { "" };
+        let trail = if text.ends_with(' ') { " " } else { "" };
+        // A name the producer spelled as the lead itself is left to the end cut.
+        if let Some(name) = text.get(lead.len()..text.len().saturating_sub(trail.len()))
+            && lead.len() + trail.len() <= text.len()
+        {
+            let name_width = name.width();
+            let keep = name_width.saturating_sub(total - max_width).max(2);
+            if keep < name_width {
+                *text = format!("{lead}{}{trail}", truncate_with_ellipsis(name, keep));
+            }
+        }
+    }
+    truncate_styled_segments(segments, max_width)
+}
+
 /// Truncate a sequence of styled title segments so their rendered width —
 /// including the trailing `…` when one is added — is at most `max_width`
 /// **terminal columns**, while preserving each segment's style, so the coloured
@@ -31089,7 +31121,8 @@ fn card_border_glyph(is_selected: bool, mode: UiMode) -> (BorderType, Modifier) 
 /// Error colour, and the body says why ([`crate::ended_role::EndedRole::reason`])
 /// and, where rows are left, the last lines the pane showed under
 /// [`crate::ended_role::LAST_OUTPUT`]. The words are the desktop row's
-/// (`tests/fixtures/ended-role.json`).
+/// (`tests/fixtures/ended-role.json`). A role that ran in Substrate keeps its
+/// placement mark after its name (PRD #2662 M3).
 fn render_ended_role_card(
     frame: &mut Frame,
     area: Rect,
@@ -31105,13 +31138,25 @@ fn render_ended_role_card(
     let badge = format!(" {} ", crate::ended_role::STATUS);
     let badge_width = unicode_width::UnicodeWidthStr::width(badge.as_str());
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
-    let title = truncate_styled_segments(
-        vec![
-            (format!(" {sel_prefix}{num_prefix}"), title_bold),
-            (format!("{} ", ended.role_name), title_bold),
-        ],
-        max_title,
-    );
+    let mut title = vec![
+        (format!(" {sel_prefix}{num_prefix}"), title_bold),
+        (format!("{} ", ended.role_name), title_bold),
+    ];
+    // PRD #2662 M3: a Substrate role keeps its mark when it ends, the live
+    // card's words: `Substrate · link lost` when the deck lost its link for
+    // good, `Substrate` otherwise. The role name gives way before it.
+    let title = match ended.placement.as_ref() {
+        Some(placement) => {
+            title.push((
+                format!(" {} ", placement.badge()),
+                Style::default()
+                    .fg(palette::PLACEMENT)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            truncate_title_keeping_mark(title, 1, max_title)
+        }
+        None => truncate_styled_segments(title, max_title),
+    };
     let base_border_style = if is_selected {
         Style::default().fg(palette::SELECTED)
     } else {
@@ -31285,14 +31330,6 @@ fn render_session_card(
         if !is_live {
             segs.push((liveness_marker.to_string(), text_dim()));
         }
-        if let Some(badge) = placement {
-            segs.push((
-                format!(" {badge} "),
-                Style::default()
-                    .fg(palette::PLACEMENT)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
         if is_orphaned {
             segs.push((
                 " orphaned ".to_string(),
@@ -31347,6 +31384,29 @@ fn render_session_card(
     // `flash_dot`'s `●` is ambiguous-width, so one column), so measuring in
     // columns left this budget as it was.
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
+    // PRD #2662 M2/M3: the Substrate mark ends the agent's name in the title,
+    // ahead of an `orphaned` marker, where the whole title fits beside the
+    // status. Where it does not, it takes a row of its own below, as the
+    // ORCHESTRATOR badge does, so neither the agent's type and name nor the
+    // mark's state word is cut; a card with no row to spare keeps it in the
+    // title and cuts the name instead (decided below, once its rows are known).
+    let placement_style = Style::default()
+        .fg(palette::PLACEMENT)
+        .add_modifier(Modifier::BOLD);
+    let placement_text = placement.map(|badge| format!(" {badge} "));
+    let mut title_segments = title_segments;
+    let placement_in_title = placement_text.as_ref().is_some_and(|text| {
+        let used: usize = title_segments
+            .iter()
+            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+            .sum();
+        used + unicode_width::UnicodeWidthStr::width(text.as_str()) <= max_title
+    });
+    let placement_at = title_segments.len() - usize::from(is_orphaned);
+    if placement_in_title && let Some(text) = &placement_text {
+        title_segments.insert(placement_at, (text.clone(), placement_style));
+    }
+    let placement_wants_row = placement_text.is_some() && !placement_in_title;
     // Issue #1947: the orchestrator seat's ORCHESTRATOR badge — the desktop
     // tile's word — ends the title when the whole title still fits beside it.
     // Every title segment ends with a space, so the badge needs none of its
@@ -31361,7 +31421,6 @@ fn render_session_card(
         && title_width + unicode_width::UnicodeWidthStr::width(CARD_ORCHESTRATOR_BADGE)
             <= max_title;
     let seat_row = is_orchestrator && !seat_in_title;
-    let mut title_segments = title_segments;
     if seat_in_title {
         title_segments.push((CARD_ORCHESTRATOR_BADGE.to_string(), title_bold));
     }
@@ -31638,7 +31697,8 @@ fn render_session_card(
     let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(seat_row)
-        + usize::from(question_row);
+        + usize::from(question_row)
+        + usize::from(placement_wants_row);
     let notice_rows = ((inner.height as usize).saturating_sub(density.max_tools() + other_rows)
         / wraps.max(1))
     .clamp(1, CARD_AGENT_NOTICE_ROWS);
@@ -31665,6 +31725,19 @@ fn render_session_card(
         }
         None => status_lines.extend(attention.flat_map(|(i, item)| wrapped(i, item))),
     }
+    // PRD #2662 M3: the Substrate mark the title had no room for, after the
+    // attention rows, so at Minimal density a reason keeps the one row. A card
+    // whose rows are all spoken for keeps the mark in its title instead, where
+    // the agent's name gives way to it.
+    let placement_row = placement_wants_row
+        && status_lines.len() + 1 + usize::from(seat_row) + usize::from(question_row)
+            <= inner.height as usize;
+    if placement_row && let Some(text) = &placement_text {
+        status_lines.push(plain((text.trim().to_string(), placement_style)));
+    } else if placement_wants_row && let Some(text) = &placement_text {
+        title_segments.insert(placement_at, (text.clone(), placement_style));
+    }
+    let placement_cut_title = placement_wants_row && !placement_row;
     // Issue #1947: the ORCHESTRATOR badge the title had no room for, after the
     // attention rows, so at Minimal density a reason keeps the one row.
     if seat_row {
@@ -31722,7 +31795,13 @@ fn render_session_card(
         (chip_inbox, max_title)
     };
 
-    let title_spans = truncate_styled_segments(title_segments, title_budget);
+    // PRD #2662 M3: a mark kept in a title too narrow for it keeps its state
+    // word whole; the agent's name gives way before it.
+    let title_spans = if placement_cut_title {
+        truncate_title_keeping_mark(title_segments, 2, title_budget)
+    } else {
+        truncate_styled_segments(title_segments, title_budget)
+    };
     block = block.title(Line::from(title_spans)).title({
         let mut badge = vec![Span::styled(status_text, status_style)];
         if let Some(marker) = held_marker {
@@ -44924,10 +45003,20 @@ mod tests {
                 "Error: Failed to load extension".into(),
                 "Cannot find module './usage-file.ts'".into(),
             ],
+            placement: None,
         }
     }
 
     fn ended_role_card_text(width: u16, height: u16, selected: bool) -> String {
+        ended_card_text(&ended_reviewer(), width, height, selected)
+    }
+
+    fn ended_card_text(
+        ended: &crate::ended_role::EndedRole,
+        width: u16,
+        height: u16,
+        selected: bool,
+    ) -> String {
         let backend = ratatui::backend::TestBackend::new(width, height);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
@@ -44935,7 +45024,7 @@ mod tests {
                 render_ended_role_card(
                     frame,
                     Rect::new(0, 0, width, height),
-                    &ended_reviewer(),
+                    ended,
                     selected,
                     Some(2),
                     UiMode::Normal,
@@ -44943,6 +45032,71 @@ mod tests {
             })
             .unwrap();
         buffer_to_string(terminal.backend().buffer())
+    }
+
+    /// PRD #2662 M3: the reviewer as a Substrate role that ended with its link
+    /// as `link` says.
+    fn ended_substrate_reviewer(
+        link: crate::agent_pty::LinkView,
+        reason: &str,
+    ) -> crate::ended_role::EndedRole {
+        crate::ended_role::EndedRole {
+            last_output: vec![format!("[dot-agent-deck] {reason}")],
+            placement: crate::ended_role::placement_at_end(Some(crate::agent_pty::PlacementView {
+                link,
+                ..crate::agent_pty::PlacementView::starting_in_substrate()
+            })),
+            ..ended_reviewer()
+        }
+    }
+
+    /// Scenario: draw the ended card of a Substrate role whose link the deck
+    /// lost for good, 60 columns wide. Its title keeps the role's
+    /// `Substrate · link lost` mark after its name, in front of `Exited`, and
+    /// the body still says why it ended (PRD #2662 M3).
+    #[test]
+    fn an_ended_substrate_role_card_says_its_link_was_lost() {
+        let ended = ended_substrate_reviewer(
+            crate::agent_pty::LinkView::Failed,
+            "the agent host could not be reached within 120s",
+        );
+        insta::assert_snapshot!(ended_card_text(&ended, 60, 6, false), @r"
+        ┌ 2 reviewer  Substrate · link lost ─────────────── Exited ┐
+        │its command exited (code 1)                               │
+        │Last output:                                              │
+        │[dot-agent-deck] the agent host could not be reached with…│
+        │                                                          │
+        └──────────────────────────────────────────────────────────┘
+        ");
+    }
+
+    /// Scenario: draw the ended card of a Substrate role that ended any other
+    /// way: its title reads plain `Substrate`, with no link word, and a local
+    /// role's ended card carries no mark (PRD #2662 M3).
+    #[test]
+    fn an_ended_substrate_role_card_that_ended_otherwise_reads_substrate() {
+        let ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Connected, "bye");
+        let card = ended_card_text(&ended, 60, 6, false);
+        let title = card.lines().next().unwrap_or_default();
+        assert!(title.contains("reviewer  Substrate ─"), "{card}");
+        assert!(!title.contains("link lost"), "{card}");
+        let local = ended_role_card_text(60, 6, false);
+        assert!(!local.contains("Substrate"), "{local}");
+    }
+
+    /// Scenario: draw a selected ended Substrate card too narrow for its whole
+    /// title, with a long role name: the mark's `link lost` stays whole and
+    /// `Exited` keeps its place, while the role name gives way with an
+    /// ellipsis (PRD #2662 M3).
+    #[test]
+    fn a_cramped_ended_substrate_card_cuts_the_name_before_the_mark() {
+        let mut ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Failed, "lost");
+        ended.role_name = "security-reviewer".into();
+        let card = ended_card_text(&ended, 44, 4, true);
+        let title = card.lines().next().unwrap_or_default();
+        assert!(title.contains(" Substrate · link lost "), "{card}");
+        assert!(title.contains("Exited"), "{card}");
+        assert!(title.contains("▸ 2 secu") && title.contains('…'), "{card}");
     }
 
     /// Scenario: draw the card of an orchestration role whose command exited
@@ -46898,6 +47052,91 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// PRD #2662 M3: a card number 1 named `name`, selected, with the
+    /// Substrate mark `placement`.
+    fn placed_card_rows(
+        session: &SessionState,
+        name: &str,
+        width: u16,
+        density: CardDensity,
+        placement: &str,
+    ) -> Vec<String> {
+        let name = name.to_string();
+        let backend = ratatui::backend::TestBackend::new(width, density.card_height());
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_session_card(
+                    frame,
+                    frame.area(),
+                    session,
+                    0,
+                    true,
+                    Some(&name),
+                    Some(1),
+                    density,
+                    UiMode::Normal,
+                    None,
+                    Utc::now(),
+                    false,
+                    Some(placement),
+                );
+            })
+            .unwrap();
+        buffer_to_string(terminal.backend().buffer())
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Scenario: draw a selected Substrate card (`▸ 1 ClaudeCode · reviewer`)
+    /// whose link is reconnecting, too narrow for its name and its mark on one
+    /// line, at the Minimal density with its one row taken by its Blocked
+    /// reason. With no row to spare the mark stays in the title, its
+    /// `reconnecting` whole, and the role name gives way with an ellipsis; at
+    /// the Normal density the same card keeps its name whole and gives the
+    /// mark a row (PRD #2662 M3).
+    #[test]
+    fn a_substrate_card_with_no_row_to_spare_cuts_the_name_before_the_mark() {
+        let session = make_session(SessionStatus::Blocked);
+        let minimal = placed_card_rows(
+            &session,
+            "reviewer",
+            62,
+            CardDensity::Minimal,
+            "Substrate · reconnecting",
+        );
+        let title = &minimal[0];
+        assert!(title.contains(" Substrate · reconnecting "), "{minimal:#?}");
+        assert!(
+            title.contains("▸ 1 ClaudeCode · r") && title.contains('…'),
+            "{minimal:#?}"
+        );
+        assert!(title.contains("Blocked"), "{minimal:#?}");
+        assert!(
+            minimal[1].contains('⚠'),
+            "the reason keeps the one row: {minimal:#?}"
+        );
+
+        let normal = placed_card_rows(
+            &session,
+            "reviewer",
+            62,
+            CardDensity::Normal,
+            "Substrate · reconnecting",
+        );
+        assert!(
+            normal[0].contains("▸ 1 ClaudeCode · reviewer "),
+            "{normal:#?}"
+        );
+        assert!(
+            normal[1..]
+                .iter()
+                .any(|row| row.contains("Substrate · reconnecting")),
+            "{normal:#?}"
+        );
     }
 
     /// Scenario: draw the orchestrator seat's 40-column card in its three

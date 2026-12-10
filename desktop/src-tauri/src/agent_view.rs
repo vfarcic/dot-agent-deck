@@ -752,6 +752,7 @@ mod tests {
             display_title: None,
             termination: None,
             last_output: Vec::new(),
+            placement: None,
         };
         view.apply(&BroadcastMsg::RoleEnded(ended.clone()));
         assert_eq!(view.needs_fetch(now), Some(FetchReason::RoleEnded));

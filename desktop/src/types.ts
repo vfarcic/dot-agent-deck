@@ -1901,6 +1901,12 @@ export interface EndedRole {
   reason: string;
   headline: string;
   lastOutput: string[];
+  /**
+   * PRD #2662 M3 — the badge of a role that ran in Substrate, in the daemon
+   * crate's words: `Substrate · link lost` when the deck lost its link for
+   * good, `Substrate` when it ended otherwise. Absent for a local role.
+   */
+  placement?: string;
 }
 
 export interface DeckSnapshot {

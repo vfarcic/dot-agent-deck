@@ -2296,10 +2296,14 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
    truncates the kind ("ORCHES…") instead of cutting the status chip at the card's edge. The ended text yields first, as it did when the line
    was a single run of text, and the status itself truncates only when it alone is wider than the line. */
 .agent-card-meta > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* PRD #2662 — the Substrate mark on a card keeps to the status line's height, and yields with the kind like the rest of the line (the
-   `> *` rule above): a mark the line cannot hold ends with an ellipsis rather than running past the card's edge (desktop/agent-cards/147).
-   The line's label and title name it whole. */
-.agent-card-meta > .placement-badge { font-size: var(--text-xs); line-height: 14px; }
+/* PRD #2662 — the Substrate mark on a card keeps to the status line's height, and its words are read without hovering: on a card whose
+   kind, status and mark do not fit one line, the line wraps and the mark, which never shrinks, takes a line of its own below them,
+   whole (desktop/agent-cards/147). A card with no mark keeps its one fixed line. Only a card narrower than the mark itself cuts it,
+   with an ellipsis; the line's label and title name it whole. An ended role's reason fills what room is left on whichever line it
+   lands, so it never forces a line of its own. */
+.agent-card-meta.has-placement { flex-wrap: wrap; row-gap: 2px; height: auto; min-height: 18px; }
+.agent-card-meta > .placement-badge { flex: 0 0 auto; max-width: 100%; font-size: var(--text-xs); line-height: 14px; }
+.agent-card-meta.has-placement > .agent-card-ended { flex: 1 1 0; }
 .agent-card-meta > .card-status { flex: 0 0 auto; max-width: 100%; line-height: normal; }
 .agent-card-meta > .agent-card-ended { flex-shrink: 1000; }
 .agent-card-kind { text-transform: uppercase; letter-spacing: .04em; }

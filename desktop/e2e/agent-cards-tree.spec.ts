@@ -1936,14 +1936,15 @@ test.describe("desktop/agent-cards/088 — action icons are grouped in a box tha
 });
 
 /*
- * PRD #2662 M3 — a card's Substrate mark is part of its status line, so a
- * mark too wide for the line yields with an ellipsis like the text around it,
- * and never runs past the card's edge, where the line cuts it mid-word.
+ * PRD #2662 M3 — a card's Substrate mark is part of its status line, and the
+ * word after `Substrate` is the one that matters, so it is read without
+ * hovering: a mark too wide for the line beside the kind and the status wraps
+ * onto a line of its own, whole, and never runs past the card's edge.
  */
-test.describe("desktop/agent-cards/147 — a long Substrate mark yields inside the card's status line", () => {
+test.describe("desktop/agent-cards/147 — a long Substrate mark stays whole on the card, on a line of its own when it must", () => {
   for (const width of [375, 1440] as const) {
-    /// Scenario: At this width, open the mixed team's Cards view (a local orchestrator, a coder in Substrate whose deck is reconnecting to it, a reviewer in Substrate) and its orchestrator's tree. The coder's status is drawn whole, its mark `Substrate · reconnecting` ends inside its status line with an ellipsis when it does not fit, and the line still names where it runs in full for assistive technology; the page never scrolls sideways.
-    test(`the coder's Substrate · reconnecting mark stays inside its card at ${width}px`, async ({ page }) => {
+    /// Scenario: At this width, open the mixed team's Cards view (a local orchestrator, a coder in Substrate whose deck is reconnecting to it, a reviewer in Substrate) and its orchestrator's tree. The coder's status is drawn whole and its mark `Substrate · reconnecting` is drawn whole inside its card, on the status line or wrapped onto a line of its own below it, with nothing cut; the page never scrolls sideways.
+    test(`the coder's Substrate · reconnecting mark is drawn whole inside its card at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto("/?fixture=1&state=docs&substrate-team=reconnecting");
       await page.getByTestId("open-overview").click();
@@ -1959,15 +1960,19 @@ test.describe("desktop/agent-cards/147 — a long Substrate mark yields inside t
         const mark = node.querySelector<HTMLElement>("[data-testid='agent-card-placement']")!;
         const box = (element: Element) => element.getBoundingClientRect();
         return {
-          meta: box(meta), status: box(status), mark: box(mark),
-          markClipped: mark.scrollWidth > mark.clientWidth,
-          markEllipsis: getComputedStyle(mark).textOverflow,
+          card: box(node), meta: box(meta), status: box(status), mark: box(mark),
+          markCut: mark.scrollWidth > mark.clientWidth + 1,
+          statusCut: status.scrollWidth > status.clientWidth + 1,
         };
       });
       expect(geometry.status.right, "the status is drawn whole on its line").toBeLessThanOrEqual(geometry.meta.right + TOLERANCE);
+      expect(geometry.statusCut, "the status is not cut").toBe(false);
       expect(geometry.mark.width, "the mark is drawn").toBeGreaterThan(0);
+      expect(geometry.markCut, "the mark's text is drawn whole, with no ellipsis").toBe(false);
       expect(geometry.mark.right, "the mark ends inside the status line").toBeLessThanOrEqual(geometry.meta.right + TOLERANCE);
-      if (geometry.markClipped) expect(geometry.markEllipsis, "a mark that does not fit ends with an ellipsis").toBe("ellipsis");
+      expect(geometry.mark.bottom, "the mark is inside the card").toBeLessThanOrEqual(geometry.card.bottom + TOLERANCE);
+      expect(geometry.mark.top, "the mark is inside the status line").toBeGreaterThanOrEqual(geometry.meta.top - TOLERANCE);
+      expect(geometry.mark.bottom, "the mark is inside the status line").toBeLessThanOrEqual(geometry.meta.bottom + TOLERANCE);
       await expectNoSidewaysScroll(page);
     });
   }

@@ -200,6 +200,11 @@ pub struct DesktopEndedRole {
     pub reason: String,
     pub headline: String,
     pub last_output: Vec<String>,
+    /// PRD #2662 M3: the badge of a role that ran in Substrate, in the daemon
+    /// crate's words (`Substrate`, `Substrate · link lost`); absent for a
+    /// local role, and from a daemon that predates it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
 }
 
 impl From<dot_agent_deck::ended_role::EndedRole> for DesktopEndedRole {
@@ -207,6 +212,7 @@ impl From<dot_agent_deck::ended_role::EndedRole> for DesktopEndedRole {
         Self {
             reason: ended.reason(),
             headline: ended.headline(),
+            placement: ended.placement.as_ref().map(|p| p.badge()),
             pane_id: ended.pane_id,
             agent_id: ended.agent_id,
             role_index: ended.role_index,
@@ -4699,6 +4705,38 @@ pub(crate) fn mint_desktop_pane_id() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// PRD #2662 M3: an ended Substrate role reaches the webview with the badge
+    /// its ended card, row and pane show, in the daemon crate's words: `link
+    /// lost` for the role whose link the deck lost for good, plain `Substrate`
+    /// for one that ended otherwise, and nothing for a local role.
+    #[test]
+    fn an_ended_substrate_role_carries_its_badge_to_the_webview() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView};
+        let ended = |link: Option<LinkView>| dot_agent_deck::ended_role::EndedRole {
+            pane_id: "pane-2".into(),
+            agent_id: "2".into(),
+            role_index: 1,
+            role_name: "coder".into(),
+            orchestration_id: Some("orch-2662".into()),
+            orchestration_name: "checkout-team".into(),
+            display_title: None,
+            termination: None,
+            last_output: Vec::new(),
+            placement: dot_agent_deck::ended_role::placement_at_end(link.map(|link| {
+                PlacementView {
+                    link,
+                    ..PlacementView::starting_in_substrate()
+                }
+            })),
+        };
+        let badge = |link| {
+            serde_json::to_value(DesktopEndedRole::from(ended(link))).unwrap()["placement"].clone()
+        };
+        assert_eq!(badge(Some(LinkView::Failed)), "Substrate · link lost");
+        assert_eq!(badge(Some(LinkView::Connected)), "Substrate");
+        assert!(badge(None).is_null());
+    }
 
     /// Two daemons on the dashboard: the selected one differs from the owner.
     #[cfg(unix)]

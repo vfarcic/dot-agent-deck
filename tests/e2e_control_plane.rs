@@ -1154,6 +1154,90 @@ fn pane_001_mixed_team_marks_substrate_on_the_role_card_and_pane_after_clear() {
     check_role("orchestrator", false);
 }
 
+/// How long the deck tries to reach a Substrate sandbox before it gives up
+/// (`FIRST_ATTACH_LIMIT`, 120s), with room for the role's pane to settle.
+const FIRST_ATTACH_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(170);
+
+/// Scenario: Attach the TUI to a mixed orchestration whose configured worker runs in Substrate on a sandbox that never lets the deck in, beside a local orchestrator. The worker's card first says Substrate · starting; once the deck gives up reaching the sandbox the worker ends, and its Exited card says Substrate · link lost and why, while the daemon's listing carries the same mark for the desktop and the local orchestrator stays unmarked.
+#[spec("substrate/pane/002")]
+#[test]
+fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
+    let plane = Plane::with_client(
+        |_| "client.sock".into(),
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            (
+                dot_agent_deck::agent_link::direct::HOLD_FIRST_ATTACH_ENV,
+                "1",
+            ),
+        ],
+    );
+    mail_team(&plane, "substrate", false);
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    let mut membership = team_role("worker", 1);
+    membership["orchestration_cwd"] = json!(plane.repo);
+    let reply = plane.person(json!({"op":"start-agent","command":plane.command,
+        "cwd":plane.repo,"display_name":"worker","agent_type":"claude_code",
+        "rows":50,"cols":220,"env":[["DOT_AGENT_DECK_PANE_ID","worker"]],
+        "tab_membership":membership}));
+    assert_eq!(reply["ok"], true, "configured worker start: {reply}");
+    let tui = common::TuiDeck::builder()
+        .with_pty_size(220, 60)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            plane.daemon.attach_socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            plane.daemon.hook_socket.to_string_lossy(),
+        )
+        .launch_with_fixture("minimal");
+    let (col, row) = tui.wait_for_in_grid("control-team");
+    tui.click(col, row);
+    // The sidebar's 34% of the columns, so the pane beside a card is not read.
+    let sidebar = |line: &str| line.chars().take(74).collect::<String>();
+    assert!(
+        tui.wait_for_grid_predicate_within(substrate::LIMIT, |grid| {
+            grid.lines()
+                .map(sidebar)
+                .any(|line| line.contains("worker") && line.contains("Substrate · starting"))
+        }),
+        "the held worker's card says Substrate · starting first:\n{}",
+        tui.snapshot_grid()
+    );
+    let lost = |grid: &str| {
+        let mut rows = grid.lines().map(sidebar).skip_while(|line| {
+            !(line.contains(" worker  Substrate · link lost ") && line.contains("Exited"))
+        });
+        rows.next().is_some()
+            && rows
+                .take(4)
+                .any(|line| line.contains("the agent host could not be reached"))
+    };
+    assert!(
+        tui.wait_for_grid_predicate_within(FIRST_ATTACH_GIVE_UP, lost),
+        "once the deck gives up on the sandbox, the worker's ended card says Substrate · link lost and why:\n{}",
+        tui.snapshot_grid()
+    );
+    let grid = tui.snapshot_grid();
+    let orchestrator = grid
+        .lines()
+        .map(sidebar)
+        .find(|line| line.contains("· orchestrator"))
+        .unwrap_or_default();
+    assert!(
+        !orchestrator.is_empty() && !orchestrator.contains("Substrate"),
+        "the local orchestrator's card carries no mark: {orchestrator:?}\n{grid}"
+    );
+    let listing = plane.person(json!({"op":"list-agents"}));
+    let worker = listing["ended_roles"]
+        .as_array()
+        .and_then(|roles| roles.iter().find(|role| role["pane_id"] == "worker"))
+        .unwrap_or_else(|| panic!("the daemon lists the worker as ended: {listing}"));
+    assert_eq!(worker["placement"]["runs_in"], "substrate", "{worker}");
+    assert_eq!(worker["placement"]["link"], "failed", "{worker}");
+}
+
 fn mail_message(plane: &Plane, pane: &str, id: &str) -> Value {
     pane_messages(plane, pane)
         .into_iter()

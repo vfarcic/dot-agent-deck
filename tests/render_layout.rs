@@ -35,6 +35,11 @@
 //! `render_orchestration_frame_with_placements_to_buffer`, and pins the
 //! worker's Substrate mark on its sidebar card and its pane border, and its
 //! absence on the orchestrator's.
+//!
+//! The sixth (`render/layout/009`, PRD #2662 M3) narrows that tab until the
+//! focused Substrate role's card cannot hold its whole title, and pins that
+//! the agent type, the role name and the mark's state word all stay whole,
+//! the mark on a row of its own.
 
 use dot_agent_deck::agent_pty::{LinkView, PlacementView};
 use dot_agent_deck::keybindings::KeybindingConfig;
@@ -377,4 +382,76 @@ fn layout_008_a_substrate_role_is_marked_beside_a_local_orchestrator() {
             insta::assert_snapshot!("layout_008_substrate_worker_local_orchestrator", grid);
         }
     }
+}
+
+/// Scenario: Render an orchestration tab narrow enough that the focused
+/// `reviewer` card (`▸ 1 ClaudeCode · reviewer`), whose Substrate link is
+/// reconnecting, cannot show its name and its mark beside its status on one
+/// line. The title keeps the agent type and role name whole, the mark
+/// `Substrate · reconnecting` takes a row of its own in the card, whole, and
+/// the local orchestrator's card stays unmarked.
+#[spec("render/layout/009")]
+#[test]
+fn layout_009_a_cramped_substrate_card_keeps_its_name_and_its_mark_whole() {
+    const ROLES: [&str; 2] = ["reviewer", "orchestrator"];
+    let placements = [
+        Some(PlacementView {
+            link: LinkView::Reconnecting,
+            ..PlacementView::starting_in_substrate()
+        }),
+        None,
+    ];
+    let grid = joined_rows(&render_orchestration_frame_with_placements_to_buffer(
+        &ROLES,
+        &placements,
+        0,
+        false,
+        false,
+        150,
+        30,
+    ));
+    // The sidebar's cards, each row cut at the card's right border so the
+    // pane beside them is not read.
+    let sidebar: Vec<String> = grid
+        .lines()
+        .map(|line| {
+            let mut row = String::new();
+            for (i, ch) in line.chars().enumerate() {
+                row.push(ch);
+                if i > 0 && matches!(ch, '┐' | '┓' | '┃' | '│' | '┘' | '┛') {
+                    break;
+                }
+            }
+            row
+        })
+        .collect();
+    let top = sidebar
+        .iter()
+        .position(|row| row.contains("▸ 1 "))
+        .unwrap_or_else(|| panic!("the focused card's title row\n{grid}"));
+    let title = &sidebar[top];
+    assert!(
+        title.contains("▸ 1 ClaudeCode · reviewer ") && title.contains("Idle"),
+        "the title keeps the agent type, the role name and the status whole: {title:?}\n{grid}"
+    );
+    let card_rows: Vec<&String> = sidebar[top..]
+        .iter()
+        .take_while(|row| !row.contains('┛') && !row.contains('┘'))
+        .collect();
+    assert!(
+        card_rows
+            .iter()
+            .any(|row| row.contains("Substrate · reconnecting") && !row.contains('…')),
+        "the mark's state word stays whole on a cramped card: {card_rows:?}\n{grid}"
+    );
+    let orchestrator: Vec<&String> = sidebar
+        .iter()
+        .skip_while(|row| !row.contains("2 ClaudeCode · orchestrator"))
+        .take_while(|row| !row.contains('┛') && !row.contains('┘'))
+        .collect();
+    assert!(
+        !orchestrator.is_empty() && orchestrator.iter().all(|row| !row.contains("Substrate")),
+        "the local orchestrator's card carries no mark: {orchestrator:?}\n{grid}"
+    );
+    insta::assert_snapshot!("layout_009_cramped_substrate_card", grid);
 }

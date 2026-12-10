@@ -4514,7 +4514,7 @@ fn docs_screenshot_substrate_reconnecting() {
 /// `reviewer` run in Substrate (`runs_in`), placed on the deck's direct test
 /// host. Each stand-in prints one line of work and reports itself working.
 /// The desktop fixture's `substrate-team` state shows the same roles
-/// (`docsSubstrateTeamAgents` in `desktop/src/data/fixture.ts`); change the
+/// (`substrateTeamAgents` in `desktop/src/data/fixture.ts`); change the
 /// two together.
 const SUBSTRATE_TEAM_CONFIG: &str = r#"[[orchestrations]]
 name = "checkout-team"
@@ -4546,7 +4546,7 @@ const SUBSTRATE_TEAM_ROLES: [(&str, &str, &str, &str); 3] = [
     ),
     (
         "coder",
-        "codex",
+        "claude_code",
         "Implement the checkout retry flow.",
         "src/checkout/RetryPayment.tsx",
     ),
@@ -4677,33 +4677,52 @@ fn focus_substrate_role(deck: &TuiDeck, role: &str) {
     deck.click(col, row);
 }
 
-/// The sidebar card line of `role` in `grid`, cut at the card's own
-/// top-right corner so the pane beside it is not read.
-fn substrate_team_card(grid: &str, role: &str) -> Option<String> {
+/// The sidebar card of `role` in `grid`, from its title row to its bottom
+/// border, each row cut at the card's own right border so the pane beside it
+/// is not read.
+fn substrate_team_card(grid: &str, role: &str) -> Vec<String> {
     let needle = format!("· {role} ");
-    grid.lines()
-        .find(|line| line.contains(&needle))
-        .map(|line| {
-            let mut card = String::new();
-            for ch in line.chars() {
-                card.push(ch);
-                if card.chars().count() > 1 && matches!(ch, '┐' | '┓') {
-                    break;
-                }
+    let cut = |line: &str| {
+        let mut row = String::new();
+        for (i, ch) in line.chars().enumerate() {
+            row.push(ch);
+            if i > 0 && matches!(ch, '┐' | '┓' | '│' | '┃' | '┘' | '┛') {
+                break;
             }
-            card
-        })
+        }
+        row
+    };
+    let mut rows = Vec::new();
+    for line in grid.lines().skip_while(|line| !cut(line).contains(&needle)) {
+        let row = cut(line);
+        let bottom = row.contains('┘') || row.contains('┛');
+        rows.push(row);
+        if bottom {
+            break;
+        }
+    }
+    rows
+}
+
+/// Whether `card` wears exactly the Substrate mark `badge`, after its name in
+/// its title or on a row of its own when the title has no room for it.
+fn wears_mark(card: &[String], badge: &str) -> bool {
+    let shown = card.iter().any(|row| {
+        row.contains(&format!(" {badge} "))
+            || row.trim_matches(|c: char| c.is_whitespace() || "│┃".contains(c)) == badge
+    });
+    // A plain `Substrate` is not a `Substrate · <state>` mark.
+    shown && (badge.contains('·') || !card.iter().any(|row| row.contains("Substrate ·")))
 }
 
 /// Whether the team's cards read `orchestrator` with no Substrate mark and
 /// `coder` and `reviewer` with the given badges.
 fn substrate_team_cards(grid: &str, coder: &str, reviewer: &str) -> bool {
-    let card = |role: &str| substrate_team_card(grid, role).unwrap_or_default();
-    let orchestrator = card("orchestrator");
+    let orchestrator = substrate_team_card(grid, "orchestrator");
     !orchestrator.is_empty()
-        && !orchestrator.contains("Substrate")
-        && card("coder").contains(&format!("coder  {coder} "))
-        && card("reviewer").contains(&format!("reviewer  {reviewer} "))
+        && !orchestrator.iter().any(|row| row.contains("Substrate"))
+        && wears_mark(&substrate_team_card(grid, "coder"), coder)
+        && wears_mark(&substrate_team_card(grid, "reviewer"), reviewer)
 }
 
 /// Scenario: Start a team whose `orchestrator` runs on this machine and
@@ -4761,12 +4780,12 @@ fn docs_screenshot_substrate_team_starting() {
 /// inside the capture's nextest window (`.config/nextest.toml`).
 const SUBSTRATE_FIRST_ATTACH_WAIT: Duration = Duration::from_secs(170);
 
-/// Whether `role`'s card is its ended card, saying the deck could not reach
-/// its sandbox.
+/// Whether `role`'s card is its ended card, marked `Substrate · link lost`
+/// and saying the deck could not reach its sandbox.
 fn substrate_role_lost(grid: &str, role: &str) -> bool {
-    let mut lines = grid
-        .lines()
-        .skip_while(|line| !(line.contains(&format!(" {role} ")) && line.contains("Exited")));
+    let mut lines = grid.lines().skip_while(|line| {
+        !(line.contains(&format!(" {role}  Substrate · link lost ")) && line.contains("Exited"))
+    });
     lines.next().is_some()
         && lines
             .take(4)
@@ -4776,7 +4795,8 @@ fn substrate_role_lost(grid: &str, role: &str) -> bool {
 /// Scenario: Start the same team on a deck whose Substrate sandboxes never
 /// answer, and wait until the deck gives up reaching them. Capture what the
 /// user sees then: the local orchestrator still at work, and both Substrate
-/// roles' cards ended, each saying its sandbox could not be reached.
+/// roles' cards ended, each marked `Substrate · link lost` and saying its
+/// sandbox could not be reached.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_team_link_lost() {

@@ -2096,7 +2096,7 @@ desktopScenario("substrate-reconnecting", async (page) => {
 // (`substrate-team=<scene>`, `substrateTeamAgents` in the fixture):
 // `checkout-team`'s orchestrator on this machine, its coder and reviewer in
 // Substrate. The Table view first, each Substrate role's row wearing its badge.
-async function substrateTeamTable(page: Page, scene: "reconnecting" | "starting"): Promise<void> {
+async function substrateTeamTable(page: Page, scene: "reconnecting" | "starting" | "link-lost"): Promise<void> {
   await overview(page, "docs", `&substrate-team=${scene}`);
   await expect(page.locator(".overview-row")).toHaveCount(3);
 }
@@ -2149,4 +2149,15 @@ desktopScenario("substrate-team-starting", async (page) => {
   const badges = page.getByTestId("overview-placement-badge");
   await expect(badges).toHaveCount(2);
   for (const badge of await badges.all()) await expect(badge).toHaveText("Substrate · starting");
+});
+
+// The deck gave up reaching both Substrate roles' sandboxes: each ended, and
+// its Exited row keeps its badge, reading Substrate · link lost, beside the
+// local orchestrator still at work, as the TUI's ended cards read.
+desktopScenario("substrate-team-link-lost", async (page) => {
+  await substrateTeamTable(page, "link-lost");
+  const ended = page.getByTestId("overview-ended-role");
+  await expect(ended).toHaveCount(2);
+  for (const row of await ended.all()) await expect(row.getByTestId("overview-ended-placement")).toHaveText("Substrate · link lost");
+  await expect(page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-placement-badge")).toHaveCount(0);
 });

@@ -3553,6 +3553,29 @@ describe("an orchestration role whose agent exited (issue #1965)", () => {
     expect(within(mixed).queryByText("elsewhere")).not.toBeInTheDocument();
   });
 
+  /// Scenario: A connected deck runs an orchestration whose coder ran in Substrate and ended when the deck lost its link for
+  /// good, and whose reviewer, also in Substrate, ended otherwise. The coder's Exited row carries the Substrate · link lost
+  /// badge, the reviewer's plain Substrate, in the words the TUI's ended card uses, and a local role's row none (PRD #2662 M3).
+  it("keeps an ended Substrate role's badge on its row, link lost when the deck lost its link", () => {
+    window.history.replaceState({}, "", "/?fixture=1");
+    const snapshot = deckWithEndedRole();
+    const local = snapshot.endedRoles![1]!;
+    snapshot.endedRoles = [
+      local,
+      { ...local, paneId: "5", agentId: "5", roleIndex: 2, roleName: "lost-coder", headline: "lost-coder exited: its command exited (code 1)", placement: "Substrate · link lost" },
+      { ...local, paneId: "6", agentId: "6", roleIndex: 3, roleName: "done-reviewer", headline: "done-reviewer exited: its command exited (code 1)", placement: "Substrate" },
+    ];
+    renderOverview({ snapshot });
+    const rows = screen.getAllByTestId("overview-ended-role");
+    const row = (name: string) => rows.find((candidate) => candidate.querySelector(".overview-ended-name")?.textContent === name) as HTMLElement;
+    const badge = within(row("lost-coder")).getByTestId("overview-ended-placement");
+    expect(badge).toHaveClass("placement-badge");
+    expect(badge).toHaveTextContent("Substrate · link lost");
+    expect(badge).toHaveAttribute("title", "Ran in Substrate · link lost");
+    expect(within(row("done-reviewer")).getByTestId("overview-ended-placement")).toHaveTextContent(/^Substrate$/);
+    expect(within(row("reviewer")).queryByTestId("overview-ended-placement")).toBeNull();
+  });
+
   /// Scenario: Every role of an orchestration has exited, so no live agent is left to group them by. The dashboard still shows
   /// the orchestration, headed by its title, with each role's Exited row in role order.
   it("gives an orchestration whose roles have all exited a group of its own", () => {

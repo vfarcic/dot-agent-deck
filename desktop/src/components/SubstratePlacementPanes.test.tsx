@@ -2,8 +2,9 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { PlacedCard } from "../lib/agentCards";
 import { createPaneCardsChannel, type PaneCardsView } from "../lib/paneCards";
-import type { AgentCardEntry } from "../types";
+import type { AgentCardEntry, EndedRole } from "../types";
 import { AgentCardPanel } from "./AgentCardPanel";
+import { AgentCardsDeckBody } from "./AgentCardsGrid";
 import { cardPlacement } from "./AgentOverview";
 import { EndedCardPane } from "./EndedCardPane";
 
@@ -42,14 +43,14 @@ function card(agentId: string, name: string, overrides: Partial<AgentCardEntry> 
 
 const CONTROLS = { runCardAction: vi.fn(), openCardReference: vi.fn(), stepAgentCard: vi.fn() };
 
-function paneCards(shown: PlacedCard) {
+function paneCards(shown: PlacedCard, ended?: EndedRole) {
   const channel = createPaneCardsChannel();
   const view: PaneCardsView = {
     shownFor: () => true,
     cardFor: (deckId, agentId) => (deckId === shown.deckId && agentId === shown.entry.agent_id ? shown : undefined),
     resultsFor: () => ({}),
     treeFor: () => true,
-    endedFor: () => undefined,
+    endedFor: (asked) => (ended && asked.entry.agent_id === ended.agentId ? ended : undefined),
     notice: undefined,
     controls: CONTROLS,
   };
@@ -57,11 +58,11 @@ function paneCards(shown: PlacedCard) {
   return channel;
 }
 
-function renderEndedPane(shown: PlacedCard, placementOf?: (card: PlacedCard) => string | undefined) {
+function renderEndedPane(shown: PlacedCard, placementOf?: (card: PlacedCard) => string | undefined, ended?: EndedRole) {
   render(
     <EndedCardPane
       view={{ kind: "agent", deckId: shown.deckId, agentId: shown.entry.agent_id, from: "overview", incarnation: shown.entry.instance_id }}
-      paneCards={paneCards(shown)}
+      paneCards={paneCards(shown, ended)}
       tab="card"
       onTabChange={vi.fn()}
       onClose={vi.fn()}
@@ -127,5 +128,44 @@ describe("the Substrate mark on the Card tab and the ended pane (PRD #2662, find
     expect(cardPlacement(agents, card("5", "coder").entry)).toBeUndefined();
     expect(cardPlacement(agents, card("4", "reviewer", { instance_id: "daemon-instance-b" }).entry)).toBeUndefined();
     expect(cardPlacement(agents, card("6", "gone").entry)).toBeUndefined();
+  });
+});
+
+/** PRD #2662 M3 — the coder role, which ran in Substrate and ended when the deck lost its link for good. */
+const LOST_CODER: EndedRole = {
+  paneId: "pane-7",
+  agentId: "7",
+  roleIndex: 1,
+  roleName: "coder",
+  orchestrationId: "o-1",
+  orchestrationName: "mixed",
+  reason: "its command exited (code 1)",
+  headline: "coder exited: its command exited (code 1)",
+  lastOutput: ["[dot-agent-deck] the agent host could not be reached within 120s: Service Unavailable"],
+  placement: "Substrate · link lost",
+};
+
+describe("an ended Substrate role keeps its mark (PRD #2662 M3)", () => {
+  /// Scenario: The Cards view shows the stopped card of a coder that ran in Substrate and ended when the deck lost its link;
+  /// the deck no longer lists the agent, so only the ended role says where it ran. The card's status line carries
+  /// Substrate · link lost beside its Exited reason, and a local ended role's card carries no mark.
+  it("marks the card of an ended Substrate role link lost on the Cards view", () => {
+    const local: EndedRole = { ...LOST_CODER, paneId: "pane-8", agentId: "8", roleName: "reviewer", placement: undefined };
+    const cards = [card("7", "coder"), card("8", "reviewer")];
+    render(<AgentCardsDeckBody deckId="deck-a" cards={cards} needsYouOnly={false} controls={{} as never} endedRoles={[LOST_CODER, local]} placementOf={() => undefined} />);
+    const badges = screen.getAllByTestId("agent-card-placement");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]).toHaveTextContent("Substrate · link lost");
+    expect(badges[0]!.closest("article")).toHaveTextContent("coder");
+    expect(screen.getAllByTestId("agent-card-details")[0]).toHaveAttribute("aria-label", expect.stringContaining("ran in Substrate · link lost"));
+  });
+
+  /// Scenario: The ended pane of that coder's kept card is open on its Card tab. The deck no longer lists the agent, so the
+  /// ended role says where it ran: its header and its Card tab both carry Substrate · link lost.
+  it("marks an ended Substrate role's pane link lost in its header and its Card tab", () => {
+    renderEndedPane(card("7", "coder"), () => undefined, LOST_CODER);
+    const pane = screen.getByTestId("ended-card-pane");
+    expect(within(pane.querySelector("header")!).getByTestId("placement-badge-7")).toHaveTextContent("Substrate · link lost");
+    expect(within(pane).getByTestId("agent-card-panel-placement")).toHaveTextContent("Substrate · link lost");
   });
 });

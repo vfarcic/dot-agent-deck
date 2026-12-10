@@ -3784,11 +3784,14 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
 function EndedRoleRow({ role }: { role: EndedRole }) {
   const name = displayIdentity(role.roleName, DISPLAY_LIMITS.name, `role ${role.roleIndex + 1}`);
   const reason = displayText(role.reason, DISPLAY_LIMITS.title);
+  /* PRD #2662 M3: a role that ran in Substrate keeps its badge, the TUI's ended card's words. */
+  const placement = role.placement ? displayText(role.placement, DISPLAY_LIMITS.name) : undefined;
   return (
     <tr className="overview-row overview-row-ended" role="row" data-status="failed" data-testid="overview-ended-role" title={displayText(role.headline, DISPLAY_LIMITS.title)}>
       <td role="cell" className="overview-ended-cell">
         <div className="overview-ended-head">
           <strong className="overview-ended-name">{name}</strong>
+          {placement && <span className="placement-badge" data-testid="overview-ended-placement" title={`Ran in ${placement}`}>{placement}</span>}
           <span className="status-label status-failed">{ENDED_ROLE_WORDS.status}</span>
           <span className="overview-ended-reason">{reason}</span>
         </div>
