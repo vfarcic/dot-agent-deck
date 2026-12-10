@@ -265,6 +265,30 @@ async fn read_with_restored_instances<'a>(
     write.downgrade()
 }
 
+/// How long `instance list` and `instance close` wait for the automatic
+/// restore to finish before answering with the instances known so far. The
+/// CLI waits up to [`crate::hook::GATED_REPLY_WAIT`] for the answer.
+const AUTO_RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often [`wait_for_auto_restore`] looks at the restore's phase.
+const AUTO_RESTORE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait, at most [`AUTO_RESTORE_WAIT`], until the daemon's automatic restore
+/// is no longer bringing agents back. Holds no lock while it waits.
+async fn wait_for_auto_restore(registry: &AgentPtyRegistry) {
+    let deadline = tokio::time::Instant::now() + AUTO_RESTORE_WAIT;
+    while registry.auto_restore().bringing_back() {
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(
+                "instance request: the automatic restore was still bringing agents back; \
+                 answering with the instances known so far"
+            );
+            return;
+        }
+        tokio::time::sleep(AUTO_RESTORE_POLL).await;
+    }
+}
+
 /// One role a delegate asked for that this delegate starts an instance of.
 struct PlannedInstance {
     requested: String,
@@ -589,6 +613,16 @@ pub async fn handle_instance_request(
         );
     }
     let declared: Vec<String> = orchestration.roles.iter().map(|r| r.name.clone()).collect();
+    // An instance the automatic restore is still bringing back holds its
+    // name only once its start finishes, so a list or close asked for while
+    // the restore runs waits for it rather than answer without that instance.
+    let guard = if registry.auto_restore().bringing_back() {
+        drop(guard);
+        wait_for_auto_restore(registry).await;
+        state.read().await
+    } else {
+        guard
+    };
     let guard = read_with_restored_instances(
         state,
         guard,

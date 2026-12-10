@@ -542,6 +542,17 @@ impl AutoRestore {
         self.lock().status.as_ref().map(|status| status.phase)
     }
 
+    /// Whether this daemon's automatic restore is still planning or bringing
+    /// agents back: an agent it brings back holds its role again only once
+    /// its own start has finished, and the phase leaves
+    /// [`AutoRestorePhase::Running`] after the last one.
+    pub fn bringing_back(&self) -> bool {
+        matches!(
+            self.phase(),
+            Some(AutoRestorePhase::Planning | AutoRestorePhase::Running)
+        )
+    }
+
     /// PRD #1790 §1.5: admit a client's start of `command` in `cwd`, or answer
     /// the sentence it is refused with ([`Self::refusal`]).
     ///
