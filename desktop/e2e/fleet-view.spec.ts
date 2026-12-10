@@ -211,6 +211,18 @@ async function lastLineShown(preview: ReturnType<Page["locator"]>, button: { lef
   }, button);
 }
 
+/**
+ * Scrolls the preview a step at a time until its last line is shown, waiting for each step to land before judging it (issue #2768).
+ * A Page Down on the frame's button only posts a message, so `keyboard.press` resolves before the preview has moved, and a press made before the deck has told the frame its preview scrolls is not acted on at all; a wheel turn scrolls asynchronously in WebKit too. So each poll first reads the preview, which by then has had the interval to settle, and only steps again when the line is still out of view.
+ */
+async function stepToLastLine(preview: ReturnType<Page["locator"]>, box: { left: number; top: number; right: number; bottom: number }, step: () => Promise<void>, message: string) {
+  await expect.poll(async () => {
+    if ((await lastLineShown(preview, box)).shown) return true;
+    await step();
+    return false;
+  }, { message, intervals: [150], timeout: 10_000 }).toBe(true);
+}
+
 /// Scenario: in a 600px-tall window, point at a page button that sends a thirty-line prompt, then move the pointer off the page and onto its Sends to preview and scroll it. In Chromium and WebKit the preview holds the whole prompt, stays while the pointer is on it, never covers the button or moves the dock, shows the last line once scrolled, sends nothing on its own, and the button still takes a press.
 test("desktop/fleet-view/047 — the whole of a long prompt is read with the pointer before a press", async ({ page }) => {
   const { prompt, dispatcher, button, box, dockTop, preview } = await longPromptPage(page);
@@ -225,8 +237,7 @@ test("desktop/fleet-view/047 — the whole of a long prompt is read with the poi
   await page.mouse.move(area.x, area.y, { steps: 8 });
   await page.waitForTimeout(900);
   await expect(preview).toBeVisible();
-  for (let turn = 0; turn < 30 && !(await lastLineShown(preview, box)).shown; turn++) await page.mouse.wheel(0, 120);
-  expect((await lastLineShown(preview, box)).shown, "the prompt's last line is read in the preview").toBe(true);
+  await stepToLastLine(preview, box, () => page.mouse.wheel(0, 120), "the prompt's last line is read in the preview");
   expect(await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(dockTop, 0);
   expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
   // Leaving the preview lets it go; the button still takes a press.
@@ -246,9 +257,8 @@ test("desktop/fleet-view/047 — the whole of a long prompt is read with the key
   await expect(preview.locator(".fleet-delivery-text")).toHaveText(prompt, { useInnerText: false });
   await expect(dispatcher.getByTestId("fleet-view-page-hover-more-page"), "a preview longer than its box says how to read the rest").toBeVisible();
   expect((await lastLineShown(preview, box)).shown, "before Page Down the last line is out of the preview's view").toBe(false);
-  for (let turn = 0; turn < 10 && !(await lastLineShown(preview, box)).shown; turn++) await page.keyboard.press("PageDown");
+  await stepToLastLine(preview, box, () => page.keyboard.press("PageDown"), "Page Down on the focused button reaches the prompt's last line");
   const seen = await lastLineShown(preview, box);
-  expect(seen.shown, "Page Down on the focused button reaches the prompt's last line").toBe(true);
   expect(seen.covers, "the preview never covers the button it describes").toBe(false);
   expect(await regionTop(), "Page Down scrolled the preview, not the view").toBe(scrolled);
   expect(await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(dockTop, 0);
@@ -268,8 +278,7 @@ test("desktop/fleet-view/047 — the focused button's Page Down survives the poi
   await expect(preview, "the pointer on the page's own content clears the preview, as before").toHaveCount(0);
   await page.keyboard.press("PageDown");
   await expect(preview, "Page Down on the focused button brings its preview back").toBeVisible();
-  for (let turn = 0; turn < 10 && !(await lastLineShown(preview, box)).shown; turn++) await page.keyboard.press("PageDown");
-  expect((await lastLineShown(preview, box)).shown, "Page Down reaches the prompt's last line").toBe(true);
+  await stepToLastLine(preview, box, () => page.keyboard.press("PageDown"), "Page Down reaches the prompt's last line");
   expect(await regionTop(), "Page Down scrolled the preview, not the view").toBe(scrolled);
   expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
 });
