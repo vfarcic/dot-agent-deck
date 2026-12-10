@@ -100,7 +100,7 @@ export function AgentCardPanel({ card, name, results, tree, ended, placement, no
             <p className="agent-card-panel-status">
               <span className={`status-label card-status ${cardStatusClass(entry.status)}`} data-testid="agent-card-panel-status">{cardStatusLabel(entry.status)}</span>
               {agentTypeText(entry.agent_type) && <span className="agent-card-agent-type" data-testid="agent-card-panel-agent-type">{displayText(agentTypeText(entry.agent_type)!, DISPLAY_LIMITS.name)}</span>}
-              {placementText && <span className="placement-badge" data-testid="agent-card-panel-placement" title={`Runs in ${placementText}`}>{placementText}</span>}
+              {placementText && <span className="placement-badge" data-testid="agent-card-panel-placement" title={`${ended || readOnly ? "Ran" : "Runs"} in ${placementText}`}>{placementText}</span>}
             </p>
             {ended && (
               <div className="agent-card-ended-full" aria-label="Why this role exited" data-testid="agent-card-panel-ended" title={displayTitle(ended.headline)}>

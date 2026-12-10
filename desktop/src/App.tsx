@@ -2008,11 +2008,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           actually requires.
         */}
         {/*
-          PRD #2662 M3 (review NN4): `placementOf` finds nothing today. This
-          pane mounts only for a card whose agent the deck no longer lists, and
-          `cardPlacement` reads placement from the listed agents, so an ended
-          role shows no placement badge, as in the TUI. The prop is the seam
-          for when ended cards carry their placement.
+          PRD #2662 M3: this pane mounts only for a card whose agent the deck no
+          longer lists, so `placementOf`, which reads placement from the listed
+          agents (`cardPlacement`), finds none for it. The pane then takes the
+          placement the daemon kept with the ended role (`endedFor(card)`), so
+          an ended Substrate role's header and Card tab keep its mark, as its
+          card and the TUI's do.
         */}
         {agentView && cardBackedPane && <EndedCardPane view={agentView} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} onTabShown={setPaneTab} onClose={closeAgentView} placementOf={(card) => (paneDeck ? cardPlacement(paneDeck.agents, card.entry) : undefined)} />}
         {agentView && paneDeck && paneAgentShown && !paneAgentReplaced && !cardBackedPane && <OverviewAgentPane runtime={runtime} view={agentView} deck={paneDeck} agent={paneAgentShown} held={heldPaneAgent} attached={paneDeckAttachable} onClose={closeAgentView} stopContext={agentStopContext} generateConfig={paneGenerateConfig} onTabShown={setPaneTab} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} />}

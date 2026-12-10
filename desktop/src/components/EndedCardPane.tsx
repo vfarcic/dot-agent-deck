@@ -82,7 +82,7 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
               <div className="agent-title-line">
                 <h2 title={name}>{name}</h2>
                 {/* PRD #2662 — the Substrate mark the live pane's header and the card show, in the same words. */}
-                {placement && <span className="placement-badge" data-testid={`placement-badge-${view.agentId}`} title={`Runs in ${placement}`}>{placement}</span>}
+                {placement && <span className="placement-badge" data-testid={`placement-badge-${view.agentId}`} title={`Ran in ${placement}`}>{placement}</span>}
                 <span className={`status-label ${cardStatusClass(status)} is-held`} data-testid="ended-pane-status">{`last seen: ${cardStatusLabel(status)}`}</span>
               </div>
             </div>

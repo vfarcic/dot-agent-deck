@@ -92,7 +92,8 @@ describe("the Substrate mark on the Card tab and the ended pane (PRD #2662, find
   });
 
   /// Scenario: The ended pane of a kept card whose agent ran in Substrate is open on its Card tab. Its header carries the same
-  /// Substrate mark as a live pane's header, and the Card tab's status line carries it too.
+  /// Substrate mark as a live pane's header, and the Card tab's status line carries it too; both hovers say where it ran, in the
+  /// past tense the ended row's mark uses (badge review N-1).
   it("marks a Substrate agent's ended pane in its header and its Card tab", () => {
     const reviewer = card("4", "reviewer");
     const placementOf = vi.fn((shown: PlacedCard) => (shown.entry.agent_id === "4" ? "Substrate" : undefined));
@@ -102,8 +103,10 @@ describe("the Substrate mark on the Card tab and the ended pane (PRD #2662, find
     const badge = within(header).getByTestId("placement-badge-4");
     expect(badge).toHaveClass("placement-badge");
     expect(badge).toHaveTextContent("Substrate");
-    expect(badge).toHaveAttribute("title", "Runs in Substrate");
-    expect(within(pane).getByTestId("agent-card-panel-placement")).toHaveTextContent("Substrate");
+    expect(badge).toHaveAttribute("title", "Ran in Substrate");
+    const panelBadge = within(pane).getByTestId("agent-card-panel-placement");
+    expect(panelBadge).toHaveTextContent("Substrate");
+    expect(panelBadge).toHaveAttribute("title", "Ran in Substrate");
     expect(placementOf).toHaveBeenCalledWith(reviewer);
   });
 
