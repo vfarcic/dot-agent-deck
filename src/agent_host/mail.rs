@@ -355,6 +355,16 @@ impl Room {
     /// nobody can predict and is created new, never following a link and
     /// never opening what is already there (a FIFO planted at its name
     /// cannot block the thread, and a link cannot redirect the write).
+    /// Re-audit R3: the copies directory is opened from its parent (the
+    /// agent's home) without following a link, so a link planted in its
+    /// place is refused.
+    ///
+    /// What this does not do is keep the agent from changing its own copy:
+    /// this thread writes with the agent's uid, so everything it writes, the
+    /// partial file before its rename included, is the agent's to change. A
+    /// staging directory the agent cannot write would need a writer that is
+    /// not the agent, which is what running this thread as the agent avoids.
+    /// The copy is the agent's own file, never evidence the deck reads back.
     fn copy(&mut self, msg: &str, text: &str) -> std::io::Result<()> {
         use std::io::Write as _;
         use std::os::unix::fs::DirBuilderExt as _;
@@ -364,14 +374,18 @@ impl Room {
         let Some(dir) = self.copies.clone() else {
             return Err(std::io::Error::other("the host keeps no copies"));
         };
+        let (Some(home), Some(leaf)) = (dir.parent(), dir.file_name()) else {
+            return Err(std::io::Error::other("the copies directory has no parent"));
+        };
         let name = copy_name(msg).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad message id")
         })?;
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&dir)?;
-        let held = crate::platform::trusted_dir::TrustedDir::anchor(&dir)?;
+            .create(home)?;
+        let held =
+            crate::platform::trusted_dir::TrustedDir::anchor(home)?.subdir_owner_only(leaf)?;
         let partial = format!(".{name}.{}.partial", crate::agent_link::random_hex(8)?);
         let mut file = held.create_new_owner_only(&partial)?;
         let written = file
@@ -1080,5 +1094,35 @@ mod tests {
         seen.extend(records(&link));
         assert!(answered(&link), "the sync is answered once everything went");
         assert_eq!(seen.len(), forged, "{seen:?}");
+    }
+
+    /// Scenario: An agent replaces its copies directory with a link to another directory it owns, then the deck sends a long message's copy. The host does not follow the link: nothing is written in the linked directory, and the copy is refused rather than kept there.
+    #[spec("substrate/mail/013")]
+    #[tokio::test]
+    async fn mail_013_a_linked_copies_directory_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let copies = home.join(".dot-agent-deck");
+        std::os::unix::fs::symlink(&elsewhere, &copies).unwrap();
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let room = Mailroom::start(Arc::clone(&link), base.clone(), Some(copies.clone()), None);
+        room.open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        room.apply(Mail::Copy {
+            generation: 1,
+            msg: "m-linked".into(),
+            text: "the whole message".into(),
+        })
+        .await;
+        let written: Vec<_> = std::fs::read_dir(&elsewhere)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(written.is_empty(), "the link was followed: {written:?}");
     }
 }

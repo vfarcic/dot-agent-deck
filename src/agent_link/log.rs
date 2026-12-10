@@ -352,6 +352,36 @@ impl Applied {
 mod tests {
     use super::*;
 
+    /// Review NN3: a start whose escaped JSON would pass the largest frame
+    /// weighs little by the log's measure, and is still refused, empty log
+    /// or not, while one that fits goes.
+    #[test]
+    fn a_start_whose_frame_is_too_large_never_fits() {
+        use super::super::frame::{MAX_FRAME_BYTES, StartSpec};
+        let start = |value: String| {
+            Sequenced::Start(StartSpec {
+                generation: 1,
+                agent_type: None,
+                command: None,
+                shell: None,
+                cwd: None,
+                env: vec![("BIG".into(), value)],
+                rows: 24,
+                cols: 80,
+                role: None,
+            })
+        };
+        // Six bytes of JSON for each control character.
+        let huge = start("\u{1}".repeat(MAX_FRAME_BYTES / 6 + 1));
+        assert!(huge.weight() <= DAEMON_LOG_BYTES, "{}", huge.weight());
+        assert!(huge.frame_len() > MAX_FRAME_BYTES);
+        let mut log = OutLog::new(Bound::DAEMON);
+        assert!(log.is_empty());
+        assert!(!log.fits(&huge));
+        assert!(log.push(huge).is_err());
+        assert!(log.push(start("small".into())).is_ok());
+    }
+
     /// Many one-byte keystroke frames waiting for an ack (the link down)
     /// weigh far more than their bytes; they fill only their half of the
     /// daemon's log, and a signal and a start pushed after them still fit.

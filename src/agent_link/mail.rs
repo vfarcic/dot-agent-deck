@@ -610,11 +610,13 @@ mod tests {
 
     /// `substrate/mail/006`: a long message's copy never goes in a frame the
     /// link cannot hold or deliver (review B3): one heavier than the daemon's
-    /// log, or whose JSON would pass the largest frame, is not sent, even on
-    /// an empty log, so the hand-over falls back to saying how much did not
-    /// fit rather than wedging the link on a frame the host refuses forever.
+    /// log is not sent, even on an empty log, so the hand-over falls back to
+    /// saying how much did not fit rather than wedging the link on a frame the
+    /// host refuses forever. An entry whose JSON would pass the largest frame
+    /// is refused by the log itself
+    /// (`log::tests::a_start_whose_frame_is_too_large_never_fits`, review NN3).
     ///
-    /// Scenario: On an empty link, ask for the copy of a message larger than the daemon's link log, and of one whose escaped JSON would be larger than the largest frame. Neither is sent and neither names a file; a copy well inside both bounds is still sent.
+    /// Scenario: On an empty link, ask for the copy of a message larger than the daemon's link log: it is not sent and names no file. Then ask for a copy of control characters just inside the log's bound, whose escaped JSON is six times its text: it is sent exactly when its frame fits the largest frame, every frame pushed fits that frame, and a small copy is still sent. (A copy inside the log's bound always fits a frame; the log's own test covers an entry whose frame does not.)
     #[spec("substrate/mail/006")]
     #[test]
     fn mail_006_a_copy_too_big_for_the_link_is_not_sent() {
