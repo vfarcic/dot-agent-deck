@@ -91,7 +91,7 @@ export const SAVED_TASK_COVERED = "Something is open over the dashboard, so no s
 export type ComesBackKind = "conversation" | "start_over" | "none" | (string & {});
 
 /** The forecast sentence for one agent; an unknown kind reads as not coming back. */
-export function forecastSentence(kind: ComesBackKind): string {
+function forecastSentence(kind: ComesBackKind): string {
   if (kind === "conversation") return FORECAST_CONVERSATION;
   if (kind === "start_over") return FORECAST_START_OVER;
   return FORECAST_NONE;
@@ -108,7 +108,7 @@ export function forecastLine(label: string, comesBack: { kind: ComesBackKind; re
 }
 
 /** `auto_restore_held_sentence`: why a held automatic restore held. */
-export function autoRestoreHeldSentence(reason: string | undefined): string {
+function autoRestoreHeldSentence(reason: string | undefined): string {
   return reason === "auto-store-unreadable" || reason === "auto-config-unreadable" ? restoreReasonSentence(reason) : AUTO_RESTORE_HELD;
 }
 

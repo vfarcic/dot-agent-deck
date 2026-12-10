@@ -467,7 +467,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   }, [deckArg, incarnationOf, messageKey, messageStore, updateMessage]);
 
   /* Issue #2616 — each field's messages, reconciled with the deck's ledger
-     ({@link reconcileFleetMessages}). The runtime reconciles its store with
+     (`reconcileFleetMessages` in `lib/fleetMessages.ts`). The runtime reconciles its store with
      every listing, whether or not the overview is drawn; this catches a
      field's own changes up (a send answered while a non-delivery waited its
      turn) and covers a store of the hook's own. */
