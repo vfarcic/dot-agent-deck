@@ -21190,6 +21190,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the slot itself (`accept_loop` holds it around `serve`), or the daemon relay's matching cancel, which has no test of its own.
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/017 — A hook waits no longer than its bound for the other end to close.
+- **Layer:** L1/fast unit (`src/hook.rs`), `wait_until_closed_within` with a 1 s bound on a real Unix socket whose peer sends one byte at 800 ms and then neither sends more nor closes.
+- **Agent:** none (the test process is the peer).
+- **Asserts:** the wait returns within the bound plus 400 ms, rather than a whole further bound after the late byte, because each read's timeout is what is left of the bound (review R4-2).
+- **Does not assert:** the 5 s `SIGNAL_ACK_TIMEOUT` itself, the unbounded connect and write before the wait, or `send_lines_and_drain`, which reads through the same `read_until_closed_within`.
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.

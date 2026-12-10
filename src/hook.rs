@@ -987,14 +987,7 @@ fn send_lines_and_drain(lines: &str) -> Option<()> {
     stream.write_all(format!("{lines}\n").as_bytes()).ok()?;
     stream.flush().ok()?;
     stream.shutdown_write().ok()?;
-    let deadline = std::time::Instant::now() + SIGNAL_ACK_TIMEOUT;
-    let mut buf = [0u8; 1024];
-    while std::time::Instant::now() < deadline {
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-    }
+    read_until_closed_within(&mut stream, SIGNAL_ACK_TIMEOUT);
     Some(())
 }
 
@@ -4035,17 +4028,43 @@ fn write_to_socket_at(
 /// see the end of the line and this would wait out the whole bound.
 #[cfg(unix)]
 fn wait_until_closed(stream: &mut crate::platform::ipc::IpcClient) -> Option<()> {
+    wait_until_closed_within(stream, SIGNAL_ACK_TIMEOUT)
+}
+
+/// [`wait_until_closed`] within `bound`.
+#[cfg(unix)]
+fn wait_until_closed_within(
+    stream: &mut crate::platform::ipc::IpcClient,
+    bound: std::time::Duration,
+) -> Option<()> {
     stream.shutdown_write().ok()?;
-    let _ = stream.set_timeouts(SIGNAL_ACK_TIMEOUT);
-    let deadline = std::time::Instant::now() + SIGNAL_ACK_TIMEOUT;
+    read_until_closed_within(stream, bound);
+    Some(())
+}
+
+/// Read and drop whatever `stream` sends until the other end closes, within
+/// `bound` in all. Review R4-2: each read waits only for what is left of the
+/// bound, so a peer that sends a few bytes just before the end and then
+/// neither sends more nor closes cannot stretch the wait to twice it.
+fn read_until_closed_within(
+    stream: &mut crate::platform::ipc::IpcClient,
+    bound: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + bound;
     let mut buf = [0u8; 1024];
-    while std::time::Instant::now() < deadline {
+    while let Some(left) = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|left| !left.is_zero())
+    {
+        // A read that could not be bounded is not one to make.
+        if stream.set_timeouts(left).is_err() {
+            break;
+        }
         match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
     }
-    Some(())
 }
 
 /// Issue #243 audit F3: [`send_to_socket`] with every blocking step bounded by
@@ -4700,6 +4719,36 @@ fn is_transient_read_error(err: &std::io::Error, deadline: Option<std::time::Ins
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// Scenario: A hook sent from inside an agent host waits for the other end to close its connection, within a bound. The other end sends a few bytes just before the bound runs out and then neither sends more nor closes; the hook stops waiting when the bound runs out, not a whole bound later.
+    #[cfg(unix)]
+    #[spec("substrate/host/017")]
+    #[test]
+    fn host_017_a_hook_waits_no_longer_than_its_bound_for_the_close() {
+        use std::io::Write as _;
+        let bound = std::time::Duration::from_millis(1000);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hook.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let _ = conn.write_all(b"x");
+            // Neither more bytes nor a close until the test is done.
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+        });
+        let mut stream = crate::platform::ipc::IpcClient::connect(&path).unwrap();
+        let started = std::time::Instant::now();
+        assert!(wait_until_closed_within(&mut stream, bound).is_some());
+        let waited = started.elapsed();
+        let _ = release_tx.send(());
+        peer.join().unwrap();
+        assert!(
+            waited < bound + std::time::Duration::from_millis(400),
+            "waited {waited:?} for a {bound:?} bound"
+        );
+    }
 
     /// PRD #211: a captured Antigravity hook payload.
     fn agy(name: &str) -> String {
