@@ -364,7 +364,7 @@ fn on_demand_006_named_follow_up_reaches_the_same_agent() {
     );
 }
 
-/// Scenario: Complete reviewer-1's task, refuse closes addressed to an unknown instance or the declared reviewer role, and explicitly close reviewer-1. Its agent and pane disappear from the TUI and CLI lists, and the next delegate to reviewer creates reviewer-2 without reusing the closed number.
+/// Scenario: Complete reviewer-1's task, refuse closes addressed to an unknown instance or the declared reviewer role, and explicitly close reviewer-1. Its agent and pane disappear from the TUI and CLI lists, and the next delegate creates reviewer-2 without reusing the number. Repeating the reviewer-1 close is refused without disturbing reviewer-2, which can also be closed while its task is outstanding.
 #[test]
 #[spec("orchestration/on-demand/007")]
 fn on_demand_007_close_removes_the_instance_and_does_not_reuse_its_number() {
@@ -405,6 +405,37 @@ fn on_demand_007_close_removes_the_instance_and_does_not_reuse_its_number() {
     let second = wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
     assert_ne!(first.id, second.id);
     assert!(!roles(&deck).iter().any(|(name, _)| name == "reviewer-1"));
+    cli(&deck, &orchestrator, &["instance", "close", "reviewer-1"])
+        .refuses("closing an instance twice must refuse the stale name");
+    assert_live(&deck, "reviewer-2", &second);
+    let listed = cli(&deck, &orchestrator, &["instance", "list", "--json"]);
+    listed.succeeds("list the busy second instance before closing it");
+    let entries: serde_json::Value =
+        serde_json::from_str(&listed.output).expect("valid JSON instance list");
+    assert_eq!(entries.as_array().expect("instance array").len(), 1);
+    assert_eq!(entries[0]["name"], "reviewer-2");
+    assert_eq!(entries[0]["state"], "busy");
+    cli(&deck, &orchestrator, &["instance", "close", "reviewer-2"])
+        .succeeds("an instance with an outstanding task can be explicitly closed");
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            !common::agent_records_on(deck.attach_socket_path())
+                .iter()
+                .any(|record| record.id == second.id || record.pane_id_env == second.pane_id_env)
+                && !deck.snapshot_grid().contains("reviewer-2")
+        }),
+        "busy instance agent and pane must disappear; roles: {:?}\ngrid:\n{}",
+        roles(&deck),
+        deck.snapshot_grid()
+    );
+    let listed = cli(&deck, &orchestrator, &["instance", "list", "--json"]);
+    listed.succeeds("list after closing the final busy instance");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&listed.output)
+            .expect("valid JSON instance list"),
+        serde_json::json!([]),
+        "closing the final instance leaves an empty JSON array"
+    );
 }
 
 fn assert_list_state(deck: &TuiDeck, actor: &AgentRecord, expected_state: &str) {
@@ -443,15 +474,32 @@ fn assert_list_state(deck: &TuiDeck, actor: &AgentRecord, expected_state: &str) 
     assert_eq!(entries[0]["state"], expected_state);
 }
 
-/// Scenario: Delegate a task and list instances from the orchestrator in text and JSON: reviewer-1 is busy while it owes a report. After its work-done it remains open and both listings say idle; a follow-up makes that same instance busy again.
+/// Scenario: List an orchestration with no workers and receive an empty JSON array, then delegate a task and list reviewer-1 as busy in text and JSON. Listing from the worker is refused with an orchestrator-only explanation. After work-done the instance remains open and both listings say idle; a follow-up makes that same instance busy again.
 #[test]
 #[spec("orchestration/on-demand/008")]
 fn on_demand_008_list_tracks_busy_and_idle_in_text_and_json() {
     let deck = launch();
     open_orchestration(&deck);
+    let orchestrator = orchestrator(&deck);
+    let empty = cli(&deck, &orchestrator, &["instance", "list", "--json"]);
+    empty.succeeds("list before any instance has started");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&empty.output).expect("valid JSON instance list"),
+        serde_json::json!([]),
+        "an orchestration without instances lists an empty JSON array"
+    );
     delegate(&deck, 1);
     let first = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
-    let orchestrator = orchestrator(&deck);
+    for args in [vec!["instance", "list"], vec!["instance", "list", "--json"]] {
+        let refused = cli(&deck, &first, &args);
+        refused.refuses("only the orchestrator can list its instances");
+        assert!(
+            refused.output.to_lowercase().contains("orchestrator"),
+            "worker refusal must explain the orchestrator-only restriction: {}",
+            refused.output
+        );
+    }
+    assert_live(&deck, "reviewer-1", &first);
     assert_list_state(&deck, &orchestrator, "busy");
     report(&deck, &first, "ON_DEMAND_TASK_1", "ON_DEMAND_LIST_REPORT");
     assert_live(&deck, "reviewer-1", &first);

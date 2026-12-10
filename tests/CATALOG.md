@@ -7590,16 +7590,16 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and shell reviewer instances running the real CLI with their own pane credentials; no agent credential.
-- **Asserts:** `instance close` refuses unknown instance and declared role names with nonzero status and an explanation; closing idle reviewer-1 removes its agent and pane from the TUI, `roles` and `instance list`. A subsequent delegate starts reviewer-2.
+- **Asserts:** `instance close` refuses unknown instance and declared role names with nonzero status and an explanation; closing idle reviewer-1 removes its agent and pane from the TUI, `roles` and `instance list`. A subsequent delegate starts reviewer-2; repeating the reviewer-1 close refuses without disturbing it. Closing busy reviewer-2 removes its agent and pane from the TUI and leaves an empty JSON instance array.
 - **Test:** `on_demand_007_close_removes_the_instance_and_does_not_reuse_its_number`.
-- **Does not assert:** cross-orchestration authorization, closing busy workers, desktop rendering or restart restoration.
+- **Does not assert:** cross-orchestration authorization, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
 ##### orchestration/on-demand/008 — Text and JSON instance listings track the outstanding task.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and shell reviewer instance running the real CLI with their own pane credentials; no agent credential.
-- **Asserts:** `instance list` emits one line naming reviewer-1, declared role reviewer and state busy while a task is outstanding, then idle after work-done, then busy on a named follow-up. `--json` emits the same instances and values as an array with `name`, `role` and `state` fields, without declared-role or orchestrator entries.
+- **Asserts:** `instance list` emits one line naming reviewer-1, declared role reviewer and state busy while a task is outstanding, then idle after work-done, then busy on a named follow-up. `--json` emits the same instances and values as an array with `name`, `role` and `state` fields, without declared-role or orchestrator entries; before any delegate it emits an empty array. A worker's text and JSON listing attempts both refuse with an explanation naming the orchestrator restriction, leaving the instance live.
 - **Test:** `on_demand_008_list_tracks_busy_and_idle_in_text_and_json`.
 - **Does not assert:** ordering of multiple instances, real-agent compliance, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
