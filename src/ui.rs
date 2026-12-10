@@ -24368,7 +24368,7 @@ fn render_frame(
     let pane_status: HashMap<&str, SessionStatus> = build_pane_status(state);
     // PRD #2662 M2: a Substrate agent's pane carries its placement badge after
     // its name on the top border, the words its card shows.
-    let pane_titles = pane_titles_with_placement(&ui.pane_display_names, state);
+    let pane_titles = pane_titles_with_placement(&ui.pane_display_names, state, ui);
 
     // Destructure the content the layout pass resolved: dashboard and
     // orchestration tabs both render as the card grid.
@@ -25546,6 +25546,7 @@ fn record_drawn_panes(ui: &mut UiState, drawn: DrawnPanes) {
 fn pane_titles_with_placement(
     names: &HashMap<String, String>,
     state: &AppState,
+    ui: &UiState,
 ) -> HashMap<String, String> {
     let mut titles = names.clone();
     for (pane_id, badge) in state.placement_badges() {
@@ -25554,6 +25555,35 @@ fn pane_titles_with_placement(
             .cloned()
             .unwrap_or_else(|| format!("pane {pane_id}"));
         titles.insert(pane_id.to_string(), format!("{name} · {badge}"));
+    }
+    // Badge review SF-2: a listing drops an agent that exited from the live
+    // placements, so a pane whose Substrate role ended keeps the mark its
+    // ended card shows ([`ended_role_for`]), as the desktop's ended pane does.
+    for (pane_id, name) in names {
+        if state.pane_placement_badge(pane_id).is_some() {
+            continue;
+        }
+        let session = state
+            .sessions
+            .values()
+            .find(|s| s.pane_id.as_deref() == Some(pane_id.as_str()));
+        let ended = match session {
+            Some(session) => ended_role_for(
+                ui,
+                pane_id,
+                session.agent_id.as_deref(),
+                &session.incarnation,
+            ),
+            None => ended_role_for(
+                ui,
+                pane_id,
+                None,
+                &crate::daemon_client::Incarnation::UNNAMED,
+            ),
+        };
+        if let Some(placement) = ended.and_then(|e| e.placement.as_ref()) {
+            titles.insert(pane_id.clone(), format!("{name} · {}", placement.badge()));
+        }
     }
     titles
 }
@@ -31144,18 +31174,31 @@ fn render_ended_role_card(
     ];
     // PRD #2662 M3: a Substrate role keeps its mark when it ends, the live
     // card's words: `Substrate · link lost` when the deck lost its link for
-    // good, `Substrate` otherwise. The role name gives way before it.
-    let title = match ended.placement.as_ref() {
-        Some(placement) => {
-            title.push((
-                format!(" {} ", placement.badge()),
-                Style::default()
-                    .fg(palette::PLACEMENT)
-                    .add_modifier(Modifier::BOLD),
-            ));
+    // good, `Substrate` otherwise. Where the whole title does not fit beside
+    // `Exited`, the mark takes a body row of its own under the reason, as a
+    // live card's does (badge review SF-3); a card with one body row keeps
+    // it in the title, where the role name gives way before it.
+    let mark_style = Style::default()
+        .fg(palette::PLACEMENT)
+        .add_modifier(Modifier::BOLD);
+    let mark = ended
+        .placement
+        .as_ref()
+        .map(|placement| format!(" {} ", placement.badge()));
+    let title_width: usize = title
+        .iter()
+        .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+        .sum();
+    let mark_row = mark.as_ref().is_some_and(|mark| {
+        title_width + unicode_width::UnicodeWidthStr::width(mark.as_str()) > max_title
+            && area.height.saturating_sub(2) >= 2
+    });
+    let title = match &mark {
+        Some(mark) if !mark_row => {
+            title.push((mark.clone(), mark_style));
             truncate_title_keeping_mark(title, 1, max_title)
         }
-        None => truncate_styled_segments(title, max_title),
+        _ => truncate_styled_segments(title, max_title),
     };
     let base_border_style = if is_selected {
         Style::default().fg(palette::SELECTED)
@@ -31186,9 +31229,12 @@ fn render_ended_role_card(
         Line::from(truncate_styled_segments(vec![(text, style)], width))
     };
     let mut lines = vec![line(ended.reason(), Style::default().fg(error))];
+    if mark_row && let Some(mark) = &mark {
+        lines.push(line(mark.trim().to_string(), mark_style));
+    }
     let output = &ended.last_output;
-    if !output.is_empty() && rows >= 2 {
-        let room = rows - 1;
+    if !output.is_empty() && rows > lines.len() {
+        let room = rows - lines.len();
         if room >= 2 {
             lines.push(line(
                 format!("{}:", crate::ended_role::LAST_OUTPUT),
@@ -45085,18 +45131,97 @@ mod tests {
     }
 
     /// Scenario: draw a selected ended Substrate card too narrow for its whole
-    /// title, with a long role name: the mark's `link lost` stays whole and
-    /// `Exited` keeps its place, while the role name gives way with an
-    /// ellipsis (PRD #2662 M3).
+    /// title, with a long role name and one body row, which the reason takes:
+    /// the mark's `link lost` stays whole in the title and `Exited` keeps its
+    /// place, while the role name gives way with an ellipsis (PRD #2662 M3; a
+    /// card with a row to spare gives the mark a row instead, badge review
+    /// SF-3).
     #[test]
     fn a_cramped_ended_substrate_card_cuts_the_name_before_the_mark() {
         let mut ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Failed, "lost");
         ended.role_name = "security-reviewer".into();
-        let card = ended_card_text(&ended, 44, 4, true);
+        let card = ended_card_text(&ended, 44, 3, true);
         let title = card.lines().next().unwrap_or_default();
         assert!(title.contains(" Substrate · link lost "), "{card}");
         assert!(title.contains("Exited"), "{card}");
         assert!(title.contains("▸ 2 secu") && title.contains('…'), "{card}");
+    }
+
+    /// Scenario: draw a selected ended Substrate card whose link was lost, at the width the orchestration sidebar gives a card in a 90- and a 120-column terminal, at the Normal density. The title has no room for the role's name and its whole mark, so the mark takes a body row of its own under the reason, whole, and the role's name stays whole in the title (badge review SF-3).
+    #[test]
+    fn a_narrow_ended_substrate_card_gives_its_mark_a_row() {
+        let ended = ended_substrate_reviewer(
+            crate::agent_pty::LinkView::Failed,
+            "the agent host could not be reached within 120s",
+        );
+        for terminal in [90u16, 120] {
+            let sidebar = ratatui::layout::Layout::horizontal([
+                ratatui::layout::Constraint::Percentage(34),
+                ratatui::layout::Constraint::Percentage(66),
+            ])
+            .split(Rect::new(0, 0, terminal, 1))[0]
+                .width;
+            let card = ended_card_text(&ended, sidebar, 8, true);
+            let mut lines = card.lines();
+            let title = lines.next().unwrap_or_default();
+            assert!(title.contains("▸ 2 reviewer "), "{terminal}: {card}");
+            assert!(!title.contains('…'), "{terminal}: {card}");
+            assert!(title.contains("Exited"), "{terminal}: {card}");
+            assert!(
+                lines
+                    .next()
+                    .is_some_and(|l| l.contains("its command exited (code 1)")),
+                "{terminal}: the reason stays first: {card}"
+            );
+            assert!(
+                lines.next().is_some_and(|l| l
+                    .trim_start_matches(['│', '┃'])
+                    .starts_with("Substrate · link lost ")),
+                "{terminal}: the whole mark on the next row: {card}"
+            );
+            assert_eq!(
+                card.matches("Substrate").count(),
+                1,
+                "{terminal}: shown once: {card}"
+            );
+        }
+    }
+
+    /// Scenario: the focused pane of a Substrate role whose link was lost keeps `coder · Substrate · link lost` on its top border after the next listing drops the ended agent from the live placements, as its ended card does; a pane whose agent still runs reads its live placement, and a local role's ended pane carries no mark (badge review SF-2).
+    #[test]
+    fn an_ended_substrate_pane_keeps_its_mark_on_its_border_after_a_resync() {
+        let mut ui = default_ui();
+        let mut st = AppState::default();
+        st.insert_placeholder_session("7".into(), Some("/work".into()), None, None);
+        let mut ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Failed, "lost");
+        ended.pane_id = "7".into();
+        ended.agent_id = "7".into();
+        ended.role_name = "coder".into();
+        remember_ended_role(
+            &mut ui,
+            "7".into(),
+            ended,
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        let mut local = ended_reviewer();
+        local.pane_id = "8".into();
+        local.agent_id = "8".into();
+        remember_ended_role(
+            &mut ui,
+            "8".into(),
+            local,
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        let names: HashMap<String, String> = [("7", "coder"), ("8", "reviewer")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let titles = pane_titles_with_placement(&names, &st, &ui);
+        assert_eq!(
+            titles.get("7").map(String::as_str),
+            Some("coder · Substrate · link lost")
+        );
+        assert_eq!(titles.get("8").map(String::as_str), Some("reviewer"));
     }
 
     /// Scenario: draw the card of an orchestration role whose command exited
