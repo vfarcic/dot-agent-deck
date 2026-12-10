@@ -317,7 +317,7 @@ function TreeLevel({ level, depth, top, view }: { level: TreeLevelLayout<CardNod
             >
               {first && row.bus && <span className="agent-cards-bus" aria-hidden="true" data-testid="agent-cards-bus" data-row={at} style={{ left: `${row.bus.left - item.left}px`, width: `${row.bus.right - row.bus.left}px` }} />}
               {first && row.spine !== undefined && <span className="agent-cards-spine" aria-hidden="true" data-testid="agent-cards-spine" data-row={at} style={{ left: `${row.spine - item.left}px` }} />}
-              <AgentCard card={item.node.card} controls={view.controls} results={view.results?.(item.node.card)} place={view.place(item.node, depth, open)} ended={endedRoleOfCard(view.endedRoles, item.node.card.entry)} />
+              <AgentCard card={item.node.card} controls={view.controls} results={view.results?.(item.node.card)} place={view.place(item.node, depth, open)} ended={endedRoleOfCard(view.endedRoles, item.node.card.entry)} placement={view.placementOf?.(item.node.card)} />
               {item.level && <TreeLevel level={item.level} depth={depth + 1} view={view} />}
             </div>
           );
@@ -337,6 +337,8 @@ interface TreeView {
   place: (node: CardNode, depth: number, open: boolean) => CardPlace;
   /** Issue #1965 — this deck's exited orchestration roles, whose cards say why. */
   endedRoles?: readonly EndedRole[];
+  /** PRD #2662 — where a card's agent runs, in the deck's words (`Substrate`, `Substrate · reconnecting`, …); absent for a local agent. */
+  placementOf?: (card: PlacedCard) => string | undefined;
 }
 
 /** The strip kept free at a row's right for the lines that go around the trees above, when `trees` roots of the row are open. */
@@ -414,7 +416,7 @@ function layoutRow(row: HTMLElement) {
  * user nor lead to one. A daemon older than the tree has its cards drawn as
  * roots, with a note saying why.
  */
-export function AgentCardsDeckBody({ deckId, cards, tree = false, openCards = NO_OPEN_CARDS, needsYouOnly, controls, results, endedRoles, selection }: {
+export function AgentCardsDeckBody({ deckId, cards, tree = false, openCards = NO_OPEN_CARDS, needsYouOnly, controls, results, endedRoles, placementOf, selection }: {
   deckId: string;
   cards: readonly PlacedCard[];
   /** Whether this deck's daemon builds the card tree; without it, its cards are drawn side by side, as an older daemon's are. */
@@ -427,6 +429,8 @@ export function AgentCardsDeckBody({ deckId, cards, tree = false, openCards = NO
   results?: (card: PlacedCard) => CardResults;
   /** Issue #1965 — this deck's exited orchestration roles, whose cards say why. */
   endedRoles?: readonly EndedRole[];
+  /** PRD #2662 — where a card's agent runs, as its table row shows it; absent for a local agent. */
+  placementOf?: (card: PlacedCard) => string | undefined;
   /** Issue #2399 — the selection, when this deck's daemon does batch actions: each card then carries its checkbox, always (PR #2491 review). */
   selection?: CardSelection;
 }) {
@@ -464,6 +468,7 @@ export function AgentCardsDeckBody({ deckId, cards, tree = false, openCards = NO
     controls,
     results,
     endedRoles,
+    placementOf,
     place: (node, depth, open) => ({
       depth,
       kind: kinds.get(placedCardKey(node.card)) ?? "agent",
@@ -486,7 +491,7 @@ export function AgentCardsDeckBody({ deckId, cards, tree = false, openCards = NO
               <div className="agent-cards-roots" data-testid="agent-cards-roots" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, ${CARD_WIDTH}px))` }}>
                 {row.map((node) => {
                   const open = node.children.length > 0 && openCards.has(placedCardKey(node.card));
-                  return <AgentCard key={placedCardKey(node.card)} card={node.card} controls={controls} results={results?.(node.card)} place={view.place(node, 0, open)} ended={endedRoleOfCard(endedRoles, node.card.entry)} />;
+                  return <AgentCard key={placedCardKey(node.card)} card={node.card} controls={controls} results={results?.(node.card)} place={view.place(node, 0, open)} ended={endedRoleOfCard(endedRoles, node.card.entry)} placement={placementOf?.(node.card)} />;
                 })}
               </div>
               {opened.map(({ node, col }) => {
