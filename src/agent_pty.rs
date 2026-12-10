@@ -18677,6 +18677,35 @@ impl AgentPtyRegistry {
     /// `command`: an agent in Substrate restarts on the host it runs on unless
     /// it now says `Local`, and a local agent restarts in Substrate when it now
     /// says `Substrate`. `None` keeps the predecessor's place.
+    /// PRD #2662 M3: place a restarting role's agent in Substrate, answering
+    /// the placement and the environment it adds. Review S5: the settings
+    /// are read on a blocking thread, never on the async worker.
+    async fn place_role_in_substrate(
+        self: &Arc<Self>,
+        pane_id_env: &str,
+        command: &str,
+        agent_type: Option<AgentType>,
+    ) -> Result<(Placement, Vec<(String, String)>), AgentPtyError> {
+        let registry = Arc::clone(self);
+        let pane = pane_id_env.to_string();
+        let command = command.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane)];
+            let placement = crate::daemon_protocol::role_placement(
+                crate::daemon_protocol::RunsIn::Substrate,
+                &mut env,
+                &registry,
+                agent_type,
+                Some(&command),
+            )
+            .map_err(AgentPtyError::Spawn)?;
+            env.remove(0);
+            Ok((placement, env))
+        })
+        .await
+        .map_err(|_| AgentPtyError::Spawn("placing the role in Substrate did not finish".into()))?
+    }
+
     async fn respawn_agent_for_pane_declared(
         self: &Arc<Self>,
         pane_id_env: &str,
@@ -18690,25 +18719,19 @@ impl AgentPtyRegistry {
         // down, so a deck that cannot start it there refuses and leaves the
         // running agent as it was. The environment the placement adds goes to
         // the replacement's.
-        let fresh_remote =
-            if runs_in == Some(RunsIn::Substrate) && !self.pane_runs_in_substrate(pane_id_env) {
-                let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id_env.to_string())];
-                let agent_type = declared
-                    .cloned()
-                    .or_else(|| AgentType::from_command(Some(command)));
-                let placement = crate::daemon_protocol::role_placement(
-                    RunsIn::Substrate,
-                    &mut env,
-                    self,
-                    agent_type,
-                    Some(command),
-                )
-                .map_err(AgentPtyError::Spawn)?;
-                env.remove(0);
-                Some((placement, env))
-            } else {
-                None
-            };
+        let substrate_agent_type = declared
+            .cloned()
+            .or_else(|| AgentType::from_command(Some(command)));
+        let fresh_remote = if runs_in == Some(RunsIn::Substrate)
+            && !self.pane_runs_in_substrate(pane_id_env)
+        {
+            Some(
+                self.place_role_in_substrate(pane_id_env, command, substrate_agent_type.clone())
+                    .await?,
+            )
+        } else {
+            None
+        };
         // Whether the predecessor ran in Substrate and the role now says
         // `Local`: its replacement starts here, without what placed it there.
         let leaving_substrate: bool;
@@ -19263,6 +19286,17 @@ impl AgentPtyRegistry {
         let placement = match (reused, fresh_remote) {
             (Some(placement), _) => placement,
             (None, Some((placement, added))) => {
+                spawn_env.extend(added);
+                placement
+            }
+            // Review S5: the pane ran in Substrate when it was checked above,
+            // so nothing was placed then, and its agent was replaced by a
+            // local one before the lift. A Substrate role is placed now
+            // rather than started on this machine.
+            (None, None) if runs_in == Some(RunsIn::Substrate) => {
+                let (placement, added) = self
+                    .place_role_in_substrate(pane_id_env, command, substrate_agent_type.clone())
+                    .await?;
                 spawn_env.extend(added);
                 placement
             }
