@@ -18,7 +18,8 @@ export GIT_OPTIONAL_LOCKS=0
 #   registered worktree nor a known tool cache;
 # - processes owned by this user whose cwd was deleted or lies inside one of the
 #   directories above;
-# - unrecognised top-level entries in the sibling root, $HOME and ~/Downloads.
+# - unrecognised top-level entries in the sibling root, $HOME and ~/Downloads
+#   (~/Downloads only off macOS, where reading it can wait on a privacy prompt).
 #
 # Nothing a live deck unit works in (`dot-agent-deck roles --json`) and no
 # branch an open PR or a unit uses is ever listed as a candidate.
@@ -470,21 +471,80 @@ is_merged() {
 
 # --- Directory facts: size, newest modification, git state ---
 
+# The walks below one directory that `dir_size` and `dir_modified` make are
+# bounded, so one huge folder (a macOS `~/Library`, a cache of millions of
+# files) cannot hold those two measurements up: past `CLEANUP_DIR_TIMEOUT`
+# seconds (default 60) the walk is abandoned and the field says it was not
+# measured. Other walks are not bounded, `git_label`'s search for nested
+# checkouts among them. A stock Mac has no `timeout` and runs Bash 3.2, so the
+# bound is a poll in plain Bash.
+dir_timeout="${CLEANUP_DIR_TIMEOUT:-60}"
+not_measured="? (not measured within ${dir_timeout}s)"
+
+# A private scratch directory for the walks' answers. A walk cannot write into
+# the caller's `$(…)`: one stuck in the kernel would hold that pipe open, and
+# the caller with it. Each walk gets its own file, so an abandoned walk that
+# writes late writes into nothing anyone reads. When none can be made, sizes
+# read `?` and ages fall back to the directory's own mtime; nothing else needs it.
+bound_dir=""
+if bound_dir=$(mktemp -d "${TMPDIR:-/tmp}/cleanup-sh.XXXXXX" 2>/dev/null) \
+   && bound_dir=$(cd "$bound_dir" && pwd -P); then
+  trap 'rm -rf "$bound_dir"' EXIT
+else
+  bound_dir=""
+fi
+bound_file() { [ -n "$bound_dir" ] && mktemp "$bound_dir/m.XXXXXX" 2>/dev/null; }
+
+# finished <pid> — 0 once background job <pid> has ended; 1 when it is still
+# running after $dir_timeout seconds, and then it is sent TERM and NOT waited
+# for, so a walk that cannot take the signal (blocked in a filesystem call)
+# does not stall the detector either. The poll runs in this shell, so there is
+# no separate timer process to leave behind. The pid is signalled only while
+# `kill -0` has just found it alive; the shell reaps a finished job on its own,
+# so the window in which its pid could be reissued is that one poll.
+finished() {
+  local pid="$1" start=$SECONDS nap=0.02
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $((SECONDS - start)) -gt "$dir_timeout" ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+      return 1
+    fi
+    sleep "$nap"
+    case "$nap" in 0.02) nap=0.1 ;; 0.1) nap=0.5 ;; esac
+  done
+  wait "$pid" 2>/dev/null || true
+  return 0
+}
+
 # `du` exits non-zero when one file below is unreadable but still prints the
 # total, so its status is ignored and only an empty answer reads as unknown.
 dir_size() {
-  local s
-  s=$(du -sh "$1" 2>/dev/null | cut -f1 || true)
+  local f s
+  f=$(bound_file) || { echo "?"; return; }
+  du -sh "$1" > "$f" 2>/dev/null &
+  if ! finished $!; then echo "$not_measured"; return; fi
+  s=$(cut -f1 < "$f" 2>/dev/null || true)
+  rm -f "$f"
   echo "${s:-?}"
 }
 
 # The newest modification anywhere below <dir>, which says far more about
 # whether something still uses it than the directory's own mtime does. GNU
 # `find -printf` where it exists; otherwise the directory's own mtime, labelled.
+# The newest is kept as the walk streams, so its answer is one line whatever
+# the tree's size, and the scratch directory is pruned so the walk never counts
+# this script's own writes. `$!` of a pipeline is its last process, `awk`; once
+# that is stopped, `find` dies at its next write.
 dir_modified() {
-  local t
-  t=$(find "$1" -xdev -printf '%TY-%Tm-%Td %TH:%TM\n' 2>/dev/null | LC_ALL=C sort | tail -1 || true)
-  if [ -n "$t" ]; then echo "$t"; return; fi
+  local f t
+  if f=$(bound_file); then
+    find "$1" -xdev -path "$bound_dir" -prune -o -printf '%TY-%Tm-%Td %TH:%TM\n' 2>/dev/null \
+      | LC_ALL=C awk '$0 > m { m = $0 } END { if (m != "") print m }' > "$f" 2>/dev/null &
+    if ! finished $!; then echo "$not_measured"; return; fi
+    t=$(cat "$f" 2>/dev/null || true)
+    rm -f "$f"
+    if [ -n "$t" ]; then echo "$t"; return; fi
+  fi
   t=$(date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "?")
   echo "${t} (directory mtime)"
 }
@@ -956,27 +1016,58 @@ fi
 # At most 40 per place, with a count of the rest.
 unrecognised_out=()
 unrec_more=""
+# On macOS, listing `~/Downloads` from a process the user has not granted
+# access waits on a privacy prompt with no timeout (#2754), so it is not read
+# there, whichever scan would reach it, and `DOWNLOADS_CHECK=unavailable` says
+# so rather than implying it was empty. `uname` is looked up on PATH, which is
+# how the tests take this path.
+downloads_check="ok"
+if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then downloads_check="unavailable"; fi
+home_canon=""
+if [ -n "${HOME:-}" ]; then home_canon=$(canon "$HOME" || true); fi
+# Where ~/Downloads resolves to, which differs from ${home_canon}/Downloads
+# when it is a symlink. Resolving it changes into it without listing it.
+downloads_canon=""
+if [ -n "$home_canon" ]; then downloads_canon=$(canon "$HOME/Downloads" || true); fi
 scan_unrecognised() { # <dir> <kind>
-  local root="$1" kind="$2" e base c n=0 over=0
+  local root="$1" kind="$2" e base c rc n=0 over=0
   [ -d "$root" ] || return 0
+  rc=$(canon "$root" || true)
   # The filesystem root is never scanned: what sits there is the system's.
-  [ "$(canon "$root" || true)" = "/" ] && return 0
+  [ "$rc" = "/" ] && return 0
+  if [ "$downloads_check" != "ok" ] && [ -n "$home_canon" ]; then
+    case "$rc" in "${home_canon}/Downloads"|"${downloads_canon:-${home_canon}/Downloads}") return 0 ;; esac
+  fi
+  # A sibling root that is $HOME itself gets $HOME's skips too.
+  if [ -n "$home_canon" ] && [ "$rc" = "$home_canon" ]; then kind="home"; fi
   for e in "$root"/*; do
     [ -e "$e" ] || continue
     [ -L "$e" ] && continue
     base="${e##*/}"
+    if [ "$rc" = "$sibling_root" ]; then
+      case "$base" in "$repo_name"|"$repo_name"-*|dad-*) continue ;; esac
+    fi
+    # $HOME's standard folders, Linux's and macOS's alike, are skipped before
+    # anything looks inside them: on macOS `Library` alone can take `du` over
+    # an hour, and several of them are behind privacy prompts (#2754).
+    if [ "$kind" = "home" ]; then
+      case "$base" in
+        Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;;
+        Library|Movies|Applications) continue ;;
+      esac
+    fi
     [ -e "$e/.git" ] && continue
-    case "$kind" in
-      sibling)
-        case "$base" in "$repo_name"|"$repo_name"-*|dad-*) continue ;; esac ;;
-      home)
-        case "$base" in Desktop|Documents|Downloads|Music|Pictures|Public|Templates|Videos|snap) continue ;; esac ;;
-    esac
     # Wherever it is scanned, an entry that is or contains the sibling root
     # holds this repository and its worktrees.
     if [ -n "$sibling_root" ] && [ -d "$e" ]; then
       c=$(canon "$e" || true)
       case "$sibling_root" in "$c"|"$c"/*) continue ;; esac
+    fi
+    # On Darwin, likewise an entry that is or contains where ~/Downloads
+    # resolves, which it does elsewhere when ~/Downloads is a link.
+    if [ "$downloads_check" != "ok" ] && [ -n "$downloads_canon" ] && [ -d "$e" ]; then
+      c=$(canon "$e" || true)
+      case "$downloads_canon" in "$c"|"$c"/*) continue ;; esac
     fi
     if odd_path "$e"; then hold_odd "$e" unrecognised; continue; fi
     if [ -d "$e" ]; then
@@ -990,9 +1081,12 @@ scan_unrecognised() { # <dir> <kind>
   if [ "$over" -gt 0 ]; then unrec_more="${unrec_more}${unrec_more:+, }${over} more in ${root}"; fi
 }
 if [ -n "$sibling_root" ]; then scan_unrecognised "$sibling_root" sibling; fi
-if [ -n "${HOME:-}" ]; then
-  scan_unrecognised "$HOME" home
-  scan_unrecognised "$HOME/Downloads" downloads
+# $HOME and ~/Downloads, unless one of them was the sibling root just scanned.
+if [ -n "$home_canon" ]; then
+  [ "$home_canon" = "$sibling_root" ] || scan_unrecognised "$HOME" home
+  if [ "$downloads_check" = "ok" ] && [ "$downloads_canon" != "$sibling_root" ]; then
+    scan_unrecognised "$HOME/Downloads" downloads
+  fi
 fi
 
 # --- Processes whose working directory was deleted ---
@@ -1031,6 +1125,7 @@ echo "DEFAULT_BRANCH=${default_branch}"
 echo "PROC_CHECK=${proc_check}"
 echo "GH_CHECK=${gh_check}"
 echo "DECK_CHECK=${deck_check}"
+echo "DOWNLOADS_CHECK=${downloads_check}"
 [ -n "$sibling_root" ] && echo "SIBLING_ROOT=${sibling_root}"
 
 total=$(( ${#worktrees_out[@]} + ${#local_out[@]} + ${#remote_out[@]} + ${#detached_out[@]} \

@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 
 import { desktopScenario } from "./support";
 
@@ -1649,6 +1649,171 @@ desktopScenario("fleet-view-message-sent", async (page) => {
   await expect(field).toHaveValue("");
   await expect(field).toBeEditable();
   await receipt.scrollIntoViewIfNeeded();
+});
+
+// PRD #2737 — a page the dispatcher designed for release day, in HTML, as the
+// usefulness gate asks: a headline, the decisions waiting on the user with the
+// exact prompt each button sends, a merge queue in order and the units at
+// work. It uses only the deck's theme variables, so it follows the app's
+// light or dark theme, and runs no script of its own.
+const FLEET_PAGE_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Release day</title>
+<style>
+  body { margin: 0; padding: 20px 24px 28px; background: var(--deck-bg); color: var(--deck-text); font: 14px/1.5 var(--deck-font); }
+  .eyebrow { color: var(--deck-muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+  h1 { margin: 4px 0 6px; font-size: 26px; line-height: 1.2; }
+  h1 em { font-style: normal; color: var(--deck-attention); }
+  .lede { margin: 0 0 18px; color: var(--deck-muted); max-width: 70ch; }
+  .train { display: flex; gap: 0; margin: 0 0 22px; }
+  .stop { flex: 1; text-align: center; font-size: 12px; color: var(--deck-muted); border-top: 3px solid var(--deck-line); padding-top: 6px; }
+  .stop.done { border-color: var(--deck-ok); }
+  .stop.now { border-color: var(--deck-attention); color: var(--deck-text); font-weight: 600; }
+  h2 { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--deck-muted); margin: 0 0 10px; }
+  .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 22px; }
+  .card { background: var(--deck-surface); border: 1px solid var(--deck-line); border-top: 3px solid var(--deck-attention); border-radius: var(--deck-radius); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .card h3 { margin: 0; font-size: 16px; }
+  .card p { margin: 0; color: var(--deck-muted); }
+  .ref { font: 12px var(--deck-mono); color: var(--deck-muted); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  button { font: inherit; font-weight: 600; border-radius: var(--deck-radius); padding: 6px 12px; cursor: pointer; border: 1px solid var(--deck-line); background: var(--deck-sunken); color: var(--deck-text); }
+  button.primary { background: var(--deck-accent); border-color: var(--deck-accent); color: var(--deck-bg); }
+  ol { margin: 0 0 22px; padding-left: 20px; }
+  ol li { margin: 4px 0; }
+  .pill { font-size: 11px; padding: 1px 8px; border-radius: 99px; background: var(--deck-ok-soft); color: var(--deck-ok); margin-left: 6px; }
+  .pill.wait { background: var(--deck-attention-soft); color: var(--deck-attention); }
+  a { color: var(--deck-accent); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td { padding: 6px 8px; border-top: 1px solid var(--deck-line); }
+  td:first-child { font-family: var(--deck-mono); color: var(--deck-muted); }
+</style></head>
+<body>
+  <section id="headline">
+    <div class="eyebrow">Release 1.8 · storefront</div>
+    <h1>Two decisions stand between you and <em>the release</em>.</h1>
+    <p class="lede">Retry failed payments is approved and green. The currency update broke one rounding test on main; a unit can fix it before the next merge. Everything else is moving on its own.</p>
+    <div class="train"><div class="stop done">Freeze</div><div class="stop done">Approvals</div><div class="stop now">Merge queue</div><div class="stop">Tag 1.8</div><div class="stop">Announce</div></div>
+  </section>
+  <section id="decisions">
+    <h2>Waiting on you</h2>
+    <div class="cards">
+      <div class="card">
+        <span class="ref">pull request #412</span>
+        <h3>Retry failed payments</h3>
+        <p>Approved by the agent reviewer, CI passes, nothing else waits on it. Read the retry back-off in <code>checkout/retry.ts</code> before you merge.</p>
+        <div class="actions">
+          <button id="merge-412" class="primary" data-fleet-prompt="Merge #412 now, then tell me when main's CI is green">Merge #412</button>
+          <button id="hold-412" data-fleet-prompt="Hold #412 until main's CI is fixed">Hold</button>
+          <button id="open-412" data-fleet-open="https://github.com/acme/storefront/pull/412">Open on GitHub</button>
+        </div>
+      </div>
+      <div class="card">
+        <span class="ref">main CI</span>
+        <h3>Price rounding fails after the currency update</h3>
+        <p>One test, <code>rounds_half_cents_up</code>, fails on the newest commit. Merging anything else before it is fixed hides the next failure.</p>
+        <div class="actions">
+          <button id="fix-ci" class="primary" data-fleet-prompt="Start a unit to fix the price rounding test on main">Start a fix</button>
+          <button id="why-ci" data-fleet-prompt="Show me the failing assertion and the commit that broke it">Why did it break?</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="queue">
+    <h2>Merge queue, in order</h2>
+    <ol>
+      <li>#412 Retry failed payments <span class="pill wait">needs you</span></li>
+      <li>#415 Show order totals with tax <span class="pill">ready after #412</span></li>
+      <li>#419 Faster product search <span class="pill wait">review running</span></li>
+    </ol>
+  </section>
+  <section id="units">
+    <h2>Units at work</h2>
+    <table>
+      <tr><td>saved-cards</td><td>Writing the list of saved cards on the payment step</td><td>3 of 5 steps</td></tr>
+      <tr><td>search-speed</td><td>Waiting for the agent reviewer on #419</td><td>review</td></tr>
+    </table>
+  </section>
+</body></html>`;
+
+const FLEET_PAGE_VIEW = [
+  { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: FLEET_CATALOG } },
+  { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+    { id: "root", component: "HtmlPage", html: FLEET_PAGE_HTML },
+  ] } },
+];
+
+/** Fleet with the dispatcher's release-day page drawn in its frame. */
+async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
+  });
+  await page.goto("/?fixture=1&state=docs&fleet-view=1&experimental=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const pane = await page.evaluate(({ messages, status }) => {
+    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; status: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown> }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.view = { revision: 5, viewId: "fixture-dispatcher-5-89abcdef01234567", composedAt: "2026-09-01T11:58:00Z", messages };
+    Object.assign(row.view, { catalogVersion: 3 });
+    row.checkedRefs = {};
+    if (status !== undefined) row.status = status;
+    hook.push(next);
+    return row.dispatcherPaneId;
+  }, { messages: FLEET_PAGE_VIEW, status });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  const holder = dispatcher.getByTestId("fleet-view-page-root");
+  await expect(holder).toBeVisible();
+  const frame = holder.frameLocator("iframe");
+  await expect(frame.getByRole("heading", { name: /Two decisions stand between you/ })).toBeVisible();
+  // The bridge has sized the frame to its page: no scroll bar inside it.
+  await expect.poll(async () => holder.locator("iframe").evaluate((node) => (node as HTMLIFrameElement).getBoundingClientRect().height)).toBeGreaterThan(600);
+  return { dispatcher, frame };
+}
+
+// The page as the dispatcher designed it, full width under the deck's header
+// line, with the message box docked under it.
+desktopScenario("fleet-view-page", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page);
+  await expect(frame.getByRole("button", { name: "Merge #412" })).toBeVisible();
+  await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
+});
+
+// Merge #412 under keyboard focus: the dock under the page shows the exact
+// prompt the button sends before it is pressed. The pointer shows the same;
+// focus is used because the capture's own reflow moves the pointer off the
+// page, which takes a pointer-only preview away.
+desktopScenario("fleet-view-page-hover", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page);
+  const merge = frame.getByRole("button", { name: "Merge #412" });
+  await page.keyboard.press("Shift");
+  await merge.focus();
+  expect(await merge.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+  const hover = dispatcher.getByTestId("fleet-view-page-hover-root");
+  await expect(hover).toContainText("Merge #412 now, then tell me when main's CI is green");
+});
+
+// Merge #412 pressed while the dispatcher is working: the dock says it waits,
+// with the exact text that went out and a Cancel.
+desktopScenario("fleet-view-page-pressed", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page, "working");
+  await frame.getByRole("button", { name: "Merge #412" }).click();
+  const progress = dispatcher.getByTestId("fleet-view-page-progress-root");
+  await expect(progress).toContainText("Waiting: the dispatcher is busy.");
+  await expect(progress).toContainText("Merge #412 now, then tell me when main's CI is green");
+  await expect(progress.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await page.mouse.move(0, 0);
+});
+
+// The message box under the page with a draft: Enter sends it, Shift+Enter
+// adds a line, as the line under the box says (issue #2735).
+desktopScenario("fleet-view-message-keys", async (page) => {
+  const { dispatcher } = await openFleetPage(page);
+  const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
+  await field.fill("Put the merge queue first,\nand show how long each review has taken.");
+  await expect(dispatcher.getByText("Enter sends; Shift+Enter adds a line.", { exact: true })).toBeVisible();
 });
 
 // Issue #2620 — desktop-only, as Fleet and the Card tab are. Merge #412

@@ -47,6 +47,19 @@ fn item_view() -> Value {
     composition
 }
 
+const HTML_PAGE_MAX_BYTES: usize = 128 * 1024;
+const HTML_PAGE: &str = "<!doctype html><html><body><h1>Release train</h1><button id=\"hold\" data-fleet-prompt=\"Hold the release\">Hold</button></body></html>";
+
+fn html_view(html: &str) -> Value {
+    let mut composition = item_view();
+    let nodes = composition[1]["updateComponents"]["components"]
+        .as_array_mut()
+        .unwrap();
+    nodes[0]["children"] = json!(["item", "page"]);
+    nodes.push(json!({"id":"page", "component":"HtmlPage", "html":html}));
+    composition
+}
+
 struct FleetDeck {
     daemon: common::DaemonProc,
     scratch: tempfile::TempDir,
@@ -425,6 +438,204 @@ fn fleet_view_cli_002_catalog_versions_and_repository_guidance() {
                 || reason.contains("not supported")),
         "unknown catalog version needs a reason: {reason}"
     );
+}
+
+/// Scenario: Print each of the three Fleet catalogs with no daemon running. Version three offers HtmlPage alongside structured controls, and both its text and JSON guidance explain that agent scripts do not run and viewport-relative root heights must be avoided; older catalogs remain available without HtmlPage.
+#[test]
+#[spec("fleet-view/cli/003")]
+fn fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon() {
+    let dir = common::harness_tempdir().unwrap();
+    let hook = dir.path().join("absent-hook.sock");
+    let attach = dir.path().join("absent-attach.sock");
+    for version in [3, 1, 2] {
+        let out = Command::new(common::contained_deck_binary())
+            .args([
+                "fleet",
+                "catalog",
+                "--catalog-version",
+                &version.to_string(),
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path())
+            .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
+            .env("DOT_AGENT_DECK_SOCKET", &hook)
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "catalog version {version}: {}",
+            describe(&out)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("`PromptButton`"),
+            "structured controls remain valid: {text}"
+        );
+        assert_eq!(
+            text.contains("`HtmlPage`"),
+            version == 3,
+            "HtmlPage is new in v3: {text}"
+        );
+        if version == 3 {
+            for field in ["`html`", "`Item`", "data-fleet-prompt", "data-fleet-open"] {
+                assert!(text.contains(field), "v3 catalog lacks {field}: {text}");
+            }
+            let machine = Command::new(common::contained_deck_binary())
+                .args(["fleet", "catalog", "--catalog-version", "3", "--json"])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir.path())
+                .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
+                .env("DOT_AGENT_DECK_SOCKET", &hook)
+                .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                machine.status.success(),
+                "JSON catalog: {}",
+                describe(&machine)
+            );
+            let catalog: Value = serde_json::from_slice(&machine.stdout).unwrap();
+            let page = catalog["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|component| component["name"] == "HtmlPage")
+                .unwrap();
+            let html = page["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|property| property["name"] == "html")
+                .unwrap();
+            let doc = html["doc"].as_str().unwrap();
+            let mut violations = Vec::new();
+            if doc.to_lowercase().contains("scripts") {
+                violations.push(format!(
+                    "HtmlPage.html must not advertise scripts in text or JSON: {doc}"
+                ));
+            }
+            assert!(
+                text.contains(doc),
+                "the text and JSON catalogs describe the same html prop"
+            );
+            for (format, guidance) in [
+                ("text", text.as_ref()),
+                ("JSON", catalog["guidance"].as_str().unwrap()),
+            ] {
+                if !guidance.contains("Scripts of your own do not run") {
+                    violations.push(format!(
+                        "{format} must explain that agent scripts do not run"
+                    ));
+                }
+                if !guidance.contains("100vh")
+                    || !guidance.contains("height: 100%")
+                    || !guidance.contains("html")
+                    || !guidance.contains("body")
+                {
+                    violations.push(format!(
+                        "{format} must warn against 100vh and height: 100% on html/body"
+                    ));
+                }
+            }
+            assert!(violations.is_empty(), "{}", violations.join("\n"));
+        }
+    }
+    assert!(
+        !hook.exists() && !attach.exists(),
+        "catalog must not spawn a daemon"
+    );
+}
+
+/// Scenario: Request catalog three and publish an HTML page beside structured Item controls. Fleet preserves the exact composition and version, refuses empty or oversized HTML with the page's id and reason, and refuses HtmlPage when the viewer negotiated either older catalog.
+#[test]
+#[spec("fleet-view/send/006")]
+fn fleet_view_send_006_html_page_round_trips_with_version_and_size_limits() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-html-send");
+    let requested = request_version(&test, &dispatcher, false, Some(3));
+    assert_eq!(requested["asked"], true, "request catalog 3: {requested}");
+    let composition = html_view(HTML_PAGE);
+    accepted(&test, &dispatcher, &composition, 1);
+    let stored = entry(&test, &dispatcher)["view"].clone();
+    assert_eq!(
+        stored["messages"], composition,
+        "agent HTML is stored unchanged"
+    );
+    assert_eq!(stored["catalog_version"], 3);
+
+    for (html, reason_words) in [
+        (" \n\t ".to_owned(), vec!["empty", "blank"]),
+        (
+            "x".repeat(HTML_PAGE_MAX_BYTES + 1),
+            vec!["131072", "128", "large", "limit", "bytes"],
+        ),
+    ] {
+        let refused = send(&test, &dispatcher, &html_view(&html));
+        assert!(
+            !refused.status.success(),
+            "invalid HTML accepted: {}",
+            describe(&refused)
+        );
+        let reason = describe(&refused).to_lowercase();
+        assert!(
+            reason.contains("page")
+                && reason.contains("html")
+                && reason_words.iter().any(|word| reason.contains(word)),
+            "component-specific HTML refusal: {reason}"
+        );
+        assert_eq!(
+            entry(&test, &dispatcher)["view"],
+            stored,
+            "a refusal preserves the last good page"
+        );
+    }
+    // Exactly the cap is accepted; use multibyte content to distinguish bytes from characters.
+    let at_cap = "é".repeat(HTML_PAGE_MAX_BYTES / 2);
+    accepted(&test, &dispatcher, &html_view(&at_cap), 2);
+    let over_cap = format!("{at_cap}é");
+    let refused = send(&test, &dispatcher, &html_view(&over_cap));
+    assert!(
+        !refused.status.success(),
+        "HTML cap counts UTF-8 bytes: {}",
+        describe(&refused)
+    );
+    let reason = describe(&refused).to_lowercase();
+    assert!(
+        reason.contains("page") && reason.contains("html"),
+        "component-specific byte cap: {reason}"
+    );
+
+    for version in [1, 2] {
+        assert_eq!(
+            request_version(&test, &dispatcher, true, Some(version))["asked"],
+            true
+        );
+        // Isolate HtmlPage from Item, which independently requires version two.
+        let mut html_only = view();
+        html_only[1]["updateComponents"]["components"] = json!([
+            {"id":"root", "component":"Column", "children":["page"]},
+            {"id":"page", "component":"HtmlPage", "html":HTML_PAGE}
+        ]);
+        let refused = send(&test, &dispatcher, &html_only);
+        assert!(
+            !refused.status.success(),
+            "old viewer accepted HTML: {}",
+            describe(&refused)
+        );
+        let reason = describe(&refused);
+        assert!(
+            reason.contains("HtmlPage")
+                && reason.contains("version 3")
+                && reason.contains(&format!("version {version}")),
+            "refusal names component and versions: {reason}"
+        );
+        accepted(&test, &dispatcher, &view(), 2 + u64::from(version));
+    }
 }
 
 /// Scenario: Ask for version one and submit a view containing Item, then ask for version two and submit the same view. The first send is refused with the component and both versions and stores nothing; the second is listed unchanged with its catalog version.
@@ -921,6 +1132,45 @@ fn fleet_view_request_004_catalog_version_is_named_and_lowered_while_pending() {
         "pending version must lower to the oldest viewing app: {reason}"
     );
     assert!(entry(&test, &dispatcher)["view"].is_null());
+}
+
+/// Scenario: Open Fleet with a viewer that supports catalog three. Its dispatcher receives one short compose request naming version three and making free HTML design the default, and reopening while that request is pending sends no duplicate.
+#[test]
+#[spec("fleet-view/request/005")]
+fn fleet_view_request_005_v3_asks_for_free_design_by_default() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-free-design");
+    let before = ids(&test, &dispatcher);
+    let requested = request_version(&test, &dispatcher, false, Some(3));
+    assert_eq!(
+        requested["asked"], true,
+        "version three request: {requested}"
+    );
+    let added: Vec<_> = messages(&test, &dispatcher)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(added.len(), 1, "one compose request: {added:?}");
+    let text = message_body(&added[0]);
+    assert!(
+        text.contains("fleet catalog --catalog-version 3"),
+        "offers version three: {text}"
+    );
+    assert!(
+        text.contains("Design the page freely in HTML by default"),
+        "free design is the default: {text}"
+    );
+    assert!(text.len() < 1024, "request stays short: {text}");
+    let after = ids(&test, &dispatcher);
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        false
+    );
+    assert_eq!(
+        ids(&test, &dispatcher),
+        after,
+        "pending request deduplicates"
+    );
 }
 
 /// Scenario: A recently submitted view does not trigger another compose request, but Refresh does. After the dispatcher answers Refresh, the small configured maximum age elapses and an ordinary open asks once again.

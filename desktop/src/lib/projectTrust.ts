@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { shownDialogSlot } from "./shownDialogs";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
@@ -306,27 +307,39 @@ let reviewsShown = 0;
 
 /**
  * The one review the app can show at a time, for voice's `approve_project_commands`:
- * the dialog publishes its token and its approve while it is on screen, and
- * the voice surface reads the token when an utterance is DECLARED. One at a
- * time because the dialog is modal.
+ * the dialog publishes its token and its approve while it is on screen. One at
+ * a time because the dialog is modal. Issue #2740: published through a
+ * `lib/shownDialogs.ts` slot, so the voice surface hears each change of review
+ * as it happens and binds a spoken approval to the review shown while the
+ * words were spoken, not the one shown once they were transcribed.
  */
 interface PublishedReview {
   token: string;
   approve: () => string | undefined;
 }
-let published: PublishedReview | undefined;
+const reviewSlot = shownDialogSlot<PublishedReview>("trustReview");
 
-/** The token of the review on screen, or `undefined` with none (read when an utterance is declared). */
+/** The token of the review on screen, or `undefined` with none. */
 export function shownReviewToken(): string | undefined {
-  return published?.token;
+  return reviewSlot.shown()?.token;
+}
+
+/**
+ * Issue #2740 — how many times the review on screen has changed (shown,
+ * closed or replaced). A spoken approval notes it when its words are taken,
+ * and is refused if it moved before the approval is dispatched.
+ */
+export function shownReviewChanges(): number {
+  return reviewSlot.changes();
 }
 
 /**
  * Voice's approve: approve the review on screen when it is the one `declared`
- * names — the token read when the utterance was declared — or say why not. An
+ * names — the review the words were spoken against — or say why not. An
  * utterance declared with no review open (`undefined`) approves nothing either.
  */
 export function approveShownReview(declared: string | undefined): string | undefined {
+  const published = reviewSlot.shown();
   if (!published) return NO_REVIEW_OPEN;
   if (declared !== published.token) return REVIEW_CHANGED;
   return published.approve();
@@ -334,10 +347,7 @@ export function approveShownReview(declared: string | undefined): string | undef
 
 /** Publish the review on screen; answers the unpublish, which only takes back its own. */
 export function publishReview(review: PublishedReview): () => void {
-  published = review;
-  return () => {
-    if (published === review) published = undefined;
-  };
+  return reviewSlot.publish(review);
 }
 
 /**

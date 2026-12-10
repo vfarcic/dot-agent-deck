@@ -303,7 +303,7 @@ fn render_item_paged(
     if item.agents_omitted > 0 {
         out.push_str(&format!(
             "    {}\n",
-            words::omitted_sentence(item.agents_omitted)
+            words::agents_omitted_sentence(item.agents_omitted)
         ));
     }
     if item.cut {

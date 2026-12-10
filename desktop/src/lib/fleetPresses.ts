@@ -159,6 +159,16 @@ export interface FleetPressStore {
   lost: () => readonly FleetLostPress[];
   /** The user checked one, or pressed or sent it again: it goes. Sends nothing. */
   dismissLost: (deckId: string, requestId: string) => void;
+  /**
+   * PRD #2737 (PR #2759 review) — whether the user dismissed the kept outcome
+   * (not sent, or not confirmed) of a press of a dispatcher's page, by deck
+   * and request id. Held here, beside the presses, so it outlives the
+   * overview; {@link reconcile} forgets it once its deck goes, or once a
+   * listing of its deck no longer shows that request id.
+   */
+  receiptDismissed: (deckId: string, requestId: string) => boolean;
+  /** The user dismissed a page press's kept outcome. Sends nothing. */
+  dismissReceipt: (deckId: string, requestId: string) => void;
 }
 
 /** Issue #2620 — past this many presses last seen waiting before a restart, the oldest go first. */
@@ -186,6 +196,8 @@ export function createFleetPressStore(): FleetPressStore {
   /* Issue #2620 — per deck, the daemon process its last listing came from and what that listing showed waiting; and what was last seen waiting before a restart. */
   const waiting = new Map<string, { incarnation: string; open: Map<string, FleetLostPress> }>();
   let lostPresses: readonly FleetLostPress[] = [];
+  /* PRD #2737 (PR #2759 review) — the page receipts the user dismissed, by deck. */
+  const dismissedReceipts = new Map<string, Set<string>>();
   const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
   const listeners = new Set<() => void>();
   let changes = 0;
@@ -339,6 +351,23 @@ export function createFleetPressStore(): FleetPressStore {
           dirty = true;
         }
       }
+      /* PRD #2737 (PR #2759 review) — a dismissed page receipt is forgotten with its deck, or once its deck's listing no longer shows its request id. */
+      for (const [deckId, ids] of [...dismissedReceipts]) {
+        if (decks !== undefined && !decks.has(deckId)) {
+          dismissedReceipts.delete(deckId);
+          dirty = true;
+          continue;
+        }
+        const views = fleetViews?.[deckId];
+        if (!views) continue;
+        const listed = new Set(views.dispatchers.flatMap((row) => row.deliveries.map((delivery) => delivery.requestId)));
+        for (const id of [...ids]) {
+          if (listed.has(id)) continue;
+          ids.delete(id);
+          dirty = true;
+        }
+        if (ids.size === 0) dismissedReceipts.delete(deckId);
+      }
       for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
         if (views.incarnation === undefined) continue;
         const listed = new Set(views.dispatchers.flatMap((row) => row.deliveries.map((delivery) => delivery.requestId)));
@@ -386,6 +415,14 @@ export function createFleetPressStore(): FleetPressStore {
       const kept = lostPresses.filter((entry) => entry.deckId !== deckId || entry.requestId !== requestId);
       if (kept.length === lostPresses.length) return;
       lostPresses = kept;
+      changed();
+    },
+    receiptDismissed: (deckId, requestId) => dismissedReceipts.get(deckId)?.has(requestId) === true,
+    dismissReceipt: (deckId, requestId) => {
+      const ids = dismissedReceipts.get(deckId) ?? new Set<string>();
+      if (ids.has(requestId)) return;
+      ids.add(requestId);
+      dismissedReceipts.set(deckId, ids);
       changed();
     },
   };
