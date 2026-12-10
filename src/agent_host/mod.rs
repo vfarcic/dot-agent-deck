@@ -488,8 +488,8 @@ impl Host {
             match item {
                 Inbound::Seq(Sequenced::In(bytes)) => {
                     let Some(input) = self.agent.input() else {
-                        // No generation to type into: done with them.
-                        self.link.add_input_done(bytes.len() as u64);
+                        // No generation to type into: done with them, unwritten.
+                        self.link.discard_input(bytes.len() as u64);
                         continue;
                     };
                     if input.send(bytes).await == agent::Queued::Gone {

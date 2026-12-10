@@ -100,7 +100,8 @@ struct Piece {
 /// One generation's keystrokes not yet done with, and where the host counts
 /// the ones it is done with ([`LinkEnd::add_input_done`]): every byte
 /// queued is counted once, when it is written or when the generation ends
-/// with it still queued.
+/// with it still queued, and then as discarded too
+/// ([`LinkEnd::discard_input`]).
 struct GenInput {
     link: Arc<LinkEnd>,
     state: Mutex<(u64, bool)>,
@@ -113,7 +114,7 @@ impl GenInput {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.1 {
             drop(state);
-            self.link.add_input_done(n);
+            self.link.discard_input(n);
             return false;
         }
         state.0 += n;
@@ -142,7 +143,7 @@ impl GenInput {
             state.1 = true;
             let left = std::mem::take(&mut state.0);
             drop(state);
-            self.link.add_input_done(left);
+            self.link.discard_input(left);
         }
     }
 }
@@ -170,12 +171,12 @@ impl Input {
             {
                 Ok(room) => room,
                 Err(_) => {
-                    self.ledger.link.add_input_done(left);
+                    self.ledger.link.discard_input(left);
                     return Queued::Gone;
                 }
             };
             if !self.ledger.charge(n) {
-                self.ledger.link.add_input_done(left - n);
+                self.ledger.link.discard_input(left - n);
                 return Queued::Gone;
             }
             left -= n;
@@ -186,7 +187,7 @@ impl Input {
             if self.tx.send(Some(piece)).is_err() {
                 // The writer ended, and with it the generation's count.
                 self.ledger.end();
-                self.ledger.link.add_input_done(left);
+                self.ledger.link.discard_input(left);
                 return Queued::Gone;
             }
         }

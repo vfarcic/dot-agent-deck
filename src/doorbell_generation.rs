@@ -79,6 +79,9 @@ pub trait RemoteTerminal: Send + Sync {
 pub struct InputMark {
     pub sent: u64,
     pub connection: u64,
+    /// The host's count of keystrokes it discarded, unwritten, when these
+    /// were sent: one past it means some of them may be among them.
+    pub discarded: u64,
 }
 
 /// What became of keystrokes up to an [`InputMark`].
@@ -89,7 +92,8 @@ pub enum InputSettled {
     /// Not confirmed yet.
     Pending,
     /// The link was cut, or the generation ended, before the host confirmed
-    /// them: whether they reach the agent is not known here.
+    /// them, or the host discarded keystrokes since they were sent: whether
+    /// they reach the agent is not known here.
     Cut,
 }
 

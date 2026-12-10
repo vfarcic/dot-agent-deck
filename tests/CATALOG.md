@@ -21410,6 +21410,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a cut in the middle of a line (the host writes a line in one piece), the card's uncertain-input wording, or a later ring once a person clears the line.
 - **Platform coverage:** linux.
 
+##### substrate/doorbell/004 — Keystrokes a generation dropped do not count as written.
+- **Layer:** L1/fast unit (`src/agent_link/session.rs`), two `LinkEnd`s pumped over a real WebSocket pair.
+- **Agent:** none.
+- **Asserts:** after the host end discards 50 bytes (`LinkEnd::discard_input`, what a generation that ended with keystrokes queued does), the daemon end's done count covers them and `peer_input_through` reads them as `Discarded`, which the remote doorbell maps to `Cut`; 30 more bytes then reported written (`add_input_done`) read as `Written` against a fresh mark (review Q8).
+- **Does not assert:** the doorbell transaction itself (`agent_pty_doorbell::job_confirmed`), the host's writer thread counting a real PTY write, or a discard of other keystrokes after a ring that was written, which also reads as `Discarded`.
+- **Platform coverage:** mac+linux.
+
 #### substrate/pane
 
 ##### substrate/pane/001 — The TUI chooses Substrate, shows the running pane and its placement/status, and closes its agent.

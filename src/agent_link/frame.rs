@@ -100,6 +100,7 @@ const T_CONN_CLOSE: u8 = 18;
 const T_MAIL: u8 = 19;
 const T_MODE: u8 = 20;
 const T_MODE_REPLY: u8 = 21;
+const T_INPUT_DISCARDED: u8 = 22;
 
 /// The most of a logical connection's bytes one [`Sequenced::ConnData`]
 /// carries.
@@ -158,6 +159,12 @@ pub enum Frame {
     /// written to the agent's terminal or discarded with a generation that
     /// ended. The daemon keeps at most a window of keystrokes past it.
     InputDone(u64),
+    /// Host→daemon, link version 4 and up, optional: how many of the bytes
+    /// [`Frame::InputDone`] counts were discarded with a generation that
+    /// ended rather than written. Sent ahead of the `InputDone` that first
+    /// counts them, so the daemon never reads a discard as a write (review
+    /// Q8). A daemon that does not know it drops it.
+    InputDiscarded(u64),
     /// Daemon→host, link version 4 and up, optional: read the running
     /// generation's terminal mode now ([`ModeAsk`]).
     Mode(ModeAsk),
@@ -673,6 +680,11 @@ impl Frame {
                 out.extend_from_slice(&[T_INPUT_DONE, FLAG_OPTIONAL]);
                 out.extend_from_slice(&bytes.to_be_bytes());
             }
+            Frame::InputDiscarded(bytes) => {
+                // Optional: a daemon before it drops it.
+                out.extend_from_slice(&[T_INPUT_DISCARDED, FLAG_OPTIONAL]);
+                out.extend_from_slice(&bytes.to_be_bytes());
+            }
             // Optional both ways: a peer that does not know them drops them,
             // and the daemon then has no evidence and does not type.
             Frame::Mode(ask) => optional_json_frame(&mut out, T_MODE, ask),
@@ -805,6 +817,16 @@ impl Frame {
                     });
                 }
                 Frame::InputDone(bytes)
+            }
+            T_INPUT_DISCARDED => {
+                let (bytes, rest) = split_u64(ty, body)?;
+                if !rest.is_empty() {
+                    return Err(FrameError::BadBody {
+                        ty,
+                        why: "trailing bytes".into(),
+                    });
+                }
+                Frame::InputDiscarded(bytes)
             }
             T_ERROR => Frame::Error(json_body(ty, body)?),
             T_MODE => Frame::Mode(json_body(ty, body)?),
@@ -946,6 +968,7 @@ mod tests {
             }),
             Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
             Frame::InputDone(1 << 40),
+            Frame::InputDiscarded(1 << 33),
             Frame::Mode(ModeAsk { req: 9, argv: true }),
             Frame::ModeReply(ModeReply {
                 req: 9,

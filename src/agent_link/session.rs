@@ -17,7 +17,9 @@
 //! - the host's count of keystrokes it is done with ([`Frame::InputDone`])
 //!   goes out whenever it grows and at the start of every connection, and
 //!   comes in to [`LinkEnd::peer_input_done`], where the daemon's writer
-//!   waits for room ([`LinkEnd::wait_peer_input_done`]);
+//!   waits for room ([`LinkEnd::wait_peer_input_done`]); how many of them
+//!   were discarded with a generation that ended rather than written
+//!   ([`Frame::InputDiscarded`]) goes out ahead of it;
 //! - the end that pings ([`PumpOptions::ping_every`]) gives up on a peer
 //!   that misses [`MISSED_PONGS`] pongs in a row;
 //! - every write — a frame, an ack, a ping, a greeting — must make progress
@@ -85,6 +87,18 @@ pub fn deliver_queue() -> (mpsc::Sender<Inbound>, mpsc::Receiver<Inbound>) {
 }
 
 /// One end of a link, kept across connections.
+/// [`LinkEnd::peer_input_through`]: what became of keystrokes up to a mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerInput {
+    /// The peer wrote them all to the agent's terminal.
+    Written,
+    /// Not all reported done yet.
+    Pending,
+    /// The peer discarded keystrokes since the mark, with a generation that
+    /// ended: these may be among them.
+    Discarded,
+}
+
 #[derive(Debug)]
 pub struct LinkEnd {
     out: std::sync::Mutex<OutLog>,
@@ -97,7 +111,11 @@ pub struct LinkEnd {
     control_rx: tokio::sync::Mutex<mpsc::Receiver<Frame>>,
     /// The peer's keystrokes this end is done with (the host's count).
     input_done: AtomicU64,
+    /// How many of [`Self::input_done`] were discarded, not written.
+    input_discarded: AtomicU64,
     input_done_grew: Notify,
+    /// The discard count the peer reported ([`Frame::InputDiscarded`]).
+    peer_input_discarded: AtomicU64,
     /// The count the peer reported of this end's keystrokes (the daemon's
     /// view of the host's), and how many times its waiters were woken to
     /// look again ([`Self::wake_input_waiters`]); and the waiters.
@@ -116,7 +134,9 @@ impl LinkEnd {
             control_tx,
             control_rx: tokio::sync::Mutex::new(control_rx),
             input_done: AtomicU64::new(0),
+            input_discarded: AtomicU64::new(0),
             input_done_grew: Notify::new(),
+            peer_input_discarded: AtomicU64::new(0),
             peer_input_done: std::sync::Mutex::new((0, 0)),
             peer_input_done_grew: std::sync::Condvar::new(),
         }
@@ -131,6 +151,47 @@ impl LinkEnd {
         }
         self.input_done.fetch_add(bytes, Ordering::SeqCst);
         self.input_done_grew.notify_one();
+    }
+
+    /// Count `bytes` more of the peer's keystrokes as discarded with a
+    /// generation that ended, unwritten: done with, like
+    /// [`Self::add_input_done`], and told apart from written ones (review
+    /// Q8).
+    pub fn discard_input(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        // Before the done count, so a done count that covers them is never
+        // read without them ([`pump`] reads the two the other way round).
+        self.input_discarded.fetch_add(bytes, Ordering::SeqCst);
+        self.add_input_done(bytes);
+    }
+
+    /// How many of [`Self::input_done`] were discarded, not written.
+    pub fn input_discarded(&self) -> u64 {
+        self.input_discarded.load(Ordering::SeqCst)
+    }
+
+    /// What became of this end's keystrokes up to `sent`, read against
+    /// `discarded_at_mark`, the peer's discard count when they were sent
+    /// ([`Self::peer_input_discarded`]): written once the peer's done count
+    /// covers them and nothing was discarded since (review Q8).
+    pub fn peer_input_through(&self, sent: u64, discarded_at_mark: u64) -> PeerInput {
+        // The done count first: the peer sends a discard ahead of the done
+        // count that covers it, so one read after it holds that discard.
+        let done = self.peer_input_done();
+        if self.peer_input_discarded() > discarded_at_mark {
+            PeerInput::Discarded
+        } else if done >= sent {
+            PeerInput::Written
+        } else {
+            PeerInput::Pending
+        }
+    }
+
+    /// How many of this end's keystroke bytes the peer reported discarded.
+    pub fn peer_input_discarded(&self) -> u64 {
+        self.peer_input_discarded.load(Ordering::SeqCst)
     }
 
     /// How many of the peer's keystroke bytes this end is done with.
@@ -320,6 +381,7 @@ fn frame_name(frame: &Frame) -> &'static str {
         Frame::Procs { .. } => "procs",
         Frame::ProcsReply(_) => "procs_reply",
         Frame::InputDone(_) => "input_done",
+        Frame::InputDiscarded(_) => "input_discarded",
         Frame::Mode(_) => "mode",
         Frame::ModeReply(_) => "mode_reply",
         _ => "other",
@@ -495,6 +557,10 @@ where
                 }
                 Frame::Ack(seq) => end.note_acked(seq),
                 Frame::InputDone(done) => end.note_peer_input_done(done),
+                Frame::InputDiscarded(discarded) => {
+                    end.peer_input_discarded
+                        .fetch_max(discarded, Ordering::SeqCst);
+                }
                 Frame::Error(error) => {
                     let why = format!("{}: {}", error.code, error.message);
                     let _ =
@@ -523,6 +589,7 @@ where
         // What this connection told the peer of the keystrokes this end is
         // done with: nothing yet, so a count above zero goes out first.
         let mut input_done_sent = 0u64;
+        let mut input_discarded_sent = 0u64;
         let mut ack_tick = tokio::time::interval(ACK_EVERY);
         ack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut ping_tick =
@@ -534,7 +601,19 @@ where
             return end;
         }
         loop {
+            // The done count before the discard count, and the discard count
+            // sent first: a done count that covers a discard then reaches
+            // the peer after it (review Q8).
             let input_done = end.input_done();
+            let input_discarded = end.input_discarded();
+            if input_discarded > input_discarded_sent {
+                input_discarded_sent = input_discarded;
+                if let Err(end) =
+                    send_on(&mut sink, &written, &Frame::InputDiscarded(input_discarded)).await
+                {
+                    return end;
+                }
+            }
             if input_done > input_done_sent {
                 input_done_sent = input_done;
                 if let Err(end) = send_on(&mut sink, &written, &Frame::InputDone(input_done)).await
@@ -776,6 +855,70 @@ mod tests {
         until(100).await;
         host.add_input_done(50);
         until(150).await;
+        d_task.abort();
+        h_task.abort();
+    }
+
+    /// Scenario: The deck sends keystrokes to an agent in Substrate and notes how far they go. The agent's generation ends with those keystrokes still queued, so its host drops them and reports them done; the deck reads them as discarded, not written, so a doorbell waiting on them is not counted as typed. Keystrokes the host then writes count as written.
+    #[spec("substrate/doorbell/004")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn doorbell_004_keystrokes_a_generation_dropped_do_not_count_as_written() {
+        let daemon = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let host = Arc::new(LinkEnd::new(Bound::HOST));
+        let (to_daemon, _daemon_rx) = deliver_queue();
+        let (to_host, _host_rx) = deliver_queue();
+        let (mut d_ws, mut h_ws) = ws_pair().await;
+        let (host_peer_applied, daemon_peer_applied) =
+            greet(&mut d_ws, &mut h_ws, &daemon, &host).await;
+        let (d_end, h_end) = (Arc::clone(&daemon), Arc::clone(&host));
+        let d_task = tokio::spawn(async move {
+            pump(
+                d_ws,
+                &d_end,
+                daemon_peer_applied,
+                &to_daemon,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        let h_task = tokio::spawn(async move {
+            pump(
+                h_ws,
+                &h_end,
+                host_peer_applied,
+                &to_host,
+                PumpOptions { ping_every: None },
+            )
+            .await
+        });
+        // Wait, on the daemon, for the host's done count to reach `want`.
+        let until = |want: u64| {
+            let daemon = Arc::clone(&daemon);
+            async move {
+                let seen = tokio::task::spawn_blocking(move || {
+                    daemon.wait_peer_input_done(want - 1, Duration::from_secs(10))
+                })
+                .await
+                .unwrap();
+                assert!(seen >= want, "{seen} of {want}");
+            }
+        };
+
+        // 50 bytes sent; the generation ends with them queued.
+        let mark = daemon.peer_input_discarded();
+        host.discard_input(50);
+        until(50).await;
+        assert_eq!(
+            daemon.peer_input_through(50, mark),
+            PeerInput::Discarded,
+            "dropped keystrokes are not written ones"
+        );
+
+        // Control: 30 more sent and written.
+        let mark = daemon.peer_input_discarded();
+        host.add_input_done(30);
+        until(80).await;
+        assert_eq!(daemon.peer_input_through(80, mark), PeerInput::Written);
         d_task.abort();
         h_task.abort();
     }

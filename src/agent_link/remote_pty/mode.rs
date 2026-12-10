@@ -15,7 +15,9 @@
 //!   else reads as unverified (or stale), and a read that finds no usable
 //!   answer asks again, at most once per [`MODE_REFRESH`].
 //! - **Writes.** A doorbell job's bytes are in the agent's terminal once the
-//!   host's `INPUT_DONE` count covers them ([`RemoteTerminal::input_settled`]).
+//!   host's `INPUT_DONE` count covers them and the host has discarded no
+//!   keystrokes since they were sent ([`Frame::InputDiscarded`]; review Q8)
+//!   ([`RemoteTerminal::input_settled`]).
 //!   A cut of the link before then is reported as such: the doorbell then
 //!   ends its attempt without counting the line as typed and never types it
 //!   again. The bytes themselves stay in the link's log, so they reach the
@@ -27,7 +29,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::agent_link::frame::{Frame, MODE_LINK_VERSION, ModeAsk, ModeReply};
-use crate::agent_link::session::LinkEnd;
+use crate::agent_link::session::{LinkEnd, PeerInput};
 use crate::doorbell_generation::{InputMark, InputSettled, RemoteTerminal};
 use crate::input_mode::ModeClause;
 
@@ -252,7 +254,11 @@ impl RemoteTerminal for Terminal {
             return None;
         }
         let sent = *core.in_sent.lock().unwrap_or_else(|e| e.into_inner());
-        Some(InputMark { sent, connection })
+        Some(InputMark {
+            sent,
+            connection,
+            discarded: core.end.peer_input_discarded(),
+        })
     }
 
     fn input_settled(&self, mark: InputMark) -> InputSettled {
@@ -268,10 +274,13 @@ impl RemoteTerminal for Terminal {
         if !connected || connection != mark.connection {
             return InputSettled::Cut;
         }
-        if core.end.peer_input_done() >= mark.sent {
-            InputSettled::Done
-        } else {
-            InputSettled::Pending
+        // Review Q8: the host's done count covers keystrokes it discarded
+        // with a generation that ended as well as written ones, and may say
+        // so before the daemon reads that generation's exit.
+        match core.end.peer_input_through(mark.sent, mark.discarded) {
+            PeerInput::Written => InputSettled::Done,
+            PeerInput::Pending => InputSettled::Pending,
+            PeerInput::Discarded => InputSettled::Cut,
         }
     }
 }
