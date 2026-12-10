@@ -20845,6 +20845,13 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** a real daemon restart, browser script execution or real-agent delivery.
 - **Platform coverage:** browser-independent React behavior.
 
+##### desktop/fleet-view/046 — Kept page outcomes stay in a bounded dock area and never cover the page or the message box.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview; desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; a catalog-three HTML page and a dozen failed or unconfirmed page deliveries with long multiline prompts, plus a long waiting message.
+- **Asserts:** every kept outcome is drawn inside the dock's receipts area, which the stylesheet bounds to a share of the window with its own vertical scroll, and the message box and its field sit outside it; a long prompt (page outcome or message receipt) is clamped while its exact text stays in the DOM, in its title and focusable, and a short one is not clamped; in a 600px-tall browser window the receipts area stays within 20% of the window and scrolls, the message field stays in view, and the page's last button sits above the dock, its hover preview is drawn over the dock without moving the dock's top, and it takes a pointer press that reaches the dispatcher.
+- **Does not assert:** the hover and focus expansion of a clamped text, or the order of the receipts once scrolled.
+- **Platform coverage:** browser-independent React behavior; Chromium and WebKit for layout and hit testing.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.

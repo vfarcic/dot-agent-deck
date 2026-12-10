@@ -8,6 +8,7 @@ import { useFleetView } from "../hooks/useFleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_UPDATED_VIEW_LINE } from "../lib/typedDelivery";
+import { domIdentity } from "../lib/displayText";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -725,5 +726,56 @@ describe("desktop/fleet-view — Send again and Press again by voice (issue #262
     await act(async () => { said = await rendered.result.current.voice.pressFleetControlAgain!(CONTROL_TEXT); });
     expect(said, "no restart warning and no unconfirmed press: nothing is sent").toMatch(/Nothing was sent/);
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("desktop/fleet-view — the dock stays compact (PRD #2737, PR #2759 review)", () => {
+  /// Scenario: a dispatcher's page has many earlier presses the deck reports not sent or not confirmed, each with a long multiline prompt, and a long message is waiting. Every kept outcome sits in the dock's own bounded, scrolling receipts area, the message box sits outside it, and each long text is clamped to a few lines while its exact full text stays in the DOM and in its title.
+  it("desktop/fleet-view/046: many kept page outcomes scroll in a bounded area, clamped, and never take the message box", () => {
+    const long = (n: number) => `Outcome ${n}: hold the release — keep café, $HOME and \`main\`.\n${Array.from({ length: 8 }, (_, line) => `Line ${line + 1} of the instruction that went out.`).join("\n")}`;
+    const views = htmlPageViews();
+    const revision = views.dispatchers[0].view!.revision;
+    const outcomes: Delivery[] = Array.from({ length: 12 }, (_, n) => ({
+      requestId: `fleet-page-${n}`, sourceComponentId: "page", text: long(n), sentAt: SENT_AT, route: "typed", messageId: `t-page-${n}`, revision,
+      ...(n % 2 === 0 ? { state: "not_delivered", typedState: "failed", failReason: "left_in_input" } : { state: "uncertain", typedState: "unconfirmed" }),
+    } as Delivery));
+    const message = { requestId: "fleet-message-1", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: long(99), sentAt: SENT_AT, state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", messageId: "t-message-1", revision } as Delivery;
+    views.dispatchers[0].deliveries = [...outcomes, message];
+    draw(views);
+    const dock = dispatcher().querySelector(".fleet-dock") as HTMLElement;
+    const receipts = within(dock).getByTestId(`fleet-view-dock-receipts-${domIdentity(PANE)}`);
+    expect(receipts).toHaveClass("fleet-dock-receipts");
+    const lines = within(receipts).getAllByTestId("fleet-view-delivery-page");
+    expect(lines, "every kept outcome is drawn, inside the bounded area").toHaveLength(outcomes.length);
+    const box = within(dock).getByTestId(`fleet-view-message-${domIdentity(PANE)}`);
+    expect(receipts.contains(box), "the message box is outside the receipts' scroll area").toBe(false);
+    expect(receipts.contains(within(dock).getByRole("textbox", { name: "Message the dispatcher" }))).toBe(false);
+    lines.forEach((line, n) => {
+      const text = line.querySelector(".fleet-delivery-text") as HTMLElement;
+      expect(text, `outcome ${n}'s long prompt is clamped`).toHaveClass("is-clamped");
+      expect(text.textContent, `outcome ${n}'s exact text stays in the DOM`).toBe(long(n));
+      expect(text.title, `outcome ${n}'s exact text is its title`).toBe(long(n));
+      expect(text.tabIndex, "a clamped text takes the keyboard's focus, which draws it whole").toBe(0);
+    });
+    const messageText = within(box).getByTestId(`fleet-view-message-receipt-${domIdentity(PANE)}`).querySelector(".fleet-delivery-text") as HTMLElement;
+    expect(messageText).toHaveClass("is-clamped");
+    expect(messageText.textContent).toBe(long(99));
+    const css = readFileSync(resolve("src/styles.css"), "utf8");
+    const rule = (selector: string) => new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[2] ?? "";
+    expect(rule(".fleet-dock-receipts"), "the receipts area is bounded by a share of the window").toMatch(/max-height: \d+vh/);
+    expect(rule(".fleet-dock-receipts")).toMatch(/overflow-y: auto/);
+    expect(rule(".fleet-dock.has-page .fleet-message-receipts"), "the message box's own receipts are bounded too").toMatch(/max-height: \d+vh;[^}]*overflow-y: auto/);
+    expect(rule(".fleet-delivery-text.is-clamped")).toMatch(/-webkit-line-clamp: 3/);
+  });
+
+  /// Scenario: a page press's outcome is short. It is drawn whole, with no clamp, title or extra focus stop.
+  it("desktop/fleet-view/046: a short page outcome is not clamped", () => {
+    const views = htmlPageViews();
+    views.dispatchers[0].deliveries = [{ requestId: "fleet-page-short", sourceComponentId: "page", text: "Hold", sentAt: SENT_AT, state: "not_delivered", route: "typed", typedState: "failed", failReason: "left_in_input", messageId: "t-short", revision: views.dispatchers[0].view!.revision } as Delivery];
+    draw(views);
+    const text = within(dispatcher()).getByTestId("fleet-view-delivery-page").querySelector(".fleet-delivery-text") as HTMLElement;
+    expect(text).not.toHaveClass("is-clamped");
+    expect(text.hasAttribute("title")).toBe(false);
+    expect(text.hasAttribute("tabindex")).toBe(false);
   });
 });

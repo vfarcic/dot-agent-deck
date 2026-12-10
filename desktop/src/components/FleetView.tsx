@@ -1280,15 +1280,37 @@ function CancelPress({ delivery, controls, testId }: { delivery: FleetDelivery; 
   );
 }
 
+/** How many lines, or characters, a sent text in the dock may take before it is drawn clamped (PR #2759 review). */
+const FLEET_DOCK_TEXT_LINES = 3;
+const FLEET_DOCK_TEXT_CHARS = 180;
+
+/**
+ * PRD #2737 (PR #2759 review) — a sent text, exactly as sent. In the dock
+ * (`clamp`) a long one is drawn to its first few lines so the receipts never
+ * crowd out the page and the message box; the whole text stays in the DOM
+ * (what a screen reader reads), in its hover title, and is drawn in full while
+ * the pointer is over it or it has the keyboard's focus.
+ */
+function SentText({ text, clamp = false }: { text: string; clamp?: boolean }) {
+  const long = clamp && (text.length > FLEET_DOCK_TEXT_CHARS || text.split("\n").length > FLEET_DOCK_TEXT_LINES);
+  return (
+    <span
+      className={`fleet-delivery-text${long ? " is-clamped" : ""}`}
+      title={long ? exactTextString(text) : undefined}
+      tabIndex={long ? 0 : undefined}
+    ><ExactText text={text} /></span>
+  );
+}
+
 /** The receipt of a sent text: the text exactly as sent, every invisible or reordering character as a marker (review of 2026-11-28, blocker 1). */
-function DeliveryLine({ delivery, controls, onDismiss }: { delivery: FleetDelivery; controls?: FleetDeckControls; onDismiss?: () => void }) {
+function DeliveryLine({ delivery, controls, onDismiss, clamp = false }: { delivery: FleetDelivery; controls?: FleetDeckControls; onDismiss?: () => void; clamp?: boolean }) {
   const words = deliveryWords(delivery);
   const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   return (
     <div className={`fleet-delivery is-${domIdentity(delivery.state)}`} role="status" data-testid={`fleet-view-delivery-${domIdentity(delivery.sourceComponentId)}`} data-typed-state={delivery.typedState} title={delivery.detail ? displayTitle(delivery.detail) : undefined}>
       {/* A state that ends its own sentence takes no colon before the text. */}
       <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)}{words.route !== undefined ? ` · ${words.route}` : ""} · {words.state}{/[.…]$/.test(words.state) ? "" : ":"}</span>
-      <span className="fleet-delivery-text"><ExactText text={text} /></span>
+      <SentText text={text} clamp={clamp} />
       <ExactTextNote text={text} />
       {/* Issue #2616 — a press the dispatcher never got holds nothing: it says so, and why, and its control works again. */}
       {delivery.state === "not_delivered" && delivery.typedState === undefined && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
@@ -1598,20 +1620,11 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const dismissOf = (entry: FleetDelivery) => dismiss !== undefined && pageOutcomeKept(entry) ? () => dismiss(ctx.dispatcher, entry.requestId) : undefined;
   const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
-  const hovered = ctx.pageHover?.get(node.id);
-  /* The exact text of the button under the pointer or focus, drawn by the frame, so what a press sends is read before it is pressed. */
-  const preview = hovered === undefined ? null : (
-    <div className="fleet-page-hover" data-testid={`fleet-view-page-hover-${domIdentity(node.id)}`}>
-      {hovered.kind === "prompt"
-        ? <><span className="fleet-page-hover-label">Sends to {name}:</span><span className="fleet-delivery-text"><ExactText text={clampText(hovered.text, FLEET_LIMITS.sentText)} /></span></>
-        : <><span className="fleet-page-hover-label">Opens in your browser:</span><span className="fleet-delivery-text">{displayText(hovered.url, FLEET_LIMITS.sentText)}</span></>}
-    </div>
-  );
   const stage = state?.sending === true && state.sendingText !== undefined
     ? (
       <div className="fleet-delivery is-sending" role="status" data-testid={`fleet-view-sending-${domIdentity(node.id)}`}>
         <span className="fleet-delivery-state">Sending to {name}…</span>
-        <span className="fleet-delivery-text"><ExactText text={clampText(state.sendingText, FLEET_LIMITS.sentText)} /></span>
+        <SentText text={clampText(state.sendingText, FLEET_LIMITS.sentText)} clamp />
       </div>
     )
     : state?.uncertain === true
@@ -1620,15 +1633,35 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
         <UncertainPress id={node.id} state={state} again={again} ctx={ctx} />
       </div>
     )
-    : drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} onDismiss={dismissOf(drawnByStage)} /> : null;
-  if (stage === null && refusal === undefined && early === undefined && preview === null && kept.length === 0) return null;
+    : drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} onDismiss={dismissOf(drawnByStage)} clamp /> : null;
+  if (stage === null && refusal === undefined && early === undefined && kept.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
-      {preview}
       {early !== undefined && early !== refusal && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-page-refused-${domIdentity(node.id)}`}>{displayText(early, DISPLAY_LIMITS.message)}</div>}
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
-      {kept.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} />)}
+      {kept.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} clamp />)}
       {stage}
+    </div>
+  );
+}
+
+/**
+ * PRD #2737 — the exact text of the page button under the pointer or focus,
+ * drawn by the frame over the top of the dock, so what a press sends is read
+ * before it is pressed, however many receipts the dock keeps. It is laid over
+ * the dock rather than added to it: a dock that grew as the pointer reached a
+ * button would rise over that button and take its press (PR #2759 review). A
+ * text longer than the dock scrolls inside it.
+ */
+function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
+  const hovered = ctx.pageHover?.get(node.id);
+  if (hovered === undefined) return null;
+  const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
+  return (
+    <div className="fleet-page-hover" data-testid={`fleet-view-page-hover-${domIdentity(node.id)}`}>
+      {hovered.kind === "prompt"
+        ? <><span className="fleet-page-hover-label">Sends to {name}:</span><span className="fleet-delivery-text"><ExactText text={clampText(hovered.text, FLEET_LIMITS.sentText)} /></span></>
+        : <><span className="fleet-page-hover-label">Opens in your browser:</span><span className="fleet-delivery-text">{displayText(hovered.url, FLEET_LIMITS.sentText)}</span></>}
     </div>
   );
 }
@@ -2086,7 +2119,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
       {unconfirmed && (
         <div className="fleet-delivery is-uncertain" role="alert" data-testid={`fleet-view-message-unconfirmed-${domIdentity(dispatcher.dispatcherPaneId)}`}>
           <span>{forgotten !== undefined && !unconfirmedInbox && !unconfirmedTyped ? fleetForgottenWords(forgotten.forgotten!, "message") : unconfirmedInbox ? FLEET_MESSAGE_UNCONFIRMED : FLEET_MESSAGE_UNCONFIRMED_TYPED}</span>
-          {forgotten !== undefined && <span className="fleet-delivery-text"><ExactText text={clampText(forgotten.text, FLEET_LIMITS.sentText)} /></span>}
+          {forgotten !== undefined && <SentText text={clampText(forgotten.text, FLEET_LIMITS.sentText)} clamp />}
           {unconfirmedTyped && message?.checkAgain !== undefined && (
             <button
               type="button"
@@ -2123,7 +2156,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
               <div key={delivery.requestId} className={`fleet-delivery is-${domIdentity(delivery.state)}`} data-typed-state={"typedState" in delivery ? delivery.typedState : undefined}>
                 <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)}{words.route !== undefined ? ` · ${words.route}` : ""} · {words.state}{/[.…]$/.test(words.state) ? "" : ":"}</span>
                 {/* Review D3 — the message's own text, so its Cancel says what it cancels. */}
-                {delivery.text !== undefined && <span className="fleet-delivery-text"><ExactText text={clampText(delivery.text, FLEET_LIMITS.sentText)} /></span>}
+                {delivery.text !== undefined && <SentText text={clampText(delivery.text, FLEET_LIMITS.sentText)} clamp />}
                 {delivery.state === "not_delivered" && !("typedState" in delivery && delivery.typedState !== undefined) && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
                 {words.cancellable && <CancelPress delivery={delivery as FleetDelivery} controls={controls} testId={`fleet-view-message-cancel-${domIdentity(dispatcher.dispatcherPaneId)}`} />}
               </div>
@@ -2267,9 +2300,14 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
         ? <div className="fleet-surface" key={`${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
         : <p className="fleet-empty">This dispatcher has not sent a view yet. Opening Fleet asked it for one; it shows here when it arrives.</p>}
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
-      {/* PRD #2737 — the frame's own dock, outside what the dispatcher composed: a page press's progress, then the message box, kept in view as the page scrolls. */}
+      {/* PRD #2737 — the frame's own dock, outside what the dispatcher composed: a page press's progress, then the message box, kept in view as the page scrolls. However many outcomes it keeps, the progress scrolls in its own area of at most a share of the window, newest at the foot, so it never covers the page or pushes the message box away (PR #2759 review). */}
       <div className={`fleet-dock${pages.length > 0 ? " has-page" : ""}`}>
-        {dispatcher.view && pages.map((page) => <PageProgress key={page.id} node={page} ctx={ctx} />)}
+        {dispatcher.view && pages.map((page) => <PagePreview key={page.id} node={page} ctx={ctx} />)}
+        {dispatcher.view && pages.length > 0 && (
+          <div className="fleet-dock-receipts" data-testid={`fleet-view-dock-receipts-${domIdentity(dispatcher.dispatcherPaneId)}`}>
+            <div className="fleet-dock-receipts-list">{pages.map((page) => <PageProgress key={page.id} node={page} ctx={ctx} />)}</div>
+          </div>
+        )}
         <MessageField dispatcher={dispatcher} controls={controls} />
       </div>
     </article>
