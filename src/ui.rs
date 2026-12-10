@@ -14979,7 +14979,7 @@ fn keep_held_trust_restores(
     // tab that stands for its own saved team (`own`,
     // [`own_saved_team_role_panes`]), each leave out one held team of the
     // same identity, and no more.
-    let mut standing: Vec<(&str, &str, &str)> = session
+    let mut standing: Vec<(std::borrow::Cow<'_, str>, &str, &str)> = session
         .panes
         .iter()
         .filter_map(|live| live.orchestration.as_ref().map(saved_team_identity))
@@ -15139,13 +15139,35 @@ fn same_plain_pane(a: &config::SavedPane, b: &config::SavedPane) -> bool {
 /// project the orchestration was resolved from, its configuration's name,
 /// and its title (`display_title`, else the configuration's name), so two
 /// instances of one configuration in one project, titled apart, are two.
-fn saved_team_identity(snap: &config::OrchestrationSnapshot) -> (&str, &str, &str) {
+///
+/// The project is compared as the folder it names ([`comparable_project`]),
+/// so a live tab started from a canonical path (`/private/var/…` on macOS)
+/// is the held team saved under the symlinked spelling of it (`/var/…`).
+fn saved_team_identity(
+    snap: &config::OrchestrationSnapshot,
+) -> (std::borrow::Cow<'_, str>, &str, &str) {
     let title = snap
         .display_title
         .as_deref()
         .filter(|title| !title.is_empty())
         .unwrap_or(snap.config_name.as_str());
-    (snap.project_path.as_str(), snap.config_name.as_str(), title)
+    (
+        comparable_project(&snap.project_path),
+        snap.config_name.as_str(),
+        title,
+    )
+}
+
+/// `path` canonicalized, so two spellings of one folder (a symlink and its
+/// target) compare equal; as written when it cannot be resolved now.
+fn comparable_project(path: &str) -> std::borrow::Cow<'_, str> {
+    match std::fs::canonicalize(path) {
+        Ok(canonical) => match canonical.into_os_string().into_string() {
+            Ok(canonical) if canonical != path => std::borrow::Cow::Owned(canonical),
+            _ => std::borrow::Cow::Borrowed(path),
+        },
+        Err(_) => std::borrow::Cow::Borrowed(path),
+    }
 }
 
 /// PRD #1790 Stage 4: [`saved_team_identity`], owned, so an orchestration
@@ -15162,7 +15184,7 @@ impl SavedTeamIdentity {
     fn of(snap: &config::OrchestrationSnapshot) -> Self {
         let (project, config_name, title) = saved_team_identity(snap);
         Self {
-            project: project.to_owned(),
+            project: project.into_owned(),
             config_name: config_name.to_owned(),
             title: title.to_owned(),
         }
@@ -15178,7 +15200,7 @@ impl SavedTeamIdentity {
             Tab::Orchestration {
                 name, cwd, config, ..
             } => Some(Self {
-                project: cwd.clone(),
+                project: comparable_project(cwd).into_owned(),
                 config_name: config.name.clone(),
                 title: name.clone(),
             }),
@@ -15189,7 +15211,7 @@ impl SavedTeamIdentity {
     fn is(&self, snap: &config::OrchestrationSnapshot) -> bool {
         saved_team_identity(snap)
             == (
-                self.project.as_str(),
+                std::borrow::Cow::Borrowed(self.project.as_str()),
                 self.config_name.as_str(),
                 self.title.as_str(),
             )
@@ -54404,6 +54426,32 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&ui.held_saved_team_restores).unwrap(),
             serde_json::to_value(vec![titled_saved_team("/p", "team", Some("Second"))]).unwrap()
+        );
+    }
+
+    /// Scenario: a team saved under a symlinked spelling of its project
+    /// (macOS's `/var/…` for `/private/var/…`) is held, and the person closes
+    /// a live tab of that team opened from the canonical spelling: the held
+    /// team goes with it, as it does when both spell the folder alike.
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_live_tab_consumes_a_held_team_saved_under_a_symlinked_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        let mut ui = default_ui();
+        ui.held_saved_team_restores =
+            vec![titled_saved_team(link.to_str().unwrap(), "team", Some("T"))];
+        let closed = titled_saved_team(canonical.to_str().unwrap(), "team", Some("T"))
+            .orchestration
+            .unwrap();
+        consume_saved_teams_of_closed_tab(&mut ui, &[SavedTeamIdentity::of(&closed)]);
+        assert!(
+            ui.held_saved_team_restores.is_empty(),
+            "the held team saved under the symlink is the closed tab's team"
         );
     }
 
