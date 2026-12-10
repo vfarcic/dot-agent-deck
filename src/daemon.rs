@@ -15597,18 +15597,28 @@ mod hook_ingestion_tests {
     #[test]
     fn a_relayed_hook_cannot_name_a_receiver() {
         let me = std::process::id();
-        let descends = |_pid: u32, _root: u32| Some(true);
-        let parents = |_pid: u32| None;
+        // Review B2: the check lives on the local admission path, where the
+        // peer's pid is one of this machine's.
+        let lookups = ProcessLookups {
+            descends: |_, _| Some(true),
+            parent_of: |_| None,
+            executable_of: |_| None,
+            started: |_| Some(7),
+            arguments_of: |_| None,
+            stdio_is_sockets: |_| false,
+        };
         let admit = |peer_pid: u32, used_as| {
-            admit_component(
-                peer(peer_pid, Some(true)),
+            admit_inbox_component_with(
+                Some(AcceptedPeer {
+                    pid: peer_pid,
+                    started: Some(7),
+                    same_user: Some(true),
+                }),
                 Some(4242),
                 None,
                 used_as,
                 Evidence::Required,
-                descends,
-                parents,
-                |_| None,
+                &lookups,
             )
         };
         assert_eq!(
