@@ -778,6 +778,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     fn spec(command: Option<&str>) -> StartSpec {
         StartSpec {
@@ -938,7 +939,7 @@ mod tests {
     }
 
     /// Scenario: A generation runs, and a process inside it connects to the host's hook socket and sends a line; then a process outside it (the test itself, standing in for one an earlier generation left behind) does the same. The first line is relayed to the daemon, and the second connection is closed with nothing relayed.
-    #[spec::spec("substrate/host/008")]
+    #[spec("substrate/host/008")]
     #[tokio::test(flavor = "multi_thread")]
     async fn host_008_a_peer_outside_the_running_generation_is_refused() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

@@ -933,6 +933,7 @@ while True:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     #[test]
     fn listen_parses_tcp_and_absolute_unix_only() {
@@ -1061,7 +1062,7 @@ mod tests {
     }
 
     /// Scenario: An agent opens as many hook connections as the host serves at once and keeps them open, then opens two on the attach socket. The first takes the one slot the attach socket's listener already held and is refused (no daemon is attached); the second waits in the socket's backlog instead of being taken past the shared budget, and is taken as soon as one hook connection closes.
-    #[spec::spec("substrate/host/007")]
+    #[spec("substrate/host/007")]
     #[tokio::test]
     async fn host_007_the_hook_and_attach_sockets_share_one_budget() {
         use tokio::io::AsyncReadExt as _;
