@@ -117,6 +117,18 @@ impl OutLog {
             return true;
         };
         let weight = body.weight();
+        // Review B3: a start or a mail entry heavier than the whole log, or
+        // one whose frame the peer would refuse, never fits, empty log or
+        // not: a sequenced frame is replayed until acknowledged, so one the
+        // host cannot read would be sent again on every reconnect. They are
+        // the entries whose size a message or a start's request decides, and
+        // the JSON bodies whose escaping can take a frame past the bound; the
+        // byte entries are cut into small chunks by their writers.
+        if matches!(body, Sequenced::Start(_) | Sequenced::Mail(_))
+            && (weight > max_bytes || body.frame_len() > super::frame::MAX_FRAME_BYTES)
+        {
+            return false;
+        }
         let keystrokes = matches!(body, Sequenced::In(_));
         self.entries.is_empty()
             || !(self.bytes + weight > max_bytes

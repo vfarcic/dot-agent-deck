@@ -20967,6 +20967,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** dispatching a unit into a real cluster, repository checkout inside an actor, or interactive agent work.
 - **Platform coverage:** mac+linux.
 
+##### substrate/commands/003 — A hook line over the deck's limit is refused when its newline arrives with the excess.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** a hook line that reaches the deck's hook limit only in the chunk that also carries its newline is refused and nothing of it is forwarded; a line of exactly the limit is read.
+- **Does not assert:** the host's own refusal of a whole connection over the limit (`substrate/host`'s area).
+- **Platform coverage:** mac+linux.
+
 #### substrate/placement
 
 ##### substrate/placement/001 — Role placement defaults to local, survives inheritance and rejects unknown values.
@@ -21026,6 +21033,27 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** synthetic Python worker placed by runs_in on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
 - **Asserts:** a delegated task of about 22,000 characters, past the 9,000-character waiter hand-over, arrives as a block that does not carry its end and does not name the deck's project path, and names a file under the agent host's home that already holds the whole task when the block is printed.
 - **Does not assert:** a message longer than the link holds at once (the block then says how much did not fit), the copies' removal past the newest 64, a real Substrate actor's filesystem, or a real model opening the file.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/004 — A receiver in an agent host is not refused for sharing the daemon's pid number.
+- **Layer:** L1/fast unit (`src/daemon.rs`, `remote_admission_tests`).
+- **Agent:** none (a host-reported process chain).
+- **Asserts:** a mail receiver an agent host reports, whose pid in the actor's namespace equals the daemon's own, below the agent's root process, is admitted as the agent's receiver; a local connection from the daemon's own pid naming a receiver, with no host's word, is still refused as unidentified.
+- **Does not assert:** a real actor pid namespace, or the relay that delivers the host's word (`substrate/mail/005`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/005 — A mail verb goes to the deck only as the first line of its hook connection.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** on a mail-capable relayed hook connection, a mail verb as the first line is forwarded; after a status line, a mail verb is refused and ends the connection, so it never reaches the daemon without the host's word on who opened the connection.
+- **Does not assert:** the daemon's reading of that word (`substrate/mail/004`), or a real agent's CLI.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/006 — A long message's copy too big for the link is not sent, even on an empty link.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`).
+- **Agent:** none.
+- **Asserts:** on an empty daemon link, a copy heavier than the daemon's link log is not sent and names no file; a copy of control characters, whose JSON is six times its text, is sent exactly when its frame fits the largest frame; every frame pushed fits that frame; a small copy still goes.
+- **Does not assert:** the shortened hand-over's wording (`substrate/mail/003`'s area), or a host decoding the frame.
 - **Platform coverage:** mac+linux.
 
 #### substrate/doorbell

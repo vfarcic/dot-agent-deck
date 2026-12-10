@@ -166,8 +166,9 @@ impl MailLink {
     /// Have the host keep `text`, message `msg` whole, as a file in the
     /// agent's home, ahead of anything sent after it: the file's path on
     /// the host, `None` when the host keeps no copies, did not say where, or
-    /// the link has no room for it now (the hand-over then says how much
-    /// did not fit). Sent once per message while it is remembered.
+    /// the link has no room for it, now or ever (heavier than the daemon's
+    /// log, or a frame past the largest one: review B3); the hand-over then
+    /// says how much did not fit. Sent once per message while it is remembered.
     pub fn copy(&self, msg: &str, text: impl FnOnce() -> String) -> Option<PathBuf> {
         let name = copy_name(msg)?;
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
@@ -456,6 +457,7 @@ pub fn carried_for(pane_id: &str, agent_id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::agent_link::log::Bound;
+    use spec::spec;
 
     fn link(version: u32) -> (Arc<MailLink>, Arc<LinkEnd>) {
         let end = Arc::new(LinkEnd::new(Bound::DAEMON));
@@ -573,5 +575,50 @@ mod tests {
         assert!(carried_for(&pane, "agent"));
         drop(link);
         assert!(mirror_for(&pane, "agent").is_none());
+    }
+
+    /// `substrate/mail/006`: a long message's copy never goes in a frame the
+    /// link cannot hold or deliver (review B3): one heavier than the daemon's
+    /// log, or whose JSON would pass the largest frame, is not sent, even on
+    /// an empty log, so the hand-over falls back to saying how much did not
+    /// fit rather than wedging the link on a frame the host refuses forever.
+    ///
+    /// Scenario: On an empty link, ask for the copy of a message larger than the daemon's link log, and of one whose escaped JSON would be larger than the largest frame. Neither is sent and neither names a file; a copy well inside both bounds is still sent.
+    #[spec("substrate/mail/006")]
+    #[test]
+    fn mail_006_a_copy_too_big_for_the_link_is_not_sent() {
+        use crate::agent_link::frame::{Frame, MAX_FRAME_BYTES};
+        use crate::agent_link::log::DAEMON_LOG_BYTES;
+        let (link, end) = link(MAIL_LINK_VERSION);
+        link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
+        let heavy = "x".repeat(DAEMON_LOG_BYTES + 1);
+        assert_eq!(link.copy("m-heavy", || heavy), None);
+        // Under the log's weight, but six bytes of JSON for each one here.
+        let escaped = "\u{1}".repeat(DAEMON_LOG_BYTES - 4096);
+        let frame = Frame::Seq(
+            1,
+            Sequenced::Mail(Mail::Copy {
+                generation: 2,
+                msg: "m-escaped".into(),
+                text: escaped.clone(),
+            }),
+        );
+        let fits = frame.encode().len() <= MAX_FRAME_BYTES;
+        let sent_escaped = link.copy("m-escaped", || escaped).is_some();
+        assert_eq!(sent_escaped, fits, "sent exactly when its frame fits");
+        assert!(
+            sent(&end).iter().all(|mail| match mail {
+                Mail::Copy { text, .. } => text.len() <= DAEMON_LOG_BYTES,
+                _ => true,
+            }),
+            "nothing heavier than the log went"
+        );
+        end.with_out(|out| {
+            for (seq, body) in out.after(0) {
+                let len = Frame::Seq(*seq, body.clone()).encode().len();
+                assert!(len <= MAX_FRAME_BYTES, "a {len}-byte frame went");
+            }
+        });
+        assert!(link.copy("m-small", || "whole".into()).is_some());
     }
 }

@@ -328,6 +328,28 @@ impl Sequenced {
         }
     }
 
+    /// An upper bound on the bytes this entry's frame takes on the wire,
+    /// header included. Exact for the JSON bodies, whose escaping can make
+    /// them several times their text ([`Sequenced::Start`],
+    /// [`Sequenced::Event`], [`Sequenced::Mail`]); the byte bodies add their
+    /// small fixed fields.
+    pub fn frame_len(&self) -> usize {
+        // Type and flags, the seq, and room for a body's fixed fields.
+        const HEADER: usize = 2 + 8 + 16;
+        let json = |value: Result<Vec<u8>, serde_json::Error>| {
+            value.map_or(usize::MAX, |bytes| HEADER + bytes.len())
+        };
+        match self {
+            Sequenced::In(bytes)
+            | Sequenced::Out { bytes, .. }
+            | Sequenced::ConnData { bytes, .. } => HEADER + bytes.len(),
+            Sequenced::Start(spec) => json(serde_json::to_vec(spec)),
+            Sequenced::Event(event) => json(serde_json::to_vec(event)),
+            Sequenced::Mail(mail) => json(serde_json::to_vec(mail)),
+            _ => HEADER,
+        }
+    }
+
     /// Whether this entry is part of a logical connection.
     pub fn is_conn(&self) -> bool {
         matches!(
