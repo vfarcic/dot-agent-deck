@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent_link::frame::{Mail, PeerProc, Sequenced};
-use crate::agent_link::mail::{Issued, MAX_COPIES, copy_name};
+use crate::agent_link::mail::{MAX_COPIES, copy_name};
 use crate::agent_link::session::LinkEnd;
 use crate::inbox_receipt::{
     Admission, Admit, AttemptCaps, Cap, GenerationSpool, RecordBody, RecordKey, RecordScanner,
@@ -86,8 +86,8 @@ struct GenRoom {
     agent: String,
     spool: GenerationSpool,
     scanner: Option<RecordScanner>,
-    /// Records already sent, so each goes once.
-    sent: HashSet<RecordKey>,
+    /// Records already sent, so each goes once; at most [`MAX_SENT`].
+    sent: Sent,
     /// Whole scans this generation's spool has had.
     cycles: u64,
     /// Whether the scanner is between scans (the next pass starts one).
@@ -98,11 +98,6 @@ struct GenRoom {
     /// A sync is answered only by such a scan: one that could not read a
     /// record must not tell the daemon the record is absent.
     last_clean: Option<u64>,
-    /// Audit H2: the attempts the daemon issued, with their caps, by when
-    /// they came; a record the agent publishes goes to the daemon only for
-    /// one of them, on its cap, so the agent cannot make the daemon keep
-    /// records it never issued. At most [`crate::agent_link::mail::MAX_ISSUED`].
-    issued: Issued,
 }
 
 impl Mailroom {
@@ -221,12 +216,11 @@ impl Room {
                 agent: agent_dir,
                 spool: generation_spool,
                 scanner,
-                sent: HashSet::new(),
+                sent: Sent::default(),
                 cycles: 0,
                 at_boundary: true,
                 pending: Vec::new(),
                 last_clean: None,
-                issued: Issued::default(),
             },
         );
         Some(spool.instance_path())
@@ -254,7 +248,7 @@ impl Room {
                 handed,
                 commit,
             } => {
-                let Some(gen_room) = self.gens.get_mut(&generation) else {
+                let Some(gen_room) = self.gens.get(&generation) else {
                     return;
                 };
                 let caps = match (Cap::from_hex(&handed), Cap::from_hex(&commit)) {
@@ -266,11 +260,6 @@ impl Room {
                 };
                 if let Err(err) = gen_room.spool.write_caps(&msg, a, e, &caps) {
                     tracing::warn!(error = %err, "agent host: could not write an attempt's caps");
-                }
-                if let Some((msg, a, e)) = gen_room.issued.insert(&msg, a, e, caps) {
-                    gen_room
-                        .sent
-                        .retain(|key| !(key.msg == msg && key.a == a && key.e == e));
                 }
             }
             Mail::Revoke {
@@ -293,10 +282,7 @@ impl Room {
             } => {
                 if let Some(gen_room) = self.gens.get_mut(&generation) {
                     let _ = gen_room.spool.remove_attempt(&msg, a, e);
-                    gen_room.issued.remove(&msg, a, e);
-                    gen_room
-                        .sent
-                        .retain(|key| !(key.msg == msg && key.a == a && key.e == e));
+                    gen_room.sent.forget_attempt(&msg, a, e);
                 }
             }
             Mail::Sync { generation, n } => {
@@ -397,7 +383,6 @@ impl Room {
         };
         let mut found = Collect {
             sent: &mut gen_room.sent,
-            issued: &gen_room.issued,
             new: Vec::new(),
         };
         let mut passes = 0;
@@ -457,11 +442,61 @@ impl Room {
     }
 }
 
-/// A scan's "store": every record not sent yet, for an attempt the daemon
-/// issued and on its cap, is new.
+/// How many records one generation remembers having sent (audit H2): an
+/// agent can publish records for attempts the deck never issued, which the
+/// daemon drops, and this keeps remembering them from growing the host. Past
+/// it the oldest is forgotten, and a forgotten record that is still in the
+/// spool is sent again, which the daemon takes as the duplicate it is.
+pub(crate) const MAX_SENT: usize = 4096;
+
+/// The records sent, in the order they went.
+#[derive(Default)]
+pub(crate) struct Sent {
+    keys: HashSet<RecordKey>,
+    order: std::collections::VecDeque<RecordKey>,
+}
+
+impl Sent {
+    fn contains(&self, key: &RecordKey) -> bool {
+        self.keys.contains(key)
+    }
+
+    /// Remember `key`; whether it is new.
+    fn insert(&mut self, key: RecordKey) -> bool {
+        if !self.keys.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        while self.order.len() > MAX_SENT {
+            if let Some(old) = self.order.pop_front() {
+                self.keys.remove(&old);
+            }
+        }
+        true
+    }
+
+    fn forget_attempt(&mut self, msg: &str, a: u32, e: u32) {
+        let gone = |key: &RecordKey| key.msg == msg && key.a == a && key.e == e;
+        self.keys.retain(|key| !gone(key));
+        self.order.retain(|key| !gone(key));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
+/// A scan's "store": every record not sent yet is new. Whether the daemon
+/// issued its attempt is the daemon's to check ([`crate::agent_link::mail`]):
+/// an attempt a one-shot `inbox fetch` took has caps the host never saw.
 struct Collect<'a> {
-    sent: &'a mut HashSet<RecordKey>,
-    issued: &'a Issued,
+    sent: &'a mut Sent,
     new: Vec<RecordBody>,
 }
 
@@ -471,13 +506,6 @@ impl Admit for Collect<'_> {
     }
 
     fn admit(&mut self, body: &RecordBody) -> Admission {
-        // Audit H2: a record for an attempt the daemon did not issue, or on
-        // the wrong cap, is never sent, so it neither makes the daemon keep
-        // a file nor grows what this generation remembers.
-        match self.issued.admits(body) {
-            Admission::Admitted => {}
-            refused => return refused,
-        }
         if self.sent.insert(body.key()) {
             self.new.push(body.clone());
             Admission::Admitted
@@ -487,10 +515,6 @@ impl Admit for Collect<'_> {
     }
 
     fn check(&mut self, body: &RecordBody) -> Admission {
-        match self.issued.admits(body) {
-            Admission::Admitted => {}
-            refused => return refused,
-        }
         if self.sent.contains(&body.key()) {
             Admission::Duplicate
         } else {
@@ -791,39 +815,35 @@ mod tests {
             .collect()
     }
 
-    /// Scenario: The daemon issues one attempt to an agent in Substrate; the agent publishes a record for it on its cap, one for an attempt it was never given, and one for the issued attempt on a cap it made up. Only the first goes to the daemon, and the host remembers nothing of the other two.
+    /// Scenario: An agent in Substrate publishes a record for an attempt whose caps a one-shot `inbox fetch` received on its own connection, which the host never saw, and the host is made to remember more records than its bound. The record still goes to the daemon (the daemon checks it against what it issued), and the host remembers no more than its bound.
     #[spec("substrate/mail/007")]
     #[tokio::test]
-    async fn mail_007_a_record_for_no_issued_attempt_never_leaves_the_host() {
+    async fn mail_007_records_go_to_the_daemon_and_the_host_remembers_a_bounded_number() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let caps = test_caps();
         let (link, room, agent) = issued_room(&base, None, &caps).await;
-        agent.publish(&committed("m-1"), &caps.commit).unwrap();
         agent
-            .publish(&committed("m-forged"), &Cap([1; 16]))
-            .unwrap();
-        agent
-            .publish(
-                &RecordKey {
-                    stage: RecordStage::Handed,
-                    ..committed("m-1")
-                },
-                &Cap([2; 16]),
-            )
+            .publish(&committed("m-fetched"), &Cap([1; 16]))
             .unwrap();
         room.flush().await;
         assert_eq!(
             records(&link),
-            vec!["m-1".to_string()],
+            vec!["m-fetched".to_string()],
             "{:?}",
             mails(&link)
         );
-        let remembered = room
-            .call(|room| room.gens.get(&1).map(|g| g.sent.len()))
-            .await
-            .flatten();
-        assert_eq!(remembered, Some(1), "a refused record is not remembered");
+        let mut sent = Sent::default();
+        for n in 0..MAX_SENT + 10 {
+            assert!(sent.insert(committed(&format!("m-{n}"))));
+        }
+        assert_eq!(sent.len(), MAX_SENT);
+        assert!(!sent.contains(&committed("m-0")), "the oldest is forgotten");
+        assert!(sent.contains(&committed(&format!("m-{}", MAX_SENT + 9))));
+        assert!(!sent.insert(committed(&format!("m-{}", MAX_SENT + 9))));
+        sent.forget_attempt(&format!("m-{}", MAX_SENT + 9), 1, 1);
+        assert!(!sent.is_empty());
+        assert_eq!(sent.len(), MAX_SENT - 1);
     }
 
     /// Scenario: The daemon asks an agent host whether it has sent every record (a sync) while one record file in the spool cannot be read. The host does not answer the sync, since an answer would tell the daemon the unreadable record is absent; it answers once a scan reads the spool cleanly.

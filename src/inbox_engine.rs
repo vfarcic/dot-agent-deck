@@ -594,13 +594,23 @@ pub(super) fn generation_mut<'a>(
         // may have run before the generation's first registration.
         let mut model = AttemptModel::new(limits, 1);
         model.turn(Instant::now(), turn);
+        let evidence = Arc::new(Evidence {
+            store: Mutex::new(EvidenceStore::default()),
+            scanner: Mutex::new(scanner),
+        });
+        // PRD #2662 M3 (audit H2): a generation on an agent host checks the
+        // records its host relays against this store before writing them.
+        if let Some(mirror) = spool.as_ref().and_then(|spool| spool.mirror()) {
+            let weak = Arc::downgrade(&evidence);
+            mirror.evidence(Arc::new(move |body| match weak.upgrade() {
+                Some(evidence) => evidence.store().check(body),
+                None => crate::inbox_receipt::Admission::NotIssued,
+            }));
+        }
         Gen {
             model,
             spool,
-            evidence: Arc::new(Evidence {
-                store: Mutex::new(EvidenceStore::default()),
-                scanner: Mutex::new(scanner),
-            }),
+            evidence,
             links: HashMap::new(),
             degraded,
             paused: false,

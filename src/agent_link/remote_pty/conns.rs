@@ -509,11 +509,15 @@ pub(crate) struct LineFilter {
     mail: bool,
     /// A receiver's request went: every later line is one of its controls.
     controls: bool,
-    /// A line went to the daemon. Review S4: a mail verb goes only as a
-    /// connection's first line, the one the relay sends the host's word on
-    /// who opened the connection before ([`opens_with_mail`]); later on the
-    /// same connection the daemon would read it without that word.
-    forwarded: bool,
+    /// Whether the first line that went to the daemon was one of
+    /// [`MAIL_COMMANDS`]; `None` before any went. Review S4: the relay sends
+    /// the host's word on who opened the connection only ahead of a first
+    /// line that is a mail verb ([`opens_with_mail`]), and the daemon keeps
+    /// it for the whole connection. So a mail verb goes as the first line,
+    /// or after one (a one-shot fetch asks `inbox_receipts`, then sends
+    /// `inbox_receipt_fetch`), never on a connection opened by another line,
+    /// where the daemon would read it without that word.
+    opened_with_mail: Option<bool>,
 }
 
 impl LineFilter {
@@ -524,7 +528,7 @@ impl LineFilter {
             partial: Vec::new(),
             mail: false,
             controls: false,
-            forwarded: false,
+            opened_with_mail: None,
         }
     }
 
@@ -574,7 +578,7 @@ impl LineFilter {
                     &line,
                     &self.owner,
                     self.agent_type.as_deref(),
-                    self.mail && !self.forwarded,
+                    self.mail && self.opened_with_mail.unwrap_or(true),
                 )
             };
             match sorted {
@@ -583,7 +587,9 @@ impl LineFilter {
                     if !self.controls && opens_receiver(&bytes) {
                         self.controls = true;
                     }
-                    self.forwarded = true;
+                    if self.opened_with_mail.is_none() {
+                        self.opened_with_mail = Some(opens_with_mail(&bytes));
+                    }
                     out.forward.extend_from_slice(&bytes)
                 }
                 Line::Drop(why) => tracing::warn!(
@@ -925,19 +931,26 @@ mod tests {
     /// hook connection, the one the relay sends the host's word on who opened
     /// it before (review S4).
     ///
-    /// Scenario: Feed a mail-capable hook connection a mail verb as its first line, and another connection a status line followed by a mail verb. The first goes to the daemon; on the second the status line goes, and the mail verb is refused and ends the connection, so it never reaches the daemon without the host's word on who sent it.
+    /// Scenario: Feed a mail-capable hook connection two mail verbs, the second after the first as a one-shot fetch sends them, and another connection a status line followed by a mail verb. Both mail verbs on the first go to the daemon; on the second the status line goes, and the mail verb is refused and ends the connection, so it never reaches the daemon without the host's word on who sent it.
     #[spec("substrate/mail/005")]
     #[test]
-    fn mail_005_a_mail_verb_goes_only_as_the_first_line() {
+    fn mail_005_a_mail_verb_goes_only_on_a_connection_a_mail_verb_opened() {
         let mail = br#"{"message_type":"inbox_list"}"#;
         let mut filter = LineFilter::new(owner(), None).mail(true);
         let mut input = mail.to_vec();
+        input.push(b'\n');
+        input.extend_from_slice(mail);
         input.push(b'\n');
         let out = filter.feed(&input, false);
         assert!(out.refusal.is_none(), "{out:?}");
         assert!(
             opens_with_mail(&out.forward),
             "the first-line mail verb goes"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.forward).lines().count(),
+            2,
+            "a mail verb after the first goes too: {out:?}"
         );
 
         let status = br#"{"session_id":"s","agent_type":"claude_code","event_type":"thinking","timestamp":"2026-12-08T00:00:00Z"}"#;

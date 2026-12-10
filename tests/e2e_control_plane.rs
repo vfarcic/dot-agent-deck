@@ -3070,6 +3070,33 @@ fn control_plane_lifecycle_003_restart_rebinds_both_endpoint_classes() {
     assert_eq!(reply.error.as_deref(), Some(REFUSED));
 }
 
+/// A relay a pane runs: each connection to `argv[1]` is carried to
+/// `argv[2]` from inside the pane's generation.
+const ATTACH_RELAY_PY: &str = r#"import socket,sys,threading
+srv=socket.socket(socket.AF_UNIX)
+srv.bind(sys.argv[1])
+srv.listen(16)
+def pipe(a,b):
+    while True:
+        try:
+            d=a.recv(65536)
+        except OSError:
+            d=b""
+        if not d:
+            try:
+                b.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            return
+        b.sendall(d)
+while True:
+    c,_=srv.accept()
+    t=socket.socket(socket.AF_UNIX)
+    t.connect(sys.argv[2])
+    threading.Thread(target=pipe,args=(c,t),daemon=True).start()
+    threading.Thread(target=pipe,args=(t,c),daemon=True).start()
+"#;
+
 fn shell_command(plane: &Plane) -> String {
     format!(
         "sh -c {}",
@@ -3258,13 +3285,28 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
         &[("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")],
     );
     let mut seen = Vec::new();
+    // The actor-local endpoint serves only the running generation's
+    // processes (audit M1), so the read below goes through a relay the
+    // Substrate shell runs to its own endpoint, as its agent's CLI would.
+    let relay_script = plane.root.path().join("attach-relay.py");
+    std::fs::write(&relay_script, ATTACH_RELAY_PY).unwrap();
+    let relay = plane.root.path().join("attach-relay.sock");
     for (marker, runs_in) in [
         ("kind-substrate-shell", "substrate"),
         ("kind-local-shell", "local"),
     ] {
         let file = plane.root.path().join(marker);
+        let relayed = if runs_in == "substrate" {
+            format!(
+                "python3 -u {} {} \"$DOT_AGENT_DECK_ATTACH_SOCKET\" & ",
+                quote(&relay_script),
+                quote(&relay)
+            )
+        } else {
+            String::new()
+        };
         let reply = plane.person(json!({"op":"start-agent",
-            "command":format!("printf '%s' \"$DOT_AGENT_DECK_ATTACH_SOCKET\" > {}; exec cat", quote(&file)),
+            "command":format!("{relayed}printf '%s' \"$DOT_AGENT_DECK_ATTACH_SOCKET\" > {}; exec cat", quote(&file)),
             "cwd":plane.repo,"runs_in":runs_in,"rows":24,"cols":80,
             "env":[["DOT_AGENT_DECK_PANE_ID",marker]]}));
         assert_eq!(reply["ok"], true, "{runs_in} start: {reply}");
@@ -3310,9 +3352,16 @@ fn control_plane_kind_001_substrate_shell_is_forced_agent() {
         Path::new(substrate_attach),
         agent_socket(&plane.daemon.attach_socket)
     );
-    let remote_read =
-        common::attach_request_on(Path::new(substrate_attach), &AttachRequest::ListOutcomes)
-            .expect("the actor-local attach endpoint must answer");
+    let answered = RefCell::new(None);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *answered.borrow_mut() =
+                common::attach_request_on(&relay, &AttachRequest::ListOutcomes).ok();
+            answered.borrow().is_some()
+        }),
+        "the actor-local attach endpoint must answer its own agent"
+    );
+    let remote_read = answered.into_inner().unwrap();
     assert!(!remote_read.ok);
     assert_eq!(
         remote_read.error.as_deref(),

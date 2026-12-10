@@ -21070,10 +21070,10 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real actor pid namespace, or the relay that delivers the host's word (`substrate/mail/005`).
 - **Platform coverage:** mac+linux.
 
-##### substrate/mail/005 — A mail verb goes to the deck only as the first line of its hook connection.
+##### substrate/mail/005 — A mail verb goes to the deck only on a hook connection a mail verb opened.
 - **Layer:** L1/fast unit (`src/agent_link/remote_pty/conns.rs`).
 - **Agent:** none.
-- **Asserts:** on a mail-capable relayed hook connection, a mail verb as the first line is forwarded; after a status line, a mail verb is refused and ends the connection, so it never reaches the daemon without the host's word on who opened the connection.
+- **Asserts:** on a mail-capable relayed hook connection, a mail verb as the first line is forwarded, and so is a second one after it (as a one-shot fetch sends them); on a connection whose first line was a status line, a mail verb is refused and ends the connection, so it never reaches the daemon without the host's word on who opened the connection.
 - **Does not assert:** the daemon's reading of that word (`substrate/mail/004`), or a real agent's CLI.
 - **Platform coverage:** mac+linux.
 
@@ -21084,11 +21084,11 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the shortened hand-over's wording (`substrate/mail/003`'s area), or a host decoding the frame.
 - **Platform coverage:** mac+linux.
 
-##### substrate/mail/007 — The host sends a record only for an attempt the daemon issued, on its cap.
+##### substrate/mail/007 — The host sends every record its agent publishes and remembers a bounded number.
 - **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
 - **Agent:** none (the test publishes as the agent's receiver would).
-- **Asserts:** of a record on the issued attempt's commit cap, one for an attempt never issued, and one on a made-up cap, only the first is sent as `MAIL {record}`, and only it is remembered as sent.
-- **Does not assert:** the `MAX_ISSUED` eviction (a bound, not a behaviour a receiver sees), or the daemon's own check (`substrate/mail/011`).
+- **Asserts:** a record whose caps the host never saw (as a one-shot `inbox fetch`'s) is still sent as `MAIL {record}`; the host's memory of sent records holds at most `MAX_SENT`, forgetting the oldest first, and an attempt's removal forgets its records.
+- **Does not assert:** the daemon's check of what it issued (`substrate/mail/011`), or a resend after a forgotten record (the scanner's own cycle).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/mail/008 — A scan that met an error answers no sync.
@@ -21114,9 +21114,9 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 ##### substrate/mail/011 — The daemon keeps only records for attempts it issued, on their caps.
 - **Layer:** L1/fast unit (`src/agent_link/mail.rs`).
-- **Agent:** none.
-- **Asserts:** of three relayed records for the link's generation, the daemon's spool gets a file only for the issued attempt on its commit cap; none for an attempt never issued or a cap never given.
-- **Does not assert:** the evidence store's own admission after the file is written (`inbox/receipt/*` cover it).
+- **Agent:** none (an `EvidenceStore` built in the test stands in for the inbox's).
+- **Asserts:** a relayed record before the generation's evidence check is attached makes no file; after it, of three records the daemon's spool gets a file only for the issued attempt on its commit cap, none for an attempt never issued or a cap never given.
+- **Does not assert:** that the inbox attaches the check when it makes a generation (`substrate/mail/001`'s cut tests depend on it end to end), or the store's admission after the file is written (`inbox/receipt/*`).
 - **Platform coverage:** mac+linux.
 
 #### substrate/doorbell

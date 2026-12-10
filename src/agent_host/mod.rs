@@ -893,6 +893,24 @@ while True:
             .collect()
     }
 
+    /// [`connect`] from a thread with no runtime.
+    pub(crate) fn connect_blocking(path: &std::path::Path) -> std::os::unix::net::UnixStream {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            match std::os::unix::net::UnixStream::connect(path) {
+                Ok(stream) => return stream,
+                Err(error) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the relay at {} never listened: {error}",
+                        path.display()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+
     /// Connect to a relay [`relays`] started, waiting for it to listen.
     pub(crate) async fn connect(path: &std::path::Path) -> tokio::net::UnixStream {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

@@ -49,6 +49,22 @@ fn serve_host() -> Served {
     Served { dir, socket }
 }
 
+/// `command` for a generation of `served`'s host that first relays a hook
+/// connection from inside the generation (audit M1: the host serves only
+/// the running generation's processes), and the relay's socket, which a
+/// test connects to as the agent would to its hook socket.
+fn with_hook_relay(served: &Served, command: &str) -> (String, std::path::PathBuf) {
+    let relay = served.dir.path().join("relay-hook.sock");
+    let hook = served.dir.path().join("run").join("h.sock");
+    (
+        format!(
+            "{}{command}",
+            crate::agent_host::test_support::relays(&[(&relay, &hook)])
+        ),
+        relay,
+    )
+}
+
 fn read_until(reader: &mut dyn Read, seen: &mut String, needle: &str) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut buf = [0u8; 4096];
@@ -83,10 +99,12 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
         Some(daemon_hooks),
         Box::new(move || cleaned_flag.store(true, Ordering::SeqCst)),
     );
+    let (command, relay) =
+        with_hook_relay(&served, "echo ready; while read l; do eval \"$l\"; done");
     let pty = launch
         .start(RemoteStart {
             agent_type: Some("claude_code".into()),
-            command: Some("echo ready; while read l; do eval \"$l\"; done".into()),
+            command: Some(command),
             shell: Some("/bin/sh".into()),
             cwd: None,
             env: vec![
@@ -130,8 +148,7 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
 
     // A status hook connection inside the host is relayed into the
     // daemon's socket, and its answer comes back.
-    let host_hook = served.dir.path().join("run").join("h.sock");
-    let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
+    let mut hook = crate::agent_host::test_support::connect_blocking(&relay);
     let status = status_line("remote-1");
     let mut other_type: serde_json::Value = serde_json::from_str(&status).unwrap();
     other_type["agent_type"] = "codex".into();
@@ -241,10 +258,11 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
         Some(daemon_hooks),
         Box::new(|| {}),
     );
+    let (command, relay) = with_hook_relay(&served, "echo ready; exec cat");
     let pty = launch
         .start(RemoteStart {
             agent_type: None,
-            command: Some("echo ready; exec cat".into()),
+            command: Some(command),
             shell: Some("/bin/sh".into()),
             cwd: None,
             env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "remote-2".into())],
@@ -260,9 +278,9 @@ fn a_relayed_dispatch_or_other_message_is_refused() {
     let mut seen = String::new();
     read_until(&mut *reader, &mut seen, "ready");
 
-    let host_hook = served.dir.path().join("run").join("h.sock");
+    let host_hook = relay;
     let send = |line: String| {
-        let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
+        let mut hook = crate::agent_host::test_support::connect_blocking(&host_hook);
         hook.write_all(line.as_bytes()).unwrap();
         hook.shutdown(std::net::Shutdown::Write).unwrap();
         let mut answer = String::new();
@@ -335,10 +353,11 @@ fn a_refused_hook_takes_no_relay_slot() {
         Some(daemon_hooks),
         Box::new(|| {}),
     );
+    let (command, relay) = with_hook_relay(&served, "echo ready; exec cat");
     let pty = launch
         .start(RemoteStart {
             agent_type: None,
-            command: Some("echo ready; exec cat".into()),
+            command: Some(command),
             shell: Some("/bin/sh".into()),
             cwd: None,
             env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "remote-3".into())],
@@ -354,9 +373,9 @@ fn a_refused_hook_takes_no_relay_slot() {
     let mut seen = String::new();
     read_until(&mut *reader, &mut seen, "ready");
 
-    let host_hook = served.dir.path().join("run").join("h.sock");
+    let host_hook = relay;
     let send = move |line: String| {
-        let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
+        let mut hook = crate::agent_host::test_support::connect_blocking(&host_hook);
         hook.write_all(line.as_bytes()).unwrap();
         hook.shutdown(std::net::Shutdown::Write).unwrap();
         let mut answer = String::new();
@@ -765,16 +784,16 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         Some(daemon_hooks),
         Box::new(|| {}),
     );
-    let mut start = start_command("echo SUCCESSOR; exec cat");
+    let (successor_command, successor_relay) =
+        with_hook_relay(&successor_host, "echo SUCCESSOR; exec cat");
+    let mut start = start_command(&successor_command);
     start.env = vec![
         ("DOT_AGENT_DECK_PANE_ID".into(), "remote-4".into()),
         ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), "t".into()),
     ];
     let mut successor_pty = successor.start(start).unwrap();
     read_until(&mut *successor_pty.reader, &mut String::new(), "SUCCESSOR");
-    let mut current =
-        std::os::unix::net::UnixStream::connect(successor_host.dir.path().join("run/h.sock"))
-            .unwrap();
+    let mut current = crate::agent_host::test_support::connect_blocking(&successor_relay);
     writeln!(current, "{}", status_line("remote-4")).unwrap();
     current.shutdown(std::net::Shutdown::Write).unwrap();
     current.read_to_end(&mut Vec::new()).unwrap();
@@ -785,6 +804,8 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
     );
     received.lock().unwrap().clear();
 
+    // The retired generation's host, reached from outside any generation it
+    // runs: what a process the retired generation left behind would do.
     let host_hook = served.dir.path().join("run").join("h.sock");
     let mut hook = std::os::unix::net::UnixStream::connect(&host_hook).unwrap();
     let command = |token| {
@@ -792,7 +813,9 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
         "pane_id":"remote-4", "token":token, "to":["worker"],
         "task":"RETIRED-LINK-MUST-NOT-DELEGATE", "timestamp":chrono::Utc::now()})
     };
-    hook.write_all(
+    // The host may close it unread (audit M1), so the writes and the read
+    // may fail; what counts is that nothing reaches the daemon.
+    let _ = hook.write_all(
         format!(
             "{}\n{}\n{}\n",
             status_line("remote-4"),
@@ -800,11 +823,10 @@ fn a_hook_after_the_generation_exited_is_not_relayed() {
             command("t")
         )
         .as_bytes(),
-    )
-    .unwrap();
-    hook.shutdown(std::net::Shutdown::Write).unwrap();
+    );
+    let _ = hook.shutdown(std::net::Shutdown::Write);
     let mut answer = String::new();
-    hook.read_to_string(&mut answer).unwrap();
+    let _ = hook.read_to_string(&mut answer);
     std::thread::sleep(Duration::from_millis(300));
     assert!(
         received.lock().unwrap().is_empty(),
@@ -1189,7 +1211,8 @@ mod e2e_only {
             Some(daemon_hook),
             Box::new(|| {}),
         );
-        let mut start = start_command("echo READY; exec cat");
+        let (command, relay) = with_hook_relay(&served, "echo READY; exec cat");
+        let mut start = start_command(&command);
         start.env = vec![
             ("DOT_AGENT_DECK_PANE_ID".into(), "remote-command".into()),
             (
@@ -1199,8 +1222,7 @@ mod e2e_only {
         ];
         let mut pty = launch.start(start).unwrap();
         read_until(&mut *pty.reader, &mut String::new(), "READY");
-        let mut command =
-            std::os::unix::net::UnixStream::connect(served.dir.path().join("run/h.sock")).unwrap();
+        let mut command = crate::agent_host::test_support::connect_blocking(&relay);
         command
             .set_read_timeout(Some(Duration::from_secs(15)))
             .unwrap();

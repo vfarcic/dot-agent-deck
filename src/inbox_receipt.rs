@@ -559,7 +559,18 @@ pub trait SpoolMirror: Send + Sync {
     /// attempt finds no record; answers no and asks the host until a sync
     /// the daemon sent no earlier than the first such ask has come back.
     fn covers(&self, msg: &str, a: u32, e: u32, now: std::time::Instant) -> bool;
+    /// PRD #2662 M3 (audit H2): how to tell whether a record the far side
+    /// sends back is one this generation's evidence store would admit, so a
+    /// record for an attempt it never issued, or on a cap it never gave, is
+    /// dropped before anything is written for it. Attached once, when the
+    /// deck makes the generation; a mirror that ignores it keeps nothing
+    /// from the far side.
+    fn evidence(&self, _check: RecordCheck) {}
 }
+
+/// [`SpoolMirror::evidence`]'s check: the generation's
+/// [`EvidenceStore::check`] of a record body.
+pub type RecordCheck = std::sync::Arc<dyn Fn(&RecordBody) -> Admission + Send + Sync>;
 
 impl GenerationSpool {
     /// A component's side: open an existing generation spool under the
