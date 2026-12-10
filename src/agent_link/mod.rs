@@ -27,7 +27,9 @@
 /// they run beside the agent, not on the daemon's machine, and refuse what
 /// would act on that machine's files (`dispatch --dir`, schedule authoring)
 /// before sending anything. The daemon makes its own decision for every
-/// request it is sent; this only lets the command say why at once.
+/// request it is sent; this only lets the command say why at once. A hook
+/// process reads it to wait for the host to close its connection before it
+/// exits ([`crate::hook::send_to_socket`]), so the host can check who sent it.
 pub const IN_AGENT_HOST_ENV: &str = "DOT_AGENT_DECK_IN_AGENT_HOST";
 
 /// The pane and agent a generation's start environment names

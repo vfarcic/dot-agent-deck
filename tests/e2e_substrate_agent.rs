@@ -212,6 +212,9 @@ fn host_003_offline_output_hooks_and_keystrokes_replay_once_in_order() {
     let events = daemon.subscribe_events();
     let id = start(&daemon, fixture.path(), "substrate-host-003", true);
     let host = host_dir(&daemon.home, "substrate-host-003");
+    // Declared after the daemon, so it runs first on a panic, while the
+    // host's directory is still there.
+    let _host_log = HostLogOnPanic(host.clone());
     let rt = runtime();
     let client = DaemonClient::new(daemon.attach_socket.clone());
     let mut attached = rt.block_on(client.attach(&id)).unwrap();

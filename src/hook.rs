@@ -3971,6 +3971,13 @@ pub fn send_and_await_signal_ack(json: &str) -> SocketReply {
     request_from_socket_inner(json, Some(SIGNAL_ACK_TIMEOUT))
 }
 
+/// Send one line to the deck's hook socket, from a process that exits once it
+/// has sent it: the `hook` subcommand and `agent-event`. `None` when it could
+/// not be written. Inside an agent host ([`crate::agent_link::in_agent_host`]),
+/// once it was written the process stays until the host closes the connection
+/// ([`wait_until_closed`]), so it is still there when the host checks who sent
+/// it; on the daemon's machine it returns at once, as it always has. A sender
+/// that outlives the send uses [`send_to_socket_unwaited`].
 pub fn send_to_socket(json: &str) -> Option<()> {
     send_to_socket_at(&client_socket_path(), json)
 }
@@ -3980,11 +3987,64 @@ pub fn send_to_socket(json: &str) -> Option<()> {
 /// at this path" by passing a temp-dir path directly, instead of mutating the
 /// process-global `DOT_AGENT_DECK_SOCKET` env var that production
 /// `client_socket_path()` reads.
-fn send_to_socket_at(path: &std::path::Path, json: &str) -> Option<()> {
+pub(crate) fn send_to_socket_at(path: &std::path::Path, json: &str) -> Option<()> {
+    let mut stream = write_to_socket_at(path, json)?;
+    #[cfg(unix)]
+    if crate::agent_link::in_agent_host() {
+        let _ = wait_until_closed(&mut stream);
+    }
+    #[cfg(not(unix))]
+    let _ = &mut stream;
+    Some(())
+}
+
+/// [`send_to_socket`] for a sender that outlives the send — the wrapper's tee
+/// threads, which must not wait on the deck — so nothing is gained by waiting
+/// for the other end to close: the wrapper is still there whenever it checks.
+pub fn send_to_socket_unwaited(json: &str) -> Option<()> {
+    write_to_socket_at(&client_socket_path(), json).map(drop)
+}
+
+/// Connect to `path` and write `json` as one line, with no bound on either
+/// ([`send_to_socket_bounded`] says why).
+fn write_to_socket_at(
+    path: &std::path::Path,
+    json: &str,
+) -> Option<crate::platform::ipc::IpcClient> {
     let mut stream = crate::platform::ipc::IpcClient::connect(path).ok()?;
     let msg = format!("{json}\n");
     stream.write_all(msg.as_bytes()).ok()?;
     stream.flush().ok()?;
+    Some(stream)
+}
+
+/// Half-close `stream` and read whatever comes back until the other end
+/// closes, within [`SIGNAL_ACK_TIMEOUT`]. PRD #2662 M3: the agent host checks
+/// a hook connection's peer — that it descends from the running generation's
+/// leader, and its ancestry — from the process table, on a task of its own
+/// after `accept`. A hook process that wrote, closed and was reaped by its
+/// parent before that check has no ancestry left to read, so it was refused
+/// and its hook lost (`substrate/host/014`). Waiting here keeps it there until
+/// the host has checked it and closed: with no daemon attached the host closes
+/// as soon as it has read the line, and otherwise once the daemon has handled
+/// it. Only a sender inside an agent host waits, so a wedged daemon on the
+/// daemon's own machine costs a hook nothing it did not cost before.
+///
+/// Unix only: a Windows named pipe has no half-close
+/// (`IpcClient::shutdown_write` does nothing there), so the deck would never
+/// see the end of the line and this would wait out the whole bound.
+#[cfg(unix)]
+fn wait_until_closed(stream: &mut crate::platform::ipc::IpcClient) -> Option<()> {
+    stream.shutdown_write().ok()?;
+    let _ = stream.set_timeouts(SIGNAL_ACK_TIMEOUT);
+    let deadline = std::time::Instant::now() + SIGNAL_ACK_TIMEOUT;
+    let mut buf = [0u8; 1024];
+    while std::time::Instant::now() < deadline {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
     Some(())
 }
 

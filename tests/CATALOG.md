@@ -21169,6 +21169,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the slot itself (`accept_loop` holds it around `serve`), the hook fallback the caller then runs, or a link replaced by a new attach (which leaves a waiting connection waiting).
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/014 — A hook process is still there when the host checks who sent its hook.
+- **Layer:** L1/fast unit (`src/agent_host/hooks.rs`), the real hook client (`hook::send_to_socket_at`) in a child process, and the host's own peer checks (`descends_from`, `mail::peer_evidence`) on the connection it opened.
+- **Agent:** none (the test binary re-run as the hook process, with the `DOT_AGENT_DECK_IN_AGENT_HOST=1` its agent host sets; the test is its parent and reaps it).
+- **Asserts:** after the hook process has written its line and half-closed, it does not exit within a second while the host has not closed the connection; the host's check, run after that second, admits it as a descendant of the running generation's leader (the test) and reads its ancestry; it exits successfully once the host closes.
+- **Does not assert:** the accept loop's own scheduling (it runs the same two checks on a spawned task), the daemon's side of a carried connection, the long-lived wrapper's sends, which outlive any check, or a hook on the daemon's own machine, which does not wait.
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.

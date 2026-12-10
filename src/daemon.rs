@@ -6204,7 +6204,9 @@ async fn accept_hook_connection(
 ///
 /// **60 seconds is over an order of magnitude above anything legitimate.**
 /// Every producer this project ships is single-shot: `hook::send_to_socket`
-/// connects, writes one line, flushes and drops the stream, and the
+/// connects, writes one line, flushes and drops the stream (inside an agent
+/// host it half-closes and waits for the close instead, which a carried
+/// connection gets once this loop reads its EOF), and the
 /// reply-bearing verbs (`get-seed`, `delegate`, `list-targets`) write,
 /// half-close, read one reply under their own 5s client-side bound, and close.
 /// None of them holds a connection idle for even a second.

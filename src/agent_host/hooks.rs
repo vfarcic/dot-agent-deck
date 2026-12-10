@@ -15,6 +15,9 @@
 //! it writes back. With no daemon attached it closes at once: the event is
 //! delivered when the link returns (the daemon relays only its status events
 //! then), and the fire-and-forget senders already take a bare EOF as done.
+//! A hook process waits for that close before it exits
+//! ([`crate::hook::send_to_socket`]), so it is still there when [`admit`]
+//! reads its ancestry on the task that serves it (`substrate/host/014`).
 //!
 //! Each socket's directory is `0700` and the socket `0600`, both owned by
 //! the agent's uid, and every peer must run as that uid and, once a
@@ -338,4 +341,97 @@ async fn serve_conn(host: Arc<Host>, mut stream: tokio::net::UnixStream, generat
     }
     host.hooks.forget(conn);
     let _ = stream.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::os::fd::AsRawFd as _;
+    use std::time::Duration;
+
+    use spec::spec;
+
+    /// Set in the child half of [`host_014_a_hook_sender_is_still_there_when_the_host_checks_it`]:
+    /// the hook socket it sends to.
+    const SENDER_SOCKET: &str = "DOT_AGENT_DECK_TEST_HOST_014_SOCKET";
+    const SENDER_TEST: &str =
+        "agent_host::hooks::tests::host_014_a_hook_sender_is_still_there_when_the_host_checks_it";
+    const SENDER_LINE: &str = r#"{"probe":"HOOK-2662-014"}"#;
+
+    /// How long the host side waits for the sender to exit before it checks
+    /// the peer. A sender that does not wait for the host is gone, and
+    /// reaped, within it; one that does is still there when it runs out.
+    const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+    /// Scenario: A hook process inside an agent host sends one line to the host's hook socket the way `dot-agent-deck hook` does, and the host checks who sent it only once the process has had every chance to exit and be reaped by its parent (the test). The process is still there when the host checks it, so it is admitted as a member of the running generation and its ancestry is read; it exits once the host closes the connection.
+    #[spec("substrate/host/014")]
+    #[test]
+    fn host_014_a_hook_sender_is_still_there_when_the_host_checks_it() {
+        if let Some(socket) = std::env::var_os(SENDER_SOCKET) {
+            // The child half: the hook process, sending as the hook does.
+            let _ = crate::hook::send_to_socket_at(std::path::Path::new(&socket), SENDER_LINE);
+            return;
+        }
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let socket = dir.path().join("h.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("binds");
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", SENDER_TEST, "--nocapture", "--test-threads=1"])
+            .env(SENDER_SOCKET, &socket)
+            // What the host sets for every process of its agent.
+            .env(crate::agent_link::IN_AGENT_HOST_ENV, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("starts the hook process");
+        let sender = child.id();
+        let (mut stream, _) = listener.accept().expect("the hook process connects");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("a read bound");
+        let mut line = String::new();
+        stream
+            .read_to_string(&mut line)
+            .expect("the hook process finishes writing");
+        assert!(line.contains("HOOK-2662-014"), "read {line:?}");
+
+        // The hook's own parent reaps it as soon as it exits: here that is
+        // this test, on another thread, while the host has not checked the
+        // peer yet (the host checks on a task of its own, after `accept`).
+        let (exited_tx, exited_rx) = std::sync::mpsc::channel();
+        let reaper = std::thread::spawn(move || {
+            let status = child.wait();
+            let _ = exited_tx.send(());
+            status
+        });
+        let exited_before_the_check = exited_rx.recv_timeout(EXIT_WAIT).is_ok();
+        let fd = stream.as_raw_fd();
+        let admitted = super::descends_from(fd, std::process::id());
+        let evidence = super::super::mail::peer_evidence(fd, Some(std::process::id()));
+        drop(stream);
+        let status = reaper.join().expect("the reaper thread");
+        assert!(
+            status.is_ok_and(|status| status.success()),
+            "the hook process failed"
+        );
+        assert!(
+            admitted,
+            "the hook process {sender} was refused as not a member of the running generation \
+             (it had exited and been reaped before the check: {exited_before_the_check})"
+        );
+        assert!(
+            !exited_before_the_check,
+            "the hook process {sender} exited before the host had checked who it is"
+        );
+        let Some(crate::agent_link::frame::Mail::Peer { chain, .. }) = evidence else {
+            panic!("no peer evidence was read for the hook process {sender}: {evidence:?}");
+        };
+        assert!(
+            chain
+                .iter()
+                .any(|proc| proc.pid == sender && proc.ppid == std::process::id()),
+            "the peer evidence does not name the hook process {sender}: {chain:?}"
+        );
+    }
 }

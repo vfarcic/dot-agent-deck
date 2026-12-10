@@ -27,6 +27,26 @@ pub fn wait_status(dir: &Path, description: &str, predicate: impl Fn(&Value) -> 
     status(dir)
 }
 
+/// Prints a direct host's log and status when the test holding it panics,
+/// before the daemon's scratch directory, which holds them, is removed: a
+/// refused hook peer, a dropped connection or a failed relay is logged
+/// there and nowhere else.
+pub struct HostLogOnPanic(pub PathBuf);
+
+impl Drop for HostLogOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!(
+                "--- agent host status ({}) ---\n{}\n--- agent host log ---\n{}--- end of agent host log ---",
+                self.0.display(),
+                status(&self.0),
+                std::fs::read_to_string(self.0.join("host.log"))
+                    .unwrap_or_else(|e| format!("(unreadable: {e})\n"))
+            );
+        }
+    }
+}
+
 pub fn host_dir(home: &Path, pane: &str) -> PathBuf {
     let pointer = home
         .parent()
