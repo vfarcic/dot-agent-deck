@@ -415,7 +415,9 @@ export const INTERRUPTED_NO_PREVIOUS_PAGE = "There is no previous page of report
 // `(words as …)[name]`, which knip does not count as a use. So a constant no
 // other module imports carries a `@public` tag, which keeps knip
 // (`/code-cleanup`) from reporting it as an unused export: dropping its
-// `export` would fail the parity test.
+// `export` would fail the parity test. A constant that leaves its parity
+// test's list loses its tag too, so knip can report it again if nothing
+// else uses it.
 // ---------------------------------------------------------------------------
 
 export const INTERRUPTED_WORK_TITLE = "Interrupted work";
