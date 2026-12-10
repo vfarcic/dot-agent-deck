@@ -21397,7 +21397,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/mail/014 — A long message's copy is named only once the host says it is there.
 - **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` registered for the inbox's `copy_for`, with no host (the test answers for it with `MailLink::copied`).
 - **Agent:** none.
-- **Asserts:** the first `copy_for` sends one `MAIL {copy}` and names no file, and asking again while it is on its way sends nothing more; after the host says the copy failed, the next one sends it again and names no file; after the host says it is written, `copy_for` names `<copies>/inbox-message-<id>.md` and sends nothing more (review Q9).
+- **Asserts:** the first `copy_for` sends one `MAIL {copy}` and answers `Pending` until at most `COPY_WAIT` after sending it, and asking again while it is on its way sends nothing more; past that wait it names no file (`Unnamed`); after the host says the copy failed, the next one sends it again and names no file without waiting again; after the host says it is written, `copy_for` names `<copies>/inbox-message-<id>.md` (`Written`) and sends nothing more; a pane on no agent host is `Unnamed` (review Q9).
 - **Does not assert:** the hand-over's rendered text (`issue_to`, `render_marked`), or a copy forgotten past `MAX_COPIES`.
 - **Platform coverage:** mac+linux.
 

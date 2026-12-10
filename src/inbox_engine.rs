@@ -909,10 +909,16 @@ fn render_for(
     render_marked(message, within, marked, attempt)
 }
 
+/// How often a hand-out holding a long message for its copy looks again
+/// whether the agent host said the copy is written (review Q9).
+const COPY_POLL: Duration = Duration::from_millis(50);
+
 /// T1 for each candidate that fits `budget`, bound to `rx`. Returns the
 /// rendered hand-outs, each with its attempt and caps. A `one_shot`
 /// receiver's blocks name their attempt in the opener (`delivery A.e`,
-/// part 2 §1.1), measured with it before issue.
+/// part 2 §1.1), measured with it before issue. With `hold_copies`, a long
+/// message whose copy is still on its way to an agent host waits for it
+/// (review Q9); a fetch, which cannot wait, takes it without the copy.
 #[allow(clippy::too_many_arguments)]
 fn issue_to(
     st: &mut HubState,
@@ -922,6 +928,7 @@ fn issue_to(
     budget: Option<InboxBudget>,
     consumer: Consumer,
     one_shot: bool,
+    hold_copies: bool,
     now: Instant,
 ) -> Vec<InboxDelivery> {
     let mut out = Vec::new();
@@ -944,8 +951,11 @@ fn issue_to(
         // PRD #2662 M3: the file a long body was saved to is on this machine,
         // which an agent on an agent host cannot read. Its host keeps a copy
         // in the agent's own home instead, sent ahead of this hand-over, and
-        // the hand-over names that; with none, a hand-over too long for its
-        // receiver says how much did not fit.
+        // the hand-over names that once the host said it wrote it (review
+        // Q9); with none, a hand-over too long for its receiver says how much
+        // did not fit. A pushed hand-over waits for the host's answer, a
+        // short while at most, holding this message and those after it so
+        // they keep their order; the ticker hands them out again.
         if remote && message.spill_path.is_some() {
             let text = || match message.body_trust {
                 crate::inbox::BodyTrust::Trusted => message.body.to_string(),
@@ -953,7 +963,16 @@ fn issue_to(
                     crate::state::frame_untrusted_report_for_file(&message.body)
                 }
             };
-            message.spill_path = crate::agent_link::mail::copy_for(&key.0, &key.1, id, text);
+            use crate::agent_link::mail::CopyName;
+            message.spill_path = match crate::agent_link::mail::copy_for(&key.0, &key.1, id, text) {
+                CopyName::Written(path) => Some(path),
+                CopyName::Pending { until } if hold_copies => {
+                    let poll = (now + COPY_POLL).min(until);
+                    st.copy_poll_at = Some(st.copy_poll_at.map_or(poll, |at| at.min(poll)));
+                    break;
+                }
+                CopyName::Pending { .. } | CopyName::Unnamed => None,
+            };
         }
         let offer = matches!(message.kind, crate::inbox::MessageKind::Offer { .. });
         let Some(generation) = st.receipts.gens.get_mut(key) else {
@@ -1092,7 +1111,7 @@ pub(super) fn dispatch(st: &mut HubState, key: &AgentKey, now: Instant, out: &mu
     } else {
         Consumer::Stream { conn_id }
     };
-    let batch = issue_to(st, key, rx, &ids, Some(budget), consumer, once, now);
+    let batch = issue_to(st, key, rx, &ids, Some(budget), consumer, once, true, now);
     if !batch.is_empty() {
         if once {
             spend(st, key, rx, conn_id, permit, batch, now);
@@ -1376,7 +1395,7 @@ pub(super) fn hook_fetch(
     {
         return Vec::new();
     }
-    let batch = issue_to(st, key, rx, &ids, budget, consumer, true, now);
+    let batch = issue_to(st, key, rx, &ids, budget, consumer, true, false, now);
     apply(st, key, now, out);
     batch
 }
@@ -1488,6 +1507,7 @@ pub(super) fn doorbell_fetch(
         &ids,
         budget,
         Consumer::Stream { conn_id },
+        false,
         false,
         now,
     );

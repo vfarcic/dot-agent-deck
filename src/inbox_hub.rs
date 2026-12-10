@@ -587,6 +587,11 @@ struct HubState {
     /// When owed notices a full inbox refused are next tried, so the ticker
     /// wakes for them even when nothing else is due.
     owed_retry_at: Option<Instant>,
+    /// PRD #2662 M3 (review Q9): when the ticker next hands out mail a
+    /// hand-over held while its long copy was on its way to an agent host
+    /// ([`engine::issue_to`]), so the message goes as soon as the host says
+    /// the copy is written, or without naming it once the wait runs out.
+    copy_poll_at: Option<Instant>,
     /// PR #1735 fifth review (R5): agent generations nothing has woken for
     /// their waiting messages, with the oldest of those messages
     /// ([`InboxHub::set_wake_stalled`]). Gone once that message is taken.
@@ -1013,6 +1018,7 @@ impl InboxHub {
                 delegates: HashMap::new(),
                 owed_notices: Vec::new(),
                 owed_retry_at: None,
+                copy_poll_at: None,
                 wake_stalled: HashMap::new(),
                 typed_refused: HashMap::new(),
                 exiting: None,
@@ -3256,6 +3262,7 @@ impl InboxHub {
             st.inbox.next_deadline(),
             watched,
             st.owed_retry_at,
+            st.copy_poll_at,
             st.receipts.next_deadline(Instant::now()),
         ]
         .into_iter()
@@ -3934,6 +3941,9 @@ impl InboxHub {
         use crate::inbox_receipt::{Presence, RecordStage};
         let checks = {
             let mut st = self.lock();
+            // The hand-out below holds anything still waiting for its copy
+            // again, and sets the next poll.
+            st.copy_poll_at = None;
             let failed = std::mem::take(&mut st.receipts.failed_removals);
             st.receipts.removals.extend(failed);
             engine::lapse_checks(&st, clock())

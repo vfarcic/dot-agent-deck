@@ -36,7 +36,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::frame::{MAIL_LINK_VERSION, Mail, PeerProc, Sequenced};
 use super::session::LinkEnd;
@@ -69,11 +69,34 @@ pub struct MailLink {
 struct Copies {
     /// The directory the host keeps them in, as its start said.
     dir: Option<PathBuf>,
-    /// The messages sent to it already, oldest first.
-    sent: std::collections::VecDeque<String>,
+    /// The messages sent to it already, oldest first, each with when it
+    /// was sent.
+    sent: std::collections::VecDeque<(String, Instant)>,
     /// Those of [`Self::sent`] the host said it wrote ([`Mail::Copied`]):
     /// only these are named to the agent (review Q9).
     stored: std::collections::HashSet<String>,
+    /// Messages whose copy the host said it could not write, newest last:
+    /// a hand-over never waits for one of these again ([`CopyName`]).
+    failed: std::collections::VecDeque<String>,
+}
+
+/// How long a hand-over that can wait holds a long message for its host to
+/// say the copy is written, counted from when the copy was sent; after it,
+/// the message goes without naming the copy (review Q9).
+pub const COPY_WAIT: Duration = Duration::from_secs(5);
+
+/// What a hand-over of a long message to an agent on an agent host names
+/// ([`copy_for`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyName {
+    /// The host said the copy is written: the hand-over names this file.
+    Written(PathBuf),
+    /// The copy is on its way and the host has not answered: a hand-over
+    /// that can wait holds the message until the answer, or until `until`;
+    /// one that cannot names no file.
+    Pending { until: Instant },
+    /// There is no copy to name: the hand-over says how much did not fit.
+    Unnamed,
 }
 
 /// How many long messages' copies an agent host keeps, and one generation
@@ -180,13 +203,14 @@ impl MailLink {
     /// not say where, or the link has no room for it, now or ever (heavier
     /// than the daemon's log, or a frame past the largest one: review B3).
     /// Sent once per message while it is remembered, and again once the
-    /// host says it could not write it. Whether it is there yet is
-    /// [`Self::stored`]: [`copy_for`] names it only then (review Q9).
+    /// host says it could not write it. Whether a hand-over names it is
+    /// [`Self::hand_over_name`]: only once the host said it is written
+    /// (review Q9).
     pub fn copy(&self, msg: &str, text: impl FnOnce() -> String) -> Option<PathBuf> {
         let name = copy_name(msg)?;
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
         let path = copies.dir.as_ref()?.join(name);
-        if copies.sent.iter().any(|sent| sent == msg) {
+        if copies.sent.iter().any(|(sent, _)| sent == msg) {
             return Some(path);
         }
         let pushed = self.push(Mail::Copy {
@@ -198,22 +222,42 @@ impl MailLink {
             tracing::debug!(%error, "agent link: no room to send a long message's copy");
             return None;
         }
-        copies.sent.push_back(msg.to_string());
+        copies.sent.push_back((msg.to_string(), Instant::now()));
         while copies.sent.len() > MAX_COPIES {
-            if let Some(old) = copies.sent.pop_front() {
+            if let Some((old, _)) = copies.sent.pop_front() {
                 copies.stored.remove(&old);
             }
         }
         Some(path)
     }
 
-    /// Whether the host said message `msg`'s copy is written.
-    pub fn stored(&self, msg: &str) -> bool {
-        self.copies
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stored
-            .contains(msg)
+    /// What a hand-over at `now` names for message `msg`, whose copy
+    /// [`Self::copy`] sends first if it has not gone yet: the copy once the
+    /// host said it is written; [`CopyName::Pending`] while the copy is on
+    /// its way, within [`COPY_WAIT`] of sending it and never for a message
+    /// the host already failed to keep; otherwise nothing.
+    pub fn hand_over_name(
+        &self,
+        msg: &str,
+        text: impl FnOnce() -> String,
+        now: Instant,
+    ) -> CopyName {
+        let Some(path) = self.copy(msg, text) else {
+            return CopyName::Unnamed;
+        };
+        let copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        if copies.stored.contains(msg) {
+            return CopyName::Written(path);
+        }
+        if copies.failed.iter().any(|failed| failed == msg) {
+            return CopyName::Unnamed;
+        }
+        match copies.sent.iter().find(|(sent, _)| sent == msg) {
+            Some((_, at)) if now < *at + COPY_WAIT => CopyName::Pending {
+                until: *at + COPY_WAIT,
+            },
+            _ => CopyName::Unnamed,
+        }
     }
 
     /// The host said what became of message `msg`'s copy ([`Mail::Copied`]).
@@ -222,7 +266,7 @@ impl MailLink {
     pub fn copied(&self, msg: &str, ok: bool) {
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
         if ok {
-            if copies.sent.iter().any(|sent| sent == msg) {
+            if copies.sent.iter().any(|(sent, _)| sent == msg) {
                 copies.stored.insert(msg.to_string());
             }
         } else {
@@ -230,8 +274,14 @@ impl MailLink {
                 msg,
                 "agent link: the agent host could not keep a long message's copy"
             );
-            copies.sent.retain(|sent| sent != msg);
+            copies.sent.retain(|(sent, _)| sent != msg);
             copies.stored.remove(msg);
+            if !copies.failed.iter().any(|failed| failed == msg) {
+                copies.failed.push_back(msg.to_string());
+                while copies.failed.len() > MAX_COPIES {
+                    copies.failed.pop_front();
+                }
+            }
         }
     }
 
@@ -496,21 +546,22 @@ pub fn on_agent_host(pane_id: &str, agent_id: &str) -> bool {
         .is_some()
 }
 
-/// [`MailLink::copy`] for `agent_id` in `pane_id`: the copy's path once the
-/// host said it is written, `None` when it runs on no agent host or the
-/// host has not said so (the hand-over then says how much did not fit, and
-/// the agent fetches the rest). `text` is made only when the copy is sent.
+/// [`MailLink::hand_over_name`] for `agent_id` in `pane_id`, now:
+/// [`CopyName::Unnamed`] when it runs on no agent host. `text` is made only
+/// when the copy is sent.
 pub fn copy_for(
     pane_id: &str,
     agent_id: &str,
     msg: &str,
     text: impl FnOnce() -> String,
-) -> Option<PathBuf> {
-    let link = registry()
+) -> CopyName {
+    match registry()
         .get(&(pane_id.to_string(), agent_id.to_string()))
-        .and_then(Weak::upgrade)?;
-    let path = link.copy(msg, text)?;
-    link.stored(msg).then_some(path)
+        .and_then(Weak::upgrade)
+    {
+        Some(link) => link.hand_over_name(msg, text, Instant::now()),
+        None => CopyName::Unnamed,
+    }
 }
 
 /// Whether `agent_id` in `pane_id` runs on an agent host whose link takes
@@ -634,38 +685,45 @@ mod tests {
         assert!(sent(&end).is_empty());
     }
 
-    /// Scenario: The inbox hands a long message to an agent in Substrate. The first hand-over sends the host the message's copy but names no file, because the host has not said it wrote it; the host then says the copy failed, so the next hand-over sends it again and still names no file; once the host says the copy is written, hand-overs name its file and send nothing more.
+    /// Scenario: The inbox hands a long message to an agent in Substrate. The first hand-over sends the host the message's copy and is told to wait for the host's answer, a few seconds at most, after which it names no file; the host then says the copy failed, so the next hand-over sends it again, names no file and is not told to wait again; once the host says the copy is written, hand-overs name its file and send nothing more.
     #[spec("substrate/mail/014")]
     #[test]
     fn mail_014_a_copy_is_named_only_once_the_host_says_it_is_there() {
         let (link, end) = link(MAIL_LINK_VERSION);
         link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
         let pane = link.pane_id.clone();
+        let file = PathBuf::from("/home/agent/.dot-agent-deck/inbox-message-m-1.md");
         let copies = |end: &LinkEnd| {
             sent(end)
                 .into_iter()
                 .filter(|mail| matches!(mail, Mail::Copy { .. }))
                 .count()
         };
-        assert_eq!(
-            copy_for(&pane, "agent", "m-1", || "whole".into()),
-            None,
-            "not named before the host says it wrote it"
-        );
+        let CopyName::Pending { until } = copy_for(&pane, "agent", "m-1", || "whole".into()) else {
+            panic!("a hand-over waits for the host's answer before naming the copy");
+        };
         assert_eq!(copies(&end), 1, "sent ahead of the hand-over");
+        let now = Instant::now();
+        assert!(
+            until > now && until <= now + COPY_WAIT,
+            "it waits {COPY_WAIT:?} at most"
+        );
         assert_eq!(
-            copy_for(&pane, "agent", "m-1", || panic!(
-                "not sent again while on its way"
-            )),
-            None
+            link.hand_over_name("m-1", || panic!("not sent again while on its way"), now),
+            CopyName::Pending { until }
+        );
+        assert_eq!(
+            link.hand_over_name("m-1", || panic!("not sent again"), until),
+            CopyName::Unnamed,
+            "past the wait, the hand-over names no file"
         );
         assert_eq!(copies(&end), 1);
 
         link.copied("m-1", false);
         assert_eq!(
-            copy_for(&pane, "agent", "m-1", || "whole".into()),
-            None,
-            "a copy the host could not write is not named"
+            link.hand_over_name("m-1", || "whole".into(), Instant::now()),
+            CopyName::Unnamed,
+            "a copy the host could not write is not named, nor waited for again"
         );
         assert_eq!(copies(&end), 2, "and is sent again");
 
@@ -674,11 +732,15 @@ mod tests {
             copy_for(&pane, "agent", "m-1", || panic!(
                 "not sent again once there"
             )),
-            Some(PathBuf::from(
-                "/home/agent/.dot-agent-deck/inbox-message-m-1.md"
-            ))
+            CopyName::Written(file)
         );
         assert_eq!(copies(&end), 2);
+        assert_eq!(
+            copy_for("no-such-pane", "agent", "m-1", || panic!(
+                "no host to send it to"
+            )),
+            CopyName::Unnamed
+        );
     }
 
     /// The registry hands the inbox the generation's mirror while its link
