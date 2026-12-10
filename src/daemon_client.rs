@@ -3968,19 +3968,19 @@ impl DaemonClient {
             ..StartKind::default()
         };
         let (follow_on, capabilities) = self.follow_on_hello().await?;
-        if !capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT) {
-            // The start goes on a connection of its own, as before: the
-            // `Hello`'s is closed first.
-            drop(follow_on);
-            if runs_in == crate::daemon_protocol::RunsIn::Substrate {
-                return Err(ClientError::Server(
-                    crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string(),
-                ));
-            }
-            return self.send_start_agent(opts, kind, false).await;
+        let places = capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT);
+        if !places && runs_in == crate::daemon_protocol::RunsIn::Substrate {
+            return Err(ClientError::Server(
+                crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string(),
+            ));
         }
+        // Review R4-5: a daemon that predates role placement is sent a local
+        // role's start with no placement, on the `Hello`'s connection too
+        // when it keeps that open: it serves the start there as a fresh
+        // connection's first request, which is what a connection of its own
+        // would be.
         let kind = StartKind {
-            runs_in: Some(runs_in),
+            runs_in: places.then_some(runs_in),
             ..kind
         };
         let Some((mut rd, mut wr)) = follow_on else {
@@ -10710,6 +10710,40 @@ mod tests {
             other => panic!("a Substrate role must be refused: {other:?}"),
         }
         assert!(starts(&ops).is_empty(), "{ops:?}");
+    }
+
+    /// Scenario: A TUI role start for a local role, from a client with the protocol gate and from one without, goes to a fake daemon that keeps its Hello's connection open but predates role placement. The role starts on that same connection, with no placement sent, rather than on a second connection with a second Hello (review R4-5).
+    #[spec("substrate/placement/012")]
+    #[cfg(unix)]
+    #[test]
+    fn placement_012_a_local_role_on_a_pre_placement_daemon_starts_on_the_hellos_connection() {
+        use crate::daemon_protocol::{CAP_HELLO_FOLLOW_ON, CAP_PREPARED_ROLE_COMMAND, RunsIn};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let older = vec![
+            CAP_HELLO_FOLLOW_ON.to_string(),
+            CAP_PREPARED_ROLE_COMMAND.to_string(),
+        ];
+        for gated in [true, false] {
+            let (result, ops) = runtime.block_on(role_start_against_with(
+                older.clone(),
+                RunsIn::Local,
+                false,
+                gated,
+            ));
+            assert_eq!(result.expect("a local role starts"), "7");
+            assert_eq!(ops.len(), 1, "gated={gated}: one connection: {ops:?}");
+            let names: Vec<&serde_json::Value> = ops[0].iter().map(|op| &op["op"]).collect();
+            assert_eq!(names.len(), 2, "gated={gated}: {ops:?}");
+            assert_eq!(names[0], "hello", "gated={gated}: {ops:?}");
+            assert!(
+                ops[0][1].get("runs_in").is_none(),
+                "gated={gated}: an older daemon is sent no placement: {ops:?}"
+            );
+        }
     }
 
     /// `substrate/placement/009` (re-audit H1): the desktop app's launch check.
