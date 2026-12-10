@@ -1629,6 +1629,121 @@ fn doorbell_010_substrate_human_draft_keeps_mail_queued() {
     }
 }
 
+#[cfg(target_os = "linux")]
+/// Count of the doorbell lines for `id` in what the stand-in received.
+fn doorbell_lines(pane: &inbox::Pane, id: &str) -> usize {
+    String::from_utf8_lossy(&inbox::bytes(pane))
+        .matches(id)
+        .count()
+}
+
+/// Scenario: Queue mail for a runs_in-placed Substrate editor whose agent host holds every answer to the deck's terminal-mode question past the freshness bound, then report Idle. Nothing is typed while every answer is stale; once the host answers promptly again, one fixed doorbell arrives.
+#[spec("substrate/doorbell/001")]
+#[test]
+#[cfg(target_os = "linux")]
+fn substrate_doorbell_001_a_stale_host_mode_answer_keeps_the_doorbell_shut() {
+    let (daemon, pane) = mail_editor("substrate");
+    let host = substrate::host_dir(&daemon.home, "worker");
+    let delay = host.join(dot_agent_deck::agent_host::E2E_MODE_DELAY_FILE);
+    std::fs::write(&delay, "1700").unwrap();
+    let id = inbox::enqueue(&daemon, &pane, "DO-NOT-TYPE-TASK-BODY-2662");
+    inbox::status(&daemon, &pane, "idle", "claude_code");
+    inbox::unchanged(&pane, std::time::Duration::from_millis(4000));
+    assert!(
+        inbox::bytes(&pane).is_empty(),
+        "a stale answer must keep the doorbell shut: {:?}",
+        String::from_utf8_lossy(&inbox::bytes(&pane))
+    );
+    inbox::state(&daemon, &pane, &id, "queued");
+    std::fs::remove_file(&delay).unwrap();
+    assert!(
+        common::wait_until(substrate::LIMIT, || doorbell_lines(&pane, &id) > 0),
+        "a fresh answer releases the doorbell; received={:?}; grid={}",
+        String::from_utf8_lossy(&inbox::bytes(&pane)),
+        inbox::screen(&daemon, &pane)
+    );
+    assert_eq!(doorbell_lines(&pane, &id), 1);
+}
+
+#[cfg(target_os = "linux")]
+/// Put the terminal `pid` reads (its standard input, a PTY slave) in cooked
+/// mode with echo, as an agent running a line editor would.
+fn make_cooked(pid: u32) {
+    use std::os::fd::AsRawFd;
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("/proc/{pid}/fd/0"))
+        .expect("the stand-in's terminal");
+    // SAFETY: a zeroed `termios` is a valid out-parameter, and `tty` stays
+    // open across both calls.
+    let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(tty.as_raw_fd(), &mut termios) }, 0);
+    termios.c_lflag |= libc::ICANON | libc::ECHO;
+    assert_eq!(
+        unsafe { libc::tcsetattr(tty.as_raw_fd(), libc::TCSANOW, &termios) },
+        0
+    );
+}
+
+/// Scenario: Switch the terminal of a local stand-in editor and of a runs_in-placed Substrate one to cooked mode with echo, then queue mail and report Idle. Neither editor receives a doorbell or the task body while its terminal stays cooked, and the task stays queued.
+#[spec("substrate/doorbell/002")]
+#[test]
+#[cfg(target_os = "linux")]
+fn substrate_doorbell_002_a_cooked_echoing_terminal_keeps_the_doorbell_shut() {
+    for placement in ["local", "substrate"] {
+        let (daemon, pane) = mail_editor(placement);
+        make_cooked(pane.pid);
+        let id = inbox::enqueue(&daemon, &pane, "DO-NOT-TYPE-TASK-BODY-2662");
+        inbox::status(&daemon, &pane, "idle", "claude_code");
+        inbox::unchanged(&pane, std::time::Duration::from_millis(3000));
+        assert!(
+            inbox::bytes(&pane).is_empty(),
+            "{placement}: a cooked terminal must keep the doorbell shut: {:?}",
+            String::from_utf8_lossy(&inbox::bytes(&pane))
+        );
+        inbox::state(&daemon, &pane, &id, "queued");
+    }
+}
+
+/// Scenario: A runs_in-placed Substrate editor's agent host writes the keystrokes it receives but holds back its report that it wrote them. Queue mail and report Idle; once the doorbell line has shown in the editor for longer than the deck waits before pressing Enter, cut the link before the host reports the write. After the link and the report are released, the line was never submitted, the deck types no second doorbell, and the task stays queued.
+#[spec("substrate/doorbell/003")]
+#[test]
+#[cfg(target_os = "linux")]
+fn substrate_doorbell_003_a_cut_before_the_host_confirms_the_ring_neither_retypes_nor_delivers() {
+    let (daemon, pane) = mail_editor("substrate");
+    let host = substrate::host_dir(&daemon.home, "worker");
+    let hold = host.join(dot_agent_deck::agent_host::E2E_HOLD_INPUT_DONE_FILE);
+    std::fs::write(&hold, "hold").unwrap();
+    let id = inbox::enqueue(&daemon, &pane, "DO-NOT-TYPE-TASK-BODY-2662");
+    inbox::status(&daemon, &pane, "idle", "claude_code");
+    assert!(
+        common::wait_until(substrate::LIMIT, || doorbell_lines(&pane, &id) > 0),
+        "the doorbell line reaches the editor; received={:?}; grid={}",
+        String::from_utf8_lossy(&inbox::bytes(&pane)),
+        inbox::screen(&daemon, &pane)
+    );
+    // Long enough for an attempt that trusted the write alone to press
+    // Enter (150 ms after the line), and shorter than the second the deck
+    // waits for the host's report of the write.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    substrate::cut(&host);
+    // Past the attempt's three-second deadline, so it ends while cut.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    substrate::restore(&host);
+    std::fs::remove_file(&hold).unwrap();
+    inbox::unchanged(&pane, std::time::Duration::from_millis(3000));
+    let bytes = String::from_utf8_lossy(&inbox::bytes(&pane)).into_owned();
+    assert_eq!(
+        bytes.matches(&id).count(),
+        1,
+        "never typed again: {bytes:?}"
+    );
+    assert!(!bytes.contains('\r'), "never submitted: {bytes:?}");
+    assert!(!bytes.contains("DO-NOT-TYPE-TASK-BODY-2662"), "{bytes:?}");
+    inbox::state(&daemon, &pane, &id, "queued");
+}
+
 /// Scenario: A client starts a role of a team whose project config says runs_in = "substrate" for it, with no test placement switch in its start. The daemon reads the config and starts that role in an actor, while the orchestrator the same client starts stays local.
 #[spec("substrate/placement/003")]
 #[test]

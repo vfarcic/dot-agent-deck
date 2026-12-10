@@ -298,6 +298,46 @@ impl AgentSlot {
         }
     }
 
+    /// PRD #2662 M3: the answer to the daemon's [`crate::agent_link::frame::ModeAsk`]
+    /// `req`: the running generation's terminal mode, read now from the
+    /// host's own PTY master, and with `argv` its first process's
+    /// arguments.
+    pub fn mode(&self, req: u32, argv: bool) -> crate::agent_link::frame::ModeReply {
+        let inner = self.lock();
+        let running = inner
+            .running
+            .as_ref()
+            .filter(|r| !r.done.load(std::sync::atomic::Ordering::SeqCst));
+        let Some(running) = running else {
+            return crate::agent_link::frame::ModeReply {
+                req,
+                generation: None,
+                icanon: None,
+                echo: None,
+                argv: None,
+            };
+        };
+        let bits = running.master.as_raw_fd().and_then(|fd| {
+            // SAFETY: zeroed `termios` is a valid out-parameter, and the
+            // master's descriptor stays open while the slot's lock is held.
+            let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+            (unsafe { libc::tcgetattr(fd, &mut termios) } == 0).then_some((
+                termios.c_lflag & libc::ICANON != 0,
+                termios.c_lflag & libc::ECHO != 0,
+            ))
+        });
+        let argv = argv
+            .then(|| running.pgid.and_then(|pid| process_argv(pid as u32)))
+            .flatten();
+        crate::agent_link::frame::ModeReply {
+            req,
+            generation: Some(running.generation),
+            icanon: bits.map(|(icanon, _)| icanon),
+            echo: bits.map(|(_, echo)| echo),
+            argv,
+        }
+    }
+
     /// Resize the running generation's PTY.
     pub fn resize(&self, rows: u16, cols: u16) {
         if rows == 0 || cols == 0 {
@@ -312,6 +352,18 @@ impl AgentSlot {
             });
         }
     }
+}
+
+/// Process `pid`'s arguments, from `/proc`; `None` where it cannot be read.
+fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    Some(
+        cmdline
+            .split(|b| *b == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect(),
+    )
 }
 
 fn signal_group(pgid: i32, signo: i32) {
@@ -631,6 +683,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     // channel: it ends when the generation does ([`Input::end`] sends it
     // `None`), or when every sender is gone.
     let (writer_ledger, writer_room) = (Arc::clone(&input.ledger), Arc::clone(&input.room));
+    let state_dir = host.options.state.clone();
     std::thread::spawn(move || {
         // In small chunks, each counted and then giving its room back once
         // written, so the count never runs ahead of the room.
@@ -643,6 +696,11 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
                         .is_err()
                 {
                     break 'pieces;
+                }
+                // The e2e build's hold (`E2E_HOLD_INPUT_DONE_FILE`): written,
+                // and not counted done while it is there.
+                while super::input_done_held(&state_dir) && !writer_ledger.ended() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 writer_ledger.written(chunk.len() as u64);
                 drop(room.split(chunk.len()));

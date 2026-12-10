@@ -71,6 +71,7 @@ use super::transport::{LinkTransport, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
 
 mod conns;
+mod mode;
 pub use conns::AgentAttachService;
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
@@ -217,6 +218,9 @@ pub struct RemoteLaunch {
     /// The daemon's AGENT attach endpoint, for the agent's attach
     /// connections ([`Self::serve_attach_with`]).
     attach_service: Mutex<Option<AgentAttachService>>,
+    /// The terminal of the generation [`Self::start`] started last, for its
+    /// doorbell ([`Self::terminal`]).
+    terminal: Mutex<Option<Arc<dyn crate::doorbell_generation::RemoteTerminal>>>,
 }
 
 /// Told each change of a pane's link state.
@@ -269,7 +273,18 @@ impl RemoteLaunch {
             watcher: Arc::new(Mutex::new(None)),
             session_key: None,
             attach_service: Mutex::new(None),
+            terminal: Mutex::new(None),
         }
+    }
+
+    /// PRD #2662 M3: the terminal of the generation [`Self::start`] started
+    /// last, as its doorbell reads it: its mode and its writes, as the host
+    /// attests them.
+    pub fn terminal(&self) -> Option<Arc<dyn crate::doorbell_generation::RemoteTerminal>> {
+        self.terminal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Hand the agent's attach connections to `service`, the daemon's AGENT
@@ -403,6 +418,11 @@ impl RemoteLaunch {
             role: start.role,
         };
         let reader = session.start_generation(spec, start.receipt_spool)?;
+        *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
+            mode: Arc::clone(&session.core.mode),
+            core: Arc::downgrade(&session.core),
+            generation,
+        }));
         let argv = start
             .command
             .map(|c| vec![std::ffi::OsString::from(c)])
@@ -527,6 +547,9 @@ struct Core {
     /// PRD #2662 M3: each running generation's receipts
     /// ([`super::mail::MailLink`]), by generation.
     mails: Mutex<HashMap<u32, Arc<super::mail::MailLink>>>,
+    /// PRD #2662 M3: the host's answers about its terminal, for the
+    /// doorbell ([`mode::ModeEvidence`]).
+    mode: Arc<mode::ModeEvidence>,
 }
 
 /// The pane and spawn a link's relayed status events are bound to, read
@@ -577,13 +600,19 @@ impl LinkSession {
             Some(key) => key,
             None => super::random_hex(32)?,
         };
+        let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let link_version = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mode = Arc::new(mode::ModeEvidence::new(
+            Arc::clone(&end),
+            Arc::clone(&link_version),
+        ));
         let core = Arc::new(Core {
             transport,
             hook_socket,
             relays: Arc::new(Semaphore::new(RELAYS_PER_PANE)),
             session_key,
             boot_id: Mutex::new(None),
-            end: Arc::new(LinkEnd::new(Bound::DAEMON)),
+            end,
             gens: Mutex::new(HashMap::new()),
             exited: Condvar::new(),
             size: Mutex::new(size),
@@ -601,8 +630,9 @@ impl LinkSession {
             conns: Mutex::new(HashMap::new()),
             needs_commands: AtomicBool::new(false),
             keepers: Mutex::new(0),
-            link_version: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            link_version,
             mails: Mutex::new(HashMap::new()),
+            mode,
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -989,6 +1019,7 @@ impl Core {
             match connected {
                 Ok((ws, in_applied)) => {
                     attached_once = true;
+                    self.mode.connected();
                     self.set_link(LinkState::Connected);
                     backoff = BACKOFF_FIRST;
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -998,6 +1029,7 @@ impl Core {
                         ended = session::pump(ws, &self.end, in_applied, &deliver_tx, PumpOptions { ping_every: Some(PING_EVERY) }) => Some(ended),
                         () = self.stop.notified() => None,
                     };
+                    self.mode.disconnected();
                     let Some(ended) = ended else { break };
                     tracing::info!(?ended, host = %self.transport.describe(), "agent link: the connection ended");
                 }
@@ -1315,6 +1347,7 @@ impl Core {
                         "agent link: a daemon-bound frame the daemon does not take"
                     );
                 }
+                Inbound::Control(Frame::ModeReply(reply)) => self.mode.reply(reply),
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent link: the host reported an error");
                 }

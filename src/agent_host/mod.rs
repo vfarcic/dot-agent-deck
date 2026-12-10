@@ -73,6 +73,15 @@ pub const E2E_DROP_LINK_FILE: &str = "e2e-drop-link";
 /// `out_tail` and `in_applied` — so a test can watch the host directly.
 pub const E2E_STATUS_FILE: &str = "e2e-host-status.json";
 
+/// In an `e2e` build, in the host's state directory: hold each answer to the
+/// daemon's mode question for the milliseconds this file holds.
+pub const E2E_MODE_DELAY_FILE: &str = "e2e-mode-delay-ms";
+
+/// In an `e2e` build, in the host's state directory: while this file exists
+/// the host still writes the agent's keystrokes to its terminal, but counts
+/// none of them done, so the daemon is told of none.
+pub const E2E_HOLD_INPUT_DONE_FILE: &str = "e2e-hold-input-done";
+
 /// How long the daemon has to send its `ATTACH` after the upgrade.
 const ATTACH_WAIT: Duration = Duration::from_secs(10);
 
@@ -529,6 +538,19 @@ impl Host {
                             agent_pgid,
                         }));
                 }
+                Inbound::Control(Frame::Mode(ask)) => {
+                    let reply = self.agent.mode(ask.req, ask.argv);
+                    let delay = e2e_mode_delay(&self);
+                    if delay.is_zero() {
+                        self.link.control(Frame::ModeReply(reply));
+                    } else {
+                        let link = Arc::clone(&self.link);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(delay).await;
+                            link.control(Frame::ModeReply(reply));
+                        });
+                    }
+                }
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent host: the daemon reported an error");
                 }
@@ -741,6 +763,38 @@ async fn watch_drop_link(host: Arc<Host>) {
             }
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// In an `e2e` build: how long to hold each answer to the daemon's mode
+/// question, as [`E2E_MODE_DELAY_FILE`] says in milliseconds; none without
+/// the file.
+fn e2e_mode_delay(host: &Host) -> Duration {
+    #[cfg(feature = "e2e")]
+    {
+        std::fs::read_to_string(host.options.state.join(E2E_MODE_DELAY_FILE))
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .map_or(Duration::ZERO, Duration::from_millis)
+    }
+    #[cfg(not(feature = "e2e"))]
+    {
+        let _ = host;
+        Duration::ZERO
+    }
+}
+
+/// In an `e2e` build: whether [`E2E_HOLD_INPUT_DONE_FILE`] holds back the
+/// count of the keystrokes written now.
+pub(crate) fn input_done_held(state: &std::path::Path) -> bool {
+    #[cfg(feature = "e2e")]
+    {
+        state.join(E2E_HOLD_INPUT_DONE_FILE).exists()
+    }
+    #[cfg(not(feature = "e2e"))]
+    {
+        let _ = state;
+        false
     }
 }
 

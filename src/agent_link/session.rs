@@ -262,6 +262,12 @@ impl LinkEnd {
         let _ = self.control_tx.send(frame).await;
     }
 
+    /// Test seam: the queue [`Self::control`] fills.
+    #[cfg(test)]
+    pub(crate) fn control_rx_for_test(&self) -> &tokio::sync::Mutex<mpsc::Receiver<Frame>> {
+        &self.control_rx
+    }
+
     /// The newest inbound `seq` applied.
     pub fn applied(&self) -> u64 {
         self.applied.load(Ordering::SeqCst)
@@ -291,6 +297,8 @@ fn frame_name(frame: &Frame) -> &'static str {
         Frame::Procs { .. } => "procs",
         Frame::ProcsReply(_) => "procs_reply",
         Frame::InputDone(_) => "input_done",
+        Frame::Mode(_) => "mode",
+        Frame::ModeReply(_) => "mode_reply",
         _ => "other",
     }
 }

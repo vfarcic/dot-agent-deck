@@ -31,7 +31,10 @@ use serde::{Deserialize, Serialize};
 ///   removals into a receipt spool the host keeps beside the agent, the host
 ///   carries back each receipt record the agent publishes there and who
 ///   opened each hook connection. A version-3 peer is sent none of it, and
-///   its agent's mail verbs stay refused.
+///   its agent's mail verbs stay refused. The daemon also asks the host for
+///   the running generation's terminal mode ([`Frame::Mode`]), which the
+///   deck's doorbell needs before it types into the agent: a version-3 peer
+///   is never asked, so the doorbell does not type into its agent.
 pub const LINK_VERSION: u32 = 4;
 
 /// The first link version whose host sends [`Frame::InputDone`].
@@ -44,6 +47,9 @@ pub const COMMANDS_LINK_VERSION: u32 = 3;
 /// The first link version that carries the deck's mail with its receipts
 /// ([`Sequenced::Mail`]).
 pub const MAIL_LINK_VERSION: u32 = 4;
+
+/// The first link version whose host answers [`Frame::Mode`].
+pub const MODE_LINK_VERSION: u32 = 4;
 
 /// The oldest link version this build still speaks.
 pub const MIN_LINK_VERSION: u32 = 1;
@@ -81,6 +87,8 @@ const T_CONN_DATA: u8 = 16;
 const T_CONN_EOF: u8 = 17;
 const T_CONN_CLOSE: u8 = 18;
 const T_MAIL: u8 = 19;
+const T_MODE: u8 = 20;
+const T_MODE_REPLY: u8 = 21;
 
 /// The most of a logical connection's bytes one [`Sequenced::ConnData`]
 /// carries.
@@ -139,6 +147,44 @@ pub enum Frame {
     /// written to the agent's terminal or discarded with a generation that
     /// ended. The daemon keeps at most a window of keystrokes past it.
     InputDone(u64),
+    /// Daemon→host, link version 4 and up, optional: read the running
+    /// generation's terminal mode now ([`ModeAsk`]).
+    Mode(ModeAsk),
+    /// Host→daemon, optional: the answer to [`Frame::Mode`].
+    ModeReply(ModeReply),
+}
+
+/// PRD #2662 M3: the daemon's question for the doorbell's input-mode
+/// evidence ([`Frame::Mode`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeAsk {
+    /// Numbered by the daemon; the reply names it, and the daemon dates the
+    /// reply by when it sent this, never by the host's clock.
+    pub req: u32,
+    /// Also report the arguments of the generation's first process (the
+    /// e2e build's stand-in editor check); `false` in a production deck.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub argv: bool,
+}
+
+/// The host's answer to a [`ModeAsk`]: the terminal mode of the running
+/// generation's PTY, read from the host's own PTY master with `tcgetattr`
+/// when the ask was handled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeReply {
+    pub req: u32,
+    /// The generation that runs, `None` when none does (then nothing else
+    /// is read).
+    #[serde(default)]
+    pub generation: Option<u32>,
+    /// `ICANON` and `ECHO` as read; `None` when the read failed.
+    #[serde(default)]
+    pub icanon: Option<bool>,
+    #[serde(default)]
+    pub echo: Option<bool>,
+    /// The generation's first process's arguments, when asked and readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argv: Option<Vec<String>>,
 }
 
 /// The frames of a direction's ordered log. Host→daemon: `Out` and `Event`.
@@ -551,6 +597,10 @@ impl Frame {
                 out.extend_from_slice(&[T_INPUT_DONE, FLAG_OPTIONAL]);
                 out.extend_from_slice(&bytes.to_be_bytes());
             }
+            // Optional both ways: a peer that does not know them drops them,
+            // and the daemon then has no evidence and does not type.
+            Frame::Mode(ask) => optional_json_frame(&mut out, T_MODE, ask),
+            Frame::ModeReply(reply) => optional_json_frame(&mut out, T_MODE_REPLY, reply),
         }
         out
     }
@@ -681,6 +731,8 @@ impl Frame {
                 Frame::InputDone(bytes)
             }
             T_ERROR => Frame::Error(json_body(ty, body)?),
+            T_MODE => Frame::Mode(json_body(ty, body)?),
+            T_MODE_REPLY => Frame::ModeReply(json_body(ty, body)?),
             unknown if flags & FLAG_OPTIONAL != 0 => {
                 tracing::debug!(
                     ty = unknown,
@@ -696,6 +748,11 @@ impl Frame {
 
 fn json_frame(out: &mut Vec<u8>, ty: u8, body: &impl Serialize) {
     out.extend_from_slice(&[ty, 0]);
+    out.extend_from_slice(&serde_json::to_vec(body).expect("a link body serializes"));
+}
+
+fn optional_json_frame(out: &mut Vec<u8>, ty: u8, body: &impl Serialize) {
+    out.extend_from_slice(&[ty, FLAG_OPTIONAL]);
     out.extend_from_slice(&serde_json::to_vec(body).expect("a link body serializes"));
 }
 
@@ -813,6 +870,21 @@ mod tests {
             }),
             Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
             Frame::InputDone(1 << 40),
+            Frame::Mode(ModeAsk { req: 9, argv: true }),
+            Frame::ModeReply(ModeReply {
+                req: 9,
+                generation: Some(2),
+                icanon: Some(false),
+                echo: Some(true),
+                argv: Some(vec!["python3".into(), "/x/stand-in.py".into()]),
+            }),
+            Frame::ModeReply(ModeReply {
+                req: 10,
+                generation: None,
+                icanon: None,
+                echo: None,
+                argv: None,
+            }),
             Frame::Seq(
                 7,
                 Sequenced::ConnOpen {
@@ -927,6 +999,31 @@ mod tests {
         let bytes = Frame::InputDone(7).encode();
         assert_eq!(bytes[0], T_INPUT_DONE);
         assert_eq!(bytes[1] & FLAG_OPTIONAL, FLAG_OPTIONAL);
+    }
+
+    /// The mode question and its answer are sent optional, so a peer that
+    /// does not know them drops them; the daemon then has no answer, and its
+    /// doorbell does not type.
+    #[test]
+    fn mode_frames_are_optional_on_the_wire() {
+        let ask = Frame::Mode(ModeAsk {
+            req: 1,
+            argv: false,
+        })
+        .encode();
+        assert_eq!((ask[0], ask[1] & FLAG_OPTIONAL), (T_MODE, FLAG_OPTIONAL));
+        let reply = Frame::ModeReply(ModeReply {
+            req: 1,
+            generation: None,
+            icanon: None,
+            echo: None,
+            argv: None,
+        })
+        .encode();
+        assert_eq!(
+            (reply[0], reply[1] & FLAG_OPTIONAL),
+            (T_MODE_REPLY, FLAG_OPTIONAL)
+        );
     }
 
     /// An unknown type is dropped when the sender marked it optional, and

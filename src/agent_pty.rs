@@ -17337,6 +17337,11 @@ impl AgentPtyRegistry {
             .map(|launch| launch as Arc<dyn PlacementSource>);
         #[cfg(not(unix))]
         let placement: Option<Arc<dyn PlacementSource>> = None;
+        // PRD #2662 M3: a remote generation's terminal, for its doorbell.
+        #[allow(unused_mut)]
+        let mut remote_terminal: Option<
+            Arc<dyn crate::doorbell_generation::RemoteTerminal>,
+        > = None;
         // PRD #1790 (round-4 re-audit A): the fork records the pane's
         // session itself ([`PaneForks`]), whatever happens after it.
         let guard = match remote_launch(&opts.placement) {
@@ -17353,6 +17358,7 @@ impl AgentPtyRegistry {
                     launch.serve_attach_with(service);
                 }
                 let pty = launch.start(start)?;
+                remote_terminal = launch.terminal();
                 // From here the host may run the command.
                 forked.set(true);
                 PtyGuard::new(pty)
@@ -17710,7 +17716,16 @@ impl AgentPtyRegistry {
             #[cfg(unix)]
             master.as_raw_fd(),
         )
-        .with_switch(doorbell_switch);
+        .with_switch(doorbell_switch)
+        .with_remote(remote_terminal);
+        // The e2e stand-in check reads an agent host's process by the
+        // arguments the host reports.
+        #[cfg(feature = "e2e")]
+        if standin.is_some()
+            && let Some(remote) = doorbell.remote()
+        {
+            remote.ask_argv();
+        }
         #[cfg(feature = "e2e")]
         let doorbell = doorbell.with_standin(standin);
         let doorbell = Arc::new(doorbell);

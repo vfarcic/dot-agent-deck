@@ -13889,7 +13889,7 @@ The typed-delivery entries `orchestration/delegate/040–041` and `orchestration
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`, `tests/e2e_control_plane.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay, including a runs_in-placed direct-host worker.
 - **Agent:** none (the e2e stand-in profile's Python editor (selected by `DOT_AGENT_DECK_TEST_COMPOSER_PROFILE=standin` with `DOT_AGENT_DECK_TEST_COMPOSER_BINARY` naming the executable the pane runs); no agent executable or credential).
 - **Asserts:** An empty inbox receives nothing; one queued task receives exactly one token-led line (`(xxxxxx) dot-agent-deck: message <id> waiting, run: <deck> inbox fetch`, six lowercase letters in the token) plus one CR, with no body, paste markers, LF or extra submits, and stays Queued. The line's command word, run by `/bin/sh` with a stand-in `dot-agent-deck` first on `PATH`, runs the deck the daemon runs and never the stand-in (issue #1730).
-- **Substrate variant:** unknown status suppresses typing and preserves queued mail; fresh host evidence of a clean raw prompt releases one fixed doorbell without the task body, with the established local editor as a control. Draft protection is extended under `inbox/doorbell/010`. Does not exercise cooked mode, independent host/daemon monotonic clock offsets or a stalled evidence reporter.
+- **Substrate variant:** unknown status suppresses typing and preserves queued mail; fresh host evidence of a clean raw prompt releases one fixed doorbell without the task body, with the established local editor as a control. Draft protection is extended under `inbox/doorbell/010`; a stale host answer, a cooked terminal and a link cut before the host confirms the ring are `substrate/doorbell/001–003`. Does not exercise independent host/daemon monotonic clock offsets.
 - **Does not assert:** a real agent editor or real-model response; native agent adapters and producer migration have separate coverage.
 - **Platform coverage:** mac+linux.
 
@@ -20985,6 +20985,29 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** a long delegated task contains its final sentinel inline or in an actor-home copy and never directs the actor to the daemon project path; a long work-done task file authored in the actor home yields one correlated report whose complete content is readable by the local orchestrator.
 - **Does not assert:** a real remote filesystem namespace, checkout transfer, or a real model reading the content.
 - **Platform coverage:** mac+linux.
+
+#### substrate/doorbell
+
+##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the e2e stand-in profile's Python editor, placed by runs_in on a direct agent host; the host's `e2e-mode-delay-ms` file holds each answer to the deck's mode question).
+- **Asserts:** with every answer held past the 1.25 s bound, measured from when the daemon asked, an Idle editor with queued mail receives no bytes and the task stays Queued; once the host answers promptly, exactly one doorbell line for the task arrives.
+- **Does not assert:** a real Substrate actor's clock or router latency, or the card's clause.
+- **Platform coverage:** linux (the host reads `/proc` and its PTY master).
+
+##### substrate/doorbell/002 — A cooked, echoing terminal keeps the doorbell shut, local and in Substrate.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the e2e stand-in editor, local and runs_in-placed on a direct agent host; the test sets `ICANON` and `ECHO` on its terminal).
+- **Asserts:** with the editor's terminal cooked and echoing, an Idle editor with queued mail receives no doorbell and no task body, and the task stays Queued, for the local editor (read from the deck's PTY master) and the Substrate one (read by the agent host from its PTY master).
+- **Does not assert:** a real agent switching modes, or the doorbell resuming once the terminal is raw again.
+- **Platform coverage:** linux.
+
+##### substrate/doorbell/003 — A link cut before the agent host confirms the doorbell's keystrokes neither retypes nor delivers.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the e2e stand-in editor placed by runs_in on a direct agent host; the host's `e2e-hold-input-done` file lets it write keystrokes while holding back its report that it did, and its `e2e-drop-link` file cuts the link).
+- **Asserts:** once the doorbell line has shown in the editor for 600 ms (past the 150 ms after which an attempt that trusted the write alone presses Enter), the link is cut before the host reports the write; after the attempt's deadline, the link and the report are released, and the editor has received the line once and no Enter, the deck types no second doorbell, and the task stays Queued. The editor showing the line is what would let an attempt that trusted the write alone go on to press Enter.
+- **Does not assert:** a cut in the middle of a line (the host writes a line in one piece), the card's uncertain-input wording, or a later ring once a person clears the line.
+- **Platform coverage:** linux.
 
 #### substrate/pane
 
