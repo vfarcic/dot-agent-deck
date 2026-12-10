@@ -36,11 +36,18 @@ pub const CATALOG_ID: &str = "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/
 /// `--catalog-version`: the round-3 catalog.
 pub const CATALOG_VERSION_FIRST: u32 = 1;
 
-/// Issue #2616: the newest catalog version this build knows: version 1 plus
-/// `Item`. A view is validated against the version the deck asked its
-/// dispatcher for; the `catalogId` a view names is the same for every
-/// version.
-pub const CATALOG_VERSION_LATEST: u32 = 2;
+/// Issue #2616: the newest catalog version this build knows. Version 2 is
+/// version 1 plus `Item`; version 3 (PRD #2737) is version 2 plus
+/// `HtmlPage`, a page the dispatcher designs in HTML. A view is validated
+/// against the version the deck asked its dispatcher for; the `catalogId` a
+/// view names is the same for every version.
+pub const CATALOG_VERSION_LATEST: u32 = 3;
+
+/// PRD #2737: the first catalog version with `HtmlPage`.
+pub const CATALOG_VERSION_HTML: u32 = 3;
+
+/// PRD #2737: the largest `HtmlPage`'s `html`, in bytes of UTF-8.
+pub const MAX_HTML_BYTES: usize = 128 * 1024;
 
 /// Whether this build knows catalog version `version`.
 pub fn known_catalog_version(version: u32) -> bool {
@@ -117,6 +124,8 @@ pub const DECK_REF_KINDS: &[&str] = &["pull_request", "issue", "main-ci"];
 /// Which section of the catalog a component is listed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    /// PRD #2737: the page the dispatcher designs (catalog version 3).
+    Page,
     LayoutAndText,
     Pictures,
     DeckChecked,
@@ -126,6 +135,7 @@ pub enum Section {
 impl Section {
     fn title(self) -> &'static str {
         match self {
+            Section::Page => "A page you design",
             Section::LayoutAndText => "Layout and text",
             Section::Pictures => "Pictures",
             Section::DeckChecked => "Things the deck checks itself",
@@ -135,6 +145,9 @@ impl Section {
 
     fn intro(self) -> &'static str {
         match self {
+            Section::Page => {
+                "Design the page freely in HTML by default: you know what the user needs from this situation, and the deck decides no layout. The components below stay available beside it."
+            }
             Section::LayoutAndText => "",
             Section::Pictures => "Use a picture where it says something faster than words.",
             Section::DeckChecked => {
@@ -146,7 +159,8 @@ impl Section {
         }
     }
 
-    const ALL: [Section; 4] = [
+    const ALL: [Section; 5] = [
+        Section::Page,
         Section::LayoutAndText,
         Section::Pictures,
         Section::DeckChecked,
@@ -183,6 +197,9 @@ pub enum PropType {
     ChartData,
     /// `[{"time", "text", "tone"}]`.
     TimelineItems,
+    /// PRD #2737: an HTML document of at most this many bytes of UTF-8,
+    /// holding more than whitespace.
+    Html(usize),
 }
 
 impl PropType {
@@ -205,6 +222,10 @@ impl PropType {
             PropType::TimelineItems => format!(
                 "a list of `{{\"time\", \"text\", \"tone\"}}`, at most {MAX_TIMELINE_ITEMS}"
             ),
+            PropType::Html(max) => format!(
+                "an HTML document, at most {max} bytes ({} KiB) of UTF-8",
+                max / 1024
+            ),
         }
     }
 
@@ -223,6 +244,7 @@ impl PropType {
             PropType::Repo => "repo",
             PropType::ChartData => "chart_data",
             PropType::TimelineItems => "timeline_items",
+            PropType::Html(_) => "html",
         }
     }
 }
@@ -322,6 +344,17 @@ impl ComponentDef {
 /// The round-3 catalog, plus the deck-checked default-branch CI as a
 /// `DeckRef` of kind `main-ci`.
 pub const COMPONENTS: &[ComponentDef] = &[
+    ComponentDef {
+        name: "HtmlPage",
+        section: Section::Page,
+        since: CATALOG_VERSION_HTML,
+        props: &[required(
+            "html",
+            PropType::Html(MAX_HTML_BYTES),
+            "a whole document you design in HTML and CSS; no script of yours runs in it",
+        )],
+        draws: "A page you design in HTML and CSS, drawn in a sandboxed frame inside the Fleet view with the deck's header above it and the user's message box below it. Buttons act through the attributes described under \"Page buttons\".",
+    },
     ComponentDef {
         name: "Text",
         section: Section::LayoutAndText,
@@ -681,6 +714,31 @@ pub fn catalog_command(version: u32) -> String {
 /// What version 2 adds, said once under the composing guidance.
 const ITEM_GUIDANCE: &str = "This is catalog version 2: version 1 plus `Item`. Prefer one `Item` for each thing that needs the user: it holds the reference, why it is here, your recommendation, its buttons and its details together.\n\nEach `Item`'s `actions` are one decision: once the user presses one of them, the others are held until your next view. A `PromptButton` placed directly in `details` is a decision of its own, and the buttons of a `Card` or `Item` inside `details` belong to that one. Put independent choices in their own `Item` or `Card`, not side by side in one `Item`'s `actions`.\n\n";
 
+/// PRD #2737: what version 3 adds, said once under the composing guidance:
+/// the page the dispatcher designs, its buttons and the theme it can use.
+pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `HtmlPage`. Design the page freely in HTML by default: one `HtmlPage` under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. A release day, three bugs in flight and a long PRD each deserve a different page: lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything. The structured components below stay valid, beside the page or instead of it, when they fit better.\n\n\
+## Page sections\n\n\
+Give each part of the page a stable `id` (`<section id=\"release-train\">`) and keep it across the pages you send, so the next page can change a part without the user losing their place.\n\n\
+## Page buttons\n\n\
+A page acts through buttons that carry one of two attributes, each with a stable `id`:\n\n\
+- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn. The user sees that text when hovering over the button, and the deck shows it, and how far it got, under the page. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`, which your input box runs as a command. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\">Merge #41</button>`.\n\
+- `data-fleet-open=\"<https URL>\"`: pressing it opens that web page in the user's browser. Only `http` and `https` addresses open. Example: `<a id=\"pr-41\" href=\"https://github.com/o/r/pull/41\" data-fleet-open=\"https://github.com/o/r/pull/41\">#41</a>`.\n\n\
+An ordinary link with an `http` or `https` `href` also opens in the user's browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice instead, and leave free text to the message box the deck draws under the page.\n\n\
+After acting on a press, send an updated page: acknowledge the press in the section it concerns at once, then report progress there, so the user sees the outcome on the page.\n\n\
+## What the page can use\n\n\
+Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do not run in the app, and nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.\n\n\
+The deck sets `class=\"deck-light\"` or `class=\"deck-dark\"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name or a message box: the deck draws both. Do not size `html` or `body` to the frame with `100vh`, `min-height: 100vh` or `height: 100%`: the frame takes the page's height, so a page sized to the frame makes it grow.\n\n";
+
+/// PRD #2737: a small version-3 view, printed as that version's example.
+pub const EXAMPLE_PAGE_VIEW: &str = r#"[
+  {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+    {"id": "root", "component": "Column", "children": ["page"]},
+    {"id": "page", "component": "HtmlPage", "html": "<!doctype html><html><head><style>body{font-family:var(--deck-font);color:var(--deck-text);background:var(--deck-bg);margin:0;padding:16px} .decision{border-left:4px solid var(--deck-attention);background:var(--deck-attention-soft);padding:12px;border-radius:var(--deck-radius)}</style></head><body><section id=\"headline\"><h1>Release train: 2 of 3 PRs ready</h1></section><section id=\"decision-41\" class=\"decision\"><p>#41 is approved but touches the release workflow; a person merges it.</p><button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\">Merge #41</button> <a id=\"open-41\" href=\"https://github.com/o/r/pull/41\" data-fleet-open=\"https://github.com/o/r/pull/41\">Open #41</a></section></body></html>"}
+  ]}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
+]"#;
+
 /// Catalog version `version` as `dot-agent-deck fleet catalog
 /// --catalog-version <version>` prints it: what a view is, each component
 /// of that version with its properties, the limits and an example, all from
@@ -697,6 +755,9 @@ pub fn catalog_text_at(version: u32) -> String {
     if version >= 2 {
         out.push_str(ITEM_GUIDANCE);
     }
+    if version >= CATALOG_VERSION_HTML {
+        out.push_str(PAGE_GUIDANCE);
+    }
     out.push_str("## Format: A2UI v1.0\n\n");
     out.push_str(&format!(
         "A JSON array of A2UI messages: one `createSurface` naming `catalogId` `{CATALOG_ID}`, `updateComponents` with the components, and an `updateDataModel` setting `{COMPOSED_AT_PATH}` to when you composed it (ISO 8601 UTC). Every message carries `\"version\": \"{A2UI_VERSION}\"` and the same `surfaceId`.\n\n"
@@ -707,6 +768,12 @@ pub fn catalog_text_at(version: u32) -> String {
         or_list(TONES)
     ));
     for section in Section::ALL {
+        if !COMPONENTS
+            .iter()
+            .any(|c| c.section == section && c.in_version(version))
+        {
+            continue;
+        }
         out.push_str(&format!("\n## {}\n\n", section.title()));
         if !section.intro().is_empty() {
             out.push_str(section.intro());
@@ -725,13 +792,26 @@ pub fn catalog_text_at(version: u32) -> String {
             }
         }
     }
-    out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
+    if version >= CATALOG_VERSION_HTML {
+        out.push_str(&format!("\n## Not here\n\nOutside an `HtmlPage`: no colours, fonts or sizes, no HTML, no images, no links other than through DeckRef. Nowhere: no home-directory paths. A component type or property outside this catalog is refused. An `HtmlPage`'s `html` holds more than whitespace and at most {MAX_HTML_BYTES} bytes ({} KiB).\n\n", MAX_HTML_BYTES / 1024));
+    } else {
+        out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
+    }
     out.push_str(&format!(
-        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
-        MAX_VIEW_BYTES / 1024
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled{}.\n\n",
+        MAX_VIEW_BYTES / 1024,
+        if version >= CATALOG_VERSION_HTML {
+            format!(", and a page button's `data-fleet-prompt` up to the same {MAX_SENT_TEXT_CHARS}")
+        } else {
+            String::new()
+        }
     ));
     out.push_str("## Example\n\n```json\n");
-    out.push_str(EXAMPLE_VIEW);
+    out.push_str(if version >= CATALOG_VERSION_HTML {
+        EXAMPLE_PAGE_VIEW
+    } else {
+        EXAMPLE_VIEW
+    });
     out.push_str("\n```\n");
     out
 }
@@ -779,7 +859,7 @@ pub fn catalog_json_at(version: u32) -> Value {
             })
         })
         .collect();
-    serde_json::json!({
+    let mut out = serde_json::json!({
         "catalog_id": CATALOG_ID,
         "catalog_version": version,
         "version": A2UI_VERSION,
@@ -795,7 +875,13 @@ pub fn catalog_json_at(version: u32) -> Value {
             "max_sent_text_chars": MAX_SENT_TEXT_CHARS,
         },
         "example": serde_json::from_str::<Value>(EXAMPLE_VIEW).unwrap_or(Value::Null),
-    })
+    });
+    if version >= CATALOG_VERSION_HTML {
+        out["limits"]["max_html_bytes"] = serde_json::json!(MAX_HTML_BYTES);
+        out["guidance"] = serde_json::json!(PAGE_GUIDANCE);
+        out["example"] = serde_json::from_str::<Value>(EXAMPLE_PAGE_VIEW).unwrap_or(Value::Null);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -958,6 +1044,9 @@ pub struct ValidatedView {
     /// The ids of the view's `TextField`s. A control naming one sends what
     /// the user typed in it, as it is (PRD #2557: the TextField reply path).
     pub text_fields: Vec<String>,
+    /// PRD #2737: the ids of the view's `HtmlPage`s. A control naming one
+    /// sends the prompt a button of that page declares, as it is.
+    pub html_pages: Vec<String>,
     /// Every ChoicePicker and TextField, by the path it binds.
     pub inputs: BTreeMap<String, InputSpec>,
 }
@@ -1068,8 +1157,22 @@ impl ValidatedView {
                 ))
             };
         }
+        if self.html_pages.iter().any(|id| id == component_id) {
+            if !values.is_empty() {
+                return Err(format!(
+                    "a press of page `{component_id}` carries its prompt alone, with no values"
+                ));
+            }
+            return if typeable(text, true) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "a prompt of page `{component_id}` must be 1 to {MAX_SENT_TEXT_CHARS} characters with no control, text-direction or invisible characters"
+                ))
+            };
+        }
         Err(format!(
-            "this view has no PromptButton or TextField `{}`",
+            "this view has no PromptButton, TextField or HtmlPage `{}`",
             shown_value(component_id)
         ))
     }
@@ -1086,6 +1189,12 @@ impl ValidatedView {
     /// decision 4). Only for a typed or native press: a press posted to the
     /// agent's inbox is framed as a message, where no leader runs anything.
     pub fn typed_control_refusal(&self, component_id: &str, text: &str) -> Option<String> {
+        if self.html_pages.iter().any(|id| id == component_id) {
+            let leader = crate::typed_delivery::leading_command(text)?;
+            return Some(format!(
+                "a button of page `{component_id}` sends a prompt starting with `{leader}`, which the dispatcher's input box runs as a command instead of sending a message; ask the dispatcher to start that prompt with a word"
+            ));
+        }
         let button = self.prompt_button(component_id)?;
         let leader = crate::typed_delivery::leading_command(text)?;
         let segments = template_segments(&button.text);
@@ -1492,6 +1601,18 @@ fn check_value(ty: PropType, v: &Value) -> Result<(), String> {
             Value::String(s) => Err(format!("`{}` is not `owner/name`", shown_value(s))),
             _ => wrong("`owner/name`"),
         },
+        PropType::Html(max) => match v {
+            Value::String(s) if s.len() > max => Err(format!(
+                "is {} bytes of HTML; at most {max} bytes ({} KiB) is accepted, so make the page smaller",
+                s.len(),
+                max / 1024
+            )),
+            Value::String(s) if s.trim().is_empty() => {
+                Err("is empty; a page needs HTML to draw, not a blank string".into())
+            }
+            Value::String(_) => Ok(()),
+            _ => wrong("an HTML document as text"),
+        },
         PropType::ChartData => check_rows(
             v,
             MAX_CHART_POINTS,
@@ -1825,6 +1946,7 @@ fn check_messages(
     let mut agent_refs = Vec::new();
     let mut prompt_buttons = Vec::new();
     let mut text_fields = Vec::new();
+    let mut html_pages = Vec::new();
     let mut input_paths: HashMap<String, (&str, Option<Vec<&str>>, bool)> = HashMap::new();
     let mut inputs: BTreeMap<String, InputSpec> = BTreeMap::new();
     for c in &components {
@@ -1957,6 +2079,7 @@ fn check_messages(
                     });
                 }
             }
+            "HtmlPage" => html_pages.push(id.to_string()),
             "AgentRef" => {
                 if let Some(agent) = text("agent") {
                     agent_refs.push(AgentRefSpec {
@@ -2325,6 +2448,7 @@ fn check_messages(
         agent_refs,
         prompt_buttons,
         text_fields,
+        html_pages,
         inputs,
     })
 }
@@ -2464,6 +2588,54 @@ mod tests {
                 .any(|r| r.kind == DeckRefKind::MainCi && r.number.is_none())
         );
         assert!(catalog_text().contains(EXAMPLE_VIEW));
+        // PRD #2737: version 3 prints a page as its example.
+        let page =
+            validate_view_at(EXAMPLE_PAGE_VIEW.as_bytes(), 3).expect("the page example passes");
+        assert_eq!(page.html_pages, ["page"]);
+        assert!(validate_view_at(EXAMPLE_PAGE_VIEW.as_bytes(), 2).is_err());
+    }
+
+    /// PRD #2737: an `HtmlPage` holds more than whitespace and at most
+    /// [`MAX_HTML_BYTES`] bytes of UTF-8, keeps line breaks and tabs, and a
+    /// press of it sends a prompt with no values, typeable as a message.
+    #[test]
+    fn an_html_page_is_bounded_and_its_presses_send_a_prompt() {
+        let page = |html: &str| {
+            view_of(&format!(
+                r#"{{"id": "root", "component": "Column", "children": ["page"]}},
+                   {{"id": "page", "component": "HtmlPage", "html": {}}}"#,
+                serde_json::to_string(html).unwrap()
+            ))
+        };
+        let accepted = validate_view(page("<p>One</p>\n\t<p>Two</p>").as_bytes()).unwrap();
+        assert_eq!(accepted.html_pages, ["page"]);
+        assert_refused_naming(&page(" \n "), "page", "empty");
+        let cap = "a".repeat(MAX_HTML_BYTES);
+        assert!(validate_view(page(&cap).as_bytes()).is_ok());
+        assert_refused_naming(&page(&format!("{cap}a")), "page", "bytes");
+
+        let none = BTreeMap::new();
+        assert!(
+            accepted
+                .check_control("page", "Hold the release\nAsk me first", &none)
+                .is_ok()
+        );
+        assert!(accepted.check_control("page", "   ", &none).is_err());
+        assert!(
+            accepted
+                .check_control("page", "Hold", &values(&[("/x", one("y"))]))
+                .is_err()
+        );
+        assert!(
+            accepted
+                .typed_control_refusal("page", "Hold the release")
+                .is_none()
+        );
+        assert!(
+            accepted
+                .typed_control_refusal("page", "/clear")
+                .is_some_and(|why| why.contains("page"))
+        );
     }
 
     /// Issue #2616: the catalog tells a dispatcher how to compose a view the
@@ -2517,7 +2689,10 @@ mod tests {
         assert_eq!(view.component_count, 5);
         assert_eq!(view.deck_refs.len(), 1);
         assert!(view.prompt_button("go").is_some());
-        assert_eq!(validate_view(json.as_bytes()).unwrap().catalog_version, 2);
+        assert_eq!(
+            validate_view(json.as_bytes()).unwrap().catalog_version,
+            CATALOG_VERSION_LATEST
+        );
 
         let refusals = validate_view_at(json.as_bytes(), 1).expect_err("version 1 lacks Item");
         let reason = refusals
@@ -2596,9 +2771,14 @@ mod tests {
             decision_guidance.contains("independent") && decision_guidance.contains("`Card`"),
             "catalog v2 must tell composers to wrap independent choices in their own Item or Card: {decision_guidance}"
         );
-        assert_eq!(catalog_text_at(99), second);
-        assert!(known_catalog_version(1) && known_catalog_version(2));
-        assert!(!known_catalog_version(0) && !known_catalog_version(3));
+        assert!(!second.contains("`HtmlPage`") && !second.contains(PAGE_GUIDANCE));
+        // PRD #2737: version 3 adds `HtmlPage` and the page guidance.
+        let third = catalog_text_at(3);
+        assert!(third.contains("- `HtmlPage`:") && third.contains("- `Item`:"));
+        assert!(third.contains(PAGE_GUIDANCE) && third.contains(EXAMPLE_PAGE_VIEW));
+        assert_eq!(catalog_text_at(99), third);
+        assert!(known_catalog_version(1) && known_catalog_version(2) && known_catalog_version(3));
+        assert!(!known_catalog_version(0) && !known_catalog_version(4));
         let names = |v: Value| -> Vec<String> {
             v["components"]
                 .as_array()
@@ -2610,6 +2790,11 @@ mod tests {
         assert!(!names(catalog_json()).contains(&"Item".to_string()));
         assert!(names(catalog_json_at(2)).contains(&"Item".to_string()));
         assert_eq!(catalog_json_at(2)["catalog_version"], 2);
+        assert!(!names(catalog_json_at(2)).contains(&"HtmlPage".to_string()));
+        let third = catalog_json_at(3);
+        assert!(names(third.clone()).contains(&"HtmlPage".to_string()));
+        assert_eq!(third["limits"]["max_html_bytes"], MAX_HTML_BYTES);
+        assert!(catalog_json_at(2)["limits"].get("max_html_bytes").is_none());
     }
 
     #[test]
@@ -2634,7 +2819,7 @@ mod tests {
             json["components"].as_array().unwrap().len(),
             COMPONENTS.len()
         );
-        // Version 1 lists every component but the ones version 2 added.
+        // Version 1 lists every component but the ones later versions added.
         assert_eq!(
             catalog_json()["components"].as_array().unwrap().len(),
             COMPONENTS.iter().filter(|c| c.since == 1).count()
@@ -2646,13 +2831,17 @@ mod tests {
     fn the_catalog_is_the_round_three_catalog() {
         // Version 1 is the round-3 catalog; version 2 adds only `Item`
         // (issue #2616).
-        let added: Vec<&str> = COMPONENTS
-            .iter()
-            .filter(|c| c.since == 2)
-            .map(|c| c.name)
-            .collect();
-        assert_eq!(added, ["Item"]);
-        assert!(COMPONENTS.iter().all(|c| matches!(c.since, 1 | 2)));
+        let added = |version: u32| -> Vec<&str> {
+            COMPONENTS
+                .iter()
+                .filter(|c| c.since == version)
+                .map(|c| c.name)
+                .collect()
+        };
+        assert_eq!(added(2), ["Item"]);
+        // PRD #2737: version 3 adds only `HtmlPage`.
+        assert_eq!(added(3), ["HtmlPage"]);
+        assert!(COMPONENTS.iter().all(|c| matches!(c.since, 1..=3)));
         let names: Vec<&str> = COMPONENTS
             .iter()
             .filter(|c| c.since == 1)

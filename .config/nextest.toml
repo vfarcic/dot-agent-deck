@@ -476,6 +476,12 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = 'test(fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# Catalog-three HTML composition and acknowledgement use the same live Haiku
+# setup and bounded waits, without the issue-reference lookup or idle listing.
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_press)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 # PRD #1790 stage 2: `journal/interrupted/028` waits up to 240s for a real
 # interactive Haiku unit's one Bash command, then restarts the daemon (up to
 # 30s), and drives a fresh TUI through the list and a reclaim. The default

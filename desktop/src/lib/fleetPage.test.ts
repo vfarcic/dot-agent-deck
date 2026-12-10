@@ -1,0 +1,325 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+
+const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
+
+function bridgePage(html: string) {
+  const iframe = document.createElement("iframe");
+  document.body.appendChild(iframe);
+  const doc = iframe.contentDocument!;
+  const win = iframe.contentWindow! as Window & typeof globalThis;
+  doc.documentElement.setAttribute("data-fleet-component", "page");
+  doc.body.innerHTML = html;
+  const postMessage = vi.fn();
+  new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, { postMessage }, win.Element, win.getComputedStyle.bind(win), undefined);
+  return { doc, win, postMessage, remove: () => iframe.remove() };
+}
+
+describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
+  /// Scenario: activate an ordinary HTML anchor, an image-map area, or an SVG link using href or legacy xlink:href. The bridge prevents frame navigation and sends the web address as a string to the frame's opener, including its hover preview.
+  it.each([
+    ["HTML anchor", '<a id="link" href="https://example.com/notes">Notes</a>'],
+    ["image-map area", '<map name="notes"><area id="link" href="https://example.com/notes" alt="Notes" shape="rect" coords="0,0,10,10"></map>'],
+    ["SVG href", '<svg xmlns="http://www.w3.org/2000/svg"><a id="link" href="https://example.com/notes"><text>Notes</text></a></svg>'],
+    ["SVG xlink:href", '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a id="link" xlink:href="https://example.com/notes"><text>Notes</text></a></svg>'],
+  ])("desktop/fleet-view/039: the bridge opens %s through the frame", (_kind, html) => {
+    const page = bridgePage(html);
+    try {
+      const link = page.doc.querySelector("#link")!;
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented, "a web link must never navigate the page frame").toBe(true);
+      expect(page.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: FLEET_PAGE_ACTION, kind: "open", url: "https://example.com/notes" }), "*");
+      link.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      expect(page.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "open", url: "https://example.com/notes" }), "*");
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: click a page link naming a mail address, a relative URL or javascript. Navigation is prevented and the rejected address reaches the frame so it can visibly explain the refusal instead of silently ignoring the click.
+  it.each(["mailto:person@example.com", "/relative", "javascript:alert(1)"])("desktop/fleet-view/039: the bridge reports a refused link to the frame (%s)", (url) => {
+    const page = bridgePage('<a id="link">Open</a>');
+    try {
+      const link = page.doc.querySelector("a")!;
+      link.setAttribute("href", url);
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(page.postMessage, "a rejected link must reach the frame's refusal handler").toHaveBeenCalledWith(expect.objectContaining({ type: FLEET_PAGE_ACTION, kind: "open", url }), "*");
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: follow a link to a section in the page. The bridge prevents srcdoc's inherited-base navigation and scrolls the matching element inside the current page without opening a browser URL.
+  it("desktop/fleet-view/044: a fragment scrolls inside the page without default navigation", () => {
+    const page = bridgePage('<a href="#release%20notes">Notes</a><h2 id="release notes">Release notes</h2>');
+    try {
+      const target = page.doc.getElementById("release notes")!;
+      const scroll = vi.fn();
+      Object.defineProperty(target, "scrollIntoView", { value: scroll });
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      page.doc.querySelector("a")!.dispatchEvent(click);
+      expect(click.defaultPrevented, "fragment navigation must not resolve against the app's URL").toBe(true);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(page.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_ACTION)).toEqual([]);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: follow a link to a section named by `<a name>` in a page that also has a `<meta>` and an `<input>` of that name. The bridge scrolls to the anchor alone, as a browser does, and never to the other elements of that name.
+  it("desktop/fleet-view/044: a fragment's name matches only an <a name>", () => {
+    const page = bridgePage('<meta name="notes"><input name="notes"><a href="#notes">Notes</a><a name="notes">Release notes</a>');
+    try {
+      const [meta, input, , anchor] = Array.from(page.doc.body.children);
+      const scrolls = [meta, input, anchor].map((element) => {
+        const scroll = vi.fn();
+        Object.defineProperty(element, "scrollIntoView", { value: scroll });
+        return scroll;
+      });
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      page.doc.querySelector('a[href="#notes"]')!.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(scrolls[0], "a <meta name> is no fragment target").not.toHaveBeenCalled();
+      expect(scrolls[1], "an <input name> is no fragment target").not.toHaveBeenCalled();
+      expect(scrolls[2]).toHaveBeenCalledTimes(1);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: follow a link to `#` or `#top` in a page with no element of that id and only a `<meta name="top">`. The bridge scrolls the page to its top and tells the frame to scroll the view it is in to the page's top too, since the frame is as tall as its page; the meta is never scrolled to.
+  it.each(["#", "#top"])("desktop/fleet-view/044: %s scrolls the page's top into view in the frame's container", (href) => {
+    const page = bridgePage(`<meta name="top"><p style="height: 3000px">Long</p><a href="${href}">Back to top</a>`);
+    try {
+      const scrollTo = vi.fn();
+      Object.defineProperty(page.win, "scrollTo", { value: scrollTo, configurable: true });
+      const meta = vi.fn();
+      Object.defineProperty(page.doc.querySelector("meta")!, "scrollIntoView", { value: meta });
+      const click = new page.win.MouseEvent("click", { bubbles: true, cancelable: true });
+      page.doc.querySelector("a")!.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(page.postMessage, "the frame must scroll the view it is in to the page's top too").toHaveBeenCalledWith({ type: FLEET_PAGE_SCROLL, componentId: "page", top: 0 }, "*");
+      expect(meta).not.toHaveBeenCalled();
+      expect(page.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_ACTION)).toEqual([]);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page's bridge says where a followed section link scrolled to. The frame takes only a finite position, kept within the tallest frame, so a page can never scroll the view it is in past itself.
+  it("desktop/fleet-view/044: the frame reads a scroll position only within the page", () => {
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, componentId: "page", top: 640 })).toEqual({ kind: "scroll", top: 640 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: -50 })).toEqual({ kind: "scroll", top: 0 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: 1e9 })).toEqual({ kind: "scroll", top: FLEET_PAGE_MAX_HEIGHT });
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: Number.POSITIVE_INFINITY })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_SCROLL, top: "0" })).toBeUndefined();
+  });
+
+  /// Scenario: hover or focus a page button, then leave the document, tab outside it, or move focus to another window. The actual bridge posts kind none, and a clicked but unfocused iframe cannot revive an old preview on mouse leave.
+  it.each(["mouseleave", "focusout", "blur", "clicked then exit"])("desktop/fleet-view/040: the bridge clears hover when leaving the page (%s)", (kind) => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const win = iframe.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = '<button data-fleet-prompt="Hold this release">Hold</button>';
+    const button = doc.querySelector("button")!;
+    const postMessage = vi.fn();
+    const focused = vi.spyOn(doc, "hasFocus").mockReturnValue(true);
+    try {
+      // Run the exported bridge unchanged, in this iframe's DOM, with only
+      // its parent transport recorded. jsdom does not execute srcdoc itself.
+      new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, { postMessage }, win.Element, win.getComputedStyle.bind(win), undefined);
+      button.dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Hold this release" }), "*");
+      if (kind !== "mouseleave") {
+        button.focus();
+        button.dispatchEvent(new win.FocusEvent("focusin", { bubbles: true }));
+      }
+      if (kind === "focusout") {
+        button.dispatchEvent(new win.FocusEvent("focusout", { bubbles: true, relatedTarget: document.body }));
+      } else if (kind === "blur") {
+        focused.mockReturnValue(false);
+        win.dispatchEvent(new win.Event("blur"));
+      } else if (kind === "clicked then exit") {
+        button.click();
+        doc.body.dispatchEvent(new win.MouseEvent("mouseover", { bubbles: true }));
+        expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "none" }), "*");
+        focused.mockReturnValue(false);
+        win.dispatchEvent(new win.Event("blur"));
+        doc.dispatchEvent(new win.MouseEvent("mouseleave"));
+      } else {
+        focused.mockReturnValue(false);
+        doc.dispatchEvent(new win.MouseEvent("mouseleave"));
+      }
+      const previews = postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_HOVER);
+      expect(previews.at(-1), "leaving the page must clear rather than retain or revive the Sends to preview").toMatchObject({ kind: "none" });
+    } finally {
+      focused.mockRestore();
+      iframe.remove();
+    }
+  });
+
+  /// Scenario: build the document a page's frame shows from a dispatcher's HTML. The page's own CSS and markup stay, the deck adds its theme class and variables, each button's exact text becomes its hover title, and the bridge script is added once.
+  it("desktop/fleet-view/039: the srcdoc keeps the page and adds theme, hover text and bridge", () => {
+    const html = `<!doctype html><html class="mine"><head><style>h1 { color: rebeccapurple; }</style></head><body><h1>Train</h1><button id="go" data-fleet-prompt="Merge #41&#10;then watch CI">Go</button><a id="pr" href="https://example.com/pr" data-fleet-open="https://example.com/pr">PR</a></body></html>`;
+    const doc = new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html");
+    expect(doc.documentElement.classList.contains("mine")).toBe(true);
+    expect(doc.documentElement.classList.contains("deck-dark")).toBe(true);
+    expect(doc.documentElement.getAttribute("data-fleet-component")).toBe("page");
+    expect(doc.querySelector("style[data-deck=theme]")!.textContent).toContain("--deck-text: var(--x);");
+    expect(doc.head.textContent).toContain("rebeccapurple");
+    expect(doc.querySelector("#go")!.getAttribute("title")).toBe("Merge #41\nthen watch CI");
+    expect(doc.querySelector("#pr")!.getAttribute("title")).toContain("https://example.com/pr");
+    const scripts = doc.querySelectorAll("script[data-deck=bridge]");
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0].textContent).toBe(FLEET_PAGE_BRIDGE);
+    // A fragment with no html, head or body still gets all three.
+    const bare = new DOMParser().parseFromString(fleetPageSrcdoc("<p>Hello</p>", "p", { dark: false, vars: [] }), "text/html");
+    expect(bare.documentElement.classList.contains("deck-light")).toBe(true);
+    expect(bare.body.textContent).toContain("Hello");
+    expect(bare.querySelector("script[data-deck=bridge]")).not.toBeNull();
+  });
+
+  /// Scenario: read the app's content security policies, which a srcdoc frame inherits. Both name the SHA-256 of the bridge script, so the bridge runs and no other inline script does.
+  it("desktop/fleet-view/039: the app's content security policy names the bridge's hash", () => {
+    const hash = `'sha256-${createHash("sha256").update(FLEET_PAGE_BRIDGE, "utf8").digest("base64")}'`;
+    const config = JSON.parse(readFileSync(resolve("src-tauri/tauri.conf.json"), "utf8")) as { app: { security: { csp: string; devCsp: string } } };
+    for (const policy of [config.app.security.csp, config.app.security.devCsp]) {
+      const scriptSrc = policy.split(";").map((part) => part.trim()).find((part) => part.startsWith("script-src"));
+      expect(scriptSrc, `FLEET_PAGE_BRIDGE changed: put ${hash} in tauri.conf.json's script-src (csp and devCsp)`).toContain(hash);
+      expect(scriptSrc).not.toContain("'unsafe-inline'");
+    }
+  });
+
+  /// Scenario: build a page's document from HTML that carries its own scripts and base address. The page's own content security policy is the first element of its head, names the bridge's current hash and no other script source, and denies requests, frames, plugins, base addresses and form targets.
+  it("desktop/fleet-view/039: the page's own policy comes first and names the bridge's hash", () => {
+    const hash = `'sha256-${createHash("sha256").update(FLEET_PAGE_BRIDGE, "utf8").digest("base64")}'`;
+    expect(FLEET_PAGE_BRIDGE_HASH, `FLEET_PAGE_BRIDGE changed: set FLEET_PAGE_BRIDGE_HASH to ${hash}`).toBe(hash);
+    const doc = new DOMParser().parseFromString(fleetPageSrcdoc(`<html><head><base href="https://example.com/"><script>window.x = 1</script></head><body><p>Hi</p></body></html>`, "page", THEME), "text/html");
+    const first = doc.head.firstElementChild!;
+    expect(first.tagName).toBe("META");
+    expect(first.getAttribute("http-equiv")).toBe("Content-Security-Policy");
+    const directives = new Map(first.getAttribute("content")!.split(";").map((part) => part.trim().split(/\s+/)).map(([name, ...values]) => [name, values.join(" ")]));
+    expect(directives.get("default-src")).toBe("'none'");
+    expect(directives.get("script-src")).toBe(hash);
+    for (const denied of ["connect-src", "frame-src", "child-src", "object-src", "base-uri", "form-action"]) expect(directives.get(denied), denied).toBe("'none'");
+  });
+
+  /// Scenario: feed the frame's message handler what a page might post. Only a declared prompt with text, an open with an address, a finite height, or the button now hovered is acted on; a prompt or address longer than the frame reads is refused, keeping none of its text.
+  it("desktop/fleet-view/039: only well-formed page messages are acted on", () => {
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", actionId: "go", text: "Merge" })).toEqual({ kind: "prompt", actionId: "go", text: "Merge" });
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", text: "   " })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "open", url: "https://example.com" })).toEqual({ kind: "open", actionId: "", url: "https://example.com" });
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "run", text: "rm" })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "prompt", actionId: "huge", text: "a".repeat(9000) }), "an over-long prompt is refused, and none of it kept").toEqual({ kind: "prompt-too-long", actionId: "huge" });
+    expect(fleetPageMessage({ type: FLEET_PAGE_ACTION, kind: "open", url: `https://example.com/${"b".repeat(9000)}` }), "an over-long address is refused, and none of it kept").toEqual({ kind: "open-too-long", actionId: "" });
+    expect(fleetPageMessage({ type: "other", kind: "prompt", text: "x" })).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_HEIGHT, height: 640 })).toEqual({ kind: "height", height: 640 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HEIGHT, height: Number.NaN })).toBeUndefined();
+    expect(fleetPageMessage("text")).toBeUndefined();
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge" })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge" } });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "open", url: "https://example.com" })).toEqual({ kind: "hover", hovered: { kind: "open", url: "https://example.com" } });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "none" })).toEqual({ kind: "hover", hovered: undefined });
+    expect(fleetPageHeight(10)).toBe(FLEET_PAGE_MIN_HEIGHT);
+    expect(fleetPageHeight(1e9)).toBe(FLEET_PAGE_MAX_HEIGHT);
+    expect(fleetPageHeight(640.2)).toBe(641);
+  });
+
+  /// Scenario: check what a page's link button may open. Only an absolute http or https address with a host and no credentials passes.
+  it("desktop/fleet-view/039: a link opens only a web address", () => {
+    expect(fleetWebAddress("https://example.com/notes")).toBe("https://example.com/notes");
+    expect(fleetWebAddress(" http://example.com ")).toBe("http://example.com/");
+    for (const refused of ["javascript:alert(1)", "file:///etc/passwd", "/relative", "https://u:p@example.com", "data:text/html,x", ""]) {
+      expect(fleetWebAddress(refused), refused).toBeUndefined();
+    }
+  });
+});
+
+describe("desktop/fleet-view — a long prompt's preview is read with the keyboard (PR #2759 review)", () => {
+  /** The real bridge in an iframe's DOM, whose parent is this window, so a message the app sends the page comes from its parent. */
+  function keyedPage(html = '<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="other">Other</button>') {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const win = iframe.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = html;
+    const posted = vi.spyOn(window, "postMessage").mockImplementation(() => undefined);
+    new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, window, win.Element, win.getComputedStyle.bind(win), undefined);
+    const tell = (scrollable: boolean, source: Window = window) => win.dispatchEvent(new win.MessageEvent("message", { source, data: { type: FLEET_PAGE_PREVIEW, scrollable } }));
+    const press = (target: Element, key: string) => {
+      const event = new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const scrolls = () => posted.mock.calls.map(([message]) => message as { type?: string; by?: number }).filter((message) => message.type === FLEET_PAGE_PREVIEW_SCROLL).map((message) => message.by);
+    return { doc, win, posted, tell, press, scrolls, remove: () => iframe.remove() };
+  }
+
+  /// Scenario: tab to a page button whose preview the frame says has more than it shows, and press Page Down and Page Up. The bridge keeps the keys from scrolling the view and asks the frame to scroll the preview instead; with no such word from the frame, from anything but the page's parent, or on an element that is not the previewed button, the keys do what they always do.
+  it("desktop/fleet-view/047: Page Down and Page Up on the focused button scroll its preview", () => {
+    const page = keyedPage();
+    try {
+      const button = page.doc.getElementById("long")!;
+      button.focus();
+      button.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      expect(page.posted).toHaveBeenLastCalledWith(expect.objectContaining({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Line 1\nLine 2" }), "*");
+      expect(page.press(button, "PageDown"), "with no word from the frame, Page Down scrolls as usual").toBe(false);
+      page.tell(true, page.win);
+      expect(page.press(button, "PageDown"), "a word from anything but the page's parent is not heard").toBe(false);
+      page.tell(true);
+      expect(page.press(button, "PageDown"), "Page Down scrolls the preview, not the view").toBe(true);
+      expect(page.press(button, "PageUp")).toBe(true);
+      expect(page.press(button, "ArrowDown"), "other keys are the page's").toBe(false);
+      expect(page.scrolls()).toEqual([1, -1]);
+      const other = page.doc.getElementById("other")!;
+      other.focus();
+      expect(page.press(other, "PageDown"), "an element that is not the previewed button keeps its keys").toBe(false);
+      button.focus();
+      button.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      page.tell(false);
+      expect(page.press(button, "PageDown"), "a preview that shows everything leaves Page Down to the view").toBe(false);
+      expect(page.scrolls()).toEqual([1, -1]);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: tab to a page button with a long prompt, then move the pointer over the page's own text and later onto another button, and press Page Down each time. The pointer still clears or replaces the preview, but Page Down on the focused button first brings that button's preview back, and once the frame says it has more, scrolls it; it never scrolls another button's preview.
+  it("desktop/fleet-view/047: the pointer moving elsewhere does not take the focused button's preview keys", () => {
+    const page = keyedPage('<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="next" data-fleet-prompt="Next">Next</button><p id="prose">Notes</p>');
+    const hovers = () => page.posted.mock.calls.map(([message]) => message as { type?: string; kind?: string; text?: string }).filter((message) => message.type === FLEET_PAGE_HOVER);
+    try {
+      const button = page.doc.getElementById("long")!;
+      button.focus();
+      button.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      page.tell(true);
+      page.doc.getElementById("prose")!.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      expect(hovers().at(-1), "the pointer on the page's text clears the preview, as before").toMatchObject({ kind: "none" });
+      expect(page.press(button, "PageDown"), "Page Down on the focused button is still the preview's").toBe(true);
+      expect(hovers().at(-1), "it brings the focused button's preview back").toMatchObject({ kind: "prompt", text: "Line 1\nLine 2" });
+      expect(page.scrolls(), "what the frame said of the cleared preview is not about the restored one").toEqual([]);
+      page.tell(true);
+      expect(page.press(button, "PageDown")).toBe(true);
+      expect(page.scrolls()).toEqual([1]);
+      page.doc.getElementById("next")!.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      expect(hovers().at(-1), "the pointer on another button shows that button's preview").toMatchObject({ kind: "prompt", text: "Next" });
+      page.tell(true);
+      expect(page.press(button, "PageUp"), "Page Up on the focused button is still the preview's").toBe(true);
+      expect(page.scrolls(), "the other button's preview is never scrolled by the focused button's keys").toEqual([1]);
+      expect(hovers().at(-1)).toMatchObject({ kind: "prompt", text: "Line 1\nLine 2" });
+      page.tell(true);
+      expect(page.press(button, "PageUp")).toBe(true);
+      expect(page.scrolls()).toEqual([1, -1]);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page posts where its hovered button is, and asks for its preview to scroll. The frame takes the button's place only as two finite edges in order, kept within the tallest frame, and a scroll only by one step either way.
+  it("desktop/fleet-view/047: the frame reads a button's place and a preview scroll only in bounds", () => {
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge", top: 40, bottom: 70 })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge", at: { top: 40, bottom: 70 } } });
+    expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "open", url: "https://example.com", top: -1e9, bottom: 1e9 })).toEqual({ kind: "hover", hovered: { kind: "open", url: "https://example.com", at: { top: -FLEET_PAGE_MAX_HEIGHT, bottom: FLEET_PAGE_MAX_HEIGHT } } });
+    for (const [top, bottom] of [[70, 40], [Number.NaN, 4], [0, Number.POSITIVE_INFINITY], ["0", 4]]) {
+      expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge", top, bottom })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge" } });
+    }
+    expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: 1 })).toEqual({ kind: "preview-scroll", by: 1 });
+    expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: -1 })).toEqual({ kind: "preview-scroll", by: -1 });
+    for (const by of [0, 2, 1e9, "1", undefined]) expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by })).toBeUndefined();
+  });
+});

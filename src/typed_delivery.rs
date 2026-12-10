@@ -38,6 +38,45 @@ pub const MAX_WAITING_PER_AGENT: usize = 16;
 /// [`TypedState::Unconfirmed`].
 pub const SUBMIT_CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Issue #2736: how long the oldest press of an agent generation may wait
+/// because the deck can't check that its input box is empty
+/// ([`WaitReason::CannotCheckInput`]) before the deck posts it to the
+/// agent's inbox instead, as the inbox verb it replaces would have
+/// ([`TypedDeliveryStore::sent_to_inbox`]). The doorbell's wake-stall bound
+/// ([`crate::doorbell::DEFAULT_WAKE_STALL_AFTER`]): long enough for the
+/// composer probe's quick rechecks and its first backoff retry, so a box
+/// the deck can still check is typed into, and short enough that a press
+/// whose box it cannot check does not sit on a line nobody can act on. A
+/// draft the deck read in the box ([`WaitReason::InputNotEmpty`]) never
+/// starts this clock: it holds the press for as long as it is there.
+pub const CANNOT_CHECK_INBOX_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Issue #2736: the daemon's environment variable that replaces
+/// [`CANNOT_CHECK_INBOX_AFTER`], in milliseconds, the way
+/// [`crate::doorbell::ENV_WAKE_STALL_AFTER_MS`] replaces the doorbell's
+/// wake-stall bound, so an end-to-end test can watch the inbox fallback
+/// without waiting two minutes. Zero or a value that is not a number is
+/// ignored.
+pub const ENV_CANNOT_CHECK_INBOX_AFTER_MS: &str =
+    "DOT_AGENT_DECK_TYPED_CANNOT_CHECK_INBOX_AFTER_MS";
+
+/// [`CANNOT_CHECK_INBOX_AFTER`], or what [`ENV_CANNOT_CHECK_INBOX_AFTER_MS`]
+/// says, read once per process.
+pub fn cannot_check_inbox_after() -> std::time::Duration {
+    static AFTER: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| {
+        cannot_check_inbox_after_from(std::env::var(ENV_CANNOT_CHECK_INBOX_AFTER_MS).ok())
+    })
+}
+
+/// [`cannot_check_inbox_after`] for the environment value `raw`.
+fn cannot_check_inbox_after_from(raw: Option<String>) -> std::time::Duration {
+    match raw.and_then(|raw| raw.trim().parse::<u64>().ok()) {
+        Some(ms) if ms > 0 => std::time::Duration::from_millis(ms),
+        _ => CANNOT_CHECK_INBOX_AFTER,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Refusal codes (TypedPressResult::code when outcome is `refused`)
 // ---------------------------------------------------------------------------
@@ -266,6 +305,10 @@ pub enum InboxReason {
     /// An agent the deck types into, but whose start-up screen it did not
     /// recognise, so it will not type into this one.
     ScreenNotRecognised,
+    /// Issue #2736: a typed press waited [`CANNOT_CHECK_INBOX_AFTER`]
+    /// because the deck could not check that the agent's input box was
+    /// empty, so the deck posted it to the agent's inbox instead.
+    CannotCheckInput,
     /// A reason a newer deck names.
     #[serde(other)]
     Unknown,
@@ -284,7 +327,10 @@ pub struct TypedPressResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
     /// On the inbox route, why the press was not typed or handed to the
-    /// agent's integration.
+    /// agent's integration. Issue #2736: also
+    /// [`InboxReason::CannotCheckInput`] beside [`Route::Typed`] while the
+    /// deck is posting a typed press to the agent's inbox (its state
+    /// [`TypedState::Typing`]), because it could not check the input box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_reason: Option<InboxReason>,
     /// The typed route's state as the answer leaves the daemon.
@@ -568,7 +614,10 @@ pub struct TypedLedger {
     /// inbox verb.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
-    /// On the inbox route, why ([`InboxReason`]).
+    /// On the inbox route, why ([`InboxReason`]). Issue #2736: also
+    /// [`InboxReason::CannotCheckInput`] beside [`Route::Typed`] while the
+    /// deck is posting a typed press to the agent's inbox (its state
+    /// [`TypedState::Typing`]), because it could not check the input box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_reason: Option<InboxReason>,
     /// The typed or native route's state.
@@ -752,6 +801,108 @@ pub struct NativePost {
     pub untrusted: bool,
 }
 
+/// Issue #2736: what a press on the typed route is posted to its agent's
+/// inbox as if the deck can't check its input box for
+/// [`CANNOT_CHECK_INBOX_AFTER`]: exactly what the inbox verb it replaces
+/// posts, its reason, subject and body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxPost {
+    pub reason: &'static str,
+    pub subject: String,
+    pub body: String,
+}
+
+/// Issue #2736 (third review, auditor B1, reviewer S3): how far an
+/// [`InboxClaim`] got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClaimPhase {
+    /// Claimed; the inbox has not been asked to take the post.
+    Claimed,
+    /// The inbox is being asked to take the post, with no answer yet.
+    Posting,
+    /// The inbox took the post as this message.
+    Posted(String),
+    /// Ended by its holder ([`InboxClaim::refused`]).
+    Settled,
+}
+
+/// Issue #2736 (third review, auditor B1, reviewer S3): typed press `id`,
+/// claimed to be posted to its agent's inbox
+/// ([`TypedDeliveryStore::claim_inbox_post`]). The claim is owned: however
+/// its holder ends, it settles the press by how far the post got, so no
+/// claimed press is left typing with nothing to finish it.
+///
+/// - Ended before the inbox was asked ([`Self::posting`] not called): the
+///   press waits again, due at once, and nothing was posted.
+/// - Ended while the inbox was taking the post in, with no answer: the
+///   post may have gone in, so the press ends unconfirmed
+///   ([`TypedDeliveryStore::inbox_claim_uncertain`]): never posted again on
+///   its own, never read as unsent, and read on the inbox route
+///   ([`Delivery::ledger`]). Fourth review (auditor S1): only a panic inside
+///   the insertion itself ends here, since the id is recorded as soon as the
+///   message is in, before any file work.
+/// - Ended once the inbox took it ([`Self::accepted`]): the press ends on
+///   the inbox route with that message's id
+///   ([`TypedDeliveryStore::sent_to_inbox`]).
+///
+/// Each step is a no-op once the press is no longer claimed, so a claim
+/// settled by other means is left as it is.
+#[must_use = "a claim dropped before its post returns the press to waiting"]
+#[derive(Debug)]
+pub struct InboxClaim<'a> {
+    store: &'a TypedDeliveryStore,
+    id: String,
+    /// The can't-check clock the press had when it was claimed.
+    since: Option<std::time::Instant>,
+    post: InboxPost,
+    phase: ClaimPhase,
+}
+
+impl InboxClaim<'_> {
+    /// What the press is posted as.
+    pub fn post(&self) -> &InboxPost {
+        &self.post
+    }
+
+    /// The inbox is about to take the post in: from now until
+    /// [`Self::accepted`] or [`Self::refused`], an end cannot tell whether it
+    /// went in. Call it right before the insertion, and [`Self::accepted`]
+    /// right after it, before any other work.
+    pub fn posting(&mut self) {
+        self.phase = ClaimPhase::Posting;
+    }
+
+    /// The inbox took the post as `inbox_id`. Recorded before anything else
+    /// is done, so the press ends on the inbox route with this id however
+    /// the claim ends from now on.
+    pub fn accepted(&mut self, inbox_id: String) {
+        self.phase = ClaimPhase::Posted(inbox_id);
+    }
+
+    /// The inbox refused the post: the press ends failed with `reason`.
+    pub fn refused(mut self, reason: FailReason) -> bool {
+        self.phase = ClaimPhase::Settled;
+        self.store.fail_inbox_claim(&self.id, reason)
+    }
+}
+
+impl Drop for InboxClaim<'_> {
+    fn drop(&mut self) {
+        match std::mem::replace(&mut self.phase, ClaimPhase::Settled) {
+            ClaimPhase::Claimed => {
+                self.store.release_inbox_claim(&self.id, self.since);
+            }
+            ClaimPhase::Posting => {
+                self.store.inbox_claim_uncertain(&self.id);
+            }
+            ClaimPhase::Posted(inbox_id) => {
+                self.store.sent_to_inbox(&self.id, inbox_id);
+            }
+            ClaimPhase::Settled => {}
+        }
+    }
+}
+
 /// One press on the typed or the native route, from its queueing to its end.
 ///
 /// On the native route [`TypedState::Typing`] means handed over: posted to
@@ -789,14 +940,44 @@ pub struct Delivery {
     /// it, the generation's next press waits for the agent to be seen busy
     /// after this epoch and idle again ([`TypedDeliveryStore::turn_gate`]).
     pub turn_epoch: Option<u64>,
+    /// Issue #2736: on the typed route, what it is posted to the agent's
+    /// inbox as should the deck not manage to check the input box
+    /// ([`TypedDeliveryStore::set_inbox_post`]).
+    pub inbox_post: Option<InboxPost>,
+    /// Issue #2736: since when this press has waited, without a break, as
+    /// the oldest of its generation because the deck can't check the box
+    /// ([`WaitReason::CannotCheckInput`]).
+    pub cannot_check_since: Option<std::time::Instant>,
+    /// Issue #2736 (second review, auditor B1): the deck claimed this press
+    /// to post it to the agent's inbox ([`TypedDeliveryStore::claim_inbox_post`]):
+    /// it reads [`TypedState::Typing`] until the post ends it either way, so
+    /// a cancel and every waiting-only change refuse it meanwhile. Third
+    /// review (auditor S2): its ledger names the inbox handoff
+    /// ([`InboxReason::CannotCheckInput`] beside the typing state) rather
+    /// than reading as typed into the box. A press whose post ended
+    /// uncertain ([`TypedDeliveryStore::inbox_claim_uncertain`]) keeps the
+    /// mark and reads on the inbox route ([`Self::inbox_uncertain`]).
+    pub inbox_claimed: bool,
 }
 
 impl Delivery {
     /// The ledger fields this delivery shows.
     pub fn ledger(&self) -> TypedLedger {
+        if self.route == Route::Inbox || self.inbox_uncertain() {
+            // Issue #2736: posted to the inbox once the deck could not check
+            // the box; the inbox's state is what the ledger shows now.
+            // Fourth review (auditor B1): so is a press whose post ended
+            // without an answer, with no typed state: beside the legacy
+            // `uncertain` it reads as an inbox delivery not confirmed, to
+            // every client, and never as text typed into the pane.
+            return TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
+        }
         TypedLedger {
             route: Some(self.route),
-            inbox_reason: None,
+            // Issue #2736 (third review, auditor S2): claimed to be posted
+            // to the inbox, so not being typed into the box. Additive: a
+            // client that does not read it shows the typing state's words.
+            inbox_reason: self.inbox_claimed.then_some(InboxReason::CannotCheckInput),
             typed_state: Some(self.state),
             wait_reason: (self.state == TypedState::Waiting)
                 .then_some(self.wait_reason)
@@ -810,6 +991,20 @@ impl Delivery {
 
     fn ended(&self) -> bool {
         !matches!(self.state, TypedState::Waiting | TypedState::Typing)
+    }
+
+    /// Issue #2736: claimed to be posted to the inbox and not yet ended
+    /// ([`TypedDeliveryStore::claim_inbox_post`]).
+    pub fn claimed_for_inbox(&self) -> bool {
+        self.inbox_claimed && self.route == Route::Typed && self.state == TypedState::Typing
+    }
+
+    /// Issue #2736 (fourth review, auditor B1 and S3): its post to the
+    /// inbox ended without an answer
+    /// ([`TypedDeliveryStore::inbox_claim_uncertain`]): it may be in the
+    /// agent's inbox.
+    pub fn inbox_uncertain(&self) -> bool {
+        self.inbox_claimed && self.route == Route::Typed && self.state == TypedState::Unconfirmed
     }
 
     /// A native press handed over and not yet taken: it waits on the inbox,
@@ -992,7 +1187,25 @@ struct StoreInner {
     /// taken is read, or until [`TURN_START_GRACE`] shows the submission
     /// started no turn ([`TypedDeliveryStore::turn_gate`]).
     turn_gates: std::collections::HashMap<(String, String), TurnGate>,
+    /// Issue #2736 (fifth review, auditor S2-A): each press handed to its
+    /// agent's inbox ([`TypedDeliveryStore::sent_to_inbox`]) and the inbox
+    /// message it became, oldest first, kept apart from the ended history
+    /// [`MAX_ENDED`] bounds: a card's record of the press moves onto the
+    /// inbox message at the cards' next refresh, which may come after the
+    /// press itself rolled out of that history. The cards' refresh forgets
+    /// an entry once no card record names the press
+    /// ([`TypedDeliveryStore::keep_handoffs_named`]), and at most
+    /// [`MAX_HANDED_OFF`] are kept between refreshes.
+    handed_off: std::collections::VecDeque<(String, String)>,
 }
+
+/// Issue #2736 (fifth review, auditor S2-A): how many inbox handoffs the
+/// store remembers for the cards' next refresh
+/// ([`TypedDeliveryStore::handed_off_to`]). Only a handoff, which a press
+/// reaches after waiting [`CANNOT_CHECK_INBOX_AFTER`], adds one, and every
+/// refresh of the cards forgets the ones no card names, so ordinary presses
+/// ending do not push them out.
+pub const MAX_HANDED_OFF: usize = 1024;
 
 /// The daemon's typed presses, held on
 /// [`crate::agent_pty::AgentPtyRegistry`]. In memory only: a daemon restart
@@ -1098,8 +1311,23 @@ impl TypedDeliveryStore {
             return result;
         };
         match self.get(id) {
+            Some(delivery) if delivery.route == Route::Inbox => {
+                // Issue #2736: posted to the inbox once the deck could not
+                // check the box: the answer is the inbox route's.
+                result.route = Some(Route::Inbox);
+                result.inbox_reason = Some(InboxReason::CannotCheckInput);
+                result.delivery_id = delivery.inbox_id.clone().or(result.delivery_id);
+                result.state = None;
+                result.wait_reason = None;
+                result.fail_reason = None;
+            }
             Some(delivery) => {
                 let ledger = delivery.ledger();
+                // Issue #2736 (third review, auditor S2): a press claimed for
+                // the inbox says so; fourth review (auditor B1): one whose
+                // post ended without an answer reads on the inbox route.
+                result.route = ledger.route.or(result.route);
+                result.inbox_reason = ledger.inbox_reason;
                 result.state = ledger.typed_state;
                 result.wait_reason = ledger.wait_reason;
                 result.fail_reason = ledger.fail_reason;
@@ -1261,6 +1489,9 @@ impl TypedDeliveryStore {
             native,
             inbox_id: None,
             turn_epoch: None,
+            inbox_post: None,
+            cannot_check_since: None,
+            inbox_claimed: false,
         };
         inner
             .deliveries
@@ -1482,6 +1713,12 @@ impl TypedDeliveryStore {
             } else {
                 WaitReason::BehindEarlier
             };
+            if want == WaitReason::CannotCheckInput {
+                d.cannot_check_since
+                    .get_or_insert_with(std::time::Instant::now);
+            } else {
+                d.cannot_check_since = None;
+            }
             if d.wait_reason != Some(want) {
                 d.wait_reason = Some(want);
                 changed = true;
@@ -1514,7 +1751,240 @@ impl TypedDeliveryStore {
         {
             d.state = TypedState::Waiting;
             d.wait_reason = Some(reason);
+            d.cannot_check_since = None;
         }
+    }
+
+    /// Issue #2736: fail typed press `id` with `reason` if it still waits.
+    pub fn fail_waiting_one(&self, id: &str, reason: FailReason) {
+        let mut inner = self.lock();
+        if let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.state == TypedState::Waiting)
+        {
+            d.state = TypedState::Failed;
+            d.wait_reason = None;
+            d.cannot_check_since = None;
+            d.fail_reason = Some(reason);
+        }
+        Self::evict(&mut inner);
+    }
+
+    /// Issue #2736: what typed press `id` is posted to its agent's inbox as
+    /// should the deck not manage to check the box for
+    /// [`CANNOT_CHECK_INBOX_AFTER`].
+    pub fn set_inbox_post(&self, id: &str, post: InboxPost) {
+        let mut inner = self.lock();
+        if let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.route == Route::Typed)
+        {
+            d.inbox_post = Some(post);
+        }
+    }
+
+    /// Issue #2736: what typed press `id` is to be posted to its agent's
+    /// inbox as at `now`: it still waits, as its generation's oldest,
+    /// because the deck can't check the box, and has done so without a
+    /// break for at least [`cannot_check_inbox_after`]
+    /// ([`CANNOT_CHECK_INBOX_AFTER`] unless a test set it). `None` otherwise.
+    /// A look only: [`Self::claim_inbox_post`] is what takes the press.
+    pub fn inbox_post_due(&self, id: &str, now: std::time::Instant) -> Option<InboxPost> {
+        let inner = self.lock();
+        Self::due(inner.deliveries.get(id)?, now)
+    }
+
+    fn due(d: &Delivery, now: std::time::Instant) -> Option<InboxPost> {
+        let after = cannot_check_inbox_after();
+        let overdue = d.route == Route::Typed
+            && d.state == TypedState::Waiting
+            && d.wait_reason == Some(WaitReason::CannotCheckInput)
+            && d.cannot_check_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= after);
+        overdue.then(|| d.inbox_post.clone()).flatten()
+    }
+
+    /// Issue #2736 (second review, auditor B1 and reviewer B2): take typed
+    /// press `id` to post it to its agent's inbox, if it is due at `now`
+    /// ([`Self::inbox_post_due`]), in one step under the store's lock, the
+    /// way [`Self::start_typing`] takes a press before typing it: the press
+    /// moves to [`TypedState::Typing`], so a cancel from now on is refused
+    /// with [`CODE_NOT_WAITING`] and no waiting-only change touches it, and
+    /// a cancel that came first makes this return `None`, so nothing is
+    /// posted.
+    ///
+    /// Third review (auditor B1, reviewer S3): the claim is an owned
+    /// [`InboxClaim`], which settles the press however its holder ends, a
+    /// panic or a dropped task included: see [`InboxClaim`].
+    pub fn claim_inbox_post(&self, id: &str, now: std::time::Instant) -> Option<InboxClaim<'_>> {
+        let mut inner = self.lock();
+        let d = inner.deliveries.get_mut(id)?;
+        let post = Self::due(d, now)?;
+        let since = d.cannot_check_since;
+        d.state = TypedState::Typing;
+        d.wait_reason = None;
+        d.cannot_check_since = None;
+        d.inbox_claimed = true;
+        Some(InboxClaim {
+            store: self,
+            id: id.to_string(),
+            since,
+            post,
+            phase: ClaimPhase::Claimed,
+        })
+    }
+
+    /// Issue #2736 (third review, auditor B1): a claim on press `id` ended
+    /// before the inbox was asked to take it: the press waits again as it
+    /// did, with the can't-check clock it had (`since`), so it is due again
+    /// at once and the driver's next turn tries again. Nothing was posted.
+    fn release_inbox_claim(&self, id: &str, since: Option<std::time::Instant>) -> bool {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.claimed_for_inbox())
+        else {
+            return false;
+        };
+        d.state = TypedState::Waiting;
+        d.wait_reason = Some(WaitReason::CannotCheckInput);
+        d.cannot_check_since = since;
+        d.inbox_claimed = false;
+        drop(inner);
+        self.wake.notify_one();
+        true
+    }
+
+    /// Issue #2736 (third review, auditor B1): a claim on press `id` ended
+    /// while the inbox was being asked to take it, without an answer: the
+    /// post may have gone in. The press ends [`TypedState::Unconfirmed`],
+    /// still marked as the inbox handoff ([`Delivery::inbox_claimed`]), so it
+    /// is never posted again on its own and never reads as unsent: the user
+    /// checks the agent's inbox before sending it again. Only
+    /// [`InboxClaim`]'s end calls it.
+    fn inbox_claim_uncertain(&self, id: &str) -> bool {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.claimed_for_inbox())
+        else {
+            return false;
+        };
+        d.state = TypedState::Unconfirmed;
+        Self::evict(&mut inner);
+        drop(inner);
+        self.wake.notify_one();
+        true
+    }
+
+    /// Issue #2736: move press `id`'s can't-check clock `by` into the past,
+    /// for a test of what happens once it is overdue.
+    #[cfg(test)]
+    pub(crate) fn backdate_cannot_check(&self, id: &str, by: std::time::Duration) {
+        if let Some(since) = self
+            .lock()
+            .deliveries
+            .get_mut(id)
+            .and_then(|d| d.cannot_check_since.as_mut())
+        {
+            *since = since
+                .checked_sub(by)
+                .expect("the clock reaches back that far");
+        }
+    }
+
+    /// Issue #2736: typed press `id`, claimed by [`Self::claim_inbox_post`],
+    /// was posted to its agent's inbox as `inbox_id`: it ends, and its ledger
+    /// shows the inbox route from now on ([`Delivery::ledger`]). Whether it
+    /// was so claimed. Third review (auditor B1): this is the authoritative
+    /// end, recorded as soon as the inbox took the post; the Fleet and card
+    /// records of the press follow it onto the inbox message afterwards, and
+    /// a reader that meets the press ended while a record still names it
+    /// moves that record itself (`follow_to_inbox` in the Fleet store, the
+    /// card store's commit), so it never reads as delivered.
+    pub fn sent_to_inbox(&self, id: &str, inbox_id: String) -> bool {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.claimed_for_inbox())
+        else {
+            return false;
+        };
+        d.route = Route::Inbox;
+        // Ended: what happens to it now is the inbox message's.
+        d.state = TypedState::Delivered;
+        d.inbox_claimed = false;
+        d.inbox_id = Some(inbox_id.clone());
+        // Fifth review (auditor S2-A): remembered past the ended history's
+        // bound, for a card's record of it to follow.
+        inner.handed_off.push_back((id.to_string(), inbox_id));
+        while inner.handed_off.len() > MAX_HANDED_OFF {
+            inner.handed_off.pop_front();
+        }
+        Self::evict(&mut inner);
+        drop(inner);
+        self.wake.notify_one();
+        true
+    }
+
+    /// Issue #2736 (fifth review, auditor S2-A): the inbox message typed
+    /// press `id` was handed over as ([`Self::sent_to_inbox`]), while the
+    /// store remembers the handoff, which it does after the press itself
+    /// rolled out of the ended history ([`MAX_ENDED`]) until the cards'
+    /// refresh no longer needs it ([`Self::keep_handoffs_named`]).
+    pub fn handed_off_to(&self, id: &str) -> Option<String> {
+        let inner = self.lock();
+        inner
+            .handed_off
+            .iter()
+            .rev()
+            .find(|(typed, _)| typed == id)
+            .map(|(_, inbox)| inbox.clone())
+            .or_else(|| {
+                inner
+                    .deliveries
+                    .get(id)
+                    .filter(|d| d.route == Route::Inbox)
+                    .and_then(|d| d.inbox_id.clone())
+            })
+    }
+
+    /// Issue #2736 (fifth review, auditor S2-A): forget each remembered
+    /// handoff whose press no card record names: the cards' refresh moved
+    /// the record onto the inbox message, or the record was pruned, or no
+    /// card recorded the press (a Fleet control's). Called by the cards'
+    /// refresh once it has committed, with every message id a card record
+    /// names.
+    pub fn keep_handoffs_named(&self, named: &std::collections::HashSet<String>) {
+        self.lock()
+            .handed_off
+            .retain(|(typed, _)| named.contains(typed));
+    }
+
+    /// Issue #2736: the inbox did not take typed press `id`, claimed by
+    /// [`Self::claim_inbox_post`]: it ends failed with `reason`. Whether it
+    /// was so claimed.
+    pub fn fail_inbox_claim(&self, id: &str, reason: FailReason) -> bool {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.claimed_for_inbox())
+        else {
+            return false;
+        };
+        d.state = TypedState::Failed;
+        d.inbox_claimed = false;
+        d.fail_reason = Some(reason);
+        Self::evict(&mut inner);
+        drop(inner);
+        self.wake.notify_one();
+        true
     }
 
     /// End `id` in `state` (with `fail` for [`TypedState::Failed`]).
@@ -1532,19 +2002,17 @@ impl TypedDeliveryStore {
     }
 
     /// Cancel `id` while it waits: the cancelled delivery, or the refusal
-    /// code ([`CODE_UNKNOWN_DELIVERY`], [`CODE_NOT_WAITING`]) with its
-    /// current state and failure reason.
-    #[allow(clippy::type_complexity)]
-    pub fn cancel(
-        &self,
-        id: &str,
-    ) -> Result<Delivery, (&'static str, Option<(TypedState, Option<FailReason>)>)> {
+    /// code ([`CODE_UNKNOWN_DELIVERY`], [`CODE_NOT_WAITING`]) with the
+    /// delivery as the refusal found it, read under the same lock (issue
+    /// #2736, fourth review, reviewer S2), so every field of a refusal comes
+    /// from one state.
+    pub fn cancel(&self, id: &str) -> Result<Delivery, (&'static str, Option<Box<Delivery>>)> {
         let mut inner = self.lock();
         let Some(d) = inner.deliveries.get_mut(id) else {
             return Err((CODE_UNKNOWN_DELIVERY, None));
         };
         if d.state != TypedState::Waiting {
-            return Err((CODE_NOT_WAITING, Some((d.state, d.fail_reason))));
+            return Err((CODE_NOT_WAITING, Some(Box::new(d.clone()))));
         }
         d.state = TypedState::Cancelled;
         d.wait_reason = None;
@@ -2241,6 +2709,216 @@ mod tests {
             (None, None, None),
             "no admission-time state read as current"
         );
+    }
+
+    fn fleet_inbox_post() -> InboxPost {
+        InboxPost {
+            reason: "fleet-view-message",
+            subject: "fleet view message".into(),
+            body: "Message from the user in Fleet: hi".into(),
+        }
+    }
+
+    /// Scenario: Read the inbox-fallback bound from the daemon's environment value. A positive number of milliseconds replaces the two-minute default; no value, zero or a value that is not a number leaves the default (issue #2736).
+    #[test]
+    fn typed_delivery_the_cannot_check_bound_reads_its_environment_override() {
+        assert_eq!(
+            cannot_check_inbox_after_from(Some("1500".into())),
+            std::time::Duration::from_millis(1500)
+        );
+        for ignored in [
+            None,
+            Some("0".into()),
+            Some("soon".into()),
+            Some(String::new()),
+        ] {
+            assert_eq!(
+                cannot_check_inbox_after_from(ignored.clone()),
+                CANNOT_CHECK_INBOX_AFTER,
+                "{ignored:?}"
+            );
+        }
+    }
+
+    /// Scenario: A typed press waits because the deck can't check that the agent's input box is empty. Before the bound it is not due for the inbox; once it has waited the bound without a break it is, with the post it was given; a wait for a draft the deck read in the box restarts the clock (issue #2736).
+    #[test]
+    fn typed_delivery_a_press_the_deck_cannot_check_for_the_bound_is_due_for_the_inbox() {
+        let store = TypedDeliveryStore::default();
+        let d = store.enqueue("p", "1", "hi".into(), None).unwrap();
+        store.set_inbox_post(&d.id, fleet_inbox_post());
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        let since = store.get(&d.id).unwrap().cannot_check_since.unwrap();
+        assert_eq!(store.inbox_post_due(&d.id, since), None, "not yet");
+        assert_eq!(
+            store.inbox_post_due(
+                &d.id,
+                since + CANNOT_CHECK_INBOX_AFTER - std::time::Duration::from_millis(1)
+            ),
+            None,
+            "just short of the bound"
+        );
+        assert_eq!(
+            store.inbox_post_due(&d.id, since + CANNOT_CHECK_INBOX_AFTER),
+            Some(fleet_inbox_post())
+        );
+        // Asking again for the same reason keeps the clock.
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        assert_eq!(store.get(&d.id).unwrap().cannot_check_since, Some(since));
+        // A draft the deck read holds the press as long as it is there: the
+        // clock stops, and starts again from the next can't-check wait.
+        store.set_waiting("p", "1", WaitReason::InputNotEmpty);
+        assert_eq!(store.get(&d.id).unwrap().cannot_check_since, None);
+        assert_eq!(
+            store.inbox_post_due(&d.id, since + 10 * CANNOT_CHECK_INBOX_AFTER),
+            None,
+            "a draft never sends the press to the inbox"
+        );
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        assert!(store.get(&d.id).unwrap().cannot_check_since.unwrap() >= since);
+    }
+
+    /// Scenario: Two presses wait behind each other for an agent whose box the deck can't check, and the earlier one has no inbox post (a native press, or one queued without it). Only the oldest press's clock runs, the later one waits behind it, and a press with no post is never due (issue #2736).
+    #[test]
+    fn typed_delivery_only_the_oldest_press_with_a_post_runs_the_inbox_clock() {
+        let store = TypedDeliveryStore::default();
+        let first = store.enqueue("p", "1", "one".into(), None).unwrap();
+        let second = store.enqueue("p", "1", "two".into(), None).unwrap();
+        store.set_inbox_post(&second.id, fleet_inbox_post());
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        let later = std::time::Instant::now() + 2 * CANNOT_CHECK_INBOX_AFTER;
+        assert_eq!(store.inbox_post_due(&first.id, later), None, "no post");
+        assert_eq!(store.get(&second.id).unwrap().cannot_check_since, None);
+        assert_eq!(store.inbox_post_due(&second.id, later), None, "behind");
+    }
+
+    /// Scenario: A typed press the deck could not check for the bound is posted to the inbox. It ends, its ledger and a status lookup read the inbox route with the can't-check reason and the inbox message's id, it can no longer be cancelled, and the generation holds no open press, so the doorbell may ring for the inbox message (issue #2736).
+    #[test]
+    fn typed_delivery_a_press_sent_to_the_inbox_reads_as_the_inbox_route() {
+        let store = TypedDeliveryStore::default();
+        let d = store.enqueue("p", "1", "hi".into(), None).unwrap();
+        store.set_inbox_post(&d.id, fleet_inbox_post());
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        let remembered = accepted_typed("r", &store.get(&d.id).unwrap());
+        assert!(
+            !store.sent_to_inbox(&d.id, "m-unclaimed".into()),
+            "only a claimed press ends on the inbox"
+        );
+        let since = store.get(&d.id).unwrap().cannot_check_since.unwrap();
+        let claim = store
+            .claim_inbox_post(&d.id, since + CANNOT_CHECK_INBOX_AFTER)
+            .expect("due");
+        assert_eq!(claim.post(), &fleet_inbox_post());
+        assert!(store.sent_to_inbox(&d.id, "m-inbox".into()));
+        drop(claim);
+        assert!(!store.sent_to_inbox(&d.id, "m-again".into()), "once");
+        assert!(!store.has_open("p", "1"));
+        assert_eq!(
+            store.get(&d.id).unwrap().ledger(),
+            TypedLedger::inbox(Some(InboxReason::CannotCheckInput))
+        );
+        let status = store.current_status(remembered);
+        assert_eq!(status.route, Some(Route::Inbox));
+        assert_eq!(status.inbox_reason, Some(InboxReason::CannotCheckInput));
+        assert_eq!(status.delivery_id.as_deref(), Some("m-inbox"));
+        assert_eq!((status.state, status.wait_reason), (None, None));
+        assert_eq!(store.cancel(&d.id).unwrap_err().0, CODE_NOT_WAITING);
+        assert_eq!(
+            serde_json::to_value(InboxReason::CannotCheckInput).unwrap(),
+            "cannot_check_input"
+        );
+    }
+
+    /// A typed press to pane `p`, agent `1`, waiting with an inbox post
+    /// because the deck can't check its box, and the instant it is overdue.
+    fn overdue_press(store: &TypedDeliveryStore) -> (Delivery, std::time::Instant) {
+        let d = store.enqueue("p", "1", "hi".into(), None).unwrap();
+        store.set_inbox_post(&d.id, fleet_inbox_post());
+        store.set_waiting("p", "1", WaitReason::CannotCheckInput);
+        let since = store.get(&d.id).unwrap().cannot_check_since.unwrap();
+        (d, since + CANNOT_CHECK_INBOX_AFTER)
+    }
+
+    /// Scenario: The user cancels a typed press that has waited past the inbox bound, before the deck claims it for the inbox. The claim then finds nothing to take, so nothing is posted, and the press stays cancelled (issue #2736, second review: auditor B1, reviewer B2.2).
+    #[test]
+    fn typed_delivery_a_cancel_before_the_inbox_claim_means_nothing_is_posted() {
+        let store = TypedDeliveryStore::default();
+        let (d, overdue) = overdue_press(&store);
+        assert_eq!(
+            store.inbox_post_due(&d.id, overdue),
+            Some(fleet_inbox_post())
+        );
+        assert!(store.cancel(&d.id).is_ok(), "the cancel wins");
+        assert!(
+            store.claim_inbox_post(&d.id, overdue).is_none(),
+            "nothing to post"
+        );
+        assert!(!store.sent_to_inbox(&d.id, "m-inbox".into()));
+        assert!(!store.fail_inbox_claim(&d.id, FailReason::NotTaken));
+        assert_eq!(store.get(&d.id).unwrap().state, TypedState::Cancelled);
+    }
+
+    /// Scenario: The deck claims an overdue typed press for the inbox, and the user then presses Cancel, while the agent's other waiting presses fail and the driver asks to type it. The cancel is refused as no longer waiting, nothing else moves the claimed press, and it ends on the inbox route with the inbox message's id (issue #2736, second review: auditor B1, reviewer B2.2).
+    #[test]
+    fn typed_delivery_a_claimed_inbox_handoff_refuses_a_cancel() {
+        let store = TypedDeliveryStore::default();
+        let (d, overdue) = overdue_press(&store);
+        let _claim = store.claim_inbox_post(&d.id, overdue).expect("due");
+        assert!(
+            store.claim_inbox_post(&d.id, overdue).is_none(),
+            "claimed once"
+        );
+        let (code, current) = store.cancel(&d.id).unwrap_err();
+        assert_eq!(code, CODE_NOT_WAITING);
+        assert_eq!(
+            current.map(|d| (d.state, d.fail_reason)),
+            Some((TypedState::Typing, None))
+        );
+        assert!(!store.start_typing(&d.id), "not typed as well");
+        assert!(
+            store
+                .fail_waiting("p", "1", FailReason::AgentGone, None)
+                .is_empty(),
+            "no waiting-only change takes it"
+        );
+        store.fail_waiting_one(&d.id, FailReason::ViewReplaced);
+        store.set_waiting("p", "1", WaitReason::AgentBusy);
+        let claimed = store.get(&d.id).unwrap();
+        assert_eq!(
+            (claimed.state, claimed.wait_reason),
+            (TypedState::Typing, None)
+        );
+        assert!(store.sent_to_inbox(&d.id, "m-inbox".into()));
+        let ended = store.get(&d.id).unwrap();
+        assert_eq!(ended.route, Route::Inbox);
+        assert_eq!(ended.inbox_id.as_deref(), Some("m-inbox"));
+        assert!(!ended.inbox_claimed);
+        assert!(!store.has_open("p", "1"));
+    }
+
+    /// Scenario: The deck claims an overdue typed press for the inbox and the inbox refuses the post. The claimed press ends failed with the reason given, stays on the typed route with no inbox message, and a press the deck never claimed cannot be failed this way (issue #2736, second review: auditor B1).
+    #[test]
+    fn typed_delivery_a_failed_inbox_post_fails_the_claimed_press() {
+        let store = TypedDeliveryStore::default();
+        let (d, overdue) = overdue_press(&store);
+        assert!(
+            !store.fail_inbox_claim(&d.id, FailReason::NotTaken),
+            "a waiting press is not the claim's"
+        );
+        assert_eq!(store.get(&d.id).unwrap().state, TypedState::Waiting);
+        let _claim = store.claim_inbox_post(&d.id, overdue).expect("due");
+        assert!(store.fail_inbox_claim(&d.id, FailReason::AgentGone));
+        let failed = store.get(&d.id).unwrap();
+        assert_eq!(
+            (failed.state, failed.fail_reason, failed.route),
+            (
+                TypedState::Failed,
+                Some(FailReason::AgentGone),
+                Route::Typed
+            )
+        );
+        assert_eq!(failed.inbox_id, None);
+        assert!(!store.sent_to_inbox(&d.id, "m-late".into()), "ended once");
+        assert!(!store.has_open("p", "1"));
     }
 
     /// Fill a request table to exactly [`MAX_REMEMBERED_REQUESTS`] answered
