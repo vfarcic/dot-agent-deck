@@ -6766,6 +6766,21 @@ fn admit_inbox_component_with(
     evidence: Evidence,
     lookups: &ProcessLookups,
 ) -> Result<Option<u32>, ComponentRefusal> {
+    // PRD #2662 M2: a connection this daemon made itself, with no host's word
+    // on who opened it, is a hook relayed from an agent host
+    // (`agent_link::remote_pty`). Its agent's processes live in another
+    // machine's process table, so a receiver it names is a pid that means
+    // nothing here, and is not taken: without this, the walks below would
+    // admit any ancestor of the daemon as that receiver. Review B2: only on
+    // this local path, where `peer.pid` is a pid of this machine; a host's
+    // word ([`admit_inbox_component_from`]) names pids of its own namespace,
+    // one of which may share this daemon's number.
+    if used_as == ComponentUse::Receiver
+        && claimed.is_some()
+        && peer.is_some_and(|peer| peer.pid == std::process::id())
+    {
+        return Err(ComponentRefusal::Unidentified);
+    }
     let admitted = admit_component(
         peer,
         claimed,
@@ -6999,14 +7014,6 @@ fn admit_component(
         (None, None) if required => return Err(ComponentRefusal::NotMember),
         (Some(None), None) if required => return Err(ComponentRefusal::Unidentified),
         (_, None) => {}
-    }
-    // PRD #2662 M2: a connection this daemon made itself is a hook relayed
-    // from an agent host (`agent_link::remote_pty`). Its agent's processes
-    // live in another machine's process table, so a receiver it names is a
-    // pid that means nothing here, and is not taken: without this, the walks
-    // below would admit any ancestor of the daemon as that receiver.
-    if used_as == ComponentUse::Receiver && claimed.is_some() && peer.pid == std::process::id() {
-        return Err(ComponentRefusal::Unidentified);
     }
     let Some(claimed) = claimed.filter(|_| used_as == ComponentUse::Receiver) else {
         return Ok(claimed);
@@ -10977,6 +10984,68 @@ mod quota_admission_tests {
             state.sessions["s"].status,
             crate::state::SessionStatus::Blocked
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod remote_admission_tests {
+    use super::*;
+    use spec::spec;
+
+    /// `substrate/mail/004`: a receiver inside an agent host whose pid, in
+    /// the host's own pid namespace, equals this daemon's is admitted (review
+    /// B2): the "a connection the daemon made itself" refusal is the local
+    /// path's, where a pid means a process on this machine.
+    ///
+    /// Scenario: An agent host reports that the process opening a mail-receiver hook connection has the same number as the daemon's own pid, as a process in the actor's pid namespace can, below the agent's root process. The daemon admits it as the agent's receiver; the same connection arriving locally with no host's word, from the daemon's own pid, is still refused.
+    #[spec("substrate/mail/004")]
+    #[test]
+    fn mail_004_a_remote_receiver_sharing_the_daemons_pid_is_admitted() {
+        use crate::agent_link::frame::PeerProc;
+        use crate::agent_link::mail::RemotePeer;
+        let daemon = std::process::id();
+        let (root, hook_shell) = (daemon.wrapping_add(7), daemon.wrapping_add(9));
+        assert!(root > 1 && hook_shell > 1 && root != daemon && hook_shell != daemon);
+        let remote = RemotePeer {
+            root: Some(root),
+            chain: vec![
+                PeerProc {
+                    pid: daemon,
+                    ppid: hook_shell,
+                    exe: Some("/usr/local/bin/dot-agent-deck".into()),
+                },
+                PeerProc {
+                    pid: hook_shell,
+                    ppid: root,
+                    exe: Some("/bin/sh".into()),
+                },
+                PeerProc {
+                    pid: root,
+                    ppid: 1,
+                    exe: Some("/usr/local/bin/claude".into()),
+                },
+            ],
+        };
+        let admitted = admit_inbox_component_from(
+            None,
+            Some(&remote),
+            Some(daemon),
+            Some(root),
+            ComponentUse::Receiver,
+            Evidence::Required,
+        );
+        assert!(
+            matches!(admitted, Ok(Some(_))),
+            "a receiver in the actor is not this daemon's own process: {admitted:?}"
+        );
+        let local = admit_inbox_component(
+            AcceptedPeer::accept(Some(daemon), Some(true)),
+            Some(daemon),
+            None,
+            ComponentUse::Receiver,
+            Evidence::BestEffort,
+        );
+        assert_eq!(local, Err(ComponentRefusal::Unidentified));
     }
 }
 
