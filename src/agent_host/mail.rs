@@ -19,6 +19,11 @@
 //!   the record reaches the daemon first), every [`FLUSH_EVERY`], and for a
 //!   [`Mail::Sync`], whose [`Mail::Synced`] follows only a whole scan of the
 //!   spool that started after the sync arrived.
+//! - The records waiting for the daemon weigh at most [`HOST_MAIL_BYTES`]
+//!   (review NB1): past it the host sends no more and scans no further until
+//!   the daemon acknowledges some, and a scan that had to leave a record
+//!   unsent answers no sync, so a [`Mail::Synced`] never passes a record the
+//!   host did not keep for the daemon.
 //! - A message too long for the agent's hand-overs comes whole
 //!   ([`Mail::Copy`]) and is kept as a file in the agent's own home, which
 //!   the hand-over names, before anything the daemon sent after it reaches
@@ -39,6 +44,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent_link::frame::{Mail, PeerProc, Sequenced};
+use crate::agent_link::log::HOST_MAIL_BYTES;
 use crate::agent_link::mail::{MAX_COPIES, copy_name};
 use crate::agent_link::session::LinkEnd;
 use crate::inbox_receipt::{
@@ -79,6 +85,9 @@ struct Room {
     copies: Option<PathBuf>,
     /// The copies written, by file name, oldest first.
     written: std::collections::VecDeque<String>,
+    /// The most the records waiting in the link's log may weigh:
+    /// [`HOST_MAIL_BYTES`], smaller in tests.
+    mail_cap: usize,
 }
 
 struct GenRoom {
@@ -98,6 +107,10 @@ struct GenRoom {
     /// A sync is answered only by such a scan: one that could not read a
     /// record must not tell the daemon the record is absent.
     last_clean: Option<u64>,
+    /// Review NB1: the scan in progress found a record it could not send,
+    /// the link's log holding [`Room::mail_cap`] of records already; it
+    /// answers no sync, and the next scan finds that record again.
+    withheld: bool,
 }
 
 impl Mailroom {
@@ -109,6 +122,18 @@ impl Mailroom {
         base: PathBuf,
         copies: Option<PathBuf>,
         agent_uid: Option<u32>,
+    ) -> Self {
+        Self::start_capped(link, base, copies, agent_uid, HOST_MAIL_BYTES)
+    }
+
+    /// [`Self::start`] with the records waiting in the link's log kept under
+    /// `mail_cap` bytes.
+    fn start_capped(
+        link: Arc<LinkEnd>,
+        base: PathBuf,
+        copies: Option<PathBuf>,
+        agent_uid: Option<u32>,
+        mail_cap: usize,
     ) -> Self {
         let (jobs, rx) = std::sync::mpsc::channel::<Job>();
         let spawned = std::thread::Builder::new()
@@ -122,6 +147,7 @@ impl Mailroom {
                     gens: HashMap::new(),
                     copies,
                     written: std::collections::VecDeque::new(),
+                    mail_cap,
                 };
                 if let Err(why) = become_agent(agent_uid) {
                     tracing::warn!(why, "agent host: the receipt spool cannot run as the agent");
@@ -221,6 +247,7 @@ impl Room {
                 at_boundary: true,
                 pending: Vec::new(),
                 last_clean: None,
+                withheld: false,
             },
         );
         Some(spool.instance_path())
@@ -374,31 +401,53 @@ impl Room {
 
     /// Scan `generation`'s spool, send each record not sent yet, then
     /// answer each sync a whole scan since its arrival covers.
+    ///
+    /// Review NB1: the records waiting in the link's log weigh at most
+    /// [`Self::mail_cap`]. With that much waiting nothing is scanned; a scan
+    /// that meets a record past it leaves the record unsent (and unremembered,
+    /// so the next scan finds it again), stops, and answers no sync.
     fn flush(&mut self, generation: u32) {
+        let waiting = self.link.with_out(|out| out.record_bytes());
         let Some(gen_room) = self.gens.get_mut(&generation) else {
             return;
         };
         let Some(scanner) = gen_room.scanner.as_mut() else {
             return;
         };
+        if waiting >= self.mail_cap {
+            tracing::debug!(
+                waiting,
+                "agent host: the daemon has not acknowledged the records sent; scanning waits"
+            );
+            return;
+        }
         let mut found = Collect {
             sent: &mut gen_room.sent,
             new: Vec::new(),
+            room: self.mail_cap - waiting,
+            withheld: false,
         };
         let mut passes = 0;
         loop {
             let pass = scanner.pass(&mut found);
             passes += 1;
+            gen_room.withheld |= found.withheld;
             if pass.ended {
                 gen_room.cycles += 1;
                 gen_room.at_boundary = true;
-                if pass.complete {
+                let withheld = std::mem::take(&mut gen_room.withheld);
+                if pass.complete && !withheld {
                     gen_room.last_clean = Some(gen_room.cycles);
                 } else {
                     tracing::debug!(
-                        error = pass.error.as_deref().unwrap_or("unknown"),
-                        "agent host: a scan of the receipt spool met an error; no sync is answered by it"
+                        error = pass.error.as_deref().unwrap_or("none"),
+                        withheld,
+                        "agent host: a scan of the receipt spool met an error or left a record unsent; no sync is answered by it"
                     );
+                    // Review NN2: a scan that met an error, or had no room,
+                    // is not repeated in this flush; the next one tries
+                    // again.
+                    break;
                 }
                 let wanted = gen_room
                     .pending
@@ -411,7 +460,7 @@ impl Room {
                 }
             } else {
                 gen_room.at_boundary = false;
-                if passes >= PASSES_PER_FLUSH {
+                if found.withheld || passes >= PASSES_PER_FLUSH {
                     break;
                 }
             }
@@ -498,6 +547,23 @@ impl Sent {
 struct Collect<'a> {
     sent: &'a mut Sent,
     new: Vec<RecordBody>,
+    /// What the records not sent yet may still weigh (review NB1).
+    room: usize,
+    /// A record found did not fit in `room`, and was left unsent.
+    withheld: bool,
+}
+
+/// What one record weighs in the link's log.
+fn record_weight(body: &RecordBody) -> usize {
+    Sequenced::Mail(Mail::Record {
+        generation: 0,
+        msg: body.msg.clone(),
+        a: body.a,
+        e: body.e,
+        stage: body.stage,
+        cap: body.cap.clone(),
+    })
+    .weight()
 }
 
 impl Admit for Collect<'_> {
@@ -506,12 +572,19 @@ impl Admit for Collect<'_> {
     }
 
     fn admit(&mut self, body: &RecordBody) -> Admission {
-        if self.sent.insert(body.key()) {
-            self.new.push(body.clone());
-            Admission::Admitted
-        } else {
-            Admission::Duplicate
+        if self.sent.contains(&body.key()) {
+            return Admission::Duplicate;
         }
+        let weight = record_weight(body);
+        if self.withheld || weight > self.room {
+            // Not remembered as sent: the next scan with room sends it.
+            self.withheld = true;
+            return Admission::NotIssued;
+        }
+        self.room -= weight;
+        self.sent.insert(body.key());
+        self.new.push(body.clone());
+        Admission::Admitted
     }
 
     fn check(&mut self, body: &RecordBody) -> Admission {
@@ -946,5 +1019,66 @@ mod tests {
             std::fs::read_to_string(copies.join(&name)).unwrap(),
             "the whole message"
         );
+    }
+
+    /// Scenario: An agent in Substrate fills its receipt spool with many forged records while the daemon acknowledges nothing (the link is cut). The host keeps no more than its bound of records waiting for the daemon, however many scans pass, and answers no sync while a record is left unsent; once the daemon acknowledges, the rest go and the sync is answered after them.
+    #[spec("substrate/mail/012")]
+    #[tokio::test]
+    async fn mail_012_records_waiting_for_the_daemon_stay_under_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let one = Sequenced::Mail(Mail::Record {
+            generation: 1,
+            msg: "m-00".into(),
+            a: 1,
+            e: 1,
+            stage: RecordStage::Committed,
+            cap: Cap([1; 16]).hex(),
+        })
+        .weight();
+        let cap = one * 5;
+        let room = Mailroom::start_capped(Arc::clone(&link), base, None, None, cap);
+        let instance = room
+            .open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        let agent = crate::inbox_oneshot::open_pinned(&instance, "worker", "agent-1").unwrap();
+        let forged = 23;
+        for n in 0..forged {
+            agent
+                .publish(&committed(&format!("m-{n:02}")), &Cap([1; 16]))
+                .unwrap();
+        }
+        room.apply(Mail::Sync {
+            generation: 1,
+            n: 7,
+        })
+        .await;
+        let answered = |link: &LinkEnd| {
+            mails(link)
+                .iter()
+                .any(|m| matches!(m, Mail::Synced { n: 7, .. }))
+        };
+        for _ in 0..10 {
+            room.flush().await;
+            let waiting = link.with_out(|out| out.record_bytes());
+            assert!(waiting <= cap, "{waiting} > {cap}");
+        }
+        assert_eq!(records(&link).len(), 5, "{:?}", records(&link));
+        assert!(!answered(&link), "a sync passed records left unsent");
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..20 {
+            seen.extend(records(&link));
+            if answered(&link) {
+                break;
+            }
+            link.ack_for_test(link.out_range().1);
+            room.flush().await;
+            assert!(link.with_out(|out| out.record_bytes()) <= cap);
+        }
+        seen.extend(records(&link));
+        assert!(answered(&link), "the sync is answered once everything went");
+        assert_eq!(seen.len(), forged, "{seen:?}");
     }
 }

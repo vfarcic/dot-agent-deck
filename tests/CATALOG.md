@@ -21119,6 +21119,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** that the inbox attaches the check when it makes a generation (`substrate/mail/001`'s cut tests depend on it end to end), or the store's admission after the file is written (`inbox/receipt/*`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/mail/012 — Records waiting for the daemon stay under the host's bound, and a sync waits for the rest.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none (the test publishes forged records as the agent's receiver would).
+- **Asserts:** with 23 records in the spool, a cap of five records' weight and nothing acknowledged, ten flushes leave the log's records at or under the cap and exactly five sent, and a pending `MAIL {sync}` is not answered; acknowledging lets later flushes send the rest until every record has been sent, and the sync is answered.
+- **Does not assert:** the production 1 MiB cap's size (the test passes a small one), or a link cut end to end (the test simply never acknowledges).
+- **Platform coverage:** mac+linux.
+
 #### substrate/doorbell
 
 ##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.

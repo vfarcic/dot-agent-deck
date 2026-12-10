@@ -33,6 +33,13 @@ pub const DAEMON_LOG_BYTES: usize = 256 << 10;
 /// until the daemon has caught up.
 pub const HOST_CONN_BYTES: usize = 4 << 20;
 
+/// The host's outbound log keeps at most this many bytes of receipt records
+/// (`MAIL {record}`, [`OutLog::record_bytes`]) waiting for the daemon
+/// (review NB1). They are never shed either: past it, the host's mail thread
+/// stops sending records until the daemon has acknowledged some, and
+/// answers no sync meanwhile (`agent_host::mail`).
+pub const HOST_MAIL_BYTES: usize = 1 << 20;
+
 /// What a log does when it is full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
@@ -86,6 +93,8 @@ pub struct OutLog {
     in_bytes: usize,
     /// What the kept logical connection entries weigh.
     conn_bytes: usize,
+    /// What the kept receipt records weigh ([`is_record`]).
+    record_bytes: usize,
     hooks: usize,
     bound: Bound,
 }
@@ -99,6 +108,7 @@ impl OutLog {
             bytes: 0,
             in_bytes: 0,
             conn_bytes: 0,
+            record_bytes: 0,
             hooks: 0,
             bound,
         }
@@ -165,6 +175,9 @@ impl OutLog {
         }
         if body.is_conn() {
             self.conn_bytes += body.weight();
+        }
+        if is_record(&body) {
+            self.record_bytes += body.weight();
         }
         if is_hook(&body) {
             self.hooks += 1;
@@ -237,6 +250,9 @@ impl OutLog {
         if body.is_conn() {
             self.conn_bytes -= body.weight();
         }
+        if is_record(body) {
+            self.record_bytes -= body.weight();
+        }
         if is_hook(body) {
             self.hooks -= 1;
         }
@@ -288,6 +304,12 @@ impl OutLog {
         self.conn_bytes
     }
 
+    /// The bytes the kept receipt records (`MAIL {record}`) weigh, which
+    /// the host keeps under [`HOST_MAIL_BYTES`].
+    pub fn record_bytes(&self) -> usize {
+        self.record_bytes
+    }
+
     /// How many entries are kept.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -304,6 +326,10 @@ const GAP_WEIGHT: usize = 64;
 
 fn is_hook(body: &Sequenced) -> bool {
     matches!(body, Sequenced::Event(Event::Hook { .. }))
+}
+
+fn is_record(body: &Sequenced) -> bool {
+    matches!(body, Sequenced::Mail(super::frame::Mail::Record { .. }))
 }
 
 /// The receiver's half: the newest `seq` applied.
