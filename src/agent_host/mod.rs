@@ -832,6 +832,86 @@ pub(crate) fn host_state(running: bool, started_any: bool) -> HostState {
     }
 }
 
+/// Test helpers shared by the host's tests.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// A `python3` to run inside a generation, `None` when there is none.
+    pub(crate) fn python3() -> Option<std::path::PathBuf> {
+        ["/usr/bin/python3", "/bin/python3"]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .chain(std::env::var_os("PATH").into_iter().flat_map(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join("python3"))
+                    .collect::<Vec<_>>()
+            }))
+            .find(|p| p.is_file())
+    }
+
+    /// A shell prefix for a generation's command that relays each
+    /// `(listen, to)` pair in the background: a connection to `listen` is
+    /// carried to `to` from inside the generation, so the host serves it
+    /// (audit M1 serves only the running generation's processes).
+    pub(crate) fn relays(pairs: &[(&std::path::Path, &std::path::Path)]) -> String {
+        const RELAY: &str = r#"import socket,sys,threading
+srv=socket.socket(socket.AF_UNIX)
+srv.bind(sys.argv[1])
+srv.listen(16)
+def pipe(a,b):
+    while True:
+        try:
+            d=a.recv(65536)
+        except OSError:
+            d=b""
+        if not d:
+            try:
+                b.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            return
+        b.sendall(d)
+while True:
+    c,_=srv.accept()
+    t=socket.socket(socket.AF_UNIX)
+    t.connect(sys.argv[2])
+    threading.Thread(target=pipe,args=(c,t),daemon=True).start()
+    threading.Thread(target=pipe,args=(t,c),daemon=True).start()
+"#;
+        let python = python3().expect("python3, to relay the agent's connections in a test");
+        pairs
+            .iter()
+            .map(|(listen, to)| {
+                format!(
+                    "{} -c '{}' {} {} & ",
+                    python.display(),
+                    // No `'` in the script, so it goes in single quotes whole.
+                    RELAY,
+                    listen.display(),
+                    to.display()
+                )
+            })
+            .collect()
+    }
+
+    /// Connect to a relay [`relays`] started, waiting for it to listen.
+    pub(crate) async fn connect(path: &std::path::Path) -> tokio::net::UnixStream {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            match tokio::net::UnixStream::connect(path).await {
+                Ok(stream) => return stream,
+                Err(error) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the relay at {} never listened: {error}",
+                        path.display()
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

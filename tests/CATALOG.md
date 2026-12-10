@@ -20964,6 +20964,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** which of two waiting connections takes a freed slot beyond the semaphore's order, or the backlog length the kernel allows.
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/008 — A peer outside the running generation is refused.
+- **Layer:** L1/fast unit, a real host's hook socket and a real generation in-process (`src/agent_host/agent.rs`).
+- **Agent:** none (`python3` inside the generation as the member; the test process as the outsider).
+- **Asserts:** a line sent by a process of the running generation is relayed as a hook event; a line sent by a process outside it (standing in for one a retired generation left behind) is not relayed, and its connection is closed.
+- **Does not assert:** a real retired generation's orphan (the outsider's ancestry is what matters, and the test process has the same shape), the attach socket (it shares the accept loop), or anything without `python3` (it prints `SKIP:`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.

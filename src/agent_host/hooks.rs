@@ -17,7 +17,8 @@
 //! then), and the fire-and-forget senders already take a bare EOF as done.
 //!
 //! Each socket's directory is `0700` and the socket `0600`, both owned by
-//! the agent's uid, and every peer must run as that uid. A relayed hook
+//! the agent's uid, and every peer must run as that uid and, once a
+//! generation has started, descend from that generation's leader. A relayed hook
 //! connection longer than [`MAX_HOOK_BYTES`] is refused whole, and at most
 //! [`super::conns::CONNECTIONS`] connections are served at once, across this
 //! socket and the attach socket together.
@@ -210,6 +211,19 @@ where
                 tracing::warn!(?uid, allowed, what, "agent host: refused a peer");
                 continue;
             }
+            // Audit M1: the uid is shared with every generation the actor
+            // has run, so a process an earlier one left behind would be
+            // taken for the one running now. Once a generation has started,
+            // only a process descended from its leader is served.
+            if let Some(leader) = host.agent.pgid().and_then(|pgid| u32::try_from(pgid).ok())
+                && !descends_from(std::os::fd::AsRawFd::as_raw_fd(&stream), leader)
+            {
+                tracing::warn!(
+                    what,
+                    "agent host: refused a peer that is not in the running generation"
+                );
+                continue;
+            }
             let served = serve(Arc::clone(&host), stream);
             tokio::spawn(async move {
                 served.await;
@@ -218,6 +232,29 @@ where
         }
     });
     Ok(())
+}
+
+/// The longest ancestry [`descends_from`] walks.
+const MAX_ANCESTRY: usize = 64;
+
+/// Whether the process at the other end of `fd` is `leader` or descends from
+/// it. A process whose parent exited was re-parented away from it, so one
+/// left behind by an ended generation does not descend from a later
+/// generation's leader.
+pub(crate) fn descends_from(fd: std::os::fd::RawFd, leader: u32) -> bool {
+    let Ok(mut pid) = crate::platform::peercred::peer_pid_raw(fd) else {
+        return false;
+    };
+    for _ in 0..MAX_ANCESTRY {
+        if pid == leader {
+            return true;
+        }
+        match crate::platform::proc::parent_pid_of(pid) {
+            Some(ppid) if ppid > 1 && ppid != pid => pid = ppid,
+            _ => return false,
+        }
+    }
+    false
 }
 
 async fn serve_conn(host: Arc<Host>, mut stream: tokio::net::UnixStream) {

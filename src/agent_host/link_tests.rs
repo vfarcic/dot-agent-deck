@@ -180,9 +180,15 @@ async fn the_first_attach_starts_and_a_second_resumes() {
 
     let end = Arc::new(LinkEnd::new(Bound::DAEMON));
     let (tx, mut rx) = session::deliver_queue();
+    // The hook connection below comes from inside the generation, as an
+    // agent's does (audit M1): through a relay it runs.
+    let hook_relay = served.hook_socket.with_file_name("relay-hook.sock");
     end.push(start(
         1,
-        "printf 'pane=%s home=%s\\n' \"$DOT_AGENT_DECK_PANE_ID\" \"$HOME\"; while read l; do echo \"got:$l\"; done",
+        &format!(
+            "{}printf 'pane=%s home=%s\\n' \"$DOT_AGENT_DECK_PANE_ID\" \"$HOME\"; while read l; do echo \"got:$l\"; done",
+            super::test_support::relays(&[(&hook_relay, &served.hook_socket)])
+        ),
     ))
     .unwrap();
     let pump_end = Arc::clone(&end);
@@ -258,9 +264,8 @@ async fn the_first_attach_starts_and_a_second_resumes() {
 
     // A hook connection inside the host becomes one hook event, and the
     // daemon's reply reaches the connection.
-    let hook_socket = served.hook_socket.clone();
     let hook = tokio::spawn(async move {
-        let mut stream = tokio::net::UnixStream::connect(hook_socket).await.unwrap();
+        let mut stream = super::test_support::connect(&hook_relay).await;
         stream.write_all(b"{\"event\":\"x\"}\n").await.unwrap();
         stream.shutdown().await.unwrap();
         let mut reply = Vec::new();
@@ -331,7 +336,22 @@ async fn a_hook_and_an_attach_connection_are_carried_whole() {
     };
     let end = Arc::new(LinkEnd::new(Bound::DAEMON));
     let (tx, mut rx) = session::deliver_queue();
-    end.push(start(1, "echo ready; exec cat")).unwrap();
+    // The connections below come from inside the generation, as an agent's
+    // do (audit M1): through relays it runs.
+    let attach_socket = served.hook_socket.with_file_name(super::ATTACH_SOCKET_NAME);
+    let hook_relay = served.hook_socket.with_file_name("relay-hook.sock");
+    let attach_relay = served.hook_socket.with_file_name("relay-attach.sock");
+    end.push(start(
+        1,
+        &format!(
+            "{}echo ready; exec cat",
+            super::test_support::relays(&[
+                (&hook_relay, &served.hook_socket),
+                (&attach_relay, &attach_socket),
+            ])
+        ),
+    ))
+    .unwrap();
     let pump_end = Arc::clone(&end);
     let pump = tokio::spawn(async move {
         session::pump(
@@ -346,13 +366,12 @@ async fn a_hook_and_an_attach_connection_are_carried_whole() {
     let (mut seen, mut events) = (String::new(), Vec::new());
     output_until(&mut rx, &mut seen, &mut events, |s, _| s.contains("ready")).await;
 
-    let attach_socket = served.hook_socket.with_file_name(super::ATTACH_SOCKET_NAME);
     for (socket, kind) in [
-        (served.hook_socket.clone(), ConnKind::Hook),
-        (attach_socket, ConnKind::Attach),
+        (hook_relay, ConnKind::Hook),
+        (attach_relay, ConnKind::Attach),
     ] {
         let agent = tokio::spawn(async move {
-            let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+            let mut stream = super::test_support::connect(&socket).await;
             stream.write_all(b"request\n").await.unwrap();
             stream.shutdown().await.unwrap();
             let mut reply = Vec::new();
