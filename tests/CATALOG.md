@@ -7786,6 +7786,13 @@ without depending on the config struct API.
 - **Does not assert:** a real agent reading the line (lane 2's `orchestration/route/001` drives real orchestrators through the same CLI); the cause of the cross-routing the issue observed, which this test could not reproduce; the `Delegated` wording beyond the fenced pane and task (`delegate_verdict` unit tests in `src/main.rs`); an older daemon, which names no pane (unit-tested there too).
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `python3` stand-in).
 
+##### orchestration/delegate/054 — A role whose `clear = true` restart failed is not listed as delivered.
+- **Layer:** L1/fast unit (`src/state.rs`, `undelivered_into_error`).
+- **Agent:** none (a delegate reply built in the test).
+- **Asserts:** with two roles delivered and one task abandoned by a failed restart, the reply keeps only the delivered role in `message_ids`, `delivered` and `delivered_panes`, drops the failed role from `superseded`, and its `error` names the failure and the task that did go.
+- **Does not assert:** the restart failure itself or how the CLI prints the reply (`orchestration/delegate/052`'s area).
+- **Platform coverage:** mac+linux.
+
 #### orchestration/work-done
 
 ##### orchestration/work-done/001 — A `work-done` from a worker with NO outstanding delegation is reported to the orchestrator as unsolicited, and does not overwrite the last commissioned report (issue #448).
@@ -20979,6 +20986,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** a hook line that reaches the deck's hook limit only in the chunk that also carries its newline is refused and nothing of it is forwarded; a line of exactly the limit is read.
 - **Does not assert:** the host's own refusal of a whole connection over the limit (`substrate/host`'s area).
+- **Platform coverage:** mac+linux.
+
+##### substrate/commands/004 — An actor's `schedule list` is refused, and its `run-now` and `reload` are bounded.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the stand-in agent on a direct host).
+- **Asserts:** `schedule list` from an agent in Substrate exits nonzero naming schedules and the actor instead of printing the actor's own empty list; with its link cut, and again with the deck's daemon paused, `schedule run-now` and `schedule reload` each exit nonzero within thirty seconds and claim neither a run nor a reload.
+- **Does not assert:** a daemon's answer to an agent's `run-now` (client-only, `control-plane/refuse/001`), or the exact wording of the unconfirmed message.
 - **Platform coverage:** mac+linux.
 
 #### substrate/placement

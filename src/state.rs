@@ -13795,7 +13795,8 @@ pub async fn handle_attested_delegate(
 /// PRD #2662 M3: a `delegate` whose task a failed `clear = true` restart
 /// left undelivered fails, naming why, rather than reporting the task's id
 /// as if it reached the worker. The ids of the tasks that were posted stay
-/// in the reply, and the error says which panes did get theirs.
+/// in the reply, and the error says which panes did get theirs; a role whose
+/// every pane's task was abandoned leaves `delivered` (and `superseded`).
 fn undelivered_into_error(
     response: &mut crate::event::DelegateResponse,
     undelivered: Vec<(String, String)>,
@@ -13803,9 +13804,29 @@ fn undelivered_into_error(
     if undelivered.is_empty() || response.error.is_some() {
         return;
     }
+    let gone = |id: &str| undelivered.iter().any(|(gone, _)| gone == id);
+    response.message_ids.retain(|id| !gone(id));
+    // Review S1: a pane whose task was abandoned did not get it, and a role
+    // none of whose panes got one is not delivered (nor superseded, which
+    // lists only delivered roles).
     response
-        .message_ids
-        .retain(|id| !undelivered.iter().any(|(gone, _)| gone == id));
+        .delivered_panes
+        .retain(|pane| !gone(&pane.message_id));
+    let reached: std::collections::HashSet<String> = response
+        .delivered_panes
+        .iter()
+        .map(|pane| pane.role.clone())
+        .collect();
+    let lost: std::collections::HashSet<String> = response
+        .delivered
+        .iter()
+        .filter(|role| !reached.contains(*role))
+        .cloned()
+        .collect();
+    response.delivered.retain(|role| !lost.contains(role));
+    response
+        .superseded
+        .retain(|worker| !lost.contains(&worker.role));
     let reasons: Vec<String> = undelivered.into_iter().map(|(_, why)| why).collect();
     let mut error = reasons.join("; ");
     if !response.message_ids.is_empty() {
@@ -17815,6 +17836,45 @@ fn question_call(
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// Scenario: An orchestrator delegates to two roles and the `clear = true` worker of one fails to restart, so its task is abandoned. The reply fails naming why, and lists only the role and pane that did get a task as delivered, not the one that failed.
+    #[spec("orchestration/delegate/054")]
+    #[test]
+    fn delegate_054_a_failed_respawn_is_not_listed_as_delivered() {
+        use crate::event::{BusyWorker, DelegateResponse, DeliveredPane};
+        let pane = |role: &str, pane_id: &str, message_id: &str| DeliveredPane {
+            role: role.into(),
+            pane_id: pane_id.into(),
+            message_id: message_id.into(),
+        };
+        let mut response = DelegateResponse {
+            message_ids: vec!["m-coder".into(), "m-tester".into()],
+            delivered: vec!["coder".into(), "tester".into()],
+            delivered_panes: vec![
+                pane("coder", "3", "m-coder"),
+                pane("tester", "4", "m-tester"),
+            ],
+            superseded: vec![BusyWorker {
+                role: "tester".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        undelivered_into_error(
+            &mut response,
+            vec![("m-tester".into(), "the tester could not restart".into())],
+        );
+        assert_eq!(response.message_ids, vec!["m-coder".to_string()]);
+        assert_eq!(response.delivered, vec!["coder".to_string()]);
+        assert_eq!(
+            response.delivered_panes,
+            vec![pane("coder", "3", "m-coder")]
+        );
+        assert!(response.superseded.is_empty(), "{:?}", response.superseded);
+        let error = response.error.expect("the delegate fails");
+        assert!(error.contains("the tester could not restart"), "{error}");
+        assert!(error.contains("m-coder"), "{error}");
+    }
 
     /// PRD #2662 M2: the daemon's first placement notice can arrive before
     /// the client handles its own start's answer; the client's `starting`

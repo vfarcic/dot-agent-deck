@@ -5607,7 +5607,23 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
         ScheduleAction::RunNow { name } => {
             use dot_agent_deck::daemon_client::RunNowOutcome;
             let client = DaemonClient::new(client_attach_socket_path());
-            return match client.run_now(name).await {
+            // Review S3: bounded from a Substrate actor, as its other
+            // requests to the deck are.
+            let ran = match unanswered_in_actor(
+                "schedule run-now",
+                true,
+                ACTOR_REPLY_LIMIT,
+                client.run_now(name),
+            )
+            .await
+            {
+                Ok(ran) => ran,
+                Err(stderr) => {
+                    eprint!("{stderr}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match ran {
                 // PRD #127 C5: report skipped distinctly (still exit 0 — the
                 // task is registered and the request succeeded).
                 Ok(RunNowOutcome::Started) => {
@@ -5626,7 +5642,21 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
         }
         ScheduleAction::Reload => {
             let client = DaemonClient::new(client_attach_socket_path());
-            return match client.reload_schedules().await {
+            let reloaded = match unanswered_in_actor(
+                "schedule reload",
+                true,
+                ACTOR_REPLY_LIMIT,
+                client.reload_schedules(),
+            )
+            .await
+            {
+                Ok(reloaded) => reloaded,
+                Err(stderr) => {
+                    eprint!("{stderr}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match reloaded {
                 Ok(names) => {
                     println!("reloaded; registered: {}", names.join(", "));
                     ExitCode::SUCCESS
@@ -5638,6 +5668,16 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             };
         }
         ScheduleAction::List => {
+            // Review S3: the actor's own schedules file is not the deck's;
+            // listing it would answer "No schedules." about the wrong machine.
+            if dot_agent_deck::agent_link::in_agent_host() {
+                eprintln!(
+                    "Error: this agent runs in a Substrate actor, and schedules are kept on the \
+                     deck's machine: they cannot be listed from here. Ask the person running the \
+                     deck, or run `dot-agent-deck schedule list` there."
+                );
+                return ExitCode::FAILURE;
+            }
             let loaded = LoadedSchedules::load();
             for err in &loaded.errors {
                 eprintln!("warning: skipped malformed entry: {}", err.message);

@@ -2383,6 +2383,77 @@ fn control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused() {
     );
 }
 
+/// Scenario: An agent in a Substrate actor runs `schedule list`, which must fail saying schedules are kept on the deck's machine instead of printing the actor's own empty list. With its link to the deck cut, or the deck's daemon paused, its `schedule run-now` and `schedule reload` must each fail within thirty seconds rather than wait for an answer that does not come.
+#[spec("substrate/commands/004")]
+#[test]
+fn commands_004_actor_schedule_reads_are_refused_or_bounded() {
+    let plane = direct_plane();
+    plane.placed("actor-scheduler", "substrate", None);
+    let listed = plane.cli("actor-scheduler", &["schedule", "list"], false, false);
+    let explanation = format!("{} {}", listed["stdout"], listed["stderr"]).to_lowercase();
+    assert!(
+        listed["code"].as_i64().is_some_and(|c| c != 0)
+            && explanation.contains("schedule")
+            && (explanation.contains("substrate") || explanation.contains("actor")),
+        "an actor's schedule list must be refused with an actor explanation: {listed}"
+    );
+    drop(plane);
+    let mut failures = Vec::new();
+    for offline in [true, false] {
+        let plane = direct_plane();
+        plane.placed("actor-scheduler", "substrate", None);
+        let paused = if offline {
+            let host = PathBuf::from(
+                std::fs::read_to_string(plane.root.path().join("state/sd/actor-scheduler.current"))
+                    .unwrap(),
+            );
+            substrate::cut(&host);
+            None
+        } else {
+            Some(PausedDaemon::new(plane.daemon.pid()))
+        };
+        for args in [
+            vec!["schedule", "run-now", "--name", "actor-run-now-2662"],
+            vec!["schedule", "reload"],
+        ] {
+            let began = std::time::Instant::now();
+            plane.enqueue("actor-scheduler", json!({"args":args}));
+            let answered = common::wait_until(std::time::Duration::from_secs(30), || {
+                plane
+                    .root
+                    .path()
+                    .join("reply-actor-scheduler.json")
+                    .is_file()
+            });
+            if !answered {
+                failures.push(format!(
+                    "cut={offline}, {args:?}: no answer within thirty seconds"
+                ));
+                break;
+            }
+            let reply = plane.reply("actor-scheduler");
+            eprintln!(
+                "cut={offline}, args={args:?}, elapsed={:?}, result={reply}",
+                began.elapsed()
+            );
+            let stdout = reply["stdout"].as_str().unwrap_or_default().to_lowercase();
+            if !reply["code"].as_i64().is_some_and(|c| c != 0)
+                || began.elapsed() >= std::time::Duration::from_secs(30)
+                || stdout.contains("ran ")
+                || stdout.contains("reloaded")
+            {
+                failures.push(format!("cut={offline}, {args:?}: {reply}"));
+            }
+        }
+        drop(paused);
+    }
+    assert!(
+        failures.is_empty(),
+        "an actor's schedule run-now and reload must fail within a bounded wait when the deck cannot answer:\n{}",
+        failures.join("\n")
+    );
+}
+
 /// Scenario: A direct-host agent runs daemon stop --force before the person has granted consent. It must fail with the pending-consent message, register the question under that remote pane, and leave the isolated daemon and agent alive.
 #[spec("control-plane/refuse/002")]
 #[test]
