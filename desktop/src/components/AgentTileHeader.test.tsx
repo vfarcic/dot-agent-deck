@@ -1,11 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot, createFixtureStartedAgent } from "../data/fixture";
 import { mapDesktopSnapshot, type DesktopSnapshotDto } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayIdentity, displayTitle } from "../lib/displayText";
 import type { AgentSession, RuntimeMode } from "../types";
 import { AgentTile } from "./AgentTile";
-import { OutputReader } from "./OutputReader";
 import { tuiStatusWords } from "../test/tuiStatusWords";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>terminal</pre> }));
@@ -31,12 +30,11 @@ function liveAgent(overrides: Partial<DtoAgent>): AgentSession {
   }).agents[0];
 }
 
-function tile(agent: AgentSession, mode: RuntimeMode = "live", voiceNumber?: number) {
-  render(<AgentTile agent={agent} presentation="tile" showDetails={false} mode={mode} voiceNumber={voiceNumber}
-    selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
+function tile(agent: AgentSession, mode: RuntimeMode = "live") {
+  render(<AgentTile agent={agent} mode={mode}
+    tab="terminal"
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-    onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()}
-    onRename={vi.fn(async () => {})} />);
+    onTerminalResize={vi.fn(async () => {})} />);
   return screen.getByRole("article");
 }
 
@@ -116,63 +114,15 @@ describe("the agent tile's header (issue #2001)", () => {
     expect(occurrences(header, "claude")).toBe(1);
   });
 
-  /// Scenario: A live agent the user named "dot-agent-deck" is on the deck with its pull request and inbox badge; its name, its binary, its status and the rename pencil are all on the title's one line, and no second identity line is left under it.
-  it("puts the name, the binary and the rename pencil on one line", () => {
+  /// Scenario: A live agent the user named "dot-agent-deck" is on the deck with its pull request and inbox badge; its name, its binary and its status are all on the title's one line, and no second identity line is left under it.
+  it("puts the name, the binary and the status on one line", () => {
     const card = tile(liveAgent({ displayName: "dot-agent-deck" }));
     const line = card.querySelector(".agent-title-line");
     if (!line) throw new Error("the tile has a title line");
     expect(within(line as HTMLElement).getByRole("heading", { level: 2 })).toHaveTextContent(/^dot-agent-deck$/);
     expect(line).toHaveTextContent("claude");
     expect(line).toHaveTextContent(/working/i);
-    expect(within(line as HTMLElement).getByRole("button", { name: "Rename dot-agent-deck" })).toBeVisible();
     expect(card.querySelector(".agent-identity > div > p:not([class])")).toBeNull();
-  });
-
-  /// Scenario: Press the pencil on the title line of an agent named "dot-agent-deck", type "reviewer" and press Enter; the deck is asked to rename that agent.
-  it("still renames from the pencil on the title line", () => {
-    const onRename = vi.fn(async () => {});
-    render(<AgentTile agent={liveAgent({ displayName: "dot-agent-deck" })} presentation="tile" showDetails={false} mode="live"
-      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
-      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
-    fireEvent.click(screen.getByRole("button", { name: "Rename dot-agent-deck" }));
-    const field = screen.getByRole("textbox", { name: "Rename dot-agent-deck" });
-    fireEvent.change(field, { target: { value: "reviewer" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    expect(onRename).toHaveBeenCalledExactlyOnceWith("7", "reviewer", "header-process-a");
-  });
-
-  /// Scenario: Press the pencil on an agent named "Payment API review", delete the whole name and press Enter, then do the same with only spaces and press the Save button; each time the deck is asked to clear that agent's name, as an empty Rename does in the TUI.
-  it("clears the agent's name when the rename field is saved empty", () => {
-    const onRename = vi.fn(async () => {});
-    render(<AgentTile agent={liveAgent({ displayName: "Payment API review" })} presentation="tile" showDetails={false} mode="live"
-      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
-      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
-    fireEvent.click(screen.getByRole("button", { name: "Rename Payment API review" }));
-    let field = screen.getByRole("textbox", { name: "Rename Payment API review" });
-    fireEvent.change(field, { target: { value: "" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    expect(onRename).toHaveBeenLastCalledWith("7", "", "header-process-a");
-
-    fireEvent.click(screen.getByRole("button", { name: "Rename Payment API review" }));
-    field = screen.getByRole("textbox", { name: "Rename Payment API review" });
-    fireEvent.change(field, { target: { value: "   " } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Payment API review name" }));
-    expect(onRename).toHaveBeenCalledTimes(2);
-    expect(onRename).toHaveBeenLastCalledWith("7", "", "header-process-a");
-  });
-
-  /// Scenario: Press the pencil on an agent named "reviewer" and press Enter without changing the name; the deck is asked nothing.
-  it("asks nothing when the name is saved unchanged", () => {
-    const onRename = vi.fn(async () => {});
-    render(<AgentTile agent={liveAgent({ displayName: "reviewer" })} presentation="tile" showDetails={false} mode="live"
-      selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
-      onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-      onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} onRename={onRename} />);
-    fireEvent.click(screen.getByRole("button", { name: "Rename reviewer" }));
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename reviewer" }), { key: "Enter" });
-    expect(onRename).not.toHaveBeenCalled();
   });
 
   /// Scenario: An agent whose name was cleared in the TUI is listed again with no name; its tile is titled with its agent type, the default, rather than left blank.
@@ -181,14 +131,13 @@ describe("the agent tile's header (issue #2001)", () => {
     expect(within(card).getByRole("heading", { level: 2 })).toHaveTextContent(/^Claude code$/);
   });
 
-  /// Scenario: An orchestration's coder role is on the deck with voice number 3; a screen reader names its tile "3. team / coder" and its controls after "team / coder", the way its title reads, not after its role alone.
+  /// Scenario: An orchestration's coder role is on the deck; a screen reader names its pane "team / coder" and its controls after "team / coder", the way its title reads, not after its role alone.
   it("names the tile and its controls the way the title reads", () => {
     const card = tile(liveAgent({
       displayName: "coder",
       tab: { kind: "orchestration", name: "team", roleIndex: 1, roleName: "coder", isStartRole: false },
-    }), "live", 3);
-    expect(card).toHaveAccessibleName("3. team / coder");
-    expect(within(card).getByRole("button", { name: "Rename team / coder" })).toBeVisible();
+    }));
+    expect(card).toHaveAccessibleName("team / coder");
     expect(within(card).getByRole("tablist")).toHaveAccessibleName("team / coder details");
   });
 
@@ -226,13 +175,10 @@ describe("the agent tile's header (issue #2001)", () => {
 });
 
 describe("the tile's status word (issue #2411)", () => {
-  /// Scenario: A live agent in each status the daemon reports is on the deck, one at a time; its tile, and the output reader opened on it, show the word the TUI's card shows for that status (Thinking, Working and Compacting by name, Error rather than Failed).
-  it("shows the daemon's word on the tile and in the output reader", () => {
+  /// Scenario: A live agent in each status the daemon reports is on the deck, one at a time; its pane shows the word the TUI's card shows for that status (Thinking, Working and Compacting by name, Error rather than Failed).
+  it("shows the daemon's word on the tile", () => {
     for (const [wire, word] of Object.entries(tuiStatusWords())) {
       const agent = liveAgent({ status: wire as DtoAgent["status"] });
-      const { unmount } = render(<OutputReader agent={agent} onClose={vi.fn()} />);
-      expect(screen.getByRole("dialog").querySelector(".status-label")?.textContent, `reader: ${wire}`).toBe(word);
-      unmount();
       const card = tile(agent);
       expect(card.querySelector("header .status-label")?.textContent, `tile: ${wire}`).toBe(word);
       expect(card.querySelector(`header .agent-state-mark.status-${word.replace(" ", "_")}`), `tile mark: ${wire}`).not.toBeNull();

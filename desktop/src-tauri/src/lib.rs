@@ -93,14 +93,13 @@ use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
 use crate::agent_view::{AgentView, RECONCILE_INTERVAL};
-use crate::daemon_bridge::{DaemonLinks, bootstrap, get_snapshot, snapshot_with, trusted_daemon};
+use crate::daemon_bridge::{DaemonLinks, bootstrap, get_snapshot, snapshot_with};
 use crate::dto::{
     BootstrapOptions, ConnectionStatus, DesktopAction, DesktopActionError, DesktopActionResult,
     DesktopAgentOption, DesktopDirectoryListing, DesktopListingOptions, DesktopNewAgentOptions,
-    DesktopNewAgentOrchestrations, DesktopProjectListing, DesktopResolvedProject, DesktopSnapshot,
-    TerminalAttachResult, desktop_agent_registry, map_project_listing, map_resolved_project,
-    mint_desktop_pane_id, safe_message, validate_agent_id, validate_dimensions,
-    validate_pasted_project_path, validate_start_fields,
+    DesktopNewAgentOrchestrations, DesktopSnapshot, TerminalAttachResult, desktop_agent_registry,
+    map_resolved_project, mint_desktop_pane_id, safe_message, validate_agent_id,
+    validate_dimensions, validate_pasted_project_path, validate_start_fields,
 };
 use crate::secrets::{
     KeychainSecretStore, Secret, SecretError, SecretId, SecretStatus, SecretStore,
@@ -867,10 +866,8 @@ fn configured_role_start_options(
 /// does — every role with the command its project config gives it, started on
 /// the deck in the order the preparation listed them.
 ///
-/// Both the New agent launch and the Runs screen's Activate come here (issue
-/// #824): the Runs launch used to build each role's command from desktop agent
-/// profiles, which ran text the project-commands review had never shown, and
-/// now runs the commands the review approved, as the TUI does.
+/// The New agent launch comes here, and runs the commands the project-commands
+/// review approved, as the TUI does (issue #824).
 ///
 /// # How the start role gets its coordinator prompt
 ///
@@ -2059,8 +2056,7 @@ fn typed_cancel_answer(
 /// `fleet-view-message` answers [`FLEET_VIEW_MESSAGE_UNSUPPORTED`].
 ///
 /// Audit round 2's N1: `incarnation` is the daemon process whose listing
-/// drew the field ([`crate::dto::FleetViewsDto::incarnation`]), as
-/// [`desktop_inbox_action`]'s is the one that listed the tile. The message is
+/// drew the field ([`crate::dto::FleetViewsDto::incarnation`]). The message is
 /// sent bound to it, so a successor process that numbered another dispatcher
 /// with the same pane and agent id is sent nothing; one the listing did not
 /// name is refused the same way. It is never learned again at send time.
@@ -3132,55 +3128,6 @@ async fn desktop_get_snapshot(
     Ok(refresh_and_emit(&app, &state.daemon).await)
 }
 
-/// PRD #819 M6: the projects THIS DAEMON knows about.
-///
-/// Every path the desktop offers comes from here or from the user; none is
-/// derived from the desktop's own environment, which is the whole invariant.
-/// An empty listing is a successful answer — "this daemon has nothing live and
-/// its startup cwd is not a project" — and the webview renders its
-/// paste-a-path surface for it rather than an error.
-#[tauri::command]
-async fn desktop_list_projects(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-) -> Result<DesktopProjectListing, String> {
-    ensure_main_webview(&webview)?;
-    let daemon = trusted_daemon(&state.daemon).await?;
-    daemon.require_compatible()?;
-    let listing = daemon
-        .client
-        .list_projects()
-        .await
-        .map_err(|error| safe_message(error.to_string()))?;
-    Ok(map_project_listing(listing))
-}
-
-/// PRD #819 M6: resolve ONE path — a path this daemon listed, or one the user
-/// typed. Read-only, and never a walk.
-///
-/// The reply's `path` is the daemon's canonical spelling and is what the
-/// webview holds from here on: it is the string that goes back on the launch.
-/// The string-shape check in front of it touches no filesystem and could not —
-/// whether a directory is a project is the daemon's answer, on the daemon's
-/// host.
-#[tauri::command]
-async fn desktop_resolve_project(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    path: String,
-) -> Result<DesktopResolvedProject, String> {
-    ensure_main_webview(&webview)?;
-    validate_pasted_project_path(&path)?;
-    let daemon = trusted_daemon(&state.daemon).await?;
-    daemon.require_compatible()?;
-    let project = daemon
-        .client
-        .resolve_project(&path)
-        .await
-        .map_err(|error| safe_message(error.to_string()))?;
-    Ok(map_resolved_project(project))
-}
-
 /// PRD #1223 M4: one directory of the deck `deck_id` names, for the New agent
 /// dialog's directory step.
 ///
@@ -3208,88 +3155,6 @@ async fn desktop_list_directories(
 ) -> Result<DesktopDirectoryListing, String> {
     ensure_main_webview(&webview)?;
     list_directories_on(&state, &deck_id, path, options.unwrap_or_default()).await
-}
-
-/// PRD #1666 §6.4: the desktop's answer to a Retry or Cancel — the daemon's
-/// outcome by its wire spelling (`applied`, `stale`, …), or `unsupported` for
-/// a deck whose daemon predates the verbs.
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DesktopInboxActionResult {
-    outcome: String,
-}
-
-/// PRD #1666 §6.4: the user's Retry (`verb: "retry"`) or Cancel on deck
-/// message `message_id` that agent `agent_id`'s tile in `pane_id` lists, at
-/// the `revision` the tile showed. The deck comes from the request, never the
-/// selection, as for every per-deck verb. A deck that does not advertise the
-/// verbs is answered `unsupported` without being sent one (CLAUDE.md rule 18).
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn desktop_inbox_action(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    agent_id: String,
-    pane_id: String,
-    message_id: String,
-    revision: u64,
-    verb: String,
-    incarnation: Option<String>,
-) -> Result<DesktopInboxActionResult, String> {
-    ensure_main_webview(&webview)?;
-    inbox_action_on(
-        &state,
-        &deck_id,
-        &agent_id,
-        &pane_id,
-        &message_id,
-        revision,
-        &verb,
-        &Incarnation::from(incarnation),
-    )
-    .await
-}
-
-/// [`desktop_inbox_action`] minus the webview.
-///
-/// Bound to `incarnation`, the daemon process that listed the tile (PRD #1666
-/// part 2, G-fix4): a successor that numbered an unrelated agent with this id
-/// is sent nothing.
-#[allow(clippy::too_many_arguments)]
-async fn inbox_action_on(
-    state: &DesktopState,
-    deck_id: &str,
-    agent_id: &str,
-    pane_id: &str,
-    message_id: &str,
-    revision: u64,
-    verb: &str,
-    incarnation: &Incarnation,
-) -> Result<DesktopInboxActionResult, String> {
-    let retry = match verb {
-        "retry" => true,
-        "cancel" => false,
-        _ => return Err("an inbox action is retry or cancel".to_string()),
-    };
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    let request_id = dot_agent_deck::daemon_client::generate_client_id();
-    let answer = daemon
-        .client
-        .bound_to(incarnation.clone())
-        .inbox_action(pane_id, agent_id, message_id, revision, retry, &request_id)
-        .await
-        .map_err(|error| safe_message(error.to_string()))?;
-    let outcome = match answer {
-        GatedQuery::Answered(reply) => serde_json::to_value(reply.outcome)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_string))
-            .unwrap_or_else(|| "unknown".to_string()),
-        GatedQuery::Unsupported => "unsupported".to_string(),
-    };
-    Ok(DesktopInboxActionResult { outcome })
 }
 
 /// PRD #2119: the desktop's answer to Generate config — `sent` with the
@@ -3476,7 +3341,7 @@ async fn desktop_new_agent_options(
 /// error — which the dialog reads as "go back to the deck step" — and nothing
 /// is ever asked of whichever deck happens to be selected.
 ///
-/// A path gets the same string-shape check `desktop_resolve_project` applies
+/// A path gets the string-shape check [`validate_pasted_project_path`] applies
 /// before spending a round trip on it; it touches no filesystem. The dialog
 /// only sends paths a deck listed, so this is defence in depth (audit D2).
 async fn list_directories_on(
@@ -5102,11 +4967,9 @@ async fn desktop_voice_resolve(
         },
         voice::Transcript::new(utterance),
         settings.labels,
-        // Issue #1198: the deck is an experimental surface, so voice neither
-        // offers nor dispatches the way there while it is hidden.
-        dot_agent_deck::features::show_desktop_deck(),
-        // PRD #2557: so is the dashboard's Fleet view, so voice neither sends
-        // its rows to the Commands backend nor resolves to it while hidden.
+        // PRD #2557: the dashboard's Fleet view is an experimental surface, so
+        // voice neither sends its rows to the Commands backend nor resolves to
+        // it while hidden.
         dot_agent_deck::features::show_desktop_fleet_view(),
     )
     .await
@@ -5135,7 +4998,7 @@ struct VoiceDeclaration<'a> {
 /// [`desktop_voice_resolve`] once the live state is read: the decks voice
 /// resolves against, the utterance's outcome, and a switch addressed to the
 /// Deck selector's token. Separate so it runs without a webview or a daemon.
-// Ten: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
+// Nine: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
 #[allow(clippy::too_many_arguments)]
 async fn resolve_declared_utterance(
     resolver: &dyn voice::IntentResolver,
@@ -5146,7 +5009,6 @@ async fn resolve_declared_utterance(
     declared: VoiceDeclaration<'_>,
     transcript: voice::Transcript,
     labels: crate::settings::LabelSharing,
-    show_deck: bool,
     show_fleet_view: bool,
 ) -> Result<voice::VoiceResult, String> {
     let mut decks = voice_decks(observed, declared.deck_step, agents_deck);
@@ -5169,7 +5031,6 @@ async fn resolve_declared_utterance(
         declared.dashboard,
         transcript,
         labels,
-        show_deck,
     )
     .await;
     voice::address_deck_switch(&mut result.outcome, |deck_id| {
@@ -6547,11 +6408,8 @@ async fn desktop_voice_commands(
             .voice
             .unwrap_or_default()
             .labels,
-        // Issue #1198: the list marks the deck's row unavailable while the deck
-        // is hidden, for the same reason the resolver refuses it.
-        dot_agent_deck::features::show_desktop_deck(),
-        // PRD #2557: and lists no Fleet view row while that view is hidden,
-        // as the resolver sends none to the Commands backend.
+        // PRD #2557: the list holds no Fleet view row while that view is
+        // hidden, as the resolver sends none to the Commands backend.
         dot_agent_deck::features::show_desktop_fleet_view(),
     ))
 }
@@ -6564,7 +6422,6 @@ fn voice_discovery(
     directories: Option<&voice::VoiceDirectories>,
     new_agent: Option<&voice::VoiceNewAgent>,
     labels: crate::settings::LabelSharing,
-    show_deck: bool,
     show_fleet_view: bool,
 ) -> Vec<voice::AnnotatedCommand> {
     voice::annotate_for(
@@ -6573,7 +6430,6 @@ fn voice_discovery(
         directories,
         new_agent,
         labels,
-        show_deck,
     )
 }
 
@@ -6663,56 +6519,6 @@ async fn apply_selection(app: &AppHandle, state: &DesktopState) {
         return;
     }
     refresh_and_emit(app, &state.daemon).await;
-}
-
-/// The label a `RenameAgent` action asks for: `None`, which clears the
-/// agent's name, for a name that is empty once trimmed (the TUI's Rename
-/// clears the same way), and the trimmed name otherwise, refused when the
-/// daemon would refuse it.
-fn rename_label(display_name: String) -> Result<Option<String>, String> {
-    let trimmed = display_name.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if !is_valid_display_name(trimmed) {
-        return Err("displayName is invalid, oversized, or contains control characters".into());
-    }
-    Ok(Some(trimmed.to_string()))
-}
-
-/// The `RenameAgent` arm of [`desktop_run_action`] minus the webview: read the
-/// agent's cwd from the deck's listing, then relabel it keeping that cwd.
-///
-/// Both requests are gated on the held client (PRD #1666 part 2), each on its
-/// own connection: a daemon replaced between the listing and the relabel is
-/// classified again before it is sent `SetAgentLabel`, so a refused
-/// replacement that reuses the agent's id is not relabelled.
-///
-/// Both are also bound to `incarnation`, the daemon process that listed the
-/// row the user renamed (G-fix4): a replacement of any build, the same one
-/// included, is sent neither, so it can neither lend the old agent's cwd nor
-/// receive the label on an unrelated agent of its own with the same id.
-async fn rename_agent_action(
-    links: &DaemonLinks,
-    agent_id: &str,
-    display_name: Option<String>,
-    incarnation: &Incarnation,
-) -> Result<(), String> {
-    let daemon = trusted_daemon(links).await?;
-    daemon.require_compatible()?;
-    let client = daemon.client.bound_to(incarnation.clone());
-    let existing_cwd = client
-        .list_agents()
-        .await
-        .map_err(|error| safe_message(error.to_string()))?
-        .into_iter()
-        .find(|record| record.id == agent_id)
-        .ok_or_else(|| format!("agent not found: {agent_id}"))?
-        .cwd;
-    client
-        .set_agent_label(agent_id, display_name, existing_cwd)
-        .await
-        .map_err(|error| safe_message(error.to_string()))
 }
 
 /// A best-effort hint on the close dialog, bounded like the TUI's preview.
@@ -7365,74 +7171,6 @@ struct StartedOrchestration {
     incarnation: Incarnation,
 }
 
-/// [`DesktopAction::ActivateOrchestration`]'s fields, unpacked for
-/// [`activate_orchestration_action`].
-struct ActivateOrchestrationRequest {
-    /// The deck the launch was started on (PRD #1885 review); `None` takes the
-    /// selected deck, refused under All Decks.
-    deck_id: Option<String>,
-    name: String,
-    /// The run's name (issue #1044), absent when the form's Name is empty.
-    display_title: Option<String>,
-    cwd: String,
-    rows: Option<u16>,
-    cols: Option<u16>,
-    config_revision: Option<String>,
-}
-
-/// The Runs screen's orchestration launch ([`DesktopAction::ActivateOrchestration`]).
-///
-/// # It runs the project's configured commands (issue #824)
-///
-/// It is the New agent launch ([`start_orchestration_action`]) with the Runs
-/// screen's deck capture: every role starts with the command the project's
-/// `.dot-agent-deck.toml` gives it, which is the text the project-commands
-/// review showed and the user approved. It used to send commands built from
-/// desktop agent profiles instead, which no review had shown. A deck that
-/// cannot start a role with its configured command (no
-/// `prepared-role-command`) is refused with
-/// [`CONFIGURED_ROLE_COMMAND_UNSUPPORTED`] before anything is prepared, rather
-/// than sent commands of this app's own.
-///
-/// # It launches on the deck it names, else the SELECTED deck, and never under All Decks
-///
-/// A launch that names its deck (the one its review was asked of) goes to
-/// that deck through [`crate::dto::DeckScope::resolve`]. One that names none
-/// goes to the selected deck, and under **All Decks** that refuses before any
-/// deck is contacted (#1083): the selection resolves to the local deck there
-/// only because the plumbing needs an endpoint, and a launch that took it
-/// would start agents on this machine because the user chose every deck.
-/// Split out of the action arm so that property can be driven against a real
-/// daemon (`daemon_bridge::tests::a_runs_launch_under_all_decks_never_reaches_the_local_deck`).
-async fn activate_orchestration_action(
-    state: &DesktopState,
-    request: ActivateOrchestrationRequest,
-) -> Result<StartedOrchestration, DesktopActionError> {
-    let ActivateOrchestrationRequest {
-        deck_id,
-        name,
-        display_title,
-        cwd,
-        rows,
-        cols,
-        config_revision,
-    } = request;
-    let request = validate_orchestration_start(StartOrchestrationRequest {
-        path: cwd,
-        orchestration: name,
-        display_title,
-        config_revision,
-        rows,
-        cols,
-    })?;
-    // ONE capture, before the first await (issue #1116).
-    let scope = match deck_id.as_deref() {
-        Some(deck_id) => crate::dto::DeckScope::resolve(Some(deck_id))?,
-        None => crate::dto::DeckScope::one_selected()?,
-    };
-    start_orchestration_on(state, scope, request).await
-}
-
 /// Launch one of a project's orchestrations on the deck `deck_id` names, the
 /// TUI's way (PRD #1223 M6): prepare with **no task**, then start every role
 /// with the command its config gives it, on that deck.
@@ -7461,7 +7199,7 @@ async fn start_orchestration_action(
 }
 
 /// A [`StartOrchestrationRequest`] whose fields have passed the shape checks
-/// both launches share ([`validate_orchestration_start`]).
+/// in [`validate_orchestration_start`].
 struct ValidatedOrchestrationStart {
     path: String,
     orchestration: String,
@@ -7471,8 +7209,7 @@ struct ValidatedOrchestrationStart {
     cols: u16,
 }
 
-/// The shape checks the New agent launch and the Runs launch share, run
-/// before any deck is contacted.
+/// The New agent launch's shape checks, run before any deck is contacted.
 fn validate_orchestration_start(
     request: StartOrchestrationRequest,
 ) -> Result<ValidatedOrchestrationStart, DesktopActionError> {
@@ -7507,7 +7244,7 @@ fn validate_orchestration_start(
     })
 }
 
-/// Both launches after their deck is captured: prepare with no task, then
+/// The launch after its deck is captured: prepare with no task, then
 /// start every role with the command its project config gives it, on the
 /// deck `scope` names.
 async fn start_orchestration_on(
@@ -7979,7 +7716,7 @@ fn apply_zoom(webview: &Webview, level: settings::ZoomLevel) {
 }
 
 /// PRD #1487 M5: upgrade the daemon of the deck `deck_id` names — the
-/// dashboard card's and the Daemons screen's **Upgrade** on a remote deck, and
+/// dashboard card's **Upgrade** on a remote deck, and
 /// **Replace daemon** on the local one.
 ///
 /// Both run the root crate's one procedure,
@@ -8423,39 +8160,6 @@ async fn desktop_run_action(
             result_agent_incarnation = Some(started.incarnation);
             result_agent_ids = started.agent_ids;
         }
-        DesktopAction::ActivateOrchestration {
-            deck_id,
-            name,
-            display_title,
-            cwd,
-            rows,
-            cols,
-            config_revision,
-        } => {
-            let started = activate_orchestration_action(
-                &state,
-                ActivateOrchestrationRequest {
-                    deck_id,
-                    name,
-                    display_title,
-                    cwd,
-                    rows,
-                    cols,
-                    config_revision,
-                },
-            )
-            .await?;
-            // The target deck directly, as after the New agent launch.
-            if let Some(snapshot) = target_deck_snapshot(&state.daemon, &started.scope).await {
-                emit_snapshot(&app, &snapshot);
-            }
-            state.request_refetch(&started.scope.identity());
-            result_agent_id = Some(started.start_agent_id);
-            result_agent_incarnation = Some(started.incarnation);
-            result_agent_ids = started.agent_ids;
-            result_message =
-                Some("Orchestration activated with the commands in the project's config.".into());
-        }
         DesktopAction::StopAgent {
             deck_id,
             agent_id,
@@ -8543,16 +8247,6 @@ async fn desktop_run_action(
                 ),
                 snapshot,
             });
-        }
-        DesktopAction::RenameAgent {
-            agent_id,
-            display_name,
-            incarnation,
-        } => {
-            validate_agent_id(&agent_id)?;
-            let label = rename_label(display_name)?;
-            rename_agent_action(&state.daemon, &agent_id, label, &incarnation).await?;
-            result_agent_id = Some(agent_id);
         }
         DesktopAction::AttachTerminal {
             agent_id,
@@ -8956,13 +8650,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             desktop_worktree_close_preview,
             desktop_get_snapshot,
-            desktop_list_projects,
-            desktop_resolve_project,
             desktop_new_agent_orchestrations,
             trust_review::desktop_project_trust_state,
             trust_review::desktop_approve_project_trust,
-            trust_review::desktop_project_role_commands_support,
-            trust_review::desktop_set_project_role_commands,
             trust_review::desktop_deny_trust_request,
             agent_permission::desktop_answer_agent_permission,
             agent_permission::desktop_declare_agent_permission_dialog,
@@ -8973,7 +8663,6 @@ pub fn run() {
             desktop_open_install_docs,
             desktop_open_web_page,
             desktop_list_directories,
-            desktop_inbox_action,
             desktop_generate_config,
             desktop_agent_opened,
             agent_cards_consume,
@@ -9101,21 +8790,6 @@ mod tests {
     use std::collections::{HashSet, VecDeque};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-    /// PR #2660: an empty Rename clears the agent's name, as it does in the
-    /// TUI, rather than being refused; a name is trimmed, and one the daemon
-    /// would refuse is still refused here.
-    #[test]
-    fn an_empty_rename_clears_the_name() {
-        assert_eq!(rename_label(String::new()), Ok(None));
-        assert_eq!(rename_label("   ".into()), Ok(None));
-        assert_eq!(
-            rename_label("  Payment API review ".into()),
-            Ok(Some("Payment API review".into()))
-        );
-        assert!(rename_label("bad\u{7}name".into()).is_err());
-        assert!(rename_label("x".repeat(129)).is_err());
-    }
 
     /// A subscription that never delivers an event, as on a quiet deck, and
     /// records when it is dropped.
@@ -9788,7 +9462,7 @@ mod tests {
         let resolver = voice::StubResolver::new().answering(said, answer);
         resolve_declared_utterance(
             &resolver,
-            voice::Screen::Deck,
+            voice::Screen::Overview,
             &[],
             None,
             &[],
@@ -9804,7 +9478,6 @@ mod tests {
             },
             voice::Transcript::new(said),
             crate::settings::LabelSharing::Shared,
-            true,
             true,
         )
         .await
@@ -9875,7 +9548,6 @@ mod tests {
             },
             voice::Transcript::new(said),
             crate::settings::LabelSharing::Shared,
-            true,
             show_fleet_view,
         )
         .await
@@ -9911,7 +9583,6 @@ mod tests {
                 None,
                 None,
                 crate::settings::LabelSharing::Shared,
-                false,
                 show_fleet_view,
             )
         };
@@ -10473,7 +10144,7 @@ mod tests {
         let mut result = voice::handle_utterance(
             &resolver,
             voice::table(),
-            voice::Screen::Deck,
+            voice::Screen::Overview,
             &[],
             &decks,
             None,
@@ -12846,8 +12517,7 @@ command = "configured-planner"
     /// Scenario: the same launch, but the deck reports the start role it just
     /// started as Pi — so the deck seeded it natively, as the TUI's Pi
     /// coordinators are (PRD #201). The client delivers nothing itself, which
-    /// would type the prompt in a second time, and the launch succeeds; the
-    /// Runs screen's refusal of a Pi coordinator is not inherited.
+    /// would type the prompt in a second time, and the launch succeeds.
     #[tokio::test]
     async fn a_configured_launch_leaves_a_pi_coordinators_prompt_to_the_deck() {
         let daemon = FakeOrchestrationDaemon::new([], Ok(()));
@@ -13482,14 +13152,14 @@ command = "configured-planner"
         }
     }
 
-    /// Scenario (PRD #1223 audit V2): the Runs launch's composite failure — the
+    /// Scenario (PRD #1223 audit V2): an orchestration launch's composite failure — the
     /// deck refuses the second role as `stale-preparation` after the first had
     /// started, and the rollback's stop of the first is refused. The sentence
-    /// carries the refusal code the Runs screen translates into "Nothing was
+    /// carries the refusal code the webview translates into "Nothing was
     /// started", so the role that may still be running has to arrive as data
-    /// for the screen to put the cleanup warning first.
+    /// for the webview to put the cleanup warning first.
     #[tokio::test]
-    async fn a_runs_launch_carries_the_roles_its_rollback_could_not_stop_as_data() {
+    async fn an_orchestration_launch_carries_the_roles_its_rollback_could_not_stop_as_data() {
         let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
         daemon.start_results.lock().unwrap().extend([
             Ok("agent-0".to_string()),
@@ -13530,7 +13200,7 @@ command = "configured-planner"
         );
         assert_eq!(failure.unconfirmed_stops, ["planner"]);
         // What `desktop_run_action` rejects with for it: the structured shape,
-        // not the bare string the Runs screen used to classify by substring.
+        // not a bare string the webview would have to classify by substring.
         let message = failure.message.clone();
         match crate::dto::DesktopActionError::launch(failure.message, failure.unconfirmed_stops) {
             crate::dto::DesktopActionError::LaunchCleanup(cleanup) => {
@@ -13538,7 +13208,7 @@ command = "configured-planner"
                 assert_eq!(cleanup.unconfirmed_stops, ["planner"]);
             }
             other => panic!(
-                "a Runs launch with an unconfirmed stop must reject with the structured shape: {other:?}"
+                "a launch with an unconfirmed stop must reject with the structured shape: {other:?}"
             ),
         }
     }

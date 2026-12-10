@@ -2,10 +2,9 @@ import type { Terminal } from "@xterm/xterm";
 import { boundAgentKey } from "./agentKey";
 
 /**
- * Live xterm instances by the composite `(deckId, agentId)`. The Reader overlay
- * pulls readable text out of the terminal's own screen buffer — xterm has
- * already resolved every TUI repaint, cursor jump, and spinner frame, so this
- * is the one place clean output exists without re-parsing ANSI.
+ * Live xterm instances by the composite `(deckId, agentId)`, for the readers
+ * outside `TerminalViewport`: voice's scroll of the open pane, the bridge
+ * applying an attach's grid, and the driver seam below.
  *
  * # Why this is no longer keyed by the bare agent id
  *
@@ -17,7 +16,7 @@ import { boundAgentKey } from "./agentKey";
  * are per-daemon monotonic integers — so both can claim `planner`.
  *
  * Under a bare-id map the second mount's `registerTerminal` overwrote the
- * first's entry, the Reader then snapshotted whichever mounted last under either
+ * first's entry, a lookup then reached whichever mounted last under either
  * pane's heading, and the first pane's unmount cleaned up nothing because the
  * identity check below no longer matched. `registerRefit` had the same shape, so
  * a zoom re-fitted one of the two panes and left the other measuring at the old
@@ -26,7 +25,7 @@ import { boundAgentKey } from "./agentKey";
  * And keyed by the daemon process as well (`boundAgentKey`, PRD #1666 part 2,
  * G-fix7): a restarted deck reuses agent ids, and the bridge applies an attach's
  * grid to the instance it finds here, so a lookup by `(deckId, agentId)` alone
- * reshaped — and the Reader read — the previous process's pane for its
+ * reshaped the previous process's pane for its
  * successor. `incarnation` is required so every caller says which process.
  */
 const terminals = new Map<string, Terminal>();
@@ -58,7 +57,7 @@ export function getTerminal(deckId: string | undefined, agentId: string, incarna
  *
  * The registration is separate from `registerTerminal` even though both happen
  * in the same effect, because the two have different consumers and one of them
- * is allowed to be absent: the Reader overlay needs the terminal and does not
+ * is allowed to be absent: voice's scroll needs the terminal and does not
  * care about fitting, and a future read-only pane could register a terminal
  * with no fit at all.
  */
@@ -146,9 +145,8 @@ export interface SnapshotTerminal {
 
 /**
  * Flatten the terminal's resolved buffer (scrollback + viewport) into plain
- * text. Soft-wrapped rows are re-joined into their logical line so the reader
- * can reflow them at its own width; trailing blank rows below the cursor are
- * dropped.
+ * text for the driver seam below. Soft-wrapped rows are re-joined into their
+ * logical line; trailing blank rows below the cursor are dropped.
  */
 export function terminalSnapshotText(terminal: SnapshotTerminal): string {
   const buffer = terminal.buffer.active;
@@ -164,24 +162,6 @@ export function terminalSnapshotText(terminal: SnapshotTerminal): string {
   return lines.join("\n");
 }
 
-// Control Sequence Introducer + OSC + single-char escapes — enough to make a
-// raw transcript readable when no live terminal exists to snapshot.
-// eslint-disable-next-line no-control-regex
-const ANSI_PATTERN = new RegExp(
-  [
-    "\\x1b\\[[0-9;?]*[ -/]*[@-~]", // CSI sequences (colors, cursor movement, erase)
-    "\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)?", // OSC (window title etc.)
-    "\\x1b[@-_]", // single-char escapes
-    "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]", // stray control bytes (\\n and \\t survive)
-  ].join("|"),
-  "g",
-);
-
-/** Fallback for agents whose terminal is not mounted: strip ANSI from the raw transcript. */
-export function stripAnsi(raw: string): string {
-  return raw.replace(ANSI_PATTERN, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-}
-
 // Issue #953 — the driver tier's one read into the app, and it is compiled out
 // of every other build.
 //
@@ -193,9 +173,9 @@ export function stripAnsi(raw: string): string {
 // replaces `import.meta.env.VITE_DAD_DRIVER_SEAM` with a literal, the branch is
 // then constant-false in any other build and the minifier drops it, and
 // `desktop-web` greps its own `pnpm build` output for `__dadDriver` so a bundle
-// built the ordinary way cannot quietly start carrying it. It exposes the same
-// text the Reader overlay already shows a user, where that text is painted, and
-// it writes nothing.
+// built the ordinary way cannot quietly start carrying it. It exposes the text
+// each terminal shows a user and where that text is painted, and it writes
+// nothing.
 /** xterm's private services, for the driver seam's diagnostics only. */
 function xtermInternals(terminal: Terminal): { _selectionService?: Record<string, unknown> } | undefined {
   return (terminal as unknown as { _core?: ReturnType<typeof xtermInternals> })._core;

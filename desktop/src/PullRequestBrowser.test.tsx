@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto, type PullRequestInfoDto, type VoiceResultDto, type VoiceStatusDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto, type PullRequestInfoDto, type VoiceResultDto, type VoiceStatusDto } from "./lib/bridge";
 import { PrBrowserHostContext, type PrBrowserHost } from "./lib/prBrowser";
 import { PullRequestBadge } from "./components/PullRequestBadge";
 import { pullRequestFromDto, pullRequestLabel } from "./lib/pullRequest";
@@ -71,8 +71,6 @@ function runtime(agents: DesktopAgentDto[], overrides: Partial<DeckRuntimeState>
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: settings.getSettings,
     saveSettings: settings.saveSettings,
@@ -119,6 +117,12 @@ function dispatchOutcome(action: string, invoke: string, transcript: string, sen
 
 const withPr = agent("7", { number: 12345, url: PR_URL, state: "open", review: "review_required" });
 const agentView = { kind: "agent" as const, deckId: DECK, agentId: "7", from: "overview" as const };
+
+/** The pull request badge on Coder `id`'s row of the agent dashboard. */
+const overviewBadge = (id: string) => within(screen.getByRole("row", { name: `Open Coder ${id} agent`, hidden: true })).getByTestId("overview-pr-badge");
+
+/** What voice resolves "open settings" to. */
+const OPEN_SETTINGS = dispatchOutcome("open_settings", "openSettings", "open settings", "Opening settings.");
 
 function renderShell(host: PrBrowserHost, agents: DesktopAgentDto[] = [withPr]) {
   const result = render(
@@ -463,11 +467,11 @@ describe("PRD #1401 — the pull request browser when the host refuses", () => {
   const OTHER_URL = "https://github.com/vfarcic/dot-agent-deck/pull/23456";
   const otherPr = agent("8", { number: 23456, url: OTHER_URL, state: "open" });
 
-  /** Two agents with pull requests on the deck, so a second badge can switch the open page. */
-  function renderDeck(host: PrBrowserHost) {
+  /** Two agents with pull requests on the agent dashboard, so a second row's badge can switch the open page. */
+  function renderDashboard(host: PrBrowserHost) {
     return render(
       <PrBrowserHostContext.Provider value={host}>
-        <DeckShell runtime={runtime([withPr, otherPr], { desktopFeatures: fixtureDesktopFeatures("?experimental=1") })} initialView={{ kind: "deck" }} />
+        <DeckShell runtime={runtime([withPr, otherPr])} initialView={{ kind: "overview" }} />
       </PrBrowserHostContext.Provider>,
     );
   }
@@ -537,11 +541,11 @@ describe("PRD #1401 — the pull request browser when the host refuses", () => {
    */
   it("keeps the shown pull request when a switch to another fails", async () => {
     const { host } = fakeHost();
-    renderDeck(host);
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
+    renderDashboard(host);
+    fireEvent.click(overviewBadge("7"));
     await act(async () => { await Promise.resolve(); });
     host.open.mockRejectedValueOnce(new Error("The pull request browser could not open: navigate failed"));
-    await act(async () => { fireEvent.click(screen.getByTestId("pr-badge-8")); });
+    await act(async () => { fireEvent.click(overviewBadge("8")); });
 
     expect(host.open).toHaveBeenLastCalledWith(OTHER_URL, expect.any(Object));
     const browser = screen.getByTestId("pr-browser");
@@ -556,12 +560,12 @@ describe("PRD #1401 — the pull request browser when the host refuses", () => {
    */
   it("stays closed when a switch settles after Close", async () => {
     const { host } = fakeHost();
-    renderDeck(host);
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
+    renderDashboard(host);
+    fireEvent.click(overviewBadge("7"));
     await act(async () => { await Promise.resolve(); });
     let finishSwitch: () => void = () => undefined;
     host.open.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishSwitch = () => resolve(undefined); }));
-    fireEvent.click(screen.getByTestId("pr-badge-8"));
+    fireEvent.click(overviewBadge("8"));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close pull request" })); });
     expect(screen.queryByTestId("pr-browser")).not.toBeInTheDocument();
 
@@ -573,11 +577,11 @@ describe("PRD #1401 — the pull request browser when the host refuses", () => {
   it("clears a failed first open once a switch succeeds", async () => {
     const { host } = fakeHost();
     host.open.mockRejectedValueOnce(new Error("The pull request browser could not open: no window"));
-    renderDeck(host);
-    await act(async () => { fireEvent.click(screen.getByTestId("pr-badge-7")); });
+    renderDashboard(host);
+    await act(async () => { fireEvent.click(overviewBadge("7")); });
     expect(screen.getByTestId("pr-browser-frame")).toHaveTextContent("no window");
 
-    await act(async () => { fireEvent.click(screen.getByTestId("pr-badge-8")); });
+    await act(async () => { fireEvent.click(overviewBadge("8")); });
     expect(screen.getByTestId("pr-browser")).toHaveAccessibleName("Pull request #23456 for Coder 8");
     expect(screen.getByTestId("pr-browser-frame")).not.toHaveTextContent("no window");
   });
@@ -612,54 +616,14 @@ describe("PRD #1401 — the pull request browser when the host refuses", () => {
   /** Scenario: the same switch succeeds; the toolbar names Coder 8's pull request once the page shows it. */
   it("names the new pull request once a switch succeeds", async () => {
     const { host } = fakeHost();
-    renderDeck(host);
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
+    renderDashboard(host);
+    fireEvent.click(overviewBadge("7"));
     await act(async () => { await Promise.resolve(); });
-    await act(async () => { fireEvent.click(screen.getByTestId("pr-badge-8")); });
+    await act(async () => { fireEvent.click(overviewBadge("8")); });
 
     expect(host.open).toHaveBeenCalledTimes(2);
     expect(host.open).toHaveBeenLastCalledWith(OTHER_URL, expect.any(Object));
     expect(screen.getByTestId("pr-browser")).toHaveAccessibleName("Pull request #23456 for Coder 8");
-  });
-});
-
-describe("PRD #1401 — the deck's own dialogs over the pull request browser", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
-  /**
-   * Scenario: Greptile on PR #1680 — on the deck (experimental), open Coder 7's pull request
-   * from its tile, and press Ctrl+K. The command menu comes up over the
-   * page and takes typing and clicks; closing it leaves the pull request open
-   * and usable. The same holds for the shortcut sheet on `?`.
-   */
-  it.each([
-    ["the command menu", { key: "k", ctrlKey: true }, "Command menu"],
-    ["the shortcut sheet", { key: "?" }, "Control keys"],
-  ])("lets %s take input over the page", async (_what, key, name) => {
-    const { host } = fakeHost();
-    render(
-      <PrBrowserHostContext.Provider value={host}>
-        <DeckShell runtime={runtime([withPr], { desktopFeatures: fixtureDesktopFeatures("?experimental=1") })} initialView={{ kind: "deck" }} />
-      </PrBrowserHostContext.Provider>,
-    );
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
-    expect(screen.getByTestId("pr-browser")).toBeInTheDocument();
-    await act(async () => { await Promise.resolve(); });
-
-    fireEvent.keyDown(document.body, key);
-    const dialog = await screen.findByRole("dialog", { name, hidden: true });
-    await act(async () => { await Promise.resolve(); });
-    expect.soft(dialog.closest("[inert]"), `${name} must take input over the page`).toBeNull();
-    expect.soft(screen.getByTestId("pr-browser")).toHaveAttribute("data-covered", "true");
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.queryByRole("dialog", { name, hidden: true })).not.toBeInTheDocument();
-    const browser = screen.getByTestId("pr-browser");
-    expect(browser).not.toHaveAttribute("data-covered");
-    expect(browser.closest("[inert]")).toBeNull();
   });
 });
 
@@ -906,8 +870,6 @@ describe("PRD #1401 — what close closes with the pull request browser open", (
   });
 
   const CLOSE = dispatchOutcome("close", "closeTopmost", "close", "Closed.");
-  const experimental = { desktopFeatures: fixtureDesktopFeatures("?experimental=1") };
-  const deckPane = { kind: "agent" as const, deckId: DECK, agentId: "7", from: "deck" as const };
 
   function renderAt(host: PrBrowserHost, initialView: Parameters<typeof DeckShell>[0]["initialView"], overrides: Partial<DeckRuntimeState> = {}, said = CLOSE) {
     const voice = voiceRuntime(said);
@@ -919,9 +881,9 @@ describe("PRD #1401 — what close closes with the pull request browser open", (
     return voice;
   }
 
-  async function say(voice: ReturnType<typeof voiceRuntime>, calls: number) {
+  async function say(voice: ReturnType<typeof voiceRuntime>, calls: number, next = CLOSE) {
     if (calls === 1) fireEvent.click(screen.getByTestId("voice-trigger"));
-    else act(() => voice.deliver(CLOSE));
+    else act(() => voice.deliver(next));
     await waitFor(() => expect(voice.resolveVoice).toHaveBeenCalledTimes(calls));
     await act(async () => { await Promise.resolve(); });
   }
@@ -958,7 +920,7 @@ describe("PRD #1401 — what close closes with the pull request browser open", (
   /**
    * Scenario: the same, but "scroll down". With Settings open beneath the
    * pane, the page is in front and scrolls; with Settings opened over the page
-   * from the deck's command menu, the page is behind it and does not move.
+   * by saying "open settings", the page is behind it and does not move.
    */
   it("scrolls the page with Settings beneath it, and not with Settings over it", async () => {
     const scroll = dispatchOutcome("scroll_down", "scrollDown", "scroll down", "Scrolling.");
@@ -975,71 +937,39 @@ describe("PRD #1401 — what close closes with the pull request browser open", (
     cleanup();
 
     const over = fakeHost();
-    const deckVoice = renderAt(over.host, deckPane, experimental, scroll);
+    const overVoice = renderAt(over.host, agentView, {}, OPEN_SETTINGS);
     fireEvent.click(screen.getByTestId("pr-badge-7"));
     await act(async () => { await Promise.resolve(); });
-    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
-    fireEvent.click(await screen.findByRole("button", { name: /Open settings/ }));
+    await say(overVoice, 1);
     await screen.findByTestId("settings-panel");
-    await act(async () => { await Promise.resolve(); });
-    fireEvent.click(screen.getByTestId("voice-trigger"));
-    await waitFor(() => expect(deckVoice.resolveVoice).toHaveBeenCalledTimes(1));
-    await act(async () => { await Promise.resolve(); });
+    await say(overVoice, 2, scroll);
     expect.soft(over.host.scroll, "the page behind Settings does not move").not.toHaveBeenCalled();
     expect(screen.queryAllByText(PULL_REQUEST_COVERED).length, "and voice says why").toBeGreaterThan(0);
   });
 
   /**
-   * Scenario: on the deck, Coder 7's pane is open with its pull request over
-   * it, and the command menu (Ctrl+K) opens Settings or one of the
-   * configuration sheets over the page. That sheet comes up on top and takes
-   * input; "close" closes it, and the page and the pane stay.
+   * Scenario: Coder 7's pane is open with its pull request over it, and saying
+   * "open settings" opens Settings over the page. Settings comes up on top and
+   * takes input; "close" closes it, and the page and the pane stay.
    */
-  it.each([
-    ["Settings", "Open settings", "settings-panel"],
-    ["the agent profiles sheet", "Open agent profiles", "agent-profiles-panel"],
-    ["the projects sheet", "Manage projects", "projects-panel"],
-  ])("closes %s opened over the page, and keeps the page and the pane", async (_what, command, testId) => {
+  it("closes Settings opened over the page, and keeps the page and the pane", async () => {
+    const testId = "settings-panel";
     const { host } = fakeHost();
-    const voice = renderAt(host, deckPane, experimental);
+    const voice = renderAt(host, agentView, {}, OPEN_SETTINGS);
     fireEvent.click(screen.getByTestId("pr-badge-7"));
     await act(async () => { await Promise.resolve(); });
-    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
-    fireEvent.click(await screen.findByRole("button", { name: new RegExp(command) }));
+    await say(voice, 1);
     const sheet = await screen.findByTestId(testId);
     await act(async () => { await Promise.resolve(); });
 
     expect.soft(sheet.closest("[inert]"), "a sheet opened over the page takes input").toBeNull();
     expect.soft(screen.getByTestId("pr-browser"), "and hides the page drawn under it").toHaveAttribute("data-covered", "true");
-    await say(voice, 1);
+    await say(voice, 2);
     expect.soft(screen.queryByTestId(testId), "close must close the sheet on top").not.toBeInTheDocument();
     expect.soft(host.close, "and not the page under it").not.toHaveBeenCalled();
     expect.soft(screen.queryByTestId("pr-browser")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-pane-overlay"), "nor the pane under the page").toBeInTheDocument();
     expect(screen.getByTestId("pr-browser")).not.toHaveAttribute("data-covered");
-  });
-
-  /**
-   * Scenario: on the deck, Coder 7's pane is open with its pull request over
-   * it, and the command menu (Ctrl+K) or the shortcut sheet (?) opens over
-   * the page. "close" closes that dialog, and the page and the pane stay.
-   */
-  it.each([
-    ["the command menu", { key: "k", ctrlKey: true }, "Command menu"],
-    ["the shortcut sheet", { key: "?" }, "Control keys"],
-  ])("closes %s over the page, and keeps the page and the pane", async (_what, key, name) => {
-    const { host } = fakeHost();
-    const voice = renderAt(host, deckPane, experimental);
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
-    await act(async () => { await Promise.resolve(); });
-    fireEvent.keyDown(document.body, key);
-    await screen.findByRole("dialog", { name, hidden: true });
-
-    await say(voice, 1);
-    expect.soft(screen.queryByRole("dialog", { name, hidden: true }), "close must close the dialog on top").not.toBeInTheDocument();
-    expect.soft(host.close, "and not the page under it").not.toHaveBeenCalled();
-    expect.soft(screen.queryByTestId("pr-browser")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-pane-overlay"), "nor the pane under the page").toBeInTheDocument();
   });
 
   /**
@@ -1087,10 +1017,10 @@ describe("PRD #1401 — a failure after a queued switch has landed", () => {
     return { promise, resolve, reject };
   }
 
-  function renderDeck(host: PrBrowserHost) {
+  function renderDashboard(host: PrBrowserHost) {
     render(
       <PrBrowserHostContext.Provider value={host}>
-        <DeckShell runtime={runtime([withPr, otherPr], { desktopFeatures: fixtureDesktopFeatures("?experimental=1") })} initialView={{ kind: "deck" }} />
+        <DeckShell runtime={runtime([withPr, otherPr])} initialView={{ kind: "overview" }} />
       </PrBrowserHostContext.Provider>,
     );
   }
@@ -1103,14 +1033,14 @@ describe("PRD #1401 — a failure after a queued switch has landed", () => {
    */
   it("shows a later switch's failure once an earlier one has landed", async () => {
     const { host } = fakeHost();
-    renderDeck(host);
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
+    renderDashboard(host);
+    fireEvent.click(overviewBadge("7"));
     await act(async () => { await Promise.resolve(); });
     const toOther = deferred();
     const back = deferred();
     host.open.mockImplementationOnce(() => toOther.promise).mockImplementationOnce(() => back.promise);
-    await act(async () => { fireEvent.click(screen.getByTestId("pr-badge-8")); });
-    await act(async () => { fireEvent.click(screen.getByTestId("pr-badge-7")); });
+    await act(async () => { fireEvent.click(overviewBadge("8")); });
+    await act(async () => { fireEvent.click(overviewBadge("7")); });
     expect(host.open).toHaveBeenCalledTimes(3);
 
     await act(async () => { toOther.resolve(); });
@@ -1127,14 +1057,14 @@ describe("PRD #1401 — a failure after a queued switch has landed", () => {
    */
   it("shows a close's failure once an earlier switch has landed", async () => {
     const { host } = fakeHost();
-    renderDeck(host);
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
+    renderDashboard(host);
+    fireEvent.click(overviewBadge("7"));
     await act(async () => { await Promise.resolve(); });
     const toOther = deferred();
     const closing = deferred();
     host.open.mockImplementationOnce(() => toOther.promise);
     host.close.mockImplementationOnce(() => closing.promise);
-    await act(async () => { fireEvent.click(screen.getByTestId("pr-badge-8")); });
+    await act(async () => { fireEvent.click(overviewBadge("8")); });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close pull request" })); });
 
     await act(async () => { toOther.resolve(); });
@@ -1150,15 +1080,15 @@ describe("PRD #1401 — a failure after a queued switch has landed", () => {
    */
   it("does not say an old frame's failure on a new one", async () => {
     const { host } = fakeHost();
-    renderDeck(host);
-    fireEvent.click(screen.getByTestId("pr-badge-7"));
+    renderDashboard(host);
+    fireEvent.click(overviewBadge("7"));
     await act(async () => { await Promise.resolve(); });
     const stale = deferred();
     host.back.mockImplementationOnce(() => stale.promise);
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close pull request" })); });
     expect(screen.queryByTestId("pr-browser")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("pr-badge-8"));
+    fireEvent.click(overviewBadge("8"));
     await act(async () => { await Promise.resolve(); });
 
     await act(async () => { stale.reject(new Error("The old page could not go back")); });
@@ -1232,62 +1162,60 @@ describe("PRD #1401 — an older failure after a newer action", () => {
 
 /**
  * PR #1680 review (Qodo, finding 15) — a sheet is raised over the pane and the
- * pull request page only while one of them is up beneath it, and the command
- * menu it was chosen from, which closes as the sheet opens, is not one.
+ * pull request page only while one of them is up beneath it.
  */
 describe("PRD #1401 — when a sheet is raised", () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
 
-  const experimental = { desktopFeatures: fixtureDesktopFeatures("?experimental=1") };
-
   function renderAt(host: PrBrowserHost, initialView: Parameters<typeof DeckShell>[0]["initialView"], agents: DesktopAgentDto[] = [withPr, agent("8")]) {
+    const voice = voiceRuntime(OPEN_SETTINGS);
     const result = render(
       <PrBrowserHostContext.Provider value={host}>
-        <DeckShell runtime={runtime(agents, experimental)} initialView={initialView} />
+        <DeckShell runtime={runtime(agents, voice.overrides)} initialView={initialView} />
       </PrBrowserHostContext.Provider>,
     );
     return (next: DesktopAgentDto[]) => result.rerender(
       <PrBrowserHostContext.Provider value={host}>
-        <DeckShell runtime={runtime(next, experimental)} initialView={initialView} />
+        <DeckShell runtime={runtime(next, voice.overrides)} initialView={initialView} />
       </PrBrowserHostContext.Provider>,
     );
   }
 
-  async function settingsFromCommandMenu() {
-    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
-    fireEvent.click(await screen.findByRole("button", { name: /Open settings/ }));
+  /** Says "open settings" and waits for the sheet. */
+  async function settingsByVoice() {
+    fireEvent.click(screen.getByTestId("voice-trigger"));
     const sheet = await screen.findByTestId("settings-panel");
     await act(async () => { await Promise.resolve(); });
     return sheet;
   }
 
   /**
-   * Scenario: on a deck with nothing open, Ctrl+K then Open settings. Settings
-   * is not raised and fences nothing: the rail behind it stays live.
+   * Scenario: on the dashboard with nothing open, say "open settings".
+   * Settings is not raised and fences nothing: the rail behind it stays live.
    */
-  it("does not raise a sheet chosen from the command menu on a plain deck", async () => {
+  it("does not raise Settings opened on the plain dashboard", async () => {
     const { host } = fakeHost();
-    renderAt(host, { kind: "deck" });
-    const sheet = await settingsFromCommandMenu();
+    renderAt(host, { kind: "overview" });
+    const sheet = await settingsByVoice();
 
     expect.soft(sheet.parentElement, "nothing fenced is up beneath it").not.toHaveClass("is-raised");
-    expect(screen.getByRole("button", { name: "Dashboard" }).closest("[inert]"), "the deck stays live").toBeNull();
+    expect(screen.getByRole("button", { name: "Dashboard" }).closest("[inert]"), "the dashboard stays live").toBeNull();
   });
 
   /**
-   * Scenario: on the deck with Coder 7's pane and pull request open, Ctrl+K
-   * then Open settings raises Settings over them. Coder 7 then ends: the page
-   * and the pane close, and Settings drops back to where a sheet is drawn,
-   * fencing nothing.
+   * Scenario: with Coder 7's pane and pull request open, saying "open
+   * settings" raises Settings over them. Coder 7 then ends: the page and the
+   * pane close, and Settings drops back to where a sheet is drawn, fencing
+   * nothing.
    */
   it("lowers a raised sheet once what it was raised over has gone", async () => {
     const { host } = fakeHost();
-    const rerenderWith = renderAt(host, { kind: "agent", deckId: DECK, agentId: "7", from: "deck" });
+    const rerenderWith = renderAt(host, agentView);
     fireEvent.click(screen.getByTestId("pr-badge-7"));
     await act(async () => { await Promise.resolve(); });
-    const sheet = await settingsFromCommandMenu();
+    const sheet = await settingsByVoice();
     expect(sheet.parentElement, "raised over the page and the pane").toHaveClass("is-raised");
 
     await act(async () => { rerenderWith([agent("8")]); });
@@ -1340,18 +1268,6 @@ describe("issue #1673 — the four scrolls over an agent's pane", () => {
       await waitFor(() => expect(screen.getByTestId("voice-report")).toHaveTextContent(key === "\x1b[5~" ? "Scrolling up." : "Scrolling down."));
       expect(voice.declareVoiceScreen.mock.calls.some(([declared]) => declared === "agent")).toBe(true);
       expect(host.scroll, "no pull request is open, so nothing reaches the page").not.toHaveBeenCalled();
-    } finally {
-      unregister();
-    }
-  });
-
-  /** Scenario: the same over Coder 7's pane opened from the deck screen: "scroll up" sends it PageUp. */
-  it("sends PageUp over a pane opened from the deck screen", async () => {
-    const terminal = fakeTerminal("alternate");
-    const { sent, unregister } = renderPane(terminal, dispatchOutcome("scroll_up", "scrollUp", "scroll up", "Scrolling up."), { desktopFeatures: fixtureDesktopFeatures("?experimental=1") }, { kind: "agent", deckId: DECK, agentId: "7", from: "deck" });
-    try {
-      fireEvent.click(screen.getByTestId("voice-trigger"));
-      await waitFor(() => expect(sent).toHaveBeenCalledWith(expect.objectContaining({ deckId: DECK, agentId: "7" }), "\x1b[5~"));
     } finally {
       unregister();
     }
@@ -1411,15 +1327,15 @@ describe("issue #1673 — the four scrolls over an agent's pane", () => {
     }
   });
 
-  /** Scenario: on the deck screen with the command menu shown (it is behind the experimental flag), Settings opened over Coder 7's pane from it is in front, so "scroll up" sends the pane nothing and says to close what is over it. */
+  /** Scenario: Settings opened over Coder 7's pane by saying "open settings" is in front, so "scroll up" sends the pane nothing and says to close what is over it. */
   it("sends nothing while Settings is open over the pane", async () => {
     const terminal = fakeTerminal("alternate");
-    const { sent, unregister } = renderPane(terminal, dispatchOutcome("scroll_up", "scrollUp", "scroll up", "Scrolling up."), { desktopFeatures: fixtureDesktopFeatures("?experimental=1") }, { kind: "agent", deckId: DECK, agentId: "7", from: "deck" });
+    const { sent, voice, unregister } = renderPane(terminal, OPEN_SETTINGS);
     try {
-      fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
-      fireEvent.click(await screen.findByRole("button", { name: /Open settings/ }));
-      await act(async () => { await Promise.resolve(); });
       fireEvent.click(screen.getByTestId("voice-trigger"));
+      await screen.findByTestId("settings-panel");
+      await act(async () => { await Promise.resolve(); });
+      act(() => voice.deliver(dispatchOutcome("scroll_up", "scrollUp", "scroll up", "Scrolling up.")));
       await waitFor(() => expect(screen.queryAllByText(/open over the agent's pane, so it was not scrolled/).length).toBeGreaterThan(0));
       expect(sent).not.toHaveBeenCalled();
     } finally {

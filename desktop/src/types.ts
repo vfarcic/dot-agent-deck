@@ -158,10 +158,6 @@ export type InboxAttentionItem = {
   subject: string;
   taskId?: string;
 };
-/** PRD #1666 §6.4: the two user actions on a listed deck message. */
-export type InboxActionVerb = "retry" | "cancel";
-/** PRD #1666 §2: the daemon's answer to Retry or Cancel. */
-export type InboxActionResult = { outcome: string };
 /**
  * PRD #2119 — the answer to Generate config: `sent` once the agent's daemon
  * posted the configuration request to its inbox, `unsupported` from a daemon
@@ -186,29 +182,9 @@ export type AgentBackground = {
 };
 type StageStatus = "queued" | "active" | "passed" | "failed" | "waiting" | "blocked";
 /** PR #2491 decision 2026-11-26 — `card` is the agent pane's Card tab, offered where the agent's daemon shows cards. */
-export type PanelTab = "terminal" | "card" | "diff" | "checks" | "handoffs" | "artifacts";
+export type PanelTab = "terminal" | "card";
 /** The part of the Card tab a pane opened at: a card's references `+N` opens it at the references, its actions `+N` at the actions. */
 export type CardTabSection = "references" | "actions";
-
-/**
- * Which of `AgentTile`'s two presentations to render (PRD #1105 M1).
- *
- * The grid tile and the agent-pane overlay are the SAME component at two
- * sizes, and this is the one prop the differences are derived from — the whole
- * point of the milestone that introduced it is that there is no
- * `AgentTileOverlay`. A string union rather than an `isOverlay` boolean for
- * three reasons a boolean cannot give: a third presentation (#745's deferred
- * group view) arrives as a member rather than as a second boolean, whose four
- * combinations include one that means nothing; `grep -rn '"overlay"'` finds
- * every derivation; and where a derivation is written as a total map or a
- * checked `switch`, an added member fails to compile instead of silently
- * taking a `false` branch.
- *
- * The values name WHERE the pane appears, not how big it is, because not every
- * difference is dimensional — the Reader launcher's fate is an affordance
- * question, not a size one.
- */
-export type AgentPanePresentation = "tile" | "overlay";
 
 export type Verdict = "PASS" | "FIX" | "HUMAN" | "ERROR" | "INFO";
 
@@ -329,17 +305,6 @@ export interface ConnectionView {
    * local".
    */
   selectionFallback?: string;
-  /**
-   * Why the project-aware surfaces — choosing a project, preparing and launching
-   * an orchestration — are unavailable against this deck (PRD #741 M8).
-   *
-   * The daemon's own sentence, derived from what it ADVERTISED in its `Hello`
-   * reply rather than from a version number or a build stamp. Absent means
-   * available, so a screen reads absence as "nothing to say" and not as "unknown
-   * — better disable it": the desktop crate omits the field only when every verb
-   * the launch needs was advertised.
-   */
-  projectActionsReason?: string;
   /**
    * Why the New agent flow cannot start anything on this deck (PRD #1223) —
    * the crate's sentence for a deck that does not advertise
@@ -540,47 +505,6 @@ export type StartDaemonFailure =
   | "check-failed"
   | "not-checked-yet";
 
-/**
- * One project the DAEMON knows about (PRD #819 M6).
- *
- * It replaced `DeckProject`, which was a locally-invented record — a minted id,
- * a free-typed `cwd`, an orchestration name, notes — persisted under
- * `dot-agent-deck.desktop.projects.v1` and used as the source of truth for the
- * launch working directory. Nothing validated it against the daemon's world, so
- * against a remote daemon it named a directory on the wrong machine.
- *
- * There is no id, because the daemon-canonical `path` IS the identity, and no
- * editable fields, because nothing here is stored: a project is a property of
- * the launch being assembled and dies with it.
- */
-export interface DaemonProject {
-  /**
-   * Daemon-canonical absolute path, byte for byte. Sent back verbatim; never
-   * re-spelled, and never rendered — render `displayPath` instead.
-   *
-   * PRD #819 audit fix (P2, finding 1): the desktop crate used to escape and
-   * truncate this value and keep the result as the only copy, so a valid
-   * canonical path carrying a control character, or longer than 2048
-   * characters, was submitted as a *different* path. Identity and display are
-   * now two fields.
-   */
-  path: string;
-  /** `path`, escaped and bounded for rendering. Never sent anywhere. */
-  displayPath: string;
-  /** The daemon's basename for this project, escaped for rendering. */
-  displayName: string;
-}
-
-export interface DaemonProjectListing {
-  projects: DaemonProject[];
-  /**
-   * The project most recently active on this daemon — a fact derived from live
-   * state, not a remembered preference. Absent when the daemon has nothing
-   * live, which is the empty state rather than an error.
-   */
-  primary?: string;
-}
-
 interface DaemonOrchestrationRole {
   /** Identity: matched by name at the launch, and it becomes the pane's label. */
   name: string;
@@ -604,7 +528,7 @@ export interface DaemonOrchestration {
  * rearrangeable — the orchestration list comes out of the project's own config, so
  * there is nothing to offer before a project is chosen.
  */
-export interface DaemonResolvedProject {
+interface DaemonResolvedProject {
   /** Identity: the canonical spelling the launch must use, byte for byte. */
   path: string;
   /** `path`, escaped and bounded for rendering. Never sent anywhere. */
@@ -738,15 +662,6 @@ export type NewAgentOptions =
  * Settings have no field because they are never gated.
  */
 export interface DesktopFeatures {
-  showDeck: boolean;
-  showProjects: boolean;
-  showOrchestrations: boolean;
-  showAgentProfiles: boolean;
-  /**
-   * Issue #1400 — the agent screen's Diff, Checks, Delegations and Artifacts
-   * tabs, which a live daemon supplies nothing for today. Off leaves Terminal as the only tab.
-   */
-  showAgentDetails: boolean;
   /** PRD #2557 — the overview's Fleet mode, the dispatcher's composed view of its work. */
   showFleetView: boolean;
 }
@@ -883,11 +798,6 @@ export interface FleetViewRequestAnswer {
 
 /** Every experimental surface hidden — the shipped default, and what fixture mode answers unless `?experimental=1`. */
 export const DEFAULT_DESKTOP_FEATURES: DesktopFeatures = {
-  showDeck: false,
-  showProjects: false,
-  showOrchestrations: false,
-  showAgentProfiles: false,
-  showAgentDetails: false,
   showFleetView: false,
 };
 
@@ -1340,21 +1250,6 @@ export interface WorkflowStage {
   enabled: boolean;
 }
 
-interface CheckResult {
-  id: string;
-  name: string;
-  status: "passed" | "failed" | "running" | "queued";
-  duration?: string;
-  command?: string;
-}
-
-interface Artifact {
-  id: string;
-  name: string;
-  kind: "file" | "report" | "recording";
-  path: string;
-}
-
 /**
  * Which top-level surface is mounted. A discriminated union from the start even
  * though it carried only two variants for its first two PRDs, so PRD #745
@@ -1362,23 +1257,15 @@ interface Artifact {
  * than as a refactor of a boolean. No router library is warranted for this.
  */
 export type DeckView =
-  | { kind: "deck" }
   | { kind: "overview" }
   /**
-   * PRD #1105 M2 — one agent's pane, OVER the screen it was opened from.
+   * PRD #1105 M2 — one agent's pane, OVER the overview it was opened from.
    *
-   * The first two variants REPLACE the mounted screen, and `DeckShell` says so
-   * in its own doc comment. This one deliberately does not: an overlay that
-   * unmounted the screen beneath it would re-declare that screen's shown
-   * terminal set, and a nine-tile deck coming back costs five re-attaches and
-   * five scrollback replays. So `from` names the base screen to keep mounted
-   * underneath, and closing is `setView({ kind: from })`.
-   *
-   * `from` is also the ONLY record of where back goes. There is no history
-   * stack and none is wanted: a view reachable from two screens has to carry
-   * which one it came from anyway, and carrying it in the value makes a direct
-   * initial agent view — one with no prior navigation at all — close to the
-   * right place by construction.
+   * The overview REPLACES nothing beneath it; this variant deliberately keeps
+   * the overview mounted under the pane, so `from` names the base screen to
+   * keep mounted underneath, and closing is `setView({ kind: from })`. Since
+   * the Daemons screen was removed (issues #1308, #1311), the overview is the
+   * only base screen, so `from` is always `"overview"`.
    *
    * `deckId` is here even though nothing in M2/M3/M5 reads it, because the
    * overview merges every observed deck's agents and an agent id is per-daemon
@@ -1395,7 +1282,7 @@ export type DeckView =
    * no process, on which the backend sends no action.
    */
   | {
-    kind: "agent"; deckId: string; agentId: string; from: "deck" | "overview"; incarnation?: string;
+    kind: "agent"; deckId: string; agentId: string; from: "overview"; incarnation?: string;
     /**
      * PR #2491 decision 2026-11-26 — the pane opens on its Card tab rather than
      * on Terminal: set only where the user asked for the card itself (a card's
@@ -1756,16 +1643,10 @@ export interface AgentSession {
   /** HONEST. */
   toolCount: number;
   /**
-   * FIXTURE-ONLY, all five. These are deck-internal collections the fixture
-   * populates to make the control deck's panels demonstrable; live mode leaves
-   * every one of them empty (`agentFromDto`), so a surface that renders one
-   * shows nothing at all against a real daemon.
+   * FIXTURE-ONLY. The fixture's terminal text; live mode leaves it empty
+   * (`agentFromDto`).
    */
   transcript: string;
-  diff: string[];
-  checks: CheckResult[];
-  handoffIds: string[];
-  artifacts: Artifact[];
   /**
    * HONEST. Which daemon owns this agent. Agent ids are per-daemon monotonic
    * integers starting at 1, so two daemons both mint `"1"` — anything keyed by
@@ -1805,26 +1686,6 @@ export interface EvidenceItem {
   acknowledged: boolean;
   /** Deck-side agent this item is attributed to, when the daemon reported one. */
   agentId?: string;
-}
-
-export type Provider = "OpenAI" | "Anthropic" | "OpenCode" | "Custom";
-export type PermissionMode = "default" | "read-only" | "workspace-write" | "full-access";
-export type ProfileCommandMode = "generated" | "custom";
-
-export interface AgentProfile {
-  id: string;
-  roleId: string;
-  role: string;
-  provider: Provider;
-  cli: string;
-  model: string;
-  effort: "low" | "medium" | "high" | "xhigh";
-  commandMode: ProfileCommandMode;
-  command: string;
-  customCommand?: string;
-  permissionMode: PermissionMode;
-  enabled: boolean;
-  savedToProject: boolean;
 }
 
 /**
@@ -1910,18 +1771,8 @@ export interface DeckSnapshot {
   totalNodes: number;
   paused: boolean;
   /**
-   * The daemon's registered-schedule revision (issue #887) — carried solely so
-   * `projectsRevision` can key on it, and rendered by nothing.
-   *
-   * Absent in fixture mode and from a daemon that reports none. See
-   * `DesktopSnapshotDto.scheduleRevision` for what the number is and how it may
-   * be compared.
-   */
-  scheduleRevision?: number;
-  /**
    * The crate's applied selection is All Decks (#1083), so this snapshot is the
-   * local deck's only because the plumbing needs one. The deck screen reads it
-   * to show "Select a deck" instead. Absent in fixture mode.
+   * local deck's only because the plumbing needs one. Absent in fixture mode.
    */
   allDecks?: boolean;
   /**
@@ -2001,10 +1852,6 @@ export interface HandoffEdge {
 }
 
 export type DeckAction =
-  | { type: "pause_run" }
-  | { type: "resume_run" }
-  | { type: "approve_run" }
-  | { type: "advance_fixture" }
   /**
    * Start the daemon of deck `deckId` (issue #1490), on this machine or on a
    * remote deck's host over ssh, then connect to it. Absent means the selected
@@ -2025,14 +1872,6 @@ export type DeckAction =
    * deck.
    */
   | { type: "allow_build_mismatch"; deckId?: string }
-  /**
-   * The Runs screen's launch. It sends no task: the deck composes a
-   * coordinator context with no task section and the coordinator waits for
-   * the user to type one into its pane, as under the TUI's `Ctrl+n`.
-   * `displayTitle` is the run's name — absent when the form's Name is empty, so
-   * the run takes the orchestration's name, as `start_orchestration`'s does.
-   */
-  | { type: "activate_orchestration"; deckId?: string; name: string; displayTitle?: string; cwd: string; rows: number; cols: number; configRevision?: string }
   /**
    * Start one plain agent on the deck `deckId` names (PRD #1223 M3) — the
    * wire `connection.deckId` of the target, captured once when the user picks
@@ -2057,12 +1896,8 @@ export type DeckAction =
    * gives it, on the deck. `path` and `orchestration` are the deck's own
    * spellings from `newAgentOrchestrations`. The START role's id comes back as
    * `DeckActionResult.agentId`.
-   *
-   * Not `activate_orchestration`, which is the Runs screen's launch and keeps its own
-   * form rules.
    */
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
-  | { type: "retry_stage"; stageId: string }
   /**
    * PRD #1223 U4 — stop one agent on the deck `deckId` names, which the crate
    * resolves as it resolves a start's: never from the selection, so an agent on
@@ -2077,8 +1912,7 @@ export type DeckAction =
    * rejection, which arrives as a `LaunchCleanupError`; `name` is what it is
    * named as.
    */
-  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
-  | { type: "rename_agent"; agentId: string; displayName: string; incarnation?: string };
+  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean };
 
 /**
  * Whether an agent's pane takes input. The terminal reads `history-only` and
@@ -2115,51 +1949,6 @@ export interface DeckActionResult {
    * is not the agent this start made.
    */
   agentIncarnation?: string;
-}
-
-export interface OrchestrationLaunchConfig {
-  /** The daemon's own spelling of the orchestration name, submitted verbatim. */
-  name: string;
-  /**
-   * The daemon-canonical project path, straight off the resolved selection.
-   * PRD #819 M6: never typed into this form and never derived from the app's
-   * own environment — the only two sources are a path the daemon listed and a
-   * path the user pasted into the project picker, which the daemon then
-   * resolved and re-spelled.
-   */
-  cwd: string;
-  /**
-   * The escaped twins of `name` and `cwd`, for the confirmation dialog and the
-   * result notice (PRD #819 audit fix). Carried on the config so the screen
-   * that renders them does no lookup of its own; both are destructured off
-   * before the action is dispatched, the way `roleCount` is, so neither
-   * reaches the daemon.
-   *
-   * The builder falls back to the identity if it somehow has no orchestration
-   * to take a label from, which cannot happen while the launch button is
-   * enabled — `canLaunch` requires one — and is a worse-label fallback rather
-   * than a blank one if it ever does.
-   */
-  displayName: string;
-  displayPath: string;
-  /**
-   * The run's name (issue #1044), submitted as the daemon's run title. Absent
-   * when the form's Name is empty — the TUI's rule — so the run takes the
-   * orchestration's name. Unlike the two display twins above it DOES reach the
-   * daemon, and is kept off the text nodes the same way any title is.
-   */
-  displayTitle?: string;
-  /**
-   * How many roles the orchestration starts, for the confirmation and the
-   * result notice. Issue #824: the deck runs each with the command the
-   * project's `.dot-agent-deck.toml` gives it, so the launch carries no
-   * commands of its own; destructured off before the action is dispatched.
-   */
-  roleCount: number;
-  rows: number;
-  cols: number;
-  /** The revision the selection resolved against, if the daemon reported one. */
-  configRevision?: string;
 }
 
 export interface TerminalChunk {
@@ -2273,8 +2062,7 @@ export interface CleanupWarningEntry {
 export interface DeckRuntimeState {
   mode: RuntimeMode;
   /**
-   * The deck every SINGLE-DECK surface is bound to — the deck screen, its
-   * terminals, and every action. Identical to `fleet[0]` (PRD #742 M4), and
+   * The deck every SINGLE-DECK surface is bound to, and every action. Identical to `fleet[0]` (PRD #742 M4), and
    * kept as its own member because "the selected deck" is what these screens
    * mean and reading it as an index would put the invariant at each call site.
    */
@@ -2348,8 +2136,6 @@ export interface DeckRuntimeState {
     run: (batchId: string, onEvent: (event: import("./lib/upgradeAll").UpgradeAllEvent) => void) => Promise<import("./lib/upgradeAll").UpgradeAllReport>;
     stop: (batchId: string) => Promise<void>;
   };
-  /** PRD #1666 §6.4: Retry or Cancel one listed deck message; absent where no daemon can answer. */
-  inboxAction?: (target: AgentTarget, item: { paneId: string; messageId: string; revision: number }, verb: InboxActionVerb) => Promise<InboxActionResult>;
   /**
    * PRD #2119 — ask agent `agentId` in pane `paneId`, on the deck `deckId`
    * names and as the daemon process `incarnation` that listed it, to generate
@@ -2497,18 +2283,6 @@ export interface DeckRuntimeState {
    */
   reconnect: (deckId?: string) => Promise<void>;
   /**
-   * PRD #819 M6: the projects the connected daemon knows about. There is no
-   * client-side list to fall back to — an unreachable daemon means no projects
-   * to offer, which is an honest answer and not a reason to guess one.
-   */
-  listProjects: () => Promise<DaemonProjectListing>;
-  /**
-   * Resolve ONE path — one the daemon listed, or one the user pasted. The reply
-   * carries the daemon's canonical spelling, which is the string every later
-   * request uses.
-   */
-  resolveProject: (path: string) => Promise<DaemonResolvedProject>;
-  /**
    * PRD #1223 M4 — list one directory on the deck `deckId` names: a path that
    * deck listed, one the user typed, or its home directory when `path` is
    * absent. Resolves `unsupported` for a deck without the verb; rejects with
@@ -2537,15 +2311,6 @@ export interface DeckRuntimeState {
    */
   projectTrustState?: (target: import("./lib/projectTrust").ProjectTrustTarget) => Promise<import("./lib/projectTrust").ProjectTrust>;
   approveProjectTrust?: (target: import("./lib/projectTrust").ProjectTrustTarget, digest: string) => Promise<import("./lib/projectTrust").ProjectTrust>;
-  /**
-   * Issue #824 — whether the deck `deckId` names can write a project's role
-   * commands (`undefined`), or the sentence the role-commands editor shows,
-   * read-only, when it cannot; and the write itself, from the config revision
-   * the editor read. Optional for the reason the two above are; a runtime
-   * without them keeps the editor read-only.
-   */
-  projectRoleCommandsSupport?: (deckId: string) => Promise<string | undefined>;
-  setProjectRoleCommands?: (target: import("./lib/roleCommands").RoleCommandsTarget, expectedRevision: string, roles: import("./lib/roleCommands").RoleCommandEdit[]) => Promise<import("./lib/projectTrust").ProjectTrust>;
   /**
    * Issue #2330 — decline the in-deck approval request `id` of the deck
    * `deckId` names, about the text `digest` names (the deck declines only
@@ -2779,7 +2544,7 @@ export interface DeckRuntimeState {
 /**
  * The features a runtime carries, with a missing answer read as the shipped
  * default (issue #1198). Every gated call site reads through this, so it reads
- * `features.showDeck` rather than guarding `undefined` itself.
+ * `features.showFleetView` rather than guarding `undefined` itself.
  */
 export function desktopFeaturesOf(runtime: Pick<DeckRuntimeState, "desktopFeatures">): DesktopFeatures {
   return runtime.desktopFeatures ?? DEFAULT_DESKTOP_FEATURES;

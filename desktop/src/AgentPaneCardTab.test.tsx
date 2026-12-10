@@ -89,8 +89,6 @@ function renderShell(initial: { extra?: AgentCardEntry[]; deck?: DeckState; expe
     resizeTerminal,
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: settings.getSettings,
     saveSettings: settings.saveSettings,
@@ -213,8 +211,8 @@ describe("the agent pane's Card tab (PR #2491 decision 2026-11-26)", () => {
     expect(shell.invokeCardAction).not.toHaveBeenCalled();
   });
 
-  /// Scenario: With the experimental flag off, open an agent from its row: its pane's tabs are Terminal and Card, and no Diff, Checks, Delegations or Artifacts; the Card tab shows the agent's card. With the flag on, the tabs are Terminal, Card, Diff, Checks, Delegations and Artifacts, in that order. On a daemon that has not listed any cards, the pane has no Card tab.
-  it("desktop/agent-cards/125: the Card tab is offered without the experimental flag, and the other detail tabs stay hidden", () => {
+  /// Scenario: With the experimental flag off, open an agent from its row: its pane's tabs are Terminal and Card, and the Card tab shows the agent's card. With the flag on, the tabs are the same two, in that order. On a daemon that has not listed any cards, the pane has no Card tab.
+  it("desktop/agent-cards/125: the Card tab is offered with the experimental flag off or on, beside Terminal alone", () => {
     const names = () => tabs().map((tab) => tab.getAttribute("aria-label"));
     const off = renderShell({ experimental: false });
     openRow(off.agents[0].id);
@@ -225,7 +223,7 @@ describe("the agent pane's Card tab (PR #2491 decision 2026-11-26)", () => {
 
     const on = renderShell();
     openRow(on.agents[0].id);
-    expect(names()).toEqual(["Terminal", "Card", "Diff", "Checks", "Delegations", "Artifacts"]);
+    expect(names()).toEqual(["Terminal", "Card"]);
     cleanup();
 
     const unlisted = renderShell({ experimental: false, deck: { unlisted: true } });

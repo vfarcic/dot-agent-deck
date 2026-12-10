@@ -72,7 +72,7 @@ The deck reads what Codex writes into `editor` in Codex's home (`~/.codex` or `C
 
 ### A message says not delivered
 
-The desktop tile shows **error** and the TUI card **Error**, with a `not delivered: …` line (in the desktop app's evidence rail once the pane has ended). The deck stopped trying; the agent may still have the message, so look at its pane before posting again. `dot-agent-deck inbox list` in the recipient's pane shows delivery states.
+The desktop tile shows **error** and the TUI card **Error**, with a `not delivered: …` line. Once the desktop app no longer lists the agent, the TUI card still shows it until you restart or close the agent. The deck stopped trying; the agent may still have the message, so look at its pane before posting again. `dot-agent-deck inbox list` in the recipient's pane shows delivery states.
 
 When the pane ended first, the line says how: `the command started in the agent's pane exited (code N)` (an agent it started in the background may still run), `the deck's connection to the agent's pane ended` (stop a leftover agent yourself), `the agent's pane was replaced`, `the pane was closed`, or `the agent's pane ended` (a new agent failed to start).
 
@@ -80,7 +80,7 @@ Refresh the integration with `dot-agent-deck hooks install` on the agent's machi
 
 ### A message says delivery uncertain
 
-For Claude Code, OpenCode and Pi: the deck lost track of whether the agent got the message. Look at the pane, then **Retry** if the agent never saw it or **Cancel** if it is working on it (desktop: the tile's buttons; TUI: `i` on the card, then `r` or `c`). If `r` says `make the window taller to see what Retry does` or `make the window wider to see what Retry does`, enlarge the window. A message out of attempts offers only Cancel ([Retry or cancel a message](orchestration-delivery.md#retry-or-cancel-a-message)).
+For Claude Code, OpenCode and Pi: the deck lost track of whether the agent got the message. Look at the pane, then **Retry** if the agent never saw it or **Cancel** if it is working on it (from the TUI: `i` on the card, then `r` or `c`; the desktop app lists the message but has no buttons for it). If `r` says `make the window taller to see what Retry does` or `make the window wider to see what Retry does`, enlarge the window. A message out of attempts offers only Cancel ([Retry or cancel a message](orchestration-delivery.md#retry-or-cancel-a-message)).
 
 ### A card says a message may not have reached the agent
 

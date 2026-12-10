@@ -8,7 +8,7 @@ A project's `.dot-agent-deck.toml` decides which commands the deck runs and whic
 
 The deck asks before it starts an orchestration you have never approved, or whose text changed since you approved it:
 
-- **Desktop app:** when you press **Activate orchestration** in [New agent](desktop/new-agent.md), or start an orchestration from the experimental deck screen or **Orchestrations** panel.
+- **Desktop app:** when you press **Activate orchestration** in [New agent](desktop/new-agent.md).
 - **TUI:** when you pick an orchestration in the New Agent form (`Ctrl+n`) and press `Enter`, and when it recreates an orchestration tab from your saved workspace ([Restoring a saved workspace](#restoring-a-saved-workspace)).
 
 Nothing starts while the review is open. The deck also opens the review when something else tries to start an unapproved orchestration, such as `dispatch` or a schedule ([Work that starts an orchestration on its own](#work-that-starts-an-orchestration-on-its-own)).
@@ -110,7 +110,7 @@ Against a daemon from a release without the review, the desktop app starts no or
 
 ## Changing a role's command from the desktop app
 
-With the `experimental` flag on, the desktop app's **Agent Profiles** panel writes a role's command, and its **Agent** selector the role's `agent`, into the project's `.dot-agent-deck.toml`. It saves only for an orchestration approved as the file now reads, and the changed commands then need approving: the panel offers **Review and approve**, and until you approve, the deck refuses to restart that orchestration's roles. When the panel will not save (a command with a line break, a file with an access control list, a folder another user can change, or a file that changed while it saved), it says why; edit the file by hand, or press **Reload** and save again. Commands an earlier version kept in the app appear once under **Commands saved on this device by an earlier version**, with **Write to this orchestration** and **Forget saved commands**. In the TUI, edit the file; it asks for the review at the next start.
+The desktop app does not edit a role's command. Edit the project's `.dot-agent-deck.toml`; the deck asks for the review at the next start, in either client.
 
 ## What the review does not cover
 

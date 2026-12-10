@@ -101,8 +101,6 @@ function runtime(voice: ReturnType<typeof microphone>, crowded = false) {
     terminalData: {}, clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     listDirectories: vi.fn(async (_deckId: string, path?: string) => ({
       kind: "listing" as const, path: path ?? HOME, displayPath: path ?? HOME, parent: "/home",
       entries: path ? [] : NAMES.map((name) => ({ path: `${HOME}/${name}`, displayName: name, isProject: false })),

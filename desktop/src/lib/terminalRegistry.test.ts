@@ -5,7 +5,6 @@ import {
   registerRefit,
   registerTerminal,
   registeredRefitCount,
-  stripAnsi,
   terminalSnapshotText,
   unregisterRefit,
   unregisterTerminal,
@@ -60,20 +59,6 @@ describe("terminalSnapshotText", () => {
 
   it("returns an empty string for an empty buffer", () => {
     expect(terminalSnapshotText(fakeTerminal([]))).toBe("");
-  });
-});
-
-describe("stripAnsi", () => {
-  it("removes color and cursor sequences but keeps the text", () => {
-    expect(stripAnsi("\x1b[32mPASS\x1b[0m plan accepted\x1b[2K")).toBe("PASS plan accepted");
-  });
-
-  it("normalizes carriage returns to newlines", () => {
-    expect(stripAnsi("progress 1\rprogress 2\r\ndone")).toBe("progress 1\nprogress 2\ndone");
-  });
-
-  it("removes OSC title sequences", () => {
-    expect(stripAnsi("\x1b]0;window title\x07real output")).toBe("real output");
   });
 });
 
