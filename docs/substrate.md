@@ -9,7 +9,7 @@ DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://g
 - **The two Substrate addresses the deck's machine can reach**: the control API and the router, each as `host:port`.
 - **A container image** for the deck's agents to run in, pinned by digest (`registry.example.com/agent@sha256:…`), because Substrate runs an image only by its digest. To find an image's digest, run `docker buildx imagetools inspect <image>` or `crane digest <image>`. The image holds DOT Deck's own `dot-agent-deck` at `/usr/local/bin/dot-agent-deck`, at the same version as the deck, and the agent's CLI. Build it from `images/agent/Dockerfile` in a checkout of the deck's release tag, from the repository's root: `docker build -f images/agent/Dockerfile --build-arg DAD_VERSION=<the deck's version> -t <registry>/<name>:<tag> .`, then push it and use its digest. Without `DAD_VERSION`, the deck warns that Claude Code's hooks run another version.
 
-**Build a new image and set its digest each time you upgrade the deck**: an image built from another version of the deck can fail to start. An agent started from such an image goes from `Substrate · starting` to `Substrate · link lost` within about two minutes, and its pane's last line says why. The connection check does not look inside the image, so it does not catch this.
+**Build a new image and set its digest each time you upgrade the deck**: an image built from another version of the deck can fail to start. An agent started from such an image goes from `Substrate · starting` to `Substrate · link lost` within about two minutes, and its pane's last line says why. An orchestration role also needs an image from this release or later to carry its commands to the deck: started from an older one, it goes to `Substrate · link lost` and its pane says to rebuild the agent image. The connection check does not look inside the image, so it does not catch either.
 
 A deck's settings belong to its daemon and are stored on the deck's machine, in `substrate.toml` beside the daemon's `config.toml` (`~/.config/dot-agent-deck/substrate.toml` on Linux). A deck on another machine is configured the same way from any client attached to it, and its settings are kept on that machine. No setting holds a secret: each is an address, a path on the deck's machine, or a name.
 
@@ -128,11 +128,11 @@ command = "claude"
 runs_in = "substrate"
 ```
 
-The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, and with `pane spawn` or `pane restart`. Its card carries the same badges as any agent in Substrate. When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there.
+The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, and with `pane spawn` or `pane restart`. It works in the team as a local role does: it receives tasks through `delegate`, reports with `work-done`, gets mail and the doorbell as the next sections describe, and, when it is the orchestrator, delegates to the other roles wherever they run. It carries the same badge as any agent in Substrate (below), and keeps it when a fresh agent replaces it; the team's local roles carry none. When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there.
 
 If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it never starts on the deck's machine instead. This also covers a `clear = true` role restarted by `delegate`: if Substrate cannot start it, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
 
-The agent's card and its pane's border carry a badge that says where it runs:
+The agent's card and its pane carry a badge that says where it runs: in the TUI, on its dashboard card and its pane's border; in the desktop app, on its row in the dashboard's Table view, its card in the Cards view, and its pane.
 
 | Badge | Means |
 | --- | --- |
@@ -158,7 +158,7 @@ A long message fetched with `dot-agent-deck inbox fetch` arrives whole. One too 
 **What does not work in Substrate yet:**
 
 - Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
-- `dispatch --dir`, `dispatch --list-targets --dir` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
+- `dispatch --dir`, `dispatch --list-targets --dir` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. `dispatch` without `--dir` works, and starts the unit from the project the deck started the agent for, on the deck's machine. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
 - Suspending an idle agent to free the cluster.
 - Agents other than Claude Code: another agent starts, but the deck does not set it up to report its status or reach its model.
 
