@@ -21590,6 +21590,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a hook from an in-process timer queued across the freeze (the host's log replays it as any offline hook, `substrate/host/003`), the real Substrate suspend (`substrate/kind/003`), or a client's badge (`substrate/sleep/009`).
 - **Platform coverage:** linux (lane 1); not run on macOS.
 
+##### substrate/sleep/009 — The attached TUI shows sleep, wake and failure, preserving typed input.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_sleep.rs`), with the direct host and SIGSTOP/SIGCONT stand-in.
+- **Agent:** shell worker in a mixed team with a local shell orchestrator.
+- **Asserts:** an undrawn idle worker's card says Substrate · asleep and its host is suspended; showing its pane wakes it and keeps it awake; input sent through a hidden viewer wakes it and appears in its rendered pane; a failed wake shows its badge and reason in the pane; typing through the TUI retries successfully; a receipt file and FIFO barrier confirm each input line arrives once.
+- **Does not assert:** real Substrate suspension, a guaranteed render of the brief waking transition, or real-agent behavior.
+- **Platform coverage:** Unix, through a real attached TUI and the direct host.
+
 ##### substrate/sleep/010 — A command in its own session keeps the agent awake.
 - **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`.
 - **Agent:** none (a shell stand-in).
@@ -21639,6 +21646,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** shell stand-ins, with a local orchestrator and a configured runs_in=substrate worker.
 - **Asserts:** the worker's own card and focused pane say Substrate, the local orchestrator's do not, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the actor.
 - **Does not assert:** real-agent execution or credentials in the cluster.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/003 — A real actor stays suspended until mail, reconnects without duplicate delivery, and can be stopped asleep.
+- **Layer:** L2 headless daemon with a hidden attached viewer, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster and image.
+- **Agent:** shell in an actor from the deck's image.
+- **Asserts:** the idle unseen worker becomes SUSPENDED in the Control API and reads asleep in the deck, stays suspended for at least twenty seconds, resumes and reconnects on mail, displays the mail once even after a second fetch and round-trips typed input once; stopping it asleep deletes the actor promptly without an observed Running transition after StopAgent returns.
+- **Does not assert:** transitions between Control API samples, real-agent execution, or credentials in the cluster.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
 #### substrate/secret

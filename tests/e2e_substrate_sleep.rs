@@ -15,6 +15,10 @@ dot_agent_deck_test_harness::link!();
 #[path = "support/substrate_agent.rs"]
 mod substrate_agent;
 
+#[allow(dead_code)]
+#[path = "support/substrate_team.rs"]
+mod team;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -340,4 +344,123 @@ fn sleep_011_a_failed_wake_says_why_and_typing_tries_again() {
         "the reason goes with the failure"
     );
     rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// Scenario: Open a mixed team in the attached TUI and leave its idle Substrate worker undrawn until its card says asleep and its host is suspended. Showing it wakes it and keeps it awake; input sent while it sleeps arrives once, and a refused wake displays its reason in the card and pane. Remove the refusal and type through the TUI to retry, checking the worker received each line exactly once.
+#[spec("substrate/sleep/009")]
+#[test]
+fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(220, 60)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1")
+        .with_env(
+            "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
+            SLEEP_AFTER_MS.to_string(),
+        )
+        .with_env("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let receipts = deck.workdir().join("sleep-009-inputs.txt");
+    let idle = r#"printf '{"hook_event_name":"Stop","session_id":"sleep-009-%s","cwd":"%s","last_assistant_message":"idle"}' "$DOT_AGENT_DECK_AGENT_ID" "$PWD" | "$DOT_AGENT_DECK_EXE" hook --agent claude-code"#;
+    let script = format!(
+        "stty -echo; printf 'SLEEP-009-READY\\n'; {idle}; \
+         while IFS= read -r line; do printf '%s\\n' \"$line\" >> {}; printf 'RECEIVED:%s\\n' \"$line\"; \
+         {idle}; done",
+        shlex::try_quote(&receipts.to_string_lossy()).unwrap()
+    );
+    let command = format!("exec sh -c {}", shlex::try_quote(&script).unwrap());
+    team::configure(&deck, &command, false);
+    let orchestrator = team::start(&deck, "orchestrator", &team::shell_command());
+    team::wait_output(&deck, &orchestrator, "TEAM-READY:", LIMIT);
+    let worker = team::start(&deck, "worker", &command);
+    team::wait_output(&deck, &worker, "SLEEP-009-READY", LIMIT);
+    let host = std::path::PathBuf::from(
+        std::fs::read_to_string(deck.workdir().join("state/sd/worker.current"))
+            .unwrap()
+            .trim(),
+    );
+    let _host_log = HostLogOnPanic(host.clone());
+    let (col, row) = deck.wait_for_in_grid("substrate-team");
+    deck.click(col, row);
+    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    let asleep = || {
+        deck.wait_until_grid("the undrawn worker's card says asleep", |grid| {
+            grid.contains("Substrate · asleep")
+        });
+        wait_sleep_state(&host, "suspended", LIMIT, "the worker's host is suspended");
+    };
+    asleep();
+
+    team::badge(&deck, "worker", true, "SLEEP-009-READY");
+    wait_sleep_state(&host, "running", LIMIT, "showing the pane wakes it");
+    deck.wait_until_grid("the awake worker's badge clears", |grid| {
+        !grid.contains("Substrate · asleep") && !grid.contains("Substrate · waking")
+    });
+    assert!(
+        !common::wait_until(PAST_THE_DELAY, || sleep_state(&host) != "running"),
+        "the drawn idle worker must stay awake:\n{}",
+        deck.snapshot_grid()
+    );
+
+    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    asleep();
+    // Keep this viewer hidden: opening the worker in the TUI would itself
+    // wake it before the input could exercise the sleeping writer.
+    let rt = runtime();
+    let client = DaemonClient::new(deck.attach_socket_path().into())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    let mut hidden = rt
+        .block_on(client.attach_as_viewer_shown(&worker, (50, 220), false))
+        .unwrap();
+    rt.block_on(hidden.write_input(b"sleep-009-once\n"))
+        .unwrap();
+    wait_sleep_state(
+        &host,
+        "running",
+        LIMIT,
+        "input into a sleeping pane wakes it",
+    );
+    team::badge(&deck, "worker", true, "RECEIVED:sleep-009-once");
+
+    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    asleep();
+    let why = "the cluster has no room for the agent";
+    std::fs::write(host.join(RESUME_FAIL_FILE), why).unwrap();
+    let (col, row) = deck.wait_for_in_grid("· worker");
+    deck.click(col, row);
+    deck.wait_until_grid(
+        "the card and pane show the failed wake and its reason",
+        |grid| {
+            grid.contains("Substrate · wake failed")
+                && common::role_pane_column(grid, "worker")
+                    .is_some_and(|pane| pane.contains("could not be woken") && pane.contains(why))
+        },
+    );
+    assert_eq!(sleep_state(&host), "suspended");
+    std::fs::remove_file(host.join(RESUME_FAIL_FILE)).unwrap();
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("[Command Mode");
+    deck.send_keys(b"sleep-009-retry\r");
+    deck.wait_until_grid(
+        "typing retries the wake and reaches the live terminal",
+        |grid| {
+            common::role_pane_column(grid, "worker")
+                .is_some_and(|pane| pane.contains("RECEIVED:sleep-009-retry"))
+                && common::role_pane_border_title(grid, "worker")
+                    .is_some_and(|title| title.contains("Substrate") && !title.contains("failed"))
+                && !grid.contains("Substrate · wake failed")
+        },
+    );
+    wait_sleep_state(&host, "running", LIMIT, "typing successfully retries");
+    // A FIFO barrier makes a duplicated earlier line observable before
+    // checking the file, rather than counting a transient terminal snapshot.
+    deck.send_keys(b"sleep-009-barrier\r");
+    deck.wait_for_string("RECEIVED:sleep-009-barrier");
+    assert_eq!(
+        std::fs::read_to_string(&receipts).unwrap(),
+        "sleep-009-once\nsleep-009-retry\nsleep-009-barrier\n",
+        "sleep/wake must preserve each typed line exactly once"
+    );
+    rt.block_on(client.stop_agent(&worker)).unwrap();
 }
