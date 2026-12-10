@@ -122,6 +122,14 @@ enum Commands {
         /// task is abandoned and this one replaces it.
         #[arg(long)]
         supersede: bool,
+        /// Add the text to the task the worker is working on, instead of
+        /// delegating a new one: the worker keeps its agent and its work
+        /// (whatever the role's `clear` says) and still sends one work-done,
+        /// for the task and the addendum together. Refused for a worker that
+        /// owes no work-done for a task you delegated to it. Cannot be
+        /// combined with --supersede, which abandons the task.
+        #[arg(long, conflicts_with = "supersede")]
+        addendum: bool,
     },
     /// Create a git worktree and start an isolated line of work inside it, or,
     /// with --dir, start the unit in a directory that already exists.
@@ -1974,6 +1982,147 @@ fn delegate_verdict(
     }
 }
 
+/// Issue #1784: `delegate --addendum`. Sent only to a daemon that says it
+/// takes addenda ([`dot_agent_deck::hook::send_delegate_addendum`]): one that
+/// predates them would read an addendum as a fresh task and restart a `clear =
+/// true` worker for it, so it is sent nothing and the caller is told so.
+fn run_delegate_addendum(pane_id: String, task: String, to: Vec<String>) -> ExitCode {
+    use dot_agent_deck::hook::Gated;
+    let signal = dot_agent_deck::event::DelegateAddendumSignal {
+        pane_id,
+        task,
+        to,
+        token: dot_agent_deck::hook_provenance::token_from_env(),
+        timestamp: chrono::Utc::now(),
+    };
+    let (message, failed) = match dot_agent_deck::hook::send_delegate_addendum(&signal) {
+        Gated::NotConfirmed { refusal, why } => (
+            delegate_addendum_not_sent(&signal.to, refusal.as_ref(), why),
+            true,
+        ),
+        Gated::Unconfirmed(why) => (
+            format!(
+                "Error: the addendum for {} was sent, but the daemon did not confirm it ({why}). \
+                 It may or may not have reached the worker: run `dot-agent-deck inbox list \
+                 --all` here, in your own pane, which lists your workers' messages, or ask the \
+                 user, before you send it again.",
+                signal.to.join(", ")
+            ),
+            true,
+        ),
+        Gated::Reply(line) => {
+            match serde_json::from_str::<dot_agent_deck::event::DelegateAddendumReply>(&line)
+                .ok()
+                .filter(dot_agent_deck::event::DelegateAddendumReply::is_addendum_reply)
+            {
+                Some(reply) => {
+                    let verdict = delegate_addendum_verdict(&reply);
+                    (verdict.message.unwrap_or_default(), verdict.failed)
+                }
+                None => (
+                    format!(
+                        "Error: the daemon's answer to the addendum for {} could not be read, so \
+                         it may or may not have reached the worker: run `dot-agent-deck inbox \
+                         list --all` here, in your own pane, which lists your workers' \
+                         messages, before you send it again.",
+                        signal.to.join(", ")
+                    ),
+                    true,
+                ),
+            }
+        }
+    };
+    if !message.is_empty() {
+        eprintln!("{message}");
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Issue #1784: what `delegate --addendum` says when the daemon was sent
+/// nothing: no daemon, a refusal of the question, or a daemon that does not
+/// take addenda.
+fn delegate_addendum_not_sent(
+    roles: &[String],
+    refusal: Option<&(String, String)>,
+    why: &str,
+) -> String {
+    let roles = roles.join(", ");
+    if let Some((code, message)) = refusal {
+        return format!(
+            "Error: the addendum for {roles} was NOT sent: the daemon refused it ({code}): {}",
+            dot_agent_deck::untrusted_text::escape_control_and_bidi(message)
+        );
+    }
+    if why == dot_agent_deck::hook::GATED_NO_DAEMON {
+        return format!(
+            "Error: could not reach the dot-agent-deck daemon socket, so the addendum for {roles} \
+             was NOT sent."
+        );
+    }
+    format!(
+        "Error: this daemon cannot take addenda ({why}); nothing was sent to {roles}. It predates \
+         `delegate --addendum`. Wait for the worker's work-done and delegate the addition as a \
+         follow-up task, restating what it needs."
+    )
+}
+
+/// Issue #1784: what `delegate --addendum` reports for a reply it understands.
+/// A failure when no worker was sent the addendum; a warning, exit 0, when some
+/// were and others were not, so a retry can be aimed at the roles that missed
+/// instead of sending the addendum twice.
+fn delegate_addendum_verdict(
+    reply: &dot_agent_deck::event::DelegateAddendumReply,
+) -> DelegateVerdict {
+    use dot_agent_deck::untrusted_text::escape_control_and_bidi;
+    if let Some(error) = reply.error.as_deref() {
+        return DelegateVerdict {
+            failed: true,
+            message: Some(format!(
+                "Error: the addendum was NOT sent: {}",
+                escape_control_and_bidi(error)
+            )),
+        };
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for d in &reply.delivered {
+        lines.push(format!(
+            "Addendum {} sent to role {} (pane {}), adding to task {}. The worker still sends one \
+             work-done, for that task and the addendum together.",
+            d.message_id,
+            escape_control_and_bidi(&d.role),
+            d.pane_id,
+            d.task_id
+        ));
+    }
+    let prefix = if reply.delivered.is_empty() {
+        "Error"
+    } else {
+        "Warning"
+    };
+    for r in &reply.refused {
+        lines.push(format!(
+            "{prefix}: the addendum was NOT sent to role {}: {}.",
+            escape_control_and_bidi(&r.role),
+            escape_control_and_bidi(&r.reason)
+        ));
+    }
+    if !reply.unresolved_roles.is_empty() {
+        lines.push(format!(
+            "{prefix}: role(s) {} reached no worker in this orchestration, so the addendum was \
+             NOT sent to them.",
+            escape_control_and_bidi(&reply.unresolved_roles.join(", "))
+        ));
+    }
+    DelegateVerdict {
+        failed: reply.delivered.is_empty(),
+        message: (!lines.is_empty()).then(|| lines.join("\n")),
+    }
+}
+
 /// Issue #714: the warning `delegate` prints for
 /// [`dot_agent_deck::event::DelegateResponse::blocked`], split by what happened
 /// to each blocked role. Never a failure on its own: a blocked worker that was
@@ -2206,6 +2355,7 @@ fn main() -> ExitCode {
             task_file,
             to,
             supersede,
+            addendum,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
                 Ok(id) => id,
@@ -2227,6 +2377,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            if addendum {
+                return run_delegate_addendum(pane_id, task, to);
+            }
             // Kept for the error messages below — the signal is moved into the
             // wire message, and a failure has to name the pane and the roles it
             // could not reach.
@@ -5903,7 +6056,9 @@ mod tests {
                 task_file,
                 to,
                 supersede,
+                addendum,
             }) => {
+                assert!(!addendum, "--addendum is opt-in (issue #1784)");
                 assert_eq!(task, None);
                 assert_eq!(task_file.as_deref(), Some("/tmp/t.txt"));
                 assert_eq!(to, vec!["coder".to_string()]);
@@ -6286,6 +6441,127 @@ mod tests {
             msg.contains("tester") && msg.contains("coder"),
             "a partial delivery must name BOTH what missed and what landed, or \
              a retry cannot be aimed safely: {msg}"
+        );
+    }
+
+    /// Issue #1784: `delegate --addendum` fails when no worker was sent the
+    /// addendum, warns (exit 0) when only some were, and names the task each
+    /// delivered addendum adds to.
+    #[test]
+    fn delegate_addendum_verdict_fails_only_when_nothing_was_sent() {
+        use dot_agent_deck::event::{AddendumDelivery, AddendumRefusal, DelegateAddendumReply};
+        let sent = AddendumDelivery {
+            role: "coder".into(),
+            pane_id: "p-coder".into(),
+            task_id: "m-task".into(),
+            message_id: "m-add".into(),
+        };
+        let refused = AddendumRefusal {
+            role: "tester".into(),
+            reason: "nothing to add to: the worker owes no work-done".into(),
+        };
+        let all = delegate_addendum_verdict(&DelegateAddendumReply {
+            delivered: vec![sent.clone()],
+            ..Default::default()
+        });
+        assert!(!all.failed);
+        let msg = all.message.unwrap();
+        assert!(
+            msg.contains("Addendum m-add sent to role coder") && msg.contains("task m-task"),
+            "{msg}"
+        );
+        let partial = delegate_addendum_verdict(&DelegateAddendumReply {
+            delivered: vec![sent],
+            refused: vec![refused.clone()],
+            ..Default::default()
+        });
+        assert!(
+            !partial.failed,
+            "a partial delivery must not invite a resend"
+        );
+        assert!(
+            partial
+                .message
+                .unwrap()
+                .contains("Warning: the addendum was NOT sent to role tester"),
+        );
+        let none = delegate_addendum_verdict(&DelegateAddendumReply {
+            refused: vec![refused],
+            unresolved_roles: vec!["ghost".into()],
+            ..Default::default()
+        });
+        assert!(none.failed);
+        let msg = none.message.unwrap();
+        assert!(
+            msg.contains("Error: the addendum was NOT sent to role tester")
+                && msg.contains("ghost")
+        );
+        let error = delegate_addendum_verdict(&DelegateAddendumReply {
+            error: Some("pane p is the `coder` role".into()),
+            ..Default::default()
+        });
+        assert!(error.failed);
+    }
+
+    /// Issue #1784: a daemon that does not confirm the verb was sent nothing,
+    /// and the CLI says so rather than reporting success.
+    #[test]
+    fn delegate_addendum_not_sent_says_nothing_was_sent() {
+        let roles = vec!["coder".to_string()];
+        let old = delegate_addendum_not_sent(&roles, None, "the daemon did not confirm the verb");
+        assert!(
+            old.contains("this daemon cannot take addenda") && old.contains("nothing was sent"),
+            "{old}"
+        );
+        let gone = delegate_addendum_not_sent(&roles, None, dot_agent_deck::hook::GATED_NO_DAEMON);
+        assert!(gone.contains("was NOT sent"), "{gone}");
+        let refusal = ("missing_token".to_string(), "no token".to_string());
+        let refused = delegate_addendum_not_sent(&roles, Some(&refusal), "x");
+        assert!(refused.contains("missing_token") && refused.contains("NOT sent"));
+        // An older daemon answers the capability question without the verb.
+        assert!(dot_agent_deck::hook::confirms_delegate_addendum(r#"{"fleet_view":1}"#).is_err());
+        assert!(dot_agent_deck::hook::confirms_delegate_addendum("not json").is_err());
+        assert!(
+            dot_agent_deck::hook::confirms_delegate_addendum(&format!(
+                r#"{{"delegate_addendum":{}}}"#,
+                dot_agent_deck::event::DELEGATE_ADDENDUM
+            ))
+            .is_ok()
+        );
+    }
+
+    /// Issue #1784: the addendum travels as its own message type, never as a
+    /// `delegate` an older daemon would take for a fresh task.
+    #[test]
+    fn delegate_addendum_is_its_own_wire_message() {
+        let msg = dot_agent_deck::event::DaemonMessage::DelegateAddendum(
+            dot_agent_deck::event::DelegateAddendumSignal {
+                pane_id: "p".into(),
+                task: "more".into(),
+                to: vec!["coder".into()],
+                token: None,
+                timestamp: chrono::Utc::now(),
+            },
+        );
+        let json: serde_json::Value = serde_json::to_value(&msg).unwrap();
+        assert_eq!(json["message_type"], "delegate_addendum");
+        assert!(
+            matches!(
+                serde_json::from_value::<dot_agent_deck::event::DaemonMessage>(json).unwrap(),
+                dot_agent_deck::event::DaemonMessage::DelegateAddendum(_)
+            ),
+            "the addendum must decode as itself, never as a delegate"
+        );
+        let reply = serde_json::to_string(&dot_agent_deck::event::DelegateAddendumReply::default())
+            .unwrap();
+        let parsed: dot_agent_deck::event::DelegateAddendumReply =
+            serde_json::from_str(&reply).unwrap();
+        assert!(parsed.is_addendum_reply());
+        let other: dot_agent_deck::event::DelegateAddendumReply =
+            serde_json::from_str("{}").unwrap();
+        assert!(
+            !other.is_addendum_reply(),
+            "an unmarked line is not an answer"
         );
     }
 

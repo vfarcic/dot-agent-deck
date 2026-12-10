@@ -35,7 +35,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dot_agent_deck::agent_pty::{AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, TabMembership};
-use dot_agent_deck::event::{AgentEvent, AgentType, DelegateResponse, DelegateSignal, EventType};
+use dot_agent_deck::event::{
+    AgentEvent, AgentType, DelegateAddendumReply, DelegateAddendumSignal, DelegateResponse,
+    DelegateSignal, EventType, WorkDoneMode,
+};
 use spec::spec;
 
 dot_agent_deck_test_harness::link!();
@@ -2022,15 +2025,136 @@ async fn send_addendum_with_supersede(clear: bool) -> SupersededWorker {
     }
 }
 
-/// Scenario: Delegate a task to a `clear = true` `coder` and let its worker take it, then send an addendum with `--supersede`, since a plain delegate is refused as busy. A new agent takes the addendum alone, the one that was working is gone, and after one `work-done` the worker takes the next task. On a `clear = false` worker the agent that was working takes the addendum and keeps running, and the addendum replaces the original task, so one `work-done` leaves it free too.
+/// Issue #1784: send [`ADDENDUM`] the way the orchestrator's
+/// `delegate --addendum` does, through the daemon's handler.
+async fn addendum_with(fx: &Fixture, task: &str) -> DelegateAddendumReply {
+    dot_agent_deck::state::handle_delegate_addendum(
+        DelegateAddendumSignal {
+            pane_id: ORCH_PANE.to_string(),
+            task: task.to_string(),
+            to: vec![WORKER_ROLE.to_string()],
+            token: None,
+            timestamp: chrono::Utc::now(),
+        },
+        &fx.daemon.state,
+        &fx.daemon.registry,
+        // The orchestrator generation the hook socket would attest.
+        Some(fx.orchestrator_agent_id.as_str()),
+    )
+    .await
+}
+
+/// Scenario: Delegate a task to a `clear = true` `coder`, let its worker take it, and send `delegate --addendum`: the same agent takes the addendum naming the task's id, keeps running, owes one `work-done`, and one report for the task frees it. Sending the addition with `--supersede` instead replaces that agent with a new one that takes the addendum alone, while on a `clear = false` worker the working agent takes it and keeps running. In every case one `work-done` leaves the worker free for its next task.
 ///
-/// Issue #1784 reproduced: what this pins is `--supersede`'s documented meaning,
-/// which the issue keeps and the orchestrator's instructions now warn about. An
-/// addendum that keeps a `clear = true` worker's agent needs a path of its own;
-/// until it exists, this is the restart the orchestrator is told to avoid.
+/// Issue #1784: `--supersede` keeps its documented meaning (abandon the task and
+/// replace it, which restarts a `clear = true` worker), and `--addendum` is the
+/// path that adds to the task in progress without restarting anything. Before
+/// `--addendum` existed, its half of this test failed: the daemon refused it.
 #[tokio::test(flavor = "multi_thread")]
 #[spec("orchestration/delegate/052")]
-async fn delegate_052_a_supersede_addendum_restarts_a_clear_true_worker() {
+async fn delegate_052_an_addendum_keeps_a_clear_true_worker_and_supersede_restarts_it() {
+    // `delegate --addendum`, on the same `clear = true` worker.
+    let fx = fixture(|_| "cat".to_string()).await;
+    let budget = common::load_scaled(Duration::from_secs(20));
+    let first = delegate_with(&fx, ORIGINAL_TASK, false).await;
+    assert_eq!(
+        first.delivered,
+        vec![WORKER_ROLE.to_string()],
+        "precondition: the original task must be dispatched; reply = {first:?}"
+    );
+    let task_id = first
+        .message_ids
+        .first()
+        .cloned()
+        .expect("precondition: the delegate names its task's id");
+    let (working, original_text) = take_worker_task(&fx.daemon.registry, budget)
+        .await
+        .expect("precondition: the worker never took the original task");
+    assert!(
+        original_text.contains(ORIGINAL_TASK),
+        "precondition: the worker must have been handed the original task; text = {original_text:?}"
+    );
+
+    let added = addendum_with(&fx, ADDENDUM).await;
+    assert!(
+        added.error.is_none() && added.refused.is_empty(),
+        "the addendum must be accepted for a worker that owes a work-done; reply = {added:?}"
+    );
+    assert_eq!(
+        added
+            .delivered
+            .iter()
+            .map(|d| (d.role.as_str(), d.task_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(WORKER_ROLE, task_id.as_str())],
+        "the addendum must be posted to the coder, for the task it is working on; reply = {added:?}"
+    );
+    let (addendum_taker, addendum_text) = take_worker_task(&fx.daemon.registry, budget)
+        .await
+        .expect("the addendum never reached the worker pane");
+    assert_eq!(
+        addendum_taker, working,
+        "--addendum must hand the addendum to the agent that is working on the task, not restart it"
+    );
+    assert!(
+        fx.daemon.registry.agent_is_live(&working),
+        "the clear = true agent that was working on the task must still be running"
+    );
+    assert!(
+        addendum_text.contains(ADDENDUM) && addendum_text.contains(&task_id),
+        "the agent must be handed the addendum, naming the task it adds to; text = {addendum_text:?}"
+    );
+    let task_file = tokio::fs::read_to_string(
+        std::path::Path::new(&fx.cwd).join(".dot-agent-deck/worker-task-coder.md"),
+    )
+    .await
+    .unwrap_or_default();
+    assert!(
+        task_file.contains(ORIGINAL_TASK),
+        "an addendum must not rewrite the worker's task file; file = {task_file:?}"
+    );
+    // Still exactly one work-done owed: the addendum armed no commission.
+    let while_working = delegate_with(&fx, "Another task.", false).await;
+    assert_eq!(
+        while_working
+            .busy
+            .iter()
+            .map(|b| (b.role.as_str(), b.outstanding))
+            .collect::<Vec<_>>(),
+        vec![(WORKER_ROLE, 1)],
+        "after an addendum the worker must still owe exactly one work-done; reply = {while_working:?}"
+    );
+    assert_eq!(
+        fx.daemon.registry.inbox().open_tasks_of(WORKER_PANE),
+        vec![task_id.clone()],
+        "the original task must be the worker's one open task"
+    );
+    // One report, for the original task, settles the task and the addendum.
+    let (request, provenance) = dot_agent_deck::task_completion::worker_report(
+        &fx.daemon.registry,
+        WORKER_PANE,
+        "Finished the task and the addendum.",
+        false,
+    );
+    assert!(
+        matches!(&request.mode, WorkDoneMode::Task { task_id: id } if *id == task_id),
+        "the worker reports the original task's id; mode = {:?}",
+        request.mode
+    );
+    let _ = dot_agent_deck::task_completion::complete(
+        &fx.daemon.state,
+        &fx.daemon.registry,
+        request,
+        &provenance,
+    )
+    .await;
+    let next = delegate_with(&fx, "The next task.", false).await;
+    assert!(
+        next.busy.is_empty() && next.delivered == vec![WORKER_ROLE.to_string()],
+        "one work-done for the task must leave the worker free; reply = {next:?}"
+    );
+    drop(fx);
+
     let restarted = send_addendum_with_supersede(true).await;
     assert_ne!(
         restarted.addendum_taker, restarted.working,

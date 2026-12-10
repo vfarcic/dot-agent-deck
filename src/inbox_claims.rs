@@ -469,6 +469,7 @@ impl InboxHub {
                             claim_id: claimed.claim_id,
                         };
                     }
+                    super::mark_addenda_missed(st, task_id, &spec.worker_pane, true);
                     Admission::Claimed(claimed)
                 }
             }
@@ -1200,6 +1201,7 @@ impl InboxHub {
                                 revision: revision + 1,
                             };
                         }
+                        super::mark_addenda_missed(st, task_id, &claim.worker_pane, false);
                     }
                 },
                 ClaimMode::Terminal { unit_id, unit_pane } => match claim.unit_gone {
