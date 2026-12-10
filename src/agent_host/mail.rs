@@ -205,16 +205,19 @@ impl Mailroom {
     }
 
     /// [`Self::flush`] from a thread that is not the runtime's, waiting at
-    /// most `limit` for it: whether it finished. A generation's exit waits
-    /// for it, so the records its agent published before it exited reach
-    /// the daemon ahead of the exit (review Q7).
+    /// most `limit` for it: whether every record the agent published was
+    /// sent. `false` when it did not finish within `limit`, and when it
+    /// stopped with records unsent: no room under the bound on records
+    /// waiting for the daemon, [`PASSES_PER_FLUSH`] reached, or a scan that
+    /// met an error (review R4-7). A generation's exit waits for it, so the
+    /// records its agent published before it exited reach the daemon ahead
+    /// of the exit (review Q7).
     pub fn flush_blocking(&self, limit: Duration) -> bool {
         let (tx, rx) = std::sync::mpsc::channel();
         let sent = self.jobs.send(Box::new(move |room| {
-            room.flush_all();
-            let _ = tx.send(());
+            let _ = tx.send(room.flush_all());
         }));
-        sent.is_ok() && rx.recv_timeout(limit).is_ok()
+        sent.is_ok() && rx.recv_timeout(limit) == Ok(true)
     }
 }
 
@@ -435,11 +438,14 @@ impl Room {
         Ok(())
     }
 
-    fn flush_all(&mut self) {
+    /// [`Self::flush`] each generation: whether every one sent everything.
+    fn flush_all(&mut self) -> bool {
         let gens: Vec<u32> = self.gens.keys().copied().collect();
+        let mut drained = true;
         for generation in gens {
-            self.flush(generation);
+            drained &= self.flush(generation);
         }
+        drained
     }
 
     /// Scan `generation`'s spool, send each record not sent yet, then
@@ -450,20 +456,24 @@ impl Room {
     /// record ([`MAIL_WEIGHT`], review SF-R2-2) nothing is scanned; a scan
     /// that meets a record past it leaves the record unsent (and unremembered,
     /// so the next scan finds it again), stops, and answers no sync.
-    fn flush(&mut self, generation: u32) {
+    ///
+    /// Whether it sent everything: the last scan it made ended, met no
+    /// error, and left no record unsent (review R4-7). A generation with no
+    /// spool to scan has nothing to send.
+    fn flush(&mut self, generation: u32) -> bool {
         let waiting = self.link.with_out(|out| out.record_bytes());
         let Some(gen_room) = self.gens.get_mut(&generation) else {
-            return;
+            return true;
         };
         let Some(scanner) = gen_room.scanner.as_mut() else {
-            return;
+            return true;
         };
         if self.mail_cap.saturating_sub(waiting) < MAIL_WEIGHT {
             tracing::debug!(
                 waiting,
                 "agent host: the daemon has not acknowledged the records sent; scanning waits"
             );
-            return;
+            return false;
         }
         let mut found = Collect {
             sent: &mut gen_room.sent,
@@ -472,6 +482,8 @@ impl Room {
             withheld: false,
         };
         let mut passes = 0;
+        // Whether the last pass ended a scan that sent everything.
+        let mut drained;
         loop {
             let pass = scanner.pass(&mut found);
             passes += 1;
@@ -480,7 +492,8 @@ impl Room {
                 gen_room.cycles += 1;
                 gen_room.at_boundary = true;
                 let withheld = std::mem::take(&mut gen_room.withheld);
-                if pass.complete && !withheld {
+                drained = pass.complete && !withheld;
+                if drained {
                     gen_room.last_clean = Some(gen_room.cycles);
                 } else {
                     tracing::debug!(
@@ -504,6 +517,7 @@ impl Room {
                 }
             } else {
                 gen_room.at_boundary = false;
+                drained = false;
                 if found.withheld || passes >= PASSES_PER_FLUSH {
                     break;
                 }
@@ -532,6 +546,7 @@ impl Room {
                 .link
                 .push(Sequenced::Mail(Mail::Synced { generation, n }));
         }
+        drained
     }
 }
 
@@ -1151,6 +1166,47 @@ mod tests {
             crate::agent_link::log::HOST_LOG_BYTES
         );
         const { assert!(HOST_MAIL_BYTES >= MAIL_WEIGHT * 1024, "room for records") };
+    }
+
+    /// Scenario: An agent publishes five receipt records and exits while the daemon has not acknowledged earlier mail, so the host's log has room for two records. The exit's drain of the records says it did not send them all, rather than that it did; once the daemon acknowledges what was sent, later drains send the rest and say so.
+    #[spec("substrate/mail/019")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mail_019_an_exit_drain_that_left_records_unsent_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let link = Arc::new(LinkEnd::new(Bound::HOST));
+        let room = Mailroom::start_capped(Arc::clone(&link), base, None, None, MAIL_WEIGHT * 2);
+        let instance = room
+            .open(1, "worker".into(), "agent-1".into())
+            .await
+            .expect("a spool");
+        let drain = |room: &Mailroom| {
+            tokio::task::block_in_place(|| room.flush_blocking(Duration::from_secs(5)))
+        };
+        assert!(drain(&room), "nothing published, nothing left unsent");
+        let agent = crate::inbox_oneshot::open_pinned(&instance, "worker", "agent-1").unwrap();
+        for n in 0..5 {
+            agent
+                .publish(&committed(&format!("m-{n}")), &Cap([1; 16]))
+                .unwrap();
+        }
+        assert!(
+            !drain(&room),
+            "a drain with room for two of five records did not send them all"
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        let mut drained = false;
+        for _ in 0..10 {
+            seen.extend(records(&link));
+            link.ack_for_test(link.out_range().1);
+            if drain(&room) {
+                drained = true;
+                break;
+            }
+        }
+        seen.extend(records(&link));
+        assert!(drained, "the drain says so once every record went");
+        assert_eq!(seen.len(), 5, "{seen:?}");
     }
 
     /// [`mail_012_records_waiting_for_the_daemon_stay_under_the_bound`]

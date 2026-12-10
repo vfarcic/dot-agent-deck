@@ -21422,6 +21422,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the daemon reading the two in that order (its consumer applies sequenced frames in order), a drain that runs past `EXIT_DRAIN`, or a record published after the agent exited.
 - **Platform coverage:** mac+linux.
 
+##### substrate/mail/019 — An exit drain that left receipt records unsent says so.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`), the host's `Mailroom` with its bound on records waiting for the daemon set to two records (`start_capped`), the test publishing as the agent's receiver and acknowledging for the daemon (`ack_for_test`).
+- **Agent:** none.
+- **Asserts:** `flush_blocking` answers `true` with nothing published, `false` with five records and room for two, and `true` again once acknowledgements let every record go, all five having been sent (review R4-7).
+- **Does not assert:** `report_exit`'s warning itself, a drain stopped by `PASSES_PER_FLUSH` or a scan error (the same `false`), or one that runs past its limit.
+- **Platform coverage:** mac+linux.
+
 ##### substrate/mail/017 — A hand-over holding a generation's last mail-link handle does not lock up.
 - **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` registered for the inbox's `copy_for`, the test's own handle dropped from inside the copy's text closure, on a thread the test waits on with a 10 s timeout.
 - **Agent:** none.
