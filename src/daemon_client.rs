@@ -170,6 +170,58 @@ fn role_placement_to_send(
     }
 }
 
+/// PRD #2662 M3: [`role_placement_to_send`] for a prepared role, whose
+/// placement came from the daemon's preparation. A daemon that runs agents in
+/// Substrate but does not place roles reports every role as local whatever its
+/// config says (re-audit H1), so no role's placement is known there and the
+/// start is refused.
+fn prepared_role_placement_to_send(
+    capabilities: &DaemonCapabilities,
+    runs_in: crate::daemon_protocol::RunsIn,
+) -> Result<Option<crate::daemon_protocol::RunsIn>, ClientError> {
+    if !capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT)
+        && capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
+    {
+        return Err(ClientError::Server(
+            crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string(),
+        ));
+    }
+    role_placement_to_send(capabilities, runs_in)
+}
+
+/// The `start-prepared-agent` request.
+fn start_prepared_agent_request(
+    opts: StartAgentOptions,
+    prep_token: &str,
+    use_configured_command: bool,
+    runs_in: Option<crate::daemon_protocol::RunsIn>,
+) -> AttachRequest {
+    AttachRequest::StartPreparedAgent {
+        prep_token: prep_token.to_string(),
+        command: opts.command,
+        cwd: opts.cwd,
+        display_name: opts.display_name,
+        rows: opts.rows,
+        cols: opts.cols,
+        env: opts.env,
+        tab_membership: opts.tab_membership,
+        agent_type: opts.agent_type,
+        seed: opts.seed,
+        use_configured_command,
+        runs_in,
+    }
+}
+
+/// The started agent's id from a `start-prepared-agent` answer.
+fn started_prepared_agent_id(resp: AttachResponse) -> Result<String, ClientError> {
+    if !resp.ok {
+        return Err(start_error(resp, "start-prepared-agent failed"));
+    }
+    resp.id.ok_or_else(|| {
+        ClientError::Malformed("start-prepared-agent ok but no id in response".into())
+    })
+}
+
 /// The started agent's id from a `start-agent` answer.
 fn started_agent_id(resp: AttachResponse) -> Result<String, ClientError> {
     if !resp.ok {
@@ -3778,11 +3830,24 @@ impl DaemonClient {
         prep_token: &str,
         runs_in: crate::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, ClientError> {
+        // Review NN1: the capabilities that decide what is sent are the ones
+        // the start's own connection's `Hello` named. A daemon without
+        // `hello-follow-on` (older than role placement, so it is sent no
+        // placement either way) is asked on a connection of its own first.
+        if let Some((mut rd, mut wr, capabilities, _)) = self
+            .follow_on_connection_learning(crate::daemon_protocol::CAP_PREPARED_ROLE_COMMAND)
+            .await?
+        {
+            let expected = prepared_role_placement_to_send(&capabilities, runs_in)?;
+            let req = start_prepared_agent_request(opts, prep_token, true, expected);
+            return started_prepared_agent_id(issue_command(&mut rd, &mut wr, &req).await?)
+                .map(GatedQuery::Answered);
+        }
         let capabilities = self.fresh_capabilities().await?;
         if !capabilities.supports(crate::daemon_protocol::CAP_PREPARED_ROLE_COMMAND) {
             return Ok(GatedQuery::Unsupported);
         }
-        let expected = role_placement_to_send(&capabilities, runs_in)?;
+        let expected = prepared_role_placement_to_send(&capabilities, runs_in)?;
         self.send_start_prepared_agent(opts, prep_token, true, expected)
             .await
             .map(GatedQuery::Answered)
@@ -3845,28 +3910,9 @@ impl DaemonClient {
         use_configured_command: bool,
         runs_in: Option<crate::daemon_protocol::RunsIn>,
     ) -> Result<String, ClientError> {
-        let req = AttachRequest::StartPreparedAgent {
-            prep_token: prep_token.to_string(),
-            command: opts.command,
-            cwd: opts.cwd,
-            display_name: opts.display_name,
-            rows: opts.rows,
-            cols: opts.cols,
-            env: opts.env,
-            tab_membership: opts.tab_membership,
-            agent_type: opts.agent_type,
-            seed: opts.seed,
-            use_configured_command,
-            runs_in,
-        };
+        let req = start_prepared_agent_request(opts, prep_token, use_configured_command, runs_in);
         let (mut rd, mut wr) = self.admitted_connect().await?;
-        let resp = issue_command(&mut rd, &mut wr, &req).await?;
-        if !resp.ok {
-            return Err(start_error(resp, "start-prepared-agent failed"));
-        }
-        resp.id.ok_or_else(|| {
-            ClientError::Malformed("start-prepared-agent ok but no id in response".into())
-        })
+        started_prepared_agent_id(issue_command(&mut rd, &mut wr, &req).await?)
     }
 
     /// Push a TUI pane resize through to the daemon's PTY. Idempotent on the
@@ -10483,6 +10529,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `substrate/placement/007` (re-audit H1, review NN1): the desktop's
+    /// prepared role start decides what it sends from the capabilities its
+    /// own connection named, and refuses every role on a daemon that runs
+    /// agents in Substrate but does not place roles.
+    ///
+    /// Scenario: The desktop's prepared role start goes to a fake daemon that runs agents in Substrate but does not say it places roles, for a local role and for a Substrate role, then to one that places roles. Against the first each start is refused with the upgrade sentence and nothing but Hello reaches the daemon; against the second the start goes on the same connection as the Hello whose capabilities allowed it.
+    #[spec("substrate/placement/007")]
+    #[cfg(unix)]
+    #[test]
+    fn placement_007_a_prepared_role_is_checked_on_its_own_connection_and_refused_without_placement()
+     {
+        use crate::daemon_protocol::{
+            CAP_HELLO_FOLLOW_ON, CAP_PREPARED_ROLE_COMMAND, CAP_SUBSTRATE_AGENTS,
+            CAP_SUBSTRATE_ROLE_PLACEMENT, ROLE_PLACEMENT_DAEMON_TOO_OLD, RunsIn,
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let substrate_only = vec![
+            CAP_HELLO_FOLLOW_ON.to_string(),
+            CAP_PREPARED_ROLE_COMMAND.to_string(),
+            CAP_SUBSTRATE_AGENTS.to_string(),
+        ];
+        for runs_in in [RunsIn::Local, RunsIn::Substrate] {
+            let (result, ops) =
+                runtime.block_on(role_start_against(substrate_only.clone(), runs_in, true));
+            match result {
+                Err(ClientError::Server(why)) => assert_eq!(why, ROLE_PLACEMENT_DAEMON_TOO_OLD),
+                other => panic!("{runs_in:?}: the role's placement is unknown there: {other:?}"),
+            }
+            assert!(
+                ops.iter().flatten().all(|op| op["op"] == "hello"),
+                "{runs_in:?}: nothing but Hello: {ops:?}"
+            );
+        }
+        let mut places = substrate_only;
+        places.push(CAP_SUBSTRATE_ROLE_PLACEMENT.to_string());
+        let (result, ops) = runtime.block_on(role_start_against(places, RunsIn::Substrate, true));
+        assert_eq!(result.expect("the role starts"), "7");
+        let carrying: Vec<_> = ops
+            .iter()
+            .filter(|conn| conn.iter().any(|op| op["op"] != "hello"))
+            .collect();
+        assert_eq!(carrying.len(), 1, "{ops:?}");
+        let conn = carrying[0];
+        assert_eq!(conn.len(), 2, "one Hello, then the start: {conn:?}");
+        assert_eq!(conn[0]["op"], "hello", "{conn:?}");
+        assert_eq!(conn[1]["runs_in"], "substrate", "{conn:?}");
     }
 
     /// PRD #1223 M7 — an authoring start withholds against the two older daemons

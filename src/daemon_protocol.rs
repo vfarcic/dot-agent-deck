@@ -2856,18 +2856,26 @@ pub enum AttachRequest {
         /// field, omitted when `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_snapshot: bool,
-        /// PRD #2662 M2: where the agent runs. `None` and
-        /// [`RunsIn::Local`] are today's start, on the daemon's machine;
-        /// [`RunsIn::Substrate`] starts it in an actor of the deck's
-        /// Substrate cluster, reached over the agent link
-        /// (`docs/develop/agent-link.md`). Refused, with nothing started,
-        /// when the deck's Substrate settings are incomplete, on a platform
-        /// without the remote backend, or combined with `authoring_kind` or
-        /// an orchestration membership (both are later milestones).
+        /// PRD #2662 M2: where the agent runs. Without an orchestration
+        /// membership it is the New agent form's choice: `None` and
+        /// [`RunsIn::Local`] start the agent on the daemon's machine,
+        /// [`RunsIn::Substrate`] in an actor of the deck's Substrate cluster,
+        /// reached over the agent link (`docs/develop/agent-link.md`);
+        /// refused, with nothing started, when the deck's Substrate settings
+        /// are incomplete, on a platform without the remote backend, or
+        /// combined with `authoring_kind`.
         ///
-        /// **Withheld unless the daemon advertises [`CAP_SUBSTRATE_AGENTS`]**,
-        /// by [`crate::daemon_client::DaemonClient::start_placed_form_agent`]:
-        /// an older daemon drops the unknown key, so it would start the agent
+        /// PRD #2662 M3: with an orchestration membership the role is placed
+        /// by its config's `runs_in`, and this is the client's expected
+        /// placement: the daemon refuses a start whose config places the role
+        /// elsewhere, or whose placement it cannot read.
+        ///
+        /// **Withheld unless the daemon advertises the capability on the
+        /// start's own connection** ([`CAP_SUBSTRATE_AGENTS`] for a form
+        /// start, by [`crate::daemon_client::DaemonClient::start_placed_form_agent`];
+        /// [`CAP_SUBSTRATE_ROLE_PLACEMENT`] for a role start, by
+        /// [`crate::daemon_client::DaemonClient::start_placed_role_agent`]): an
+        /// older daemon drops the unknown key, so it would start the agent
         /// **locally and report success**. No `PROTOCOL_VERSION` bump: an
         /// additive optional field, sent only to a daemon that named the
         /// capability.
@@ -7255,11 +7263,22 @@ async fn substrate_settings_refusal() -> Option<String> {
 /// the file.
 ///
 /// Fails closed (audit H3): a config that exists but cannot be read or parsed
-/// is an `Err`, and the start is refused rather than run on this machine. A
-/// directory with no config, an orchestration or role it does not declare, and
-/// a membership naming no directory read as [`RunsIn::Local`]: no config says
-/// otherwise, and a client that expected Substrate sent that expectation
-/// ([`CAP_SUBSTRATE_ROLE_PLACEMENT`]), which the caller holds this answer to.
+/// is an `Err`, and so (re-audit H3 remainder) is a config that declares no
+/// such orchestration, or no such role in it: the start names a role the
+/// config has, at least in part, stopped describing, and is refused rather
+/// than run here.
+///
+/// Two cases still read as [`RunsIn::Local`], each because no config on this
+/// machine places the role anywhere, so there is no placement to lose: a
+/// directory with no config at all, and a membership naming no directory. A
+/// client that started the role from a config pins where it expects it
+/// ([`CAP_SUBSTRATE_ROLE_PLACEMENT`]: the TUI's role start, the desktop's
+/// verified preparation), and [`settle_role_runs_in`] refuses a Substrate
+/// expectation the config no longer gives. What stays is the start that names
+/// no expectation and no config, which is how the protocol's own role starts
+/// without a project are made (lane-1 e2e tests among them); refusing those
+/// would protect no placement. A start that is not an orchestration role at
+/// all is the New agent form's, placed by its own `runs_in`.
 fn configured_role_runs_in(membership: &TabMembership) -> Result<RunsIn, String> {
     let TabMembership::Orchestration {
         name,
@@ -7276,14 +7295,23 @@ fn configured_role_runs_in(membership: &TabMembership) -> Result<RunsIn, String>
         Ok(None) => return Ok(RunsIn::Local),
         Err(e) => return Err(format!("the project config could not be read ({e})")),
     };
-    Ok(config
+    let mut declared = config
         .orchestrations
         .iter()
         .filter(|o| crate::project_config::resolve_orchestration_name(&o.name, dir) == *name)
+        .peekable();
+    if declared.peek().is_none() {
+        return Err(format!(
+            "the project config declares no orchestration named {name:?}"
+        ));
+    }
+    declared
         .flat_map(|o| o.roles.iter())
         .find(|r| r.name == *role_name)
         .map(|r| r.runs_in)
-        .unwrap_or_default())
+        .ok_or_else(|| {
+            format!("the project config's orchestration {name:?} declares no role {role_name:?}")
+        })
 }
 
 /// PRD #2662 M3: where a role start runs, from `resolved` (the verified
@@ -14012,7 +14040,7 @@ mod tests {
     /// `substrate/placement/004`: a role's placement is read fail-closed and
     /// held to the client's expected one (audit H3).
     ///
-    /// Scenario: The daemon's role placement lookup reads a project whose config places a worker in Substrate, one with no config, one whose config does not parse and a role it does not declare, then each answer is held to a client's expected placement. An unreadable config refuses the start, an expectation the config does not agree with refuses it, and a missing config or undeclared role reads as local only when the client expected nothing else.
+    /// Scenario: The daemon's role placement lookup reads a project whose config places a worker in Substrate and one whose config does not parse, then each answer is held to a client's expected placement. An unreadable config refuses the start, and so does an expectation the config does not agree with; a role the config places is started where it says.
     #[spec("substrate/placement/004")]
     #[test]
     fn placement_004_role_placement_fails_closed_and_holds_the_expected_one() {
@@ -14026,11 +14054,6 @@ mod tests {
             display_title: None,
             orchestration_id: Some("orch-placement-004".into()),
         };
-        assert_eq!(
-            configured_role_runs_in(&membership("worker")),
-            Ok(RunsIn::Local),
-            "no config reads as local"
-        );
         std::fs::write(
             dir.path().join(".dot-agent-deck.toml"),
             "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n[[orchestrations.roles]]\nname='worker'\nruns_in='substrate'\ncommand='sh'\n",
@@ -14042,10 +14065,6 @@ mod tests {
         );
         assert_eq!(
             configured_role_runs_in(&membership("orchestrator")),
-            Ok(RunsIn::Local)
-        );
-        assert_eq!(
-            configured_role_runs_in(&membership("undeclared")),
             Ok(RunsIn::Local)
         );
         std::fs::write(
@@ -14079,6 +14098,50 @@ mod tests {
             settle_role_runs_in(Ok(RunsIn::Substrate), None),
             Ok(RunsIn::Substrate),
             "an older client sends nothing and the config decides"
+        );
+    }
+
+    /// Scenario: A client starts an orchestration role without saying where it expects it to run, naming a directory whose config declares no such orchestration, then one whose config declares the orchestration but not the role. Each start is refused, saying what is missing, rather than run on the deck's machine; a directory with no config and a membership naming no directory, where no config places the role anywhere, still read as local.
+    #[spec("substrate/placement/008")]
+    #[test]
+    fn placement_008_a_role_its_config_does_not_declare_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let membership = |name: &str, role: &str, cwd: bool| TabMembership::Orchestration {
+            name: name.into(),
+            role_index: 1,
+            role_name: role.into(),
+            is_start_role: false,
+            orchestration_cwd: cwd.then(|| dir.path().display().to_string()),
+            display_title: None,
+            orchestration_id: Some("orch-placement-008".into()),
+        };
+        assert_eq!(
+            configured_role_runs_in(&membership("team", "worker", true)),
+            Ok(RunsIn::Local),
+            "a directory with no config places the role nowhere"
+        );
+        std::fs::write(
+            dir.path().join(".dot-agent-deck.toml"),
+            "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n",
+        )
+        .unwrap();
+        let other = configured_role_runs_in(&membership("other", "worker", true)).unwrap_err();
+        assert!(
+            other.contains("no orchestration named \"other\""),
+            "{other}"
+        );
+        let role = configured_role_runs_in(&membership("team", "worker", true)).unwrap_err();
+        assert!(role.contains("no role \"worker\""), "{role}");
+        let refused = settle_role_runs_in(Err(role), None).unwrap_err();
+        assert!(refused.contains("Nothing was started"), "{refused}");
+        assert_eq!(
+            configured_role_runs_in(&membership("team", "orchestrator", true)),
+            Ok(RunsIn::Local)
+        );
+        assert_eq!(
+            configured_role_runs_in(&membership("team", "worker", false)),
+            Ok(RunsIn::Local),
+            "a membership naming no directory names no config"
         );
     }
 

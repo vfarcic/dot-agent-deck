@@ -21061,6 +21061,26 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** with the daemon's `substrate-role-placement` withheld (`DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES`, e2e builds only), opening the mixed orchestration from the new-agent form shows "too old to run roles in Substrate … upgrade it" on screen and no "roles started"; the local start role's sentinel file is never written and the daemon holds no agent.
 - **Does not assert:** a real released daemon (the seam withholds the capability from a current one), or the desktop's refusal (`substrate/placement/007`).
 - **Platform coverage:** mac+linux.
+##### substrate/placement/007 — The desktop's prepared role start is checked on its own connection, and refused where no placement is known.
+- **Layer:** L1/fast unit, fake daemon socket (`src/daemon_client.rs`).
+- **Agent:** none.
+- **Asserts:** against a daemon naming `substrate-agents` but not `substrate-role-placement`, a prepared start of a local role and of a Substrate role each fail with the "too old to run roles in Substrate; upgrade it" sentence and only Hello reaches the daemon; against one that names it, the start goes on the same connection as one Hello, with the role's placement.
+- **Does not assert:** a daemon without `hello-follow-on` (the fallback asks on a connection of its own, as before), or the desktop's launch-level check (`substrate/placement/009`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/008 — A role start its config does not declare is refused.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`).
+- **Agent:** none.
+- **Asserts:** with no expectation from the client, a role named in a directory whose config declares no such orchestration, or declares the orchestration without the role, is refused with what is missing and "Nothing was started"; a declared local role reads as local, and a directory with no config and a membership naming no directory still read as local.
+- **Does not assert:** the start arm's reply (it wraps this answer with `start-agent:`), or a pinned start (`substrate/placement/004`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/009 — The desktop refuses an orchestration launch whose roles' placement it cannot hold.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/lib.rs`).
+- **Agent:** none.
+- **Asserts:** a daemon naming `substrate-role-placement` is not refused; one naming only `substrate-agents` is refused with the upgrade sentence on any deck; one naming neither is refused on a deck on this machine when the project's config puts a role in Substrate or cannot be read, not when every role is local, and not on a remote deck.
+- **Does not assert:** the launch command's wiring (it calls this before preparing), or a real older daemon.
+- **Platform coverage:** mac+linux.
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
@@ -21145,6 +21165,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none (the test publishes forged records as the agent's receiver would).
 - **Asserts:** with 23 records in the spool, a cap of five records' weight and nothing acknowledged, ten flushes leave the log's records at or under the cap and exactly five sent, and a pending `MAIL {sync}` is not answered; acknowledging lets later flushes send the rest until every record has been sent, and the sync is answered.
 - **Does not assert:** the production 1 MiB cap's size (the test passes a small one), or a link cut end to end (the test simply never acknowledges).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/013 — A link planted in place of the copies directory is not followed.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** with the agent's `~/.dot-agent-deck` replaced by a symlink to another directory, a `MAIL {copy}` writes nothing in that directory.
+- **Does not assert:** an agent changing its own copy after it is written, which the deck does not prevent (the copy is the agent's file).
 - **Platform coverage:** mac+linux.
 
 #### substrate/doorbell
