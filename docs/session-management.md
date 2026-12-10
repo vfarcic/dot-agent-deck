@@ -68,7 +68,7 @@ An agent can end its turn leaving a background command (a dev server, a build) o
 Background: 2 commands, 1 subagent · 3h 12m
 ```
 
-The time is the oldest one's; it shows counts only when the time is unknown. The line goes when the last one ends, and is hidden during a turn. In the desktop app it is in the agent's pane and on its tile on the Daemons screen; in the TUI, on the card under `Dir:`.
+The time is the oldest one's; it shows counts only when the time is unknown. The line goes when the last one ends, and is hidden during a turn. In the desktop app it is in the agent's pane; in the TUI, on the card under `Dir:`.
 
 - **Waiting** shows when a command or subagent started in the turn that just ended still runs. It turns **Idle** when the last of them ends, or when the agent ends another turn (turns the agent starts by itself to report finished background work do not count). So a dev server reads **Waiting** until it exits or you send the agent any prompt, and an agent that started three subagents and said it will report when they finish reads **Waiting** until the third one ends.
 - **Idle** with the line shows when everything still running was started in an earlier turn.

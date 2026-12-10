@@ -304,7 +304,7 @@ function messageOf(cause: unknown): string {
  *
  * 1. **Deck** — the decks in the fleet that can take a spawn. One that cannot
  *    is not listed at all (PR #1451 round 3): its explanation and buttons
- *    stay on the overview and the Daemons screen, and voice names it with a
+ *    stay on the overview, and voice names it with a
  *    short reason if the user asks for it.
  * 2. **Directory** — that deck's filesystem, browsed one level per request with
  *    the TUI picker's keys, in a panel of its own. Browsing is the only way to

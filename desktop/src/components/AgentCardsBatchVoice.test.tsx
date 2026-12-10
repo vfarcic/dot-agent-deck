@@ -141,8 +141,6 @@ function setup(entries: (agents: { id: string }[]) => AgentCardEntry[], said: (a
     terminalData: {}, clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     getSettings: vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: undefined })),
     saveSettings: vi.fn(async () => structuredClone(DEFAULT_DESKTOP_SETTINGS)),
     setZoom: vi.fn(async (level: number) => level),
@@ -775,8 +773,8 @@ describe("batch card actions by voice (issue 2399 review)", () => {
     expect(editCardCatalog).not.toHaveBeenCalled();
   });
 
-  /// Scenario: With only a second daemon showing cards, open, from its table row, the pane of an agent on the first daemon, which shows no cards, and say "open card actions": the app says in words that this agent's daemon has no Card actions editor, and no editor opens, not even the other daemon's. Then open an agent's pane on the Daemons screen and say it there: it is refused in words too (PR #2491 review T1).
-  it("desktop/agent-cards/121: over a pane whose daemon has no editor, or a Daemons-screen pane, a spoken open card actions is refused in words", async () => {
+  /// Scenario: With only a second daemon showing cards, open, from its table row, the pane of an agent on the first daemon, which shows no cards, and say "open card actions": the app says in words that this agent's daemon has no Card actions editor, and no editor opens, not even the other daemon's. (PR #2491 review T1).
+  it("desktop/agent-cards/121: over a pane whose daemon has no editor, a spoken open card actions is refused in words", async () => {
     window.localStorage.setItem(MODE_KEY, "table");
     const readCardCatalog = vi.fn(async () => ({ actions: [], errors: [], user_config: "/home/user/.config/dot-agent-deck/config.toml" }));
     const said = () => ({ "open card actions": { action: "open_card_actions_editor", invoke: "openCardActionsEditor", params: [] } });
@@ -792,40 +790,6 @@ describe("batch card actions by voice (issue 2399 review)", () => {
     expect(screen.queryByRole("dialog", { name: "Which daemon?" })).toBeNull();
     expect(readCardCatalog).not.toHaveBeenCalled();
     expect(screen.getByTestId("voice-report")).toHaveTextContent("This agent's daemon shows no cards, so it has no Card actions editor.");
-    cleanup();
-
-    const deckRun = setup((agents) => [cardFor(agents[0].id, "coder-card")], said, {
-      extra: { readCardCatalog }, gateScreens: true,
-      initialView: { kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: local.id, from: "deck" },
-    });
-    await turnOnVoice();
-    await speak(deckRun.voice, "open card actions");
-    expect(deckRun.declareVoiceScreen.mock.calls.at(-1)?.[0]).toBe("agent");
-    expect(screen.queryByRole("dialog", { name: /^Card actions: / })).toBeNull();
-    expect(readCardCatalog).not.toHaveBeenCalled();
-    expect(screen.getByTestId("voice-report")).toHaveTextContent("The Card actions editor opens over an agent's pane opened from the agent dashboard, not from the Daemons screen.");
-  });
-
-  /// Scenario: Open an agent's pane from the Daemons screen, where no dashboard is behind it, and say one of the dashboard's card commands: "next agent", "previous agent", "next one that needs me", "show coder-card's card" or "go ahead on coder-card". The app says in words that the command works over a pane opened from the agent dashboard, instead of saying the command is not wired, and the pane stays where it is with nothing sent (PR #2491 review, Qodo 6).
-  it.each([
-    ["next agent", "next_agent_card", "nextAgentCard", () => [], "Moving between agents works over an agent's pane opened from the agent dashboard, not from the Daemons screen."],
-    ["previous agent", "previous_agent_card", "previousAgentCard", () => [], "Moving between agents works over an agent's pane opened from the agent dashboard, not from the Daemons screen."],
-    ["next one that needs me", "next_needs_you_card", "nextNeedsYouCard", () => [], "Moving between agents works over an agent's pane opened from the agent dashboard, not from the Daemons screen."],
-    ["show coder-card's card", "show_agent_card", "showAgentCard", (id: string) => [agentParam(id, "coder-card")], "An agent's card opens over a pane opened from the agent dashboard, not from the Daemons screen."],
-    ["go ahead on coder-card", "run_card_action", "runCardAction", (id: string) => [agentParam(id, "coder-card"), actionParam("Go ahead")], "A card's actions are pressed over a pane opened from the agent dashboard, not from the Daemons screen."],
-  ] as const)("a dashboard card command said over a Daemons-screen pane is refused in words: %s", async (said, action, invoke, params, sentence) => {
-    const local = createFixtureSnapshot("connected").agents[0];
-    const run = setup((agents) => [cardFor(agents[0].id, "coder-card")], (agents) => ({ [said]: { action, invoke, params: params(agents[0].id) } }), {
-      gateScreens: true,
-      initialView: { kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: local.id, from: "deck" },
-    });
-    const pane = screen.getByTestId("agent-pane-overlay").getAttribute("aria-label");
-    await turnOnVoice();
-    await speak(run.voice, said);
-    expect(run.declareVoiceScreen.mock.calls.at(-1)?.[0]).toBe("agent");
-    expect(screen.getByTestId("voice-report")).toHaveTextContent(sentence);
-    expect(screen.getByTestId("agent-pane-overlay").getAttribute("aria-label")).toBe(pane);
-    expect(run.invokeCardAction).not.toHaveBeenCalled();
   });
 
   /// Scenario: On the agent dashboard, with no daemon on it showing cards, say "next one that needs me". The app says in words that no daemon on the dashboard shows cards, instead of saying the command is not wired (PR #2491 review, Qodo 6).

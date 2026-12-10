@@ -219,21 +219,21 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
          a report that arrives as `<role> completed task <id>` completes that task. A report \
          that names no task arrives as a note from the worker and completes nothing, so the \
          worker still owes the work-done for its task.\n\n\
-         To add information to a task a worker is still working on, mind which kind of worker \
-         it is. A worker marked *starts fresh for every task* above is restarted by every \
-         delegate it receives, `--supersede` included: its agent is replaced, the new agent \
-         sees only the text you send, and whatever the old one had not written to disk is lost. \
-         For that worker, wait for its work-done and delegate a follow-up; if the addition \
-         cannot wait, `{bin} delegate --supersede` with the whole task restated together with \
-         the addition, knowing the worker starts over. A worker without that mark keeps its \
-         agent, so `{bin} delegate --supersede` reaches the running agent with its work intact: \
-         say in the task that it adds to the task the worker is doing. The addition replaces \
-         the original task, so the worker owes one work-done, for both together: tell it to \
-         report the whole of its work in that one. The marks show `.dot-agent-deck.toml` as it was when this orchestration \
-         started, and every delegate reads it again, so if it may have changed, check the role's \
-         `clear` there before relying on a worker keeping its agent. A follow-up after a work-done is a new task too, so restate everything a \
-         worker that starts fresh for every task needs: the files, the branch, and what its \
-         last report said.\n\n\
+         To add information to a task a worker is still working on, use \
+         `{bin} delegate --to <role> --addendum --task-file '.dot-agent-deck/<addendum-slug>.md'` \
+         (or `--task` for one plain line). The addendum reaches the agent that is working on \
+         the task, with its work intact, whatever kind of worker it is: it restarts nothing, \
+         and the worker still sends one work-done, for the task and the addendum together. It \
+         is refused for a worker that owes no work-done for a task you delegated to it, and \
+         when the agent that took the task has exited or been replaced: then delegate the task \
+         again, with the addition included. Keep `{bin} delegate --supersede` for abandoning a \
+         task and replacing it with another: a worker marked *starts fresh for every task* \
+         above is restarted by every delegate it receives, `--supersede` included, so its agent \
+         is replaced, the new agent sees only the text you send, and whatever the old one had \
+         not written to disk is lost. The marks show `.dot-agent-deck.toml` as it was when this \
+         orchestration started, and every delegate reads it again. A follow-up after a \
+         work-done is a new task, not an addendum, so restate everything a worker that starts \
+         fresh for every task needs: the files, the branch, and what its last report said.\n\n\
          Delegation is one-way: orchestrator → worker. Workers NEVER delegate to other workers \
          — a `{bin} delegate` call from inside a worker does not route back through your \
          notification stream, so the downstream task is silently dropped and the calling worker \
@@ -5668,8 +5668,14 @@ mod tests {
         );
         assert!(
             c.contains("*starts fresh for every task*")
-                && c.contains("`--supersede` included: its agent is replaced"),
+                && c.contains("`--supersede` included, so its agent"),
             "the guidance must say what --supersede does to a worker marked that way; got: {c}"
+        );
+        assert!(
+            c.contains("delegate --to <role> --addendum")
+                && c.contains("restarts nothing")
+                && c.contains("one work-done, for the task and the addendum together"),
+            "the guidance must name --addendum as the way to add to a task in progress; got: {c}"
         );
     }
 }

@@ -733,7 +733,7 @@ mod tests {
     // itself belongs to M9's credentialed lane.
 
     fn commands() -> Vec<AnnotatedCommand> {
-        annotate(table(), Screen::Deck)
+        annotate(table(), Screen::Overview)
     }
 
     fn body(said: &str) -> Value {
@@ -836,7 +836,6 @@ mod tests {
                 "open_overview",
                 "filter_dashboard",
                 "clear_dashboard_filter",
-                "open_deck",
                 "close",
                 "open_settings",
                 "open_substrate_settings",
@@ -904,8 +903,6 @@ mod tests {
                 "stop_agent",
                 "generate_config",
                 "close_orchestration",
-                "retry_inbox_message",
-                "cancel_inbox_message",
                 "set_overview_mode",
                 "refresh_fleet_view",
                 "press_fleet_control",
@@ -1196,10 +1193,10 @@ mod tests {
             "stop_reason": "tool_use",
             "content": [
                 {"type": "text", "text": "Let me route that."},
-                {"type": "tool_use", "name": TOOL_NAME, "input": {"action": "open_deck"}},
+                {"type": "tool_use", "name": TOOL_NAME, "input": {"action": "open_overview"}},
             ],
         });
-        assert_eq!(parse(&payload).expect("parses").action, "open_deck");
+        assert_eq!(parse(&payload).expect("parses").action, "open_overview");
     }
 
     #[test]

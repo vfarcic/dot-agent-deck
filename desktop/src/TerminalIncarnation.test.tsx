@@ -88,8 +88,6 @@ const { bridge } = vi.hoisted(() => ({
     saveSettings: vi.fn(async (settings: unknown) => settings),
     testEndpoint: vi.fn(),
     setShownTerminals: vi.fn(async () => {}),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(),
     dispose: vi.fn(async () => {}),
   },
 }));

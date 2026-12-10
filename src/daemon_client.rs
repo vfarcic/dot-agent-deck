@@ -3497,58 +3497,6 @@ impl DaemonClient {
         project_trust_answer(resp, "approve-project-trust")
     }
 
-    /// Issue #824 — write the `command` (and, when given, `agent`) of each of
-    /// `roles` into orchestration `orchestration` of the project config in
-    /// `path`, provided the file is still the bytes `expected_revision` names
-    /// (the [`crate::project_trust::ProjectTrustView::config_revision`] of the
-    /// view the caller read) and the orchestration's text is approved. Answers
-    /// the trust view of the new text, which reads `changed` until the caller
-    /// approves it with [`Self::approve_project_trust`] — or `None` when the
-    /// daemon wrote the file but could not read the new text back, which the
-    /// caller reads again with [`Self::project_trust_state`]. A refusal is an
-    /// `Err` whose message leads with the daemon's code; nothing was written.
-    ///
-    /// **Withholds unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS`]**, answering
-    /// [`GatedQuery::Unsupported`] without sending anything: an older daemon
-    /// cannot write a project config.
-    pub async fn set_project_role_commands(
-        &self,
-        path: &str,
-        orchestration: &str,
-        expected_revision: &str,
-        roles: Vec<crate::project_config_write::RoleCommandEdit>,
-    ) -> Result<GatedQuery<Option<crate::project_trust::ProjectTrustView>>, ClientError> {
-        if !self
-            .capabilities()
-            .await?
-            .supports(crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS)
-        {
-            return Ok(GatedQuery::Unsupported);
-        }
-        let (mut rd, mut wr) = self.admitted_connect().await?;
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::SetProjectRoleCommands {
-                path: path.to_string(),
-                orchestration: orchestration.to_string(),
-                expected_revision: expected_revision.to_string(),
-                roles,
-            },
-        )
-        .await?;
-        if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "set-project-role-commands failed".to_string()),
-            ));
-        }
-        // Issue #824 (Qodo): `ok` with no view is a write whose new text the
-        // daemon could not read back — written, not refused.
-        Ok(GatedQuery::Answered(resp.project_trust))
-    }
-
     /// Issue #2330 — the daemon's pending in-deck approval requests, from one
     /// `Hello` exchange. `Ok(None)` from a daemon that does not advertise
     /// [`crate::daemon_protocol::CAP_TRUST_REQUESTS`], which raises none; a
@@ -12326,62 +12274,6 @@ start = true
                 "only the handshake may reach a daemon without the capability"
             );
         }
-    }
-
-    /// Issue #824: a daemon whose `Hello` does not name `project-role-commands`
-    /// — one advertising the trust verbs, and one advertising nothing — is
-    /// sent no write; the helper answers `Unsupported`. One that names it is
-    /// sent the frame.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn set_project_role_commands_is_withheld_unless_advertised() {
-        let edit = || {
-            vec![crate::project_config_write::RoleCommandEdit {
-                name: "coder".into(),
-                command: "claude".into(),
-                agent: None,
-            }]
-        };
-        for hello in [
-            hello_advertising(&[crate::daemon_protocol::CAP_PROJECT_TRUST]),
-            AttachResponse::hello(PROTOCOL_VERSION),
-        ] {
-            let (dir, path, server, ops) = restart_fake_daemon(hello).await;
-            let client = DaemonClient::new(path);
-            let result = client
-                .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
-                .await
-                .expect("a withheld request is an outcome, not an error");
-            server.await.unwrap();
-            drop(dir);
-            assert_eq!(result, GatedQuery::Unsupported);
-            assert_eq!(
-                *ops.lock().unwrap(),
-                vec!["hello".to_string()],
-                "only the handshake may reach a daemon without the capability"
-            );
-        }
-
-        let (dir, path, server, ops) = restart_fake_daemon(hello_advertising(&[
-            crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS,
-        ]))
-        .await;
-        let client = DaemonClient::new(path);
-        // The scripted daemon answers `ok` with no trust view: the daemon's
-        // way of saying the file was written but not read back (issue #824).
-        let result = client
-            .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
-            .await;
-        server.await.unwrap();
-        drop(dir);
-        assert!(
-            matches!(result, Ok(GatedQuery::Answered(None))),
-            "{result:?}"
-        );
-        assert_eq!(
-            *ops.lock().unwrap(),
-            vec!["hello".to_string(), "set-project-role-commands".to_string()],
-        );
     }
 
     /// PRD #1487: with the capability, the helper decides from its own fresh

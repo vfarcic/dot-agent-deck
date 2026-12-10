@@ -279,7 +279,7 @@ mod tests {
     // what these assert; the transport belongs to the credentialed lane.
 
     fn commands() -> Vec<AnnotatedCommand> {
-        annotate(table(), Screen::Deck)
+        annotate(table(), Screen::Overview)
     }
 
     fn body(said: &str) -> Value {
@@ -342,7 +342,6 @@ mod tests {
                 "open_overview",
                 "filter_dashboard",
                 "clear_dashboard_filter",
-                "open_deck",
                 "close",
                 "open_settings",
                 "open_substrate_settings",
@@ -410,8 +409,6 @@ mod tests {
                 "stop_agent",
                 "generate_config",
                 "close_orchestration",
-                "retry_inbox_message",
-                "cancel_inbox_message",
                 "set_overview_mode",
                 "refresh_fleet_view",
                 "press_fleet_control",
@@ -757,9 +754,11 @@ mod tests {
     fn voice_openai_drops_the_nulls_strict_mode_forces_the_model_to_send() {
         // The whole reason `params` enumerates and requires every name: an
         // action that takes none still has to fill the object.
-        let answer =
-            parse(&reply(r#"{"action":"open_deck","params":{"agent":null}}"#)).expect("parses");
-        assert_eq!(answer.action, "open_deck");
+        let answer = parse(&reply(
+            r#"{"action":"open_overview","params":{"agent":null}}"#,
+        ))
+        .expect("parses");
+        assert_eq!(answer.action, "open_overview");
         assert!(
             answer.params.is_empty(),
             "a null param must arrive as absent, not as an empty match: {:?}",

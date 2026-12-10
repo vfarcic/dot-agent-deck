@@ -15,8 +15,7 @@ import {
   type VoiceResultDto,
   type VoiceStatusDto,
   type VoiceTranscriptionDto,
-  type VoiceTranscriptionOutcomeDto,
-} from "../lib/bridge";
+  } from "../lib/bridge";
 import type { DeckActionResult, DeckRuntimeState } from "../types";
 
 vi.mock("./TerminalViewport", () => ({
@@ -25,17 +24,11 @@ vi.mock("./TerminalViewport", () => ({
   ),
 }));
 
-import { DeckShell as AppDeckShell } from "../App";
+import { DeckShell } from "../App";
 import { AGENTS_STOPPED_BY_RESTART } from "../lib/agentIdentity";
 
-// The existing command cases cover the experimental deck. The shipped-default
-// cases below clear this query parameter in their nested beforeEach.
+// The shipped-default cases below clear this query parameter in their nested beforeEach.
 beforeEach(() => window.history.replaceState({}, "", "/?fixture=1&experimental=1"));
-
-/** Existing deck-specific voice cases enter the deck explicitly. */
-function DeckShell(props: Parameters<typeof AppDeckShell>[0]) {
-  return <AppDeckShell initialView={{ kind: "deck" }} {...props} />;
-}
 import { COMMAND_HIDDEN_BY_ORCHESTRATION, deckCannotTakeAgent, DECK_NOT_LISTED, DIRECTORY_MOVED_ON, DRAFT_RESTORED, DIRECTORY_NOT_LISTED, FORM_MOVED_ON, MODE_NOT_OFFERED, NO_DIRECTORY_BROWSER, NO_NEW_AGENT_DIALOG, NO_NEW_AGENT_FORM, NO_PARENT_DIRECTORY, spokenName, START_IN_FLIGHT, START_NEEDS_DIRECTORY, STARTING_CLOSE_BLOCKED } from "./NewAgentDialog";
 import { CONFIRMATION_ALREADY_OPEN, STOP_BEHIND_NEW_AGENT, STOP_TARGET_GONE } from "./AgentOverview";
 import {
@@ -58,12 +51,11 @@ import {
 } from "./VoiceControlPanel";
 
 /**
- * Issue #2454 — an agent's open route: its deck tile's Open button, or on the
- * Dashboard the agent's row, which is itself the open route since the row lost
- * its Open icon.
+ * Issue #2454 — an agent's open route: on the Dashboard the agent's row, which
+ * is itself the open route since the row lost its Open icon.
  */
 function openAgentControl(options: { name: string | RegExp; hidden?: boolean }): HTMLElement {
-  return screen.queryByRole("button", options) ?? screen.getByRole("row", options);
+  return screen.getByRole("row", options);
 }
 
 /**
@@ -201,8 +193,6 @@ function runtime(resolveVoice: ResolveVoice, voice: VoiceControls, overrides: Pa
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     testEndpoint: vi.fn(async (_settings, selection: string) => ({
       endpointId: selection,
@@ -556,12 +546,12 @@ describe("PRD #1261 numbered choice over the original voice command", () => {
   /** Scenario: the user can cancel the dialog by voice, by its Cancel button,
    * with Escape, or by letting the countdown run out; none opens an agent,
    * and focus goes back to the control that had it before the dialog opened
-   * (here the rail's Daemons button), the dialog having taken it to its first
+   * (here the rail's Dashboard button), the dialog having taken it to its first
    * entry while open. */
   it.each(["voice", "button", "escape", "expiry"])("cancels the choice by %s and gives focus back", async (route) => {
     const voice = microphone(["open the agent"]);
     const { resolveVoice } = setup(voice, noMatch);
-    const before = screen.getByTestId("open-deck");
+    const before = screen.getByTestId("open-overview");
     before.focus();
     await turnVoiceOn();
     await completeUtterance();
@@ -659,18 +649,19 @@ describe("PRD #1261 numbered choice over the original voice command", () => {
     expect(document.activeElement).toBe(before);
   });
 
-  /** Scenario: the list is offered on the overview, then the user walks to the
-   * deck and clicks an entry. Nothing opens, and the report says the screen
-   * changed after the choice was offered — not that it changed mid-resolve. */
+  /** Scenario: the list is offered on the overview, then the user opens the
+   * first agent's pane and clicks the second entry. The second agent does not
+   * open, and the report says the screen changed after the choice was offered —
+   * not that it changed mid-resolve. */
   it("refuses a clicked entry after the user moved to another screen", async () => {
     const voice = microphone(["open the agent"]);
     setup(voice);
     await turnVoiceOn();
     await completeUtterance();
     expect(entry(2, second.label)).toBeVisible();
-    fireEvent.click(screen.getByTestId("open-deck"));
+    fireEvent.click(screen.getByRole("row", { name: `Open ${first.label} agent` }));
     await act(async () => { fireEvent.click(entry(2, second.label)); await Promise.resolve(); });
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    expect(screen.queryByTestId(`terminal-${second.value}`)).toBeNull();
     expect(screen.getByTestId("voice-report")).toHaveTextContent(VOICE_CHOICE_SCREEN_MOVED_ON);
     expect(screen.getByTestId("voice-report")).not.toHaveTextContent(DIALOG_MOVED_ON);
   });
@@ -744,16 +735,16 @@ describe("PRD #1261 numbered choice over the original voice command", () => {
   });
 
   /** Scenario: an answer offered on the overview is refused after the user
-   * navigates away; a stale entry never opens either agent. */
+   * opens another agent's pane; a stale entry never opens the offered agent. */
   it("refuses an answer after the screen moves", async () => {
     const voice = microphone(["open the agent"]);
     setup(voice);
     await turnVoiceOn();
     await completeUtterance();
     expect(entry(2, second.label)).toBeVisible();
-    fireEvent.click(screen.getByTestId("open-deck"));
+    fireEvent.click(screen.getByRole("row", { name: `Open ${first.label} agent` }));
     await act(async () => { fireEvent.click(entry(2, second.label)); await Promise.resolve(); });
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    expect(screen.queryByTestId(`terminal-${second.value}`)).toBeNull();
     expect(screen.getByTestId("voice-report")).toHaveTextContent(/moved on|another screen/i);
     expect(screen.getByTestId("voice-report")).not.toHaveTextContent("Opening Desktop implementation.");
   });
@@ -933,7 +924,6 @@ describe("what can I say?", () => {
   const VOCABULARY: VoiceCommandDto[] = [
     { id: "open_overview", description: "Show every agent in one list.", callable: true, unavailable_hint: "the agent overview opens from the daemon", params: [] },
     { id: "voice_off", description: "Stop listening.", callable: true, unavailable_hint: "turning voice off works anywhere", params: [] },
-    { id: "open_deck", description: "Go back to the terminals.", callable: true, unavailable_hint: "returning to the daemon works from the agent overview", params: [] },
     { id: "open_settings", description: "Open Settings.", callable: true, unavailable_hint: "settings open from the rail", params: [] },
     { id: "dictate_to_agent", description: "Type into an agent.", callable: false, unavailable_hint: "open an agent first", params: [] },
   ];
@@ -959,31 +949,31 @@ describe("what can I say?", () => {
     await completeUtterance();
 
     // No directory browser is declared off the New agent dialog (PRD #1223).
-    expect(voiceCommands).toHaveBeenCalledWith("deck", undefined, undefined);
+    expect(voiceCommands).toHaveBeenCalledWith("overview", undefined, undefined);
     const overlay = screen.getByTestId("voice-help");
     expect(overlay).toHaveTextContent("Show every agent in one list.");
     const here = overlay.querySelector('[data-where="here"]');
     const elsewhere = overlay.querySelector('[data-where="elsewhere"]');
     expect(Array.from(here?.querySelectorAll("[data-command]") ?? []).map((row) => row.getAttribute("data-command")))
-      .toEqual(["open_overview", "voice_off", "open_deck", "open_settings"]);
+      .toEqual(["open_overview", "voice_off", "open_settings"]);
     expect(Array.from(elsewhere?.querySelectorAll("[data-command]") ?? []).map((row) => row.getAttribute("data-command")))
       .toEqual(["dictate_to_agent"]);
   });
 
   /**
    * Scenario: the overlay is asked for the screen the user is standing on, not
-   * a screen a stale closure remembered. Asked from the overview, it is the
-   * overview's answer that is requested.
+   * a screen a stale closure remembered. Asked from an agent's pane, it is the
+   * pane's answer that is requested.
    */
   it("asks for the screen the user is on", async () => {
     const voice = microphone(["what can I say?"]);
     const { voiceCommands, runtime: deck } = listing(voice);
-    render(<DeckShell runtime={deck} initialView={{ kind: "overview" }} />);
+    render(<DeckShell runtime={deck} initialView={{ kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" }} />);
 
     await turnVoiceOn();
     await completeUtterance();
 
-    expect(voiceCommands).toHaveBeenCalledWith("overview", undefined, undefined);
+    expect(voiceCommands).toHaveBeenCalledWith("agent", undefined, undefined);
   });
 
   /**
@@ -1543,32 +1533,6 @@ describe("typing into the open agent", () => {
     expect(screen.getByTestId("voice-report")).toHaveTextContent(/confirmation|not sent|called off/i);
   });
 
-  /** Scenario: a one-shot is resolving for Planner in the deck screen when the
-   * deck's Close confirmation opens. Its late answer must not type or send. */
-  it("refuses a one-shot while the deck's stop confirmation is open", async () => {
-    const voice = microphone(["open the planner"]);
-    const said = "type run the login tests";
-    let settle: (answer: VoiceResultDto) => void = () => {};
-    const resolveVoice: ResolveVoice = vi.fn((utterance: string) => utterance === "open the planner"
-      ? Promise.resolve(dispatch("open_agent", "openAgent", "Opening Planner.", utterance, PLANNER))
-      : new Promise<VoiceResultDto>((resolve) => { settle = resolve; }));
-    const deck = runtime(resolveVoice, voice);
-    render(<DeckShell runtime={deck} />);
-    await openPlanner(voice);
-    voice.deliver(said);
-    await completeUtterance();
-    expect(resolveVoice).toHaveBeenLastCalledWith(said);
-
-    fireEvent.click(screen.getByTestId("stop-run"));
-    expect(screen.getByRole("alertdialog")).toBeVisible();
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("This sends a stop request to");
-    await act(async () => { settle(dictated(said, "type")); await Promise.resolve(); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_DICTATION_SEND_MS * 2); });
-    expect(deck.sendTerminalInput).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("voice-dictation")).toBeNull();
-    expect(screen.getByTestId("voice-report")).toHaveTextContent("Nothing ran — a confirmation is open. Say it again.");
-  });
-
   /** Scenario: the pane first reports no spawn time, then supplies one for the
    * same agent while its words are being written. The completed write still
    * shows its countdown and sends that prompt once. */
@@ -1641,7 +1605,7 @@ describe("typing into the open agent", () => {
       : dispatch("dictation_on", "startDictation", "Typing to Coder.", "type on"));
     const deck = runtime(resolveVoice, voice, { sendTerminalInput, snapshot, fleet: [snapshot] });
     render(<DeckShell runtime={deck} />);
-    fireEvent.click(screen.getByRole("button", { name: /open PRD 745 · agent dashboard \/ coder agent/i }));
+    fireEvent.click(openAgentControl({ name: /open (PRD 745 · agent dashboard \/ )?coder agent/i }));
     await turnVoiceOn();
     voice.deliver(said);
     await completeUtterance();
@@ -2267,7 +2231,7 @@ describe("sticky dictation in the open agent pane", () => {
     const resolveVoice: ResolveVoice = vi.fn(async () => modeOn);
     const deck = runtime(resolveVoice, voice);
     render(<DeckShell runtime={deck} />);
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    fireEvent.click(openAgentControl({ name: "Open Plan / architecture agent" }));
     await turnVoiceOn();
     voice.deliver("type on");
     await completeUtterance();
@@ -2285,7 +2249,7 @@ describe("sticky dictation in the open agent pane", () => {
       { name: "prefix", kind: "spoken_prefix", spoken: "type", value: "first sentence", label: "first sentence" },
     ]);
     const { voice, deck } = start({ [said]: oneShot });
-    fireEvent.click(screen.getByRole("button", { name: /open PRD 745 · agent dashboard \/ coder agent/i }));
+    fireEvent.click(openAgentControl({ name: /open (PRD 745 · agent dashboard \/ )?coder agent/i }));
     await turnVoiceOn();
     voice.deliver(said);
     await completeUtterance();
@@ -2333,55 +2297,29 @@ describe("sticky dictation in the open agent pane", () => {
     expect(deck.sendTerminalInput).toHaveBeenCalledWith({ deckId, agentId: coderId }, "unsent words ");
   });
 
-  /** Scenario: with Coder's pane open on the deck screen, opening its stop
-   * confirmation ends spoken typing. Cancelling the confirmation keeps typing
-   * off and sends no text to the terminal. */
-  it("ends dictation when the deck's stop confirmation opens", async () => {
-    const { voice, deck } = start();
-    await enter(voice);
-    expect(screen.getByTestId("voice-dictating")).toHaveTextContent(/typing to coder/i);
-
-    fireEvent.click(screen.getByTestId("stop-run"));
-    expect(screen.getByRole("alertdialog")).toBeVisible();
-    expect(screen.queryByTestId("voice-dictation")).toBeNull();
-    expect(screen.queryByRole("button", { name: /stop typing/i })).toBeNull();
-    expect(screen.queryByTestId("voice-dictating")).toBeNull();
-    expect(screen.getByTestId("voice-report")).toHaveTextContent("Typing mode off — a confirmation is open. Nothing was sent to coder.");
-
-    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
-    await flush();
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(screen.queryByRole("button", { name: /stop typing/i })).toBeNull();
-    expect(screen.queryByTestId("voice-dictating")).toBeNull();
-    expect(deck.sendTerminalInput).not.toHaveBeenCalled();
-  });
-
   /** A remote deck whose daemon the app offers to upgrade (PRD #1487), with an
    * upgrade that never finishes, so its dialog stays open. */
-  function startUpgradable(initialView: { kind: "deck" } | { kind: "overview" }) {
+  function startUpgradable() {
     const voice = microphone([]);
     const resolveVoice: ResolveVoice = vi.fn(async (said: string) => (said === "type on" ? modeOn : inModeText(said)));
     const snapshot = createFixtureSnapshot("crowded");
     snapshot.connection = { ...snapshot.connection, deckKind: "remote", upgradeOffer: { kind: "offered", from: "0.44.0", to: "0.45.0" } };
     const upgradeDaemon = vi.fn(() => new Promise<never>(() => {}));
     const deck = runtime(resolveVoice, voice, { snapshot, fleet: [snapshot], upgradeDaemon } as Partial<DeckRuntimeState>);
-    render(<AppDeckShell runtime={deck} initialView={initialView} />);
+    render(<DeckShell runtime={deck} initialView={{ kind: "overview" }} />);
     return { voice, deck };
   }
 
   /** Scenario: with Coder's pane open and spoken typing on, pressing Upgrade
-   * (on the deck screen's top bar, or on the overview's deck card) opens the
-   * restart question. Typing ends as it does for any confirmation, and words
-   * spoken while that dialog is open never reach Coder's terminal. */
-  it.each([
-    ["the deck screen", { kind: "deck" } as const, "upgrade-daemon"],
-    ["the overview", { kind: "overview" } as const, "daemon-upgrade"],
-  ])("ends dictation when the Upgrade dialog opens on %s", async (_screen, initialView, button) => {
-    const { voice, deck } = startUpgradable(initialView);
+   * on the overview's deck card opens the restart question. Typing ends as it
+   * does for any confirmation, and words spoken while that dialog is open
+   * never reach Coder's terminal. */
+  it("ends dictation when the Upgrade dialog opens on the overview", async () => {
+    const { voice, deck } = startUpgradable();
     await enter(voice);
     expect(screen.getByTestId("voice-dictating")).toHaveTextContent(/typing to coder/i);
 
-    fireEvent.click(screen.getByTestId(button));
+    fireEvent.click(screen.getByTestId("daemon-upgrade"));
     expect(screen.getByTestId("upgrade-dialog")).toBeVisible();
     await flush();
     expect(screen.queryByRole("button", { name: /stop typing/i })).toBeNull();
@@ -2635,7 +2573,7 @@ describe("sticky dictation in the open agent pane", () => {
 
     const oneShot = start(send);
     refuse(oneShot.deck);
-    fireEvent.click(screen.getByRole("button", { name: /open PRD 745 · agent dashboard \/ coder agent/i }));
+    fireEvent.click(openAgentControl({ name: /open (PRD 745 · agent dashboard \/ )?coder agent/i }));
     await turnVoiceOn();
     oneShot.voice.deliver("refused words");
     await completeUtterance();
@@ -2645,33 +2583,6 @@ describe("sticky dictation in the open agent pane", () => {
     oneShot.voice.deliver("send it");
     await completeUtterance();
     expect(oneShot.deck.sendTerminalInput).toHaveBeenLastCalledWith({ deckId, agentId: coderId }, VOICE_DICTATION_SUBMIT);
-  });
-
-  /** Scenario: Qodo on PR #1451 — with typing mode on and words unsent, the
-   * user switches coder's pane to its Diff tab, so the prompt is no longer on
-   * screen. Typing mode ends and says why; nothing further is typed, and a
-   * spoken "send it" cannot press Enter on a prompt nobody can see. Back on
-   * the Terminal tab, "type on" works again. */
-  it("ends dictation when the pane stops showing its terminal", async () => {
-    const { voice, deck } = start({ "send it": dispatch("submit_prompt", "submitAgentPrompt", "Sent.", "send it") });
-    await enter(voice);
-    voice.deliver("unsent words");
-    await completeUtterance();
-    const pane = screen.getByTestId("agent-pane-overlay");
-    await act(async () => { fireEvent.click(within(pane).getByRole("tab", { name: "Diff" })); });
-    await flush();
-    expect(screen.queryByRole("button", { name: /stop typing/i })).toBeNull();
-    expect(screen.getByTestId("voice-report")).toHaveTextContent(/typing mode off.*terminal is not shown.*nothing was sent to coder/i);
-    voice.deliver("more words");
-    await completeUtterance();
-    voice.deliver("send it");
-    await completeUtterance();
-    expect(deck.sendTerminalInput).toHaveBeenCalledTimes(1);
-    expect(deck.sendTerminalInput).not.toHaveBeenCalledWith(expect.anything(), VOICE_DICTATION_SUBMIT);
-    await act(async () => { fireEvent.click(within(pane).getByRole("tab", { name: "Terminal" })); });
-    voice.deliver("type on");
-    await completeUtterance();
-    expect(screen.getByRole("button", { name: /stop typing/i })).toBeVisible();
   });
 
   /** Scenario: Greptile on PR #1680 — with typing mode on and words unsent,
@@ -2703,36 +2614,6 @@ describe("sticky dictation in the open agent pane", () => {
     voice.deliver("send it");
     await completeUtterance();
     expect(deck.sendTerminalInput).not.toHaveBeenCalledWith(expect.anything(), VOICE_DICTATION_SUBMIT);
-  });
-
-  /** Scenario: issue #1400 — coder's pane is left on its Diff tab, then the
-   * agent details are hidden, so the pane falls back to showing its terminal.
-   * The voice panel reads the tab the pane shows, not the one it stored, so
-   * "type on" starts typing to coder instead of refusing a terminal that is on
-   * screen — from the deck screen's pane and from the overview's. */
-  it.each([
-    ["the deck screen", { kind: "deck" } as const],
-    ["the overview", { kind: "overview" } as const],
-  ])("treats a pane whose hidden stored tab fell back to the terminal as showing it, on %s", async (_where, initialView) => {
-    const voice = microphone([]);
-    const resolveVoice: ResolveVoice = vi.fn(async (said: string) => said === "type on" ? modeOn : inModeText(said));
-    const snapshot = createFixtureSnapshot("crowded");
-    const deck = runtime(resolveVoice, voice, { snapshot, fleet: [snapshot] });
-    const { rerender } = render(<DeckShell runtime={deck} initialView={initialView} />);
-    fireEvent.click(openAgentControl({ name: /open (PRD 745 · agent dashboard \/ )?coder agent/i }));
-    await turnVoiceOn();
-    const pane = screen.getByTestId("agent-pane-overlay");
-    await act(async () => { fireEvent.click(within(pane).getByRole("tab", { name: "Diff" })); });
-    voice.deliver("type on");
-    await completeUtterance();
-    expect(screen.queryByRole("button", { name: /stop typing/i })).toBeNull();
-    expect(screen.getByTestId("voice-report")).toHaveTextContent(/terminal is not shown/i);
-    rerender(<DeckShell runtime={{ ...deck, desktopFeatures: { ...fixtureDesktopFeatures("?experimental=1"), showAgentDetails: false } }} initialView={initialView} />);
-    await flush();
-    expect(within(screen.getByTestId("agent-pane-overlay")).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
-    voice.deliver("type on");
-    await completeUtterance();
-    expect(screen.getByRole("button", { name: /stop typing/i })).toBeVisible();
   });
 
   /** Scenario: the daemon replaces Coder without an empty fleet snapshot and
@@ -2861,55 +2742,6 @@ describe("sticky dictation in the open agent pane", () => {
   });
 });
 
-describe("experimental deck voice gating", () => {
-  beforeEach(() => {
-    window.history.replaceState({}, "", "/?fixture=1");
-    window.localStorage.clear();
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => vi.useRealTimers());
-
-  /**
-   * Scenario: ask for the voice command list on the shipped overview even if
-   * an older command table includes open_deck. Only commands for visible screens are offered.
-   */
-  it("does not offer open_deck when the deck is hidden", async () => {
-    const voice = microphone(["what can I say?"]);
-    const voiceCommands = vi.fn(async () => [
-      { id: "open_overview", description: "Show every agent.", callable: true, unavailable_hint: "", params: [] },
-      { id: "open_deck", description: "Show the terminals.", callable: true, unavailable_hint: "", params: [] },
-      { id: "open_settings", description: "Open Settings.", callable: true, unavailable_hint: "", params: [] },
-    ] as VoiceCommandDto[]);
-    const resolveVoice = vi.fn(async () => dispatch("list_commands", "showVoiceCommands", "Here is what you can say.", "what can I say?"));
-    render(<DeckShell runtime={runtime(resolveVoice, voice, { voiceCommands })} initialView={{ kind: "overview" }} />);
-
-    await turnVoiceOn();
-    await completeUtterance();
-
-    const help = screen.getByTestId("voice-help");
-    expect(help.querySelector('[data-command="open_deck"]')).toBeNull();
-    expect(help.querySelector('[data-command="open_overview"]')).not.toBeNull();
-    expect(help.querySelector('[data-command="open_settings"]')).not.toBeNull();
-  });
-
-  /**
-   * Scenario: voice resolves a request to open the gated deck while the flag
-   * is off. The overview remains on screen, including after the dispatch completes.
-   */
-  it("refuses a resolved open_deck command while experimental is off", async () => {
-    const voice = microphone(["open the deck"]);
-    const resolveVoice = vi.fn(async () => dispatch("open_deck", "openDeck", "Opening deck.", "open the deck"));
-    render(<DeckShell runtime={runtime(resolveVoice, voice)} initialView={{ kind: "overview" }} />);
-
-    await turnVoiceOn();
-    await completeUtterance();
-
-    expect(screen.getByTestId("overview-table-region")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
-  });
-});
-
 describe("closing what is on top", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -3002,29 +2834,8 @@ describe("closing what is on top", () => {
   });
 
   /**
-   * Scenario: with the experimental deck shown, saying "close" while its
-   * Settings sheet is open dismisses the sheet and leaves the deck visible.
-   */
-  it("closes Settings on the deck", async () => {
-    const voice = microphone([]);
-    render(<DeckShell runtime={closingDeck(voice)} />);
-
-    await turnVoiceOn();
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
-
-    voice.deliver("close this");
-    await completeUtterance();
-
-    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Open Plan / architecture agent" })).toBeVisible();
-    expect(screen.queryByTestId("voice-report")?.textContent ?? "").not.toContain(VOICE_NOTHING_TO_CLOSE);
-  });
-
-  /**
    * Scenario: with no overlay up, the same word closes an agent pane opened
-   * from the shipped overview. The user returns to that overview without
-   * passing through the hidden deck.
+   * from the overview. The user returns to that overview.
    */
   it("closes the agent view when no overlay is up", async () => {
     window.history.replaceState({}, "", "/?fixture=1");
@@ -3042,7 +2853,6 @@ describe("closing what is on top", () => {
 
     expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
     expect(screen.getByTestId("overview-table-region")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
   });
 
   /**
@@ -3677,18 +3487,19 @@ describe("the New agent directory browser, by voice (PRD #1223)", () => {
   });
 
   /**
-   * Scenario: off the overview the dialog is not mounted, nothing is declared,
-   * and a directory dispatch finds no one to serve it.
+   * Scenario: in an agent's pane, with no New agent dialog open, nothing is
+   * declared, and a directory dispatch is refused with the sentence saying no
+   * directory listing is showing.
    */
-  it("is not served off the overview", async () => {
+  it("is not served from an agent's pane", async () => {
     const voice = microphone(["use this directory"]);
     const { deck, declarations } = browsingDeck(voice, { forced: true });
-    render(<DeckShell runtime={deck} />);
+    render(<DeckShell runtime={deck} initialView={{ kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" }} />);
     await turnVoiceOn();
     await completeUtterance();
 
     expect(declarations).toEqual([undefined]);
-    expect(screen.getByTestId("voice-report")).toHaveTextContent(NOTHING_DISPATCHED);
+    expect(screen.getByTestId("voice-report")).toHaveTextContent(NO_DIRECTORY_BROWSER);
   });
 });
 
@@ -4776,12 +4587,12 @@ describe("a pending answer and a New agent dialog that changed under it (PRD #12
 
   const ANSWERS: Record<string, VoiceResultDto> = {
     close: dispatch("close", "closeTopmost", "Closed.", "done"),
-    open_deck: dispatch("open_deck", "openDeck", "Back to the daemon.", "back"),
+    open_overview: dispatch("open_overview", "openOverview", "Opening the agent dashboard.", "back"),
   };
 
   /**
    * A resolver held open until the test releases it, answering with a steered
-   * `close` or `open_deck` — the answers the ordinary token list lets through
+   * `close` or `open_overview` — the answers the ordinary token list lets through
    * and the dialog's own grounding would have refused.
    */
   function heldDeck(voice: VoiceControls, answer: VoiceResultDto) {
@@ -4816,7 +4627,7 @@ describe("a pending answer and a New agent dialog that changed under it (PRD #12
   /**
    * Scenario: with no dialog open, say "done" (or "back"). While it is being
    * worked out, open the New agent dialog, choose a directory and type a Name.
-   * The answer arrives as a `close` (or `open_deck`): it was judged with no
+   * The answer arrives as a `close` (or `open_overview`): it was judged with no
    * dialog declared, so it runs nothing — the dialog and its draft stay, and
    * the report says why.
    */
@@ -5646,7 +5457,9 @@ describe("chains of commands from one utterance (PRD #1184)", () => {
   function chain(steps: ChainStep[], sentence: string, transcript = SAID): VoiceResultDto {
     return { resolveMs: 21, backend: "stub", outcome: { kind: "chain", transcript, steps, sentence } };
   }
-  const OVERVIEW_STEP: ChainStep = { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "deck" };
+  const OVERVIEW_STEP: ChainStep = { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "agent" };
+  /** Each chain is said in the Builder's pane, open over the dashboard. */
+  const BUILDER_PANE = { kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "builder", from: "overview" } as const;
   const PLANNER_STEP: ChainStep = { said: "the planner", action: "open_agent", invoke: "openAgent", params: PLANNER, sentence: "Opening Planner.", screen: "overview" };
 
   /** Let a chain's later steps find the screen the earlier ones moved to. */
@@ -5656,15 +5469,15 @@ describe("chains of commands from one utterance (PRD #1184)", () => {
   }
 
   /**
-   * Scenario: on the Daemons screen, say "open the overview and then the
+   * Scenario: in the Builder's pane, say "open the overview and then the
    * planner". Both steps run in order — the dashboard, then the Planner's
-   * pane over it — the row reports both, and one Undo puts the Daemons
-   * screen back.
+   * pane over it — the row reports both, and one Undo puts the Builder's
+   * pane back.
    */
   it("runs every step, reports them together, and undoes the whole chain", async () => {
     const voice = microphone([SAID]);
     const resolveVoice: ResolveVoice = vi.fn(async () => chain([OVERVIEW_STEP, PLANNER_STEP], "Opening the agent dashboard, then opening Planner."));
-    render(<DeckShell runtime={runtime(resolveVoice, voice)} />);
+    render(<DeckShell runtime={runtime(resolveVoice, voice)} initialView={BUILDER_PANE} />);
 
     await turnVoiceOn();
     await completeUtterance();
@@ -5675,8 +5488,8 @@ describe("chains of commands from one utterance (PRD #1184)", () => {
     const undo = screen.getByRole("button", { name: "Undo" });
     fireEvent.click(undo);
     await flush();
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
-    expect(screen.queryByTestId("overview-table-region")).toBeNull();
+    expect(within(screen.getByTestId("agent-pane-overlay")).getByTestId("terminal-builder")).toBeVisible();
+    expect(screen.queryByTestId("terminal-planner")).toBeNull();
   });
 
   /**
@@ -5688,7 +5501,7 @@ describe("chains of commands from one utterance (PRD #1184)", () => {
   it("stops at a step whose screen never arrives and says what ran", async () => {
     const voice = microphone([SAID]);
     const resolveVoice: ResolveVoice = vi.fn(async () => chain([OVERVIEW_STEP, { ...PLANNER_STEP, screen: "agent" }], "Opening the agent dashboard, then opening Planner."));
-    render(<DeckShell runtime={runtime(resolveVoice, voice)} />);
+    render(<DeckShell runtime={runtime(resolveVoice, voice)} initialView={BUILDER_PANE} />);
 
     await turnVoiceOn();
     await completeUtterance();
@@ -5713,7 +5526,7 @@ describe("chains of commands from one utterance (PRD #1184)", () => {
       OVERVIEW_STEP,
       { said: "settings", action: "open_settings", invoke: "openSettings", params: [], sentence: "Opening Settings.", screen: "overview" },
     ], "Opening the agent dashboard, then opening Settings.", "open the overview and then settings"));
-    render(<DeckShell runtime={runtime(resolveVoice, voice)} />);
+    render(<DeckShell runtime={runtime(resolveVoice, voice)} initialView={BUILDER_PANE} />);
 
     await turnVoiceOn();
     await completeUtterance();
@@ -5738,14 +5551,15 @@ describe("a chain paused on a numbered choice (PRD #1184)", () => {
     sentence: `Heard: “the agent” — “the agent” matches more than one agent: ${first.label}, ${second.label}.`,
   } as Extract<VoiceResultDto["outcome"], { kind: "param_ambiguous" }>;
   const steps: ChainStep[] = [
-    { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "deck" },
+    { said: "open the overview", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.", screen: "agent" },
     { said: "the agent", action: "open_agent", invoke: "openAgent", params: [], sentence: "“the agent” matches more than one agent", screen: "overview", choice },
   ];
   const answer: VoiceResultDto = { resolveMs: 21, backend: "stub", outcome: { kind: "chain", transcript: SAID, steps, sentence: "Opening the agent dashboard, then: which agent." } };
 
   async function pause() {
     const voice = microphone([SAID]);
-    render(<DeckShell runtime={runtime(vi.fn(async () => answer), voice)} />);
+    /* Said in the first agent's pane, open over the dashboard. */
+    render(<DeckShell runtime={runtime(vi.fn(async () => answer), voice)} initialView={{ kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: first.value, from: "overview" }} />);
     await turnVoiceOn();
     await completeUtterance();
     await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CHAIN_SETTLE_MS * 2); });
@@ -5754,10 +5568,10 @@ describe("a chain paused on a numbered choice (PRD #1184)", () => {
   }
 
   /**
-   * Scenario: "open the overview and then the agent" from the Daemons screen,
-   * where "the agent" matches two agents. The dashboard opens and the chain
-   * pauses on "Which agent?"; choosing the second opens that agent, the row
-   * reports both steps, and one Undo puts the Daemons screen back.
+   * Scenario: "open the overview and then the agent" from the first agent's
+   * pane, where "the agent" matches two agents. The dashboard opens and the
+   * chain pauses on "Which agent?"; choosing the second opens that agent, the
+   * row reports both steps, and one Undo puts the first agent's pane back.
    */
   it("runs the step before the choice, then the chosen one, and undoes both", async () => {
     const dialog = await pause();
@@ -5768,8 +5582,8 @@ describe("a chain paused on a numbered choice (PRD #1184)", () => {
     expect(screen.getByTestId("voice-report")).toHaveTextContent(`Opening the agent dashboard, then opening ${second.label}.`);
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await flush();
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
-    expect(screen.queryByTestId("overview-table-region")).toBeNull();
+    expect(within(screen.getByTestId("agent-pane-overlay")).getByTestId(`terminal-${first.value}`)).toBeVisible();
+    expect(screen.queryByTestId(`terminal-${second.value}`)).toBeNull();
   });
 
   /**

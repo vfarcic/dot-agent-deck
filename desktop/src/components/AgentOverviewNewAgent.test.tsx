@@ -25,8 +25,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     listDirectories: vi.fn(async () => structuredClone(HOME)),
     newAgentOptions: vi.fn(async () => structuredClone(OPTIONS)),
     getSettings: vi.fn(),

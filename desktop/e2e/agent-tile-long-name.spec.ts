@@ -14,7 +14,7 @@ test.describe("agent pane header with a long name at 400x780", () => {
    * long unbroken name. The title is cut with an ellipsis and the status beside
    * it stays inside the header.
    *
-   * The fixture offers no rename (only a live deck does), so the name is
+   * The fixture names Planner with its short name, so the long name is
    * written into the rendered title in place. What is under test is the
    * stylesheet, which lays out whatever text the title holds.
    */
@@ -36,41 +36,6 @@ test.describe("agent pane header with a long name at 400x780", () => {
     expect(status, "the status has no layout box").not.toBeNull();
     expect(status!.x + status!.width).toBeLessThanOrEqual(header!.x + header!.width);
     expect(status!.width).toBeGreaterThan(0);
-  });
-
-  /**
-   * Scenario: open Planner's pane on a phone-width window, crowd its title line
-   * with badges and put the rename pencil at its end, as a live deck draws it
-   * (issue #1798). The line wraps, so the pencil stays inside the header where
-   * it can be pressed, instead of being pushed out past the pane's edge.
-   *
-   * The fixture offers no rename, so the badges and the pencil are added to the
-   * rendered line in place; what is under test is the stylesheet.
-   */
-  test("keeps the rename pencil inside a crowded header", async ({ page }) => {
-    await openOverview(page, "connected");
-    await page.getByRole("row", { name: "Open Plan / architecture agent" }).click({ position: ROW_EDGE });
-    const overlay = page.getByTestId("agent-pane-overlay");
-    await expect(overlay).toBeVisible();
-
-    await overlay.locator(".agent-title-line").evaluate((line) => {
-      for (const text of ["ORCHESTRATOR", "? waiting 3m", "PR #1234 · review required", "✉ 3 deliveries uncertain"]) {
-        const badge = document.createElement("span");
-        badge.className = "coordinator-badge";
-        badge.textContent = text;
-        line.append(badge);
-      }
-      const pencil = document.createElement("button");
-      pencil.className = "agent-rename-trigger";
-      pencil.textContent = "✎";
-      line.append(pencil);
-    });
-
-    const header = await overlay.locator(".agent-header").boundingBox();
-    const pencil = await overlay.locator(".agent-title-line .agent-rename-trigger").boundingBox();
-    expect(header, "the header has no layout box").not.toBeNull();
-    expect(pencil, "the pencil has no layout box").not.toBeNull();
-    expect(pencil!.x + pencil!.width, "the pencil is pushed out of the header").toBeLessThanOrEqual(header!.x + header!.width);
   });
 
   /**

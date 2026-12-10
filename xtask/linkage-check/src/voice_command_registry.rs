@@ -1249,7 +1249,7 @@ mod tests {
         );
         assert_eq!(
             screens,
-            ["agent", "deck", "overview"]
+            ["agent", "overview"]
                 .into_iter()
                 .map(str::to_string)
                 .collect()
@@ -1259,7 +1259,7 @@ mod tests {
         assert!(findings.is_empty(), "{}", findings.join("\n"));
         assert_eq!(
             declared,
-            ["agent", "deck", "overview", "pull_request"]
+            ["agent", "overview", "pull_request"]
                 .into_iter()
                 .map(str::to_string)
                 .collect()
@@ -1458,26 +1458,31 @@ mod tests {
         assert_reports(&false_alone, "`closeAgentView` is unclassified");
 
         let unbacked = planted(|sources| {
-            sources.commands_toml = sources
-                .commands_toml
-                .replace("id          = \"open_deck\"", "id          = \"open_dek\"");
-            sources.commands_toml = sources
-                .commands_toml
-                .replace("invoke      = \"openDeck\"", "invoke      = \"openDek\"");
-        });
-        assert_reports(&unbacked, "`openDeck` claims `voice: true`");
-
-        // Re-pointed from `openSettings` to `openProjects` when PRD #802 M8
-        // gave the former a row: the plant has to name an entry that still
-        // carries a `no_voice` reason, or it exercises the `unbacked` case
-        // above instead of this one.
-        let overtaken = planted(|sources| {
             sources.commands_toml = sources.commands_toml.replace(
-                "invoke      = \"openDeck\"",
-                "invoke      = \"openProjects\"",
+                "id          = \"open_settings\"",
+                "id          = \"open_setings\"",
+            );
+            sources.commands_toml = sources.commands_toml.replace(
+                "invoke      = \"openSettings\"",
+                "invoke      = \"openSetings\"",
             );
         });
-        assert_reports(&overtaken, "`openProjects` carries a `no_voice` reason");
+        assert_reports(&unbacked, "`openSettings` claims `voice: true`");
+
+        // The plant has to name an entry that still carries a `no_voice`
+        // reason, or it exercises the `unbacked` case above instead of this
+        // one. Re-pointed to `hideInterruptedWork` when issue #1309 removed
+        // `openProjects`.
+        let overtaken = planted(|sources| {
+            sources.commands_toml = sources.commands_toml.replace(
+                "invoke      = \"openSettings\"",
+                "invoke      = \"hideInterruptedWork\"",
+            );
+        });
+        assert_reports(
+            &overtaken,
+            "`hideInterruptedWork` carries a `no_voice` reason",
+        );
     }
 
     /// Assertion 5, both halves.

@@ -22,7 +22,6 @@ import { DEFAULT_SPEECH_LANGUAGE, SPEECH_LANGUAGE_TOKENS } from "./speechLanguag
 import type { AnswerOutcomeDto, PendingQuestionDto, QuestionResultDto, QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } from "./voiceQuestion";
 import { pullRequestFromDto } from "./pullRequest";
 import type { ProjectTrust, ProjectTrustTarget } from "./projectTrust";
-import type { RoleCommandEdit, RoleCommandsTarget } from "./roleCommands";
 import { STAR_THANKS, type StarChoice } from "./starPrompt";
 import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
@@ -46,8 +45,6 @@ import type { HandoffEdge,
   AgentTab,
   AgentTypeId,
   DaemonAgentStatus,
-  DaemonProjectListing,
-  DaemonResolvedProject,
   DeckAction,
   DeckActionResult,
   DeckDirectoryListing,
@@ -73,9 +70,7 @@ import type { HandoffEdge,
   DisconnectedReason,
   EvidenceItem,
   HostMetricsReport,
-  InboxActionResult,
   GenerateConfigResult,
-  InboxActionVerb,
   InboxAttentionItem,
   NewAgentOptions,
   NewAgentOrchestrations,
@@ -131,16 +126,6 @@ export interface DesktopSnapshotDto {
     stopDaemonReason?: string;
     /** Why the app is on the local deck when the stored selection named another. */
     selectionFallback?: string;
-    /**
-     * Why projects and orchestrations cannot be activated against this daemon (PRD #741
-     * M8), or absent when they can.
-     *
-     * Derived daemon-side from the `Hello` reply's ADVERTISED capability set,
-     * not from a version digit or a build stamp — which is the point: it answers
-     * "does this deck do what I am about to ask it to" rather than "is this deck
-     * the same build as me".
-     */
-    projectActionsReason?: string;
     /** Why the New agent flow cannot start anything on this deck (PRD #1223); absent when it can. */
     newAgentReason?: string;
     /** Issue #1240: the deck honours the directory browser's listing options. */
@@ -180,25 +165,9 @@ export interface DesktopSnapshotDto {
    * PRD #819 M6: no `projectCwd`. The desktop crate's `desktop_project_cwd()`
    * guessed one from its own compile-time manifest directory and then from the
    * app process's `current_dir()` — an answer about the WRONG machine whenever
-   * the daemon is not this one, and silently so. The fallback below therefore
-   * loses its third tier; the daemon-reported agent `cwd` it already preferred
-   * stays, and the project a launch runs in comes from `desktop_list_projects`
-   * / `desktop_resolve_project` instead.
+   * the daemon is not this one, and silently so. The daemon-reported agent
+   * `cwd` stays, and the project a launch runs in comes from the daemon.
    */
-  /**
-   * The daemon's registered-schedule revision (issue #887) — a monotonic
-   * counter it bumps whenever its registered task set changes, and nothing
-   * else. No schedule reaches this app, and none should: there is no schedule
-   * surface here.
-   *
-   * It exists because the daemon seeds its PROJECT list partly from every
-   * registered schedule's working directory, so registering a schedule can add
-   * a project — and `projectsRevision` in `App.tsx`, built only from what this
-   * client can observe, had no way to move in response. Absent from a daemon
-   * that reports none, and comparable only against earlier values on the same
-   * connection (it counts from 0 on every daemon start).
-   */
-  scheduleRevision?: number;
   protocolVersion: number;
   source: "daemon";
   /**
@@ -1165,7 +1134,7 @@ export interface SecretStatusDto {
  * table and the app's own type stay in step without a second list.
  */
 /** PRD #1401 adds `pull_request`: the in-app pull request browser is open over the screen, which voice treats as a screen of its own (`voice::table::Screen`). */
-export type VoiceScreen = "deck" | "overview" | "agent" | "pull_request";
+export type VoiceScreen = "overview" | "agent" | "pull_request";
 
 /**
  * What the New agent dialog's directory browser is showing, declared with an
@@ -2083,20 +2052,10 @@ type DesktopRunActionDto =
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
-  /** An empty `displayName` clears the agent's name. */
-  | { type: "rename_agent"; agentId: string; displayName: string; incarnation?: string }
   | { type: "attach_terminal"; agentId: string; onOutput: import("@tauri-apps/api/core").Channel<ArrayBuffer>; incarnation?: string }
   | { type: "detach_terminal"; sessionId: string }
-  | { type: "activate_orchestration"; deckId?: string; name: string; displayTitle?: string; cwd: string; rows?: number; cols?: number; configRevision?: string }
   | { type: "stop_daemon"; deckId: string; force?: boolean }
   | { type: "allow_build_mismatch"; deckId?: string };
-
-/**
- * Issue #824 — the role-commands editor's read-only sentence for a fixture deck
- * that plays one that cannot write project config: the crate's
- * `ROLE_COMMANDS_UNSUPPORTED` (`desktop/src-tauri/src/trust_review.rs`).
- */
-const FIXTURE_ROLE_COMMANDS_UNSUPPORTED = "This daemon cannot write project config, so the commands here are read-only. Upgrade the daemon, or edit the project's config file in an editor.";
 
 /**
  * PRD #742 M4: the listener takes the WHOLE fleet, never one deck's snapshot.
@@ -2543,23 +2502,6 @@ export interface DeckBridge {
    */
   setShownTerminals(targets: AgentTarget[]): Promise<void>;
   /**
-   * The projects the connected daemon knows about (PRD #819 M6). Enumerated
-   * from what the daemon already holds — its startup cwd, live agent cwds,
-   * orchestration cwds, scheduled working dirs — with every candidate
-   * revalidated, and nothing persisted on either side.
-   *
-   * An empty list is a normal answer. So is a list that shrinks between two
-   * calls: enumeration is derived from LIVE state, so a project stops being
-   * enumerable the moment its last agent exits.
-   */
-  listProjects(): Promise<DaemonProjectListing>;
-  /**
-   * Resolve one path the user pasted or the daemon listed. The reply's `path`
-   * is the daemon's canonical spelling and replaces whatever was sent — see
-   * `DaemonResolvedProject`.
-   */
-  resolveProject(path: string): Promise<DaemonResolvedProject>;
-  /**
    * PRD #1223 M4 — one directory on the deck `deckId` names, for the New agent
    * dialog: a path that deck listed, or its home directory when `path` is
    * absent. The deck is NAMED rather than read
@@ -2602,18 +2544,6 @@ export interface DeckBridge {
    * refusal when the config changed since, and approves nothing then.
    */
   approveProjectTrust(target: ProjectTrustTarget, digest: string): Promise<ProjectTrust>;
-  /**
-   * Issue #824 — whether the deck `deckId` names can write a project's role
-   * commands: `undefined` when it can, the sentence the editor shows when it
-   * cannot. Optional so a test double need not serve it.
-   */
-  projectRoleCommandsSupport?(deckId: string): Promise<string | undefined>;
-  /**
-   * Issue #824 — write `roles`' commands into `target`'s orchestration, from
-   * the config revision the editor read. Answers the review of the new text;
-   * rejects with the deck's refusal, code first (`stale-revision: …`).
-   */
-  setProjectRoleCommands?(target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]): Promise<ProjectTrust>;
   /**
    * Issue #2330 — decline the in-deck approval request `id` of the deck
    * `deckId` names, about the text `digest` names. The deck closes it in every client and does not ask about
@@ -2704,13 +2634,6 @@ export interface DeckBridge {
   runUpgradeAll?(batchId: string, onEvent: (event: UpgradeAllEvent) => void): Promise<UpgradeAllReport>;
   /** Issue #1600 — Stop after this daemon (`desktop_upgrade_all_stop`). */
   stopUpgradeAll?(batchId: string): Promise<void>;
-  /**
-   * PRD #1666 §6.4 — Retry or Cancel one deck message an agent card lists
-   * (`desktop_inbox_action`), at the revision the card shows. Optional: a
-   * bridge without it (the browser preview) offers no buttons. The daemon
-   * answers `stale` to the second of two clients acting at once.
-   */
-  inboxAction?(target: AgentTarget, item: { paneId: string; messageId: string; revision: number }, verb: InboxActionVerb): Promise<InboxActionResult>;
   /**
    * PRD #2119 — Generate config (`desktop_generate_config`): the daemon that
    * owns the agent posts the configuration request to its inbox, bound to the
@@ -3042,7 +2965,7 @@ function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
 export function fixtureDesktopFeatures(search = window.location.search): DesktopFeatures {
   const requested = new URLSearchParams(search).get("experimental")?.trim().toLowerCase();
   if (requested !== "1" && requested !== "true") return { ...DEFAULT_DESKTOP_FEATURES };
-  return { showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true, showFleetView: true };
+  return { showFleetView: true };
 }
 
 
@@ -3512,10 +3435,6 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     activeToolDetail: agent.activeTool?.detail,
     toolCount: agent.toolCount,
     transcript: "",
-    diff: [],
-    checks: [],
-    handoffIds: [],
-    artifacts: [],
     tab: agent.tab,
     inOrchestration: Boolean(orchestration),
     isStartRole: orchestration?.isStartRole ?? false,
@@ -3731,7 +3650,6 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
     worktree: cwd,
     // Issue #887: copied through so `projectsRevision` can key on it. Nothing
     // renders it.
-    scheduleRevision: dto.scheduleRevision,
     // #1083: see `DesktopSnapshotDto.allDecks`.
     allDecks: dto.allDecks === true,
     // PRD #1258 M4: a connected deck keeps its last host answer through a
@@ -3756,7 +3674,6 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       localOnlyReason: dto.connection.localOnlyReason,
       ...(dto.connection.stopDaemonReason === undefined ? {} : { stopDaemonReason: dto.connection.stopDaemonReason }),
       selectionFallback: dto.connection.selectionFallback,
-      projectActionsReason: dto.connection.projectActionsReason,
       newAgentReason: dto.connection.newAgentReason,
       listingOptions: dto.connection.listingOptions === true,
       /* PRD #2557: only when the deck advertises it, so a connection from an
@@ -3833,14 +3750,6 @@ class FixtureDeckBridge implements DeckBridge {
    * `substrate-unreadable=1` fails every reading after an unconfirmed save.
    */
   readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
-  /**
-   * PRD #1666 §6.4: the preview answers Retry and Cancel as a daemon that
-   * applied them would, so a fixture tile listing deck messages shows the
-   * buttons the docs describe. Nothing changes in the fixture's state.
-   */
-  async inboxAction(): Promise<InboxActionResult> {
-    return { outcome: "applied" };
-  }
   /**
    * PRD #2119: the preview answers Generate config as a daemon that posted the
    * request would, with the sentence the app shows for it. Nothing is sent.
@@ -4142,7 +4051,6 @@ class FixtureDeckBridge implements DeckBridge {
   private readonly fixtureState: FixtureState;
   private fleetListeners = new Set<FleetListener>();
   private terminalListeners = new Set<TerminalListener>();
-  private fixtureStep = 0;
   private settings?: DesktopSettingsDto;
   /**
    * PRD #1223 M4 — the decks this preview plays as OLDER than the PRD: no
@@ -4168,16 +4076,6 @@ class FixtureDeckBridge implements DeckBridge {
    * Review project commands dialog. Off by default.
    */
   private docsTrustReview = false;
-  /**
-   * Issue #824 — `?roleCommands=` plays the role-commands docs scenes: any
-   * value lets the Projects sheet resolve a pasted `demo-project`, `stale` and
-   * `not-approved` refuse every save with that code, and `unsupported` plays a
-   * deck that cannot write project config. Saves are kept in memory for this
-   * preview. Off by default.
-   */
-  private roleCommandsMode = "";
-  /** Issue #824 — the commands saved in this preview, per deck, project and orchestration, and each one's revision and approved revision. */
-  private roleCommandEdits = new Map<string, { commands: Record<string, string>; agents?: Record<string, string>; revision: number; approved: number }>();
   /** PRD #2174 — whether the star reminder was answered in this preview. */
   private starAnswered = false;
   /** PRD #1223 M4 — the command each fixture deck last started a plain agent with, as the live crate keeps it: per deck, in memory. */
@@ -4191,8 +4089,7 @@ class FixtureDeckBridge implements DeckBridge {
 
   /**
    * The selected deck, which is the only one every mutating fixture action
-   * touches — `runAction` is the deck screen's, and the deck screen is
-   * single-deck (PRD #742 DECISION 1). An accessor rather than a second field
+   * touches (PRD #742 DECISION 1). An accessor rather than a second field
    * so the two can never disagree.
    */
   private get snapshot(): DeckSnapshot {
@@ -4214,7 +4111,6 @@ class FixtureDeckBridge implements DeckBridge {
     const nonUnix = new URLSearchParams(window.location.search).get("nonunix");
     if (nonUnix) this.nonUnixDecks = new Set(nonUnix.split(",").map((deckId) => deckId.trim()).filter(Boolean));
     this.docsTrustReview = new URLSearchParams(window.location.search).get("trust") === "changed";
-    this.roleCommandsMode = new URLSearchParams(window.location.search).get("roleCommands") ?? "";
     this.fleet.forEach((deck) => this.markOlderDeck(deck));
     /* PRD #2557 — the Fleet scene's deck advertises fleet views, and its
        browser hook is there before anything lists them. */
@@ -4307,35 +4203,6 @@ class FixtureDeckBridge implements DeckBridge {
     if (action.type === "start_orchestration") return this.startOrchestration(action);
     if (action.type === "stop_agent") return this.stopAgents(action.deckId, [{ agentId: action.agentId, name: action.agentId }]);
     if (action.type === "stop_orchestration") return this.stopAgents(action.deckId, action.roles);
-    if (action.type === "pause_run" || action.type === "resume_run") {
-      this.snapshot.paused = action.type === "pause_run";
-    } else if (action.type === "approve_run") {
-      this.snapshot.stages = this.snapshot.stages.map((stage) => stage.id === "approve" ? { ...stage, status: "passed" } : stage);
-      this.snapshot.health = "healthy";
-    } else if (action.type === "retry_stage") {
-      // Counting up from an absent attempt would invent one, so a stage with no
-      // count keeps none. Every fixture stage has one; live mode has no retry
-      // action at all (PRD #745 M8).
-      this.snapshot.stages = this.snapshot.stages.map((stage) => stage.id === action.stageId ? { ...stage, status: "active", attempt: stage.attempt === undefined ? undefined : stage.attempt + 1 } : stage);
-    } else if (action.type === "rename_agent") {
-      this.snapshot.agents = this.snapshot.agents.map((agent) => agent.id === action.agentId ? { ...agent, displayName: action.displayName || agent.role } : agent);
-    } else if (action.type === "advance_fixture") {
-      this.fixtureStep = (this.fixtureStep + 1) % 3;
-      if (this.fixtureStep === 1) {
-        this.snapshot.stages = this.snapshot.stages.map((stage) => stage.id === "review" ? { ...stage, status: "passed" } : stage.id === "test" ? { ...stage, status: "active" } : stage);
-        this.snapshot.agents = this.snapshot.agents.map((agent) => agent.id === "reviewer" ? { ...agent, status: "passed" } : agent.id === "tester" ? { ...agent, status: "running", transcript: `${agent.transcript}\u001b[36mACTIVE\u001b[0m running browser smoke…\r\n` } : agent);
-        this.snapshot.currentNode = 5;
-      } else if (this.fixtureStep === 2) {
-        this.snapshot.stages = this.snapshot.stages.map((stage) => stage.id === "test" ? { ...stage, status: "passed" } : stage.id === "approve" ? { ...stage, status: "waiting" } : stage);
-        this.snapshot.agents = this.snapshot.agents.map((agent) => agent.id === "tester" ? { ...agent, status: "passed", transcript: `${agent.transcript}\u001b[32mPASS\u001b[0m browser · a11y · PTY fixture\r\n` } : agent);
-        this.snapshot.currentNode = 6;
-      } else {
-        // Only the SELECTED deck is reset: `advance_fixture` is the deck
-        // screen's own control, and the deck screen is single-deck.
-        this.snapshot = createFixtureFleet("connected")[0];
-        this.markOlderDeck(this.snapshot);
-      }
-    }
     this.emitSnapshot();
     return { ok: true };
   }
@@ -4614,7 +4481,7 @@ class FixtureDeckBridge implements DeckBridge {
    * declaration is not a request, and the only thing that reads it is the next
    * `resolveVoice`.
    */
-  private voiceScreen: VoiceScreen = "deck";
+  private voiceScreen: VoiceScreen = "overview";
 
   /** PRD #1260 — the dictation mode declared with that screen, if it is on. */
   private voiceDictation: VoiceDictationTargetDto | undefined;
@@ -4867,44 +4734,6 @@ class FixtureDeckBridge implements DeckBridge {
   }
 
   /**
-   * The fixture owns no daemon, so it answers the way a daemon with nothing
-   * live does: an empty listing and no primary. That is the FIRST-RUN state
-   * PRD #819 M6 asks the picker to render — a paste-a-path field and a sentence
-   * saying so — and having the deterministic preview show it means the state is
-   * reachable without a daemon at all.
-   */
-  async listProjects(): Promise<DaemonProjectListing> {
-    await Promise.resolve();
-    return { projects: [] };
-  }
-
-  /**
-   * Issue #824 — the role-commands docs scenes (`?roleCommands=…`) need a
-   * chosen project, and the preview resolves none: so there, and only there,
-   * a path pasted into the Projects sheet resolves when it is the selected
-   * deck's `demo-project`, the directory its New agent dialog already offers.
-   */
-  private roleCommandsProject(): DaemonResolvedProject | undefined {
-    if (!this.roleCommandsMode) return undefined;
-    const home = FIXTURE_HOMES[this.snapshot.connection.deckId ?? ""] ?? "/home/dev";
-    const path = `${home}/demo-project`;
-    const orchestrations = fixtureProjectOrchestrations(home, path);
-    return orchestrations ? { path, displayPath: path, displayName: "demo-project", orchestrations, configRevision: "fixture-revision-0" } : undefined;
-  }
-
-  /**
-   * And it cannot resolve one either. Inventing a plausible project here would
-   * be the fixture teaching the same lesson `desktop_project_cwd()` did: that a
-   * client may answer a question only the daemon can.
-   */
-  async resolveProject(path?: string): Promise<DaemonResolvedProject> {
-    await Promise.resolve();
-    const docs = this.roleCommandsProject();
-    if (docs && path === docs.path) return docs;
-    throw new Error("The deterministic preview has no daemon, so it can resolve no project. Run against a live daemon to choose one.");
-  }
-
-  /**
    * PRD #1223 M4 — the named fixture deck's tree ({@link fixtureDirectoryTree}),
    * answered the way a deck answers: its home for no path, and any other path
    * in the deck's own spelling. The one normalisation here — trailing and
@@ -5148,66 +4977,23 @@ class FixtureDeckBridge implements DeckBridge {
       };
     }
     const roles = fixtureProjectOrchestrations(home, target.path)?.find((candidate) => candidate.name === target.orchestration)?.roles ?? [];
-    const edited = this.roleCommandEdits.get(this.roleCommandsKey(target));
-    const revision = edited?.revision ?? 0;
-    const changed = edited !== undefined && edited.approved !== edited.revision;
     return {
       kind: "review",
       project: target.path,
       orchestration: target.orchestration,
-      state: changed ? "changed" : "approved",
+      state: "approved",
       roles: roles.map((role) => {
-        const command = edited?.commands[role.name] ?? FIXTURE_ROLE_COMMANDS[role.name] ?? "";
-        const agent = edited?.agents?.[role.name] ?? FIXTURE_ROLE_AGENTS[role.name];
-        const moved = changed && (command !== (FIXTURE_ROLE_COMMANDS[role.name] ?? "") || agent !== FIXTURE_ROLE_AGENTS[role.name]);
-        // The crate's raw twin (`DesktopRoleEditable`): the fixture's text needs no escaping.
-        return { name: role.name, ...(moved ? { change: "changed" as const } : {}), command, ...(agent === undefined ? {} : { agent }), start: role.start, clear: true, edit: { name: role.name, command } };
+        const command = FIXTURE_ROLE_COMMANDS[role.name] ?? "";
+        const agent = FIXTURE_ROLE_AGENTS[role.name];
+        return { name: role.name, command, ...(agent === undefined ? {} : { agent }), start: role.start, clear: true };
       }),
       removedRoles: [],
-      digest: `fixture-digest-${revision}`,
-      configRevision: `fixture-revision-${revision}`,
+      digest: "fixture-digest-0",
+      configRevision: "fixture-revision-0",
     };
   }
 
   async approveProjectTrust(target: ProjectTrustTarget): Promise<ProjectTrust> {
-    const edited = this.roleCommandEdits.get(this.roleCommandsKey(target));
-    if (edited) edited.approved = edited.revision;
-    return this.projectTrustState(target);
-  }
-
-  private roleCommandsKey(target: ProjectTrustTarget): string {
-    return `${target.deckId ?? ""}\u0000${target.path}\u0000${target.orchestration}`;
-  }
-
-  /** Issue #824 — every fixture deck can write project config, unless the preview plays one that cannot. */
-  async projectRoleCommandsSupport(deckId: string): Promise<string | undefined> {
-    await Promise.resolve();
-    this.connectedDeck(deckId);
-    return this.roleCommandsMode === "unsupported" ? FIXTURE_ROLE_COMMANDS_UNSUPPORTED : undefined;
-  }
-
-  /**
-   * Issue #824 — the preview keeps saved commands in memory, refuses a save
-   * from an older revision with the deck's `stale-revision`, and answers the
-   * review of the new text, `changed` until it is approved.
-   */
-  async setProjectRoleCommands(target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]): Promise<ProjectTrust> {
-    await Promise.resolve();
-    this.connectedDeck(target.deckId);
-    if (this.roleCommandsMode === "unsupported") return { kind: "unsupported", reason: FIXTURE_ROLE_COMMANDS_UNSUPPORTED };
-    if (this.roleCommandsMode === "not-approved") throw new Error(`not-approved: orchestration '${target.orchestration}' is not approved as its config now reads, so nothing was written; approve it first`);
-    const key = this.roleCommandsKey(target);
-    const edited = this.roleCommandEdits.get(key) ?? { commands: {}, revision: 0, approved: 0 };
-    if (this.roleCommandsMode === "stale" || expectedRevision !== `fixture-revision-${edited.revision}`) {
-      throw new Error("stale-revision: the project config changed since it was read, so nothing was written; read it again and redo the change");
-    }
-    const commands = { ...edited.commands };
-    const agents = { ...edited.agents };
-    roles.forEach((role) => {
-      commands[role.name] = role.command;
-      if (role.agent !== undefined) agents[role.name] = role.agent;
-    });
-    this.roleCommandEdits.set(key, { commands, agents, revision: edited.revision + 1, approved: edited.approved });
     return this.projectTrustState(target);
   }
 
@@ -6652,7 +6438,7 @@ export class TauriDeckBridge implements DeckBridge {
 
   async runAction(action: DeckAction): Promise<DeckActionResult> {
     const invoke = await this.getInvoke();
-    if (action.type === "start_agent" || action.type === "start_orchestration" || action.type === "stop_agent" || action.type === "stop_orchestration" || action.type === "rename_agent" || action.type === "activate_orchestration" || action.type === "stop_daemon" || action.type === "allow_build_mismatch") {
+    if (action.type === "start_agent" || action.type === "start_orchestration" || action.type === "stop_agent" || action.type === "stop_orchestration" || action.type === "stop_daemon" || action.type === "allow_build_mismatch") {
       // `desktop_run_action` resolves with `ok: false` for a non-delivered
       // send rather than raising, so the result must be returned, not dropped.
       //
@@ -6688,7 +6474,7 @@ export class TauriDeckBridge implements DeckBridge {
       // the caller waits for and opens THAT agent, not whichever process lists
       // the id by the time it looks. Present (possibly `undefined`) on a start
       // only; `null` is a deck that named no process.
-      const started = action.type === "start_agent" || action.type === "start_orchestration" || action.type === "activate_orchestration";
+      const started = action.type === "start_agent" || action.type === "start_orchestration";
       const agentIncarnation = typeof result?.agentIncarnation === "string" ? result.agentIncarnation : undefined;
       return { ok: result?.ok !== false, message: result?.message, ...(agentId === undefined ? {} : { agentId }), ...(started && agentId !== undefined ? { agentIncarnation } : {}) };
     }
@@ -6907,7 +6693,7 @@ export class TauriDeckBridge implements DeckBridge {
    * parameter anyway. What the seam buys is that `resolveVoice` has one
    * argument — see `DeckBridge.declareVoiceScreen`.
    */
-  private voiceScreen: VoiceScreen = "deck";
+  private voiceScreen: VoiceScreen = "overview";
   /** PRD #1223 — the directory browser declared with that screen, if any. */
   private voiceDirectories: VoiceDirectoriesDto | undefined;
   /** PRD #1223 — the New agent dialog declared with it, while it is open. */
@@ -7190,16 +6976,6 @@ export class TauriDeckBridge implements DeckBridge {
     }
   }
 
-  async listProjects(): Promise<DaemonProjectListing> {
-    const invoke = await this.getInvoke();
-    return invoke<DaemonProjectListing>("desktop_list_projects");
-  }
-
-  async resolveProject(path: string): Promise<DaemonResolvedProject> {
-    const invoke = await this.getInvoke();
-    return invoke<DaemonResolvedProject>("desktop_resolve_project", { path });
-  }
-
   /**
    * PRD #1223 M4. The deck and the path go through untouched: the crate
    * resolves `deckId` against the decks this app observes, and `path` is the
@@ -7416,19 +7192,6 @@ export class TauriDeckBridge implements DeckBridge {
     });
   }
 
-  async inboxAction(target: AgentTarget, item: { paneId: string; messageId: string; revision: number }, verb: InboxActionVerb): Promise<InboxActionResult> {
-    const invoke = await this.getInvoke();
-    return invoke<InboxActionResult>("desktop_inbox_action", {
-      deckId: target.deckId,
-      agentId: target.agentId,
-      paneId: item.paneId,
-      messageId: item.messageId,
-      revision: item.revision,
-      verb,
-      incarnation: target.incarnation ?? null,
-    });
-  }
-
   async upgradeDaemon(deckId: string, onEvent: (event: UpgradeEvent) => void): Promise<UpgradeOutcome> {
     // One upgrade per deck at a time from this app, reserved before anything
     // is awaited: a second call while one runs registers no listener at all,
@@ -7592,18 +7355,6 @@ export class TauriDeckBridge implements DeckBridge {
   async approveProjectTrust(target: ProjectTrustTarget, digest: string): Promise<ProjectTrust> {
     const invoke = await this.getInvoke();
     return invoke<ProjectTrust>("desktop_approve_project_trust", { deckId: target.deckId ?? null, path: target.path, orchestration: target.orchestration, digest });
-  }
-
-  /** Issue #824. `null` from the crate is a deck that can write. */
-  async projectRoleCommandsSupport(deckId: string): Promise<string | undefined> {
-    const invoke = await this.getInvoke();
-    return (await invoke<string | null>("desktop_project_role_commands_support", { deckId })) ?? undefined;
-  }
-
-  /** Issue #824. Rejects with the deck's refusal, code first. */
-  async setProjectRoleCommands(target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]): Promise<ProjectTrust> {
-    const invoke = await this.getInvoke();
-    return invoke<ProjectTrust>("desktop_set_project_role_commands", { deckId: target.deckId, path: target.path, orchestration: target.orchestration, expectedRevision, roles });
   }
 
   /** Issue #2330. */

@@ -179,10 +179,6 @@ const agents: AgentSession[] = ([
     cols: 110,
     toolCount: 6,
     transcript: "\u001b[2m14:28:32\u001b[0m  reading repository contract\r\n\u001b[2m14:29:16\u001b[0m  mapping daemon/client seams\r\n\u001b[32mPASS\u001b[0m  plan accepted · 6 exit criteria · 0 unresolved decisions\r\n\r\nHandoff → Builder\r\n  Implement the Tauri client as a second daemon surface.\r\n  Keep terminal bytes out of structured event state.\r\n",
-    diff: [],
-    checks: [{ id: "plan-contract", name: "Acceptance contract", status: "passed", duration: "0.2s" }],
-    handoffIds: ["ev-plan"],
-    artifacts: [{ id: "prd", name: "Desktop GUI PRD", kind: "file", path: "prds/done/176-desktop-gui.md" }],
   },
   {
     id: "builder",
@@ -206,14 +202,6 @@ const agents: AgentSession[] = ([
     activeTool: "cargo check",
     toolCount: 18,
     transcript: "\u001b[2m14:34:02\u001b[0m  added desktop workspace scaffold\r\n\u001b[2m14:36:41\u001b[0m  wired daemon snapshot + terminal events\r\n\u001b[31mFAIL\u001b[0m  bridge test: listener disposed twice\r\n\u001b[33mRETRY 2/3\u001b[0m  isolating failed subscription case\r\n\u001b[2m14:40:58\u001b[0m  fixed idempotent detach cleanup\r\n\u001b[32mPASS\u001b[0m  24 tests · 0 warnings\r\n\r\nWaiting for reviewer events…\r\n",
-    diff: ["+ desktop/src/App.tsx", "+ desktop/src/lib/bridge.ts", "+ desktop/src/styles.css", "~ Cargo.toml"],
-    checks: [
-      { id: "typecheck", name: "TypeScript", status: "passed", duration: "2.1s", command: "pnpm tsc" },
-      { id: "unit", name: "Unit tests", status: "passed", duration: "4.8s", command: "pnpm test --run" },
-      { id: "rust", name: "Rust check", status: "passed", duration: "8.4s", command: "cargo check" },
-    ],
-    handoffIds: ["ev-fix", "ev-pass"],
-    artifacts: [{ id: "cast", name: "Control room smoke run", kind: "recording", path: ".dot-agent-deck/recordings/gui.cast" }],
   },
   {
     id: "reviewer",
@@ -237,10 +225,6 @@ const agents: AgentSession[] = ([
     activeTool: "rg",
     toolCount: 8,
     transcript: "\u001b[2m14:42:02\u001b[0m  reviewing frontend bridge DTOs\r\n\u001b[2m14:42:13\u001b[0m  checking destructive action gates\r\n\u001b[36mACTIVE\u001b[0m  tracing terminal detach → listener cleanup\r\n\r\n$ rg \"desktop_terminal\" desktop/src desktop/src-tauri\r\n",
-    diff: [],
-    checks: [{ id: "review", name: "Interface review", status: "running", command: "review contract" }],
-    handoffIds: ["ev-review"],
-    artifacts: [],
   },
   {
     id: "tester",
@@ -263,14 +247,6 @@ const agents: AgentSession[] = ([
     cols: 110,
     toolCount: 0,
     transcript: "\u001b[2mQueued\u001b[0m\r\n\r\nStarts after Reviewer returns PASS.\r\n",
-    diff: [],
-    checks: [
-      { id: "browser", name: "Browser smoke", status: "queued" },
-      { id: "a11y", name: "Accessibility", status: "queued" },
-      { id: "pty", name: "Real PTY path", status: "queued" },
-    ],
-    handoffIds: [],
-    artifacts: [],
   },
 ] satisfies AgentSession[]).map(withAgentIdentity);
 
@@ -365,10 +341,6 @@ function crowdedAgent(seed: CrowdedSeed): AgentSession {
     activeToolDetail: seed.activeToolDetail,
     toolCount: seed.toolCount,
     transcript: "",
-    diff: [],
-    checks: [],
-    handoffIds: [],
-    artifacts: [],
     tab: seed.tab,
     inOrchestration: Boolean(orchestration),
     isStartRole: orchestration?.isStartRole ?? false,
@@ -426,10 +398,6 @@ export function createFixtureStartedAgent(started: FixtureStartedAgent): AgentSe
     cols: started.cols ?? 80,
     toolCount: 0,
     transcript: "",
-    diff: [],
-    checks: [],
-    handoffIds: [],
-    artifacts: [],
     tab: { kind: "dashboard" },
     inOrchestration: false,
     isStartRole: false,
@@ -1518,9 +1486,6 @@ const remoteAgents: AgentSession[] = [
     task: "Keep the release branch green across the arm64 matrix.",
     cwd: "/home/dev/code/dot-agent-deck",
     transcript: "",
-    handoffIds: [],
-    artifacts: [],
-    checks: [],
     tab: orchestrationTab("orc-release", "release-train", "Release train · arm64", "builder", 0, true, "/home/dev/code/dot-agent-deck"),
     inOrchestration: true,
     isStartRole: true,
@@ -1534,9 +1499,6 @@ const remoteAgents: AgentSession[] = [
     task: "Read the failing arm64 job and say whether it is the change or the runner.",
     cwd: "/home/dev/code/dot-agent-deck",
     transcript: "",
-    handoffIds: [],
-    artifacts: [],
-    checks: [],
     tab: orchestrationTab("orc-release", "release-train", "Release train · arm64", "reviewer", 1, false, "/home/dev/code/dot-agent-deck"),
     inOrchestration: true,
     isStartRole: false,
@@ -1550,9 +1512,6 @@ const remoteAgents: AgentSession[] = [
     task: "Task metadata unavailable from the daemon",
     cwd: "/home/dev/code/scratch",
     transcript: "",
-    handoffIds: [],
-    artifacts: [],
-    checks: [],
     tab: { kind: "dashboard" },
     inOrchestration: false,
     isStartRole: false,
@@ -1573,9 +1532,6 @@ const staleAgents: AgentSession[] = [
     task: "Run the integration tier against the staging cluster.",
     cwd: "/home/ci/code/dot-agent-deck",
     transcript: "",
-    handoffIds: [],
-    artifacts: [],
-    checks: [],
     tab: { kind: "dashboard" },
   },
   {
@@ -1587,9 +1543,6 @@ const staleAgents: AgentSession[] = [
     task: "Classify last night's flakes by whether they touch the PTY harness.",
     cwd: "/home/ci/code/dot-agent-deck",
     transcript: "",
-    handoffIds: [],
-    artifacts: [],
-    checks: [],
     tab: { kind: "mode", name: "review" },
   },
 ];
@@ -2056,24 +2009,15 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     phrases: ["show me every agent", "show me all the agents", "show me everything"],
     action: "open_overview",
     invoke: "openOverview",
-    screens: ["deck", "overview"],
+    screens: ["overview"],
     unavailableHint: "the agent dashboard opens from the rail once the agent's pane is closed",
     report: "Opening the agent dashboard.",
   },
   {
-    phrases: ["open daemons", "go back to the daemons", "back to the daemons", "go back to the deck", "back to the deck", "show me the terminals"],
-    action: "open_deck",
-    invoke: "openDeck",
-    screens: ["deck", "overview"],
-    unavailableHint: "the Daemons screen opens from the rail once the agent's pane is closed",
-    report: "Back to the Daemons screen.",
-  },
-  {
-    // Both screens, because the one rail offers Settings on both (#1197).
     phrases: ["open settings", "settings", "open the settings"],
     action: "open_settings",
     invoke: "openSettings",
-    screens: ["deck", "overview"],
+    screens: ["overview"],
     unavailableHint: "settings open from the rail once the agent's pane is closed",
     report: "Opening settings.",
   },
@@ -2107,7 +2051,7 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     phrases: ["close this", "close", "close the agent view", "stop looking at this one"],
     action: "close",
     invoke: "closeTopmost",
-    screens: ["deck", "overview", "agent", "pull_request"],
+    screens: ["overview", "agent", "pull_request"],
     unavailableHint: "closing what is on top works anywhere",
     report: "Closed.",
   },
@@ -2124,7 +2068,7 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     phrases: ["voice off", "turn off the voice", "turn voice off", "stop listening", "stop voice control", "stop voice", "mute", "mic off"],
     action: "voice_off",
     invoke: "stopVoice",
-    screens: ["deck", "overview", "agent", "pull_request"],
+    screens: ["overview", "agent", "pull_request"],
     unavailableHint: "turning voice off works anywhere",
     report: "Voice control off.",
   },
@@ -2137,7 +2081,7 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     phrases: ["what can i say?", "what can i say", "what can you do?", "help"],
     action: "list_commands",
     invoke: "showVoiceCommands",
-    screens: ["deck", "overview", "agent", "pull_request"],
+    screens: ["overview", "agent", "pull_request"],
     unavailableHint: "the list of commands opens anywhere",
     report: "Here is what you can say.",
   },
@@ -2256,7 +2200,7 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     action: "reading_on",
     invoke: "startReading",
     // Every screen (decision 2 of 2026-10-09): the switch is not tied to a pane.
-    screens: ["deck", "overview", "agent", "pull_request"],
+    screens: ["overview", "agent", "pull_request"],
     unavailableHint: "turning reading on works anywhere",
     report: "Reading on.",
   },
@@ -2264,7 +2208,7 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     phrases: ["reading off", "stop reading", "reading mode off", "done reading"],
     action: "reading_off",
     invoke: "stopReading",
-    screens: ["deck", "overview", "agent", "pull_request"],
+    screens: ["overview", "agent", "pull_request"],
     unavailableHint: "turning reading off works anywhere",
     report: "Reading off.",
   },
@@ -2272,7 +2216,7 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     phrases: ["quiet", "be quiet", "silence", "hush", "shush"],
     action: "hush_reading",
     invoke: "quietSpeech",
-    screens: ["deck", "overview", "agent", "pull_request"],
+    screens: ["overview", "agent", "pull_request"],
     unavailableHint: "silencing the app's speech works anywhere",
     report: "Quiet.",
   },
@@ -2326,16 +2270,16 @@ const FIXTURE_VOICE_COMMANDS: ReadonlyArray<{
     phrases: ["next page", "go to the next page", "the next page", "page forward", "forward a page", "show more", "page down"],
     action: "next_page",
     invoke: "nextPage",
-    screens: ["deck", "overview"],
-    unavailableHint: "turning a page works on the agent dashboard, the Daemons screen and the New agent dialog, once the agent's pane is closed",
+    screens: ["overview"],
+    unavailableHint: "turning a page works on the agent dashboard and the New agent dialog, once the agent's pane is closed",
     report: "Next page.",
   },
   {
     phrases: ["previous page", "go to the previous page", "go back a page", "back a page", "the page before", "page back", "page up"],
     action: "previous_page",
     invoke: "previousPage",
-    screens: ["deck", "overview"],
-    unavailableHint: "turning a page works on the agent dashboard, the Daemons screen and the New agent dialog, once the agent's pane is closed",
+    screens: ["overview"],
+    unavailableHint: "turning a page works on the agent dashboard and the New agent dialog, once the agent's pane is closed",
     report: "Previous page.",
   },
   {
@@ -2442,7 +2386,7 @@ function fixtureHeard(transcript: string, situation: string): string {
 
 /**
  * PRD #1261 — one canned TIE, so the browser tier can drive the numbered
- * chooser: "open the agent" on the Daemons screen or the dashboard, answered as
+ * chooser: "open the agent" on the dashboard, answered as
  * `open_agent` with the two agents of the `connected` deck it names in turn.
  *
  * **Fixture data, not the `agent_ref` resolver {@link FIXTURE_VOICE_COMMANDS}
@@ -2457,7 +2401,7 @@ function fixtureHeard(transcript: string, situation: string): string {
  */
 const FIXTURE_VOICE_TIE = {
   phrases: ["open the agent"] as readonly string[],
-  screens: ["deck", "overview"] as readonly VoiceScreen[],
+  screens: ["overview"] as readonly VoiceScreen[],
   candidates: [
     { name: "agent", kind: "agent_ref", spoken: "agent", value: "planner", label: "Plan / architecture", names: ["Plan / architecture", "planner"] },
     { name: "agent", kind: "agent_ref", spoken: "agent", value: "builder", label: "Desktop implementation", names: ["Desktop implementation", "builder"] },
@@ -2524,7 +2468,7 @@ export function resolveFixtureVoice(utterance: string, screen: VoiceScreen, dict
   const agentClose = screen === "agent" ? fixtureReserved(utterance, ["stop_agent"]) : undefined;
   if (agentClose) return { ...stub, outcome: { kind: "dispatch", transcript: utterance, action: agentClose.action, invoke: agentClose.invoke, params: [], sentence: agentClose.report } };
   if (!reserved && FIXTURE_VOICE_TIE.phrases.includes(spoken)) {
-    const hint = "opening an agent works from the Daemons screen or the agent dashboard";
+    const hint = "opening an agent works from the agent dashboard";
     if (!FIXTURE_VOICE_TIE.screens.includes(screen)) {
       return { ...stub, outcome: { kind: "unavailable", transcript: utterance, action: "open_agent", hint, sentence: `Not here — ${hint}.` } };
     }

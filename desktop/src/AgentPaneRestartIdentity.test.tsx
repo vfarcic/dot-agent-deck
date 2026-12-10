@@ -58,8 +58,6 @@ function harness() {
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals,
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: vi.fn(async () => ({ settings: structuredClone(settings), path: "/tmp/desktop.toml" })),
     saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
@@ -152,12 +150,10 @@ describe("an open pane across a deck restart that reuses its agent id", () => {
     expect(deck.sendTerminalInput).toHaveBeenCalledWith({ deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-b" }, "typed");
   });
 
-  /** Scenario: open Planner using only its deck and agent ids over either screen, immediately or before its first listing arrives. The first named listing opens its own terminal (control); after a restart reuses that id, the old pane closes without becoming the successor's, and one notice names the stopped agents. */
-  it.each([
-    ["deck", false], ["overview", false], ["deck", true], ["overview", true],
-  ] as const)("closes an ids-only %s pane over a reused id and says why (late first listing: %s)", async (from, late) => {
+  /** Scenario: open Planner using only its deck and agent ids over the dashboard, immediately or before its first listing arrives. The first named listing opens its own terminal (control); after a restart reuses that id, the old pane closes without becoming the successor's, and one notice names the stopped agents. */
+  it.each([false, true])("closes an ids-only pane over a reused id and says why (late first listing: %s)", async (late) => {
     const deck = harness();
-    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from };
+    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" as const };
     const first = deck.runtime("process-a");
     const unseen = { ...first.snapshot, agents: [], connection: { ...first.snapshot.connection, status: "disconnected" as const, incarnation: undefined } };
     const { rerender } = render(<DeckShell runtime={late ? { ...first, snapshot: unseen, fleet: [unseen] } : first} initialView={view} />);
@@ -171,10 +167,9 @@ describe("an open pane across a deck restart that reuses its agent id", () => {
     await act(async () => { rerender(<DeckShell runtime={deck.runtime("process-b")} initialView={view} />); });
 
     expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    if (from === "deck") expect(screen.getByTestId("agent-tile-successor")).toHaveAttribute("data-presentation", "tile");
     expect(screen.getAllByTestId("restart-toast")).toHaveLength(1);
     expectRestartNotice();
-    if (from === "overview") expect(deck.declared().filter((target) => target.incarnation === "process-b")).toEqual([]);
+    expect(deck.declared().filter((target) => target.incarnation === "process-b")).toEqual([]);
     expect(deck.sendTerminalInput).not.toHaveBeenCalled();
     expect(screen.queryByTestId("toast"), "the restart notice is the one sentence about the pane").not.toBeInTheDocument();
     expect(deck.runAction).not.toHaveBeenCalled();

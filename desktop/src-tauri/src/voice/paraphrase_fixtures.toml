@@ -41,7 +41,7 @@ outcome = "dispatch"
 [[fixtures]]
 name = "paraphrase-open-overview-roster"
 utterance = "display the agent roster"
-screen = "deck"
+screen = "overview"
 action = "open_overview"
 outcome = "dispatch"
 

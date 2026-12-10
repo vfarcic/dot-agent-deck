@@ -54,7 +54,7 @@ function runtime(options: Partial<Options> = {}, count = 3): DeckRuntimeState {
     runAction: vi.fn(async () => ({ ok: true })),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })), resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
+   
     listDirectories: vi.fn(async () => structuredClone(HOME)),
     newAgentOptions: vi.fn(async () => structuredClone(answer)),
     getSettings: vi.fn(async () => ({ settings: structuredClone(settings) })),

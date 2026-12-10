@@ -132,7 +132,7 @@ With voice control on, you can say:
 | "select the coder's card", "clear the selection" | Selects or clears cards for a batch. |
 | "open card actions on build box" | Opens that daemon's **Card actions** editor. |
 
-With **All daemons** selected, add the daemon's name when an agent's name fits several, as in "show the coder's card on build box" ([Naming an agent](voice-commands.md#naming-an-agent)). These commands work in a pane opened from the Dashboard, not from the Daemons screen.
+With **All daemons** selected, add the daemon's name when an agent's name fits several, as in "show the coder's card on build box" ([Naming an agent](voice-commands.md#naming-an-agent)). These commands work in a pane opened from the Dashboard.
 
 Voice sends an action straight away only when its text comes from your catalog and it does not ask first. Agent-worded actions and answers open the review; closing, confirm-first actions and batches need your press. To reply in your own words, say "open the coder", then "tell it …" ([Typing into an agent](voice-typing.md)).
 

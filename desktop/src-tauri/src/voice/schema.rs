@@ -46,8 +46,10 @@ pub const TOOL_NAME: &str = "run_deck_action";
 /// says, correctly, that picking a `callable: false` action is the right answer
 /// when that is what was asked for. For an utterance that fits exactly one row
 /// those two facts are enough. For a genuinely ambiguous one they are not: a
-/// bare *"go back"* fits `close_agent_view` on the agent screen and `open_deck`
-/// on the overview, and both rows' descriptions say so for their own screen.
+/// bare *"go back"* fitted `close_agent_view` on the agent screen and
+/// `open_deck` on the overview (both rows since gone: the first folded into
+/// `close`, the second removed with the Daemons screen on 2026-12-09), and both
+/// rows' descriptions said so for their own screen.
 ///
 /// `claude-haiku-4-5` read those qualifiers. `gpt-5-mini` — the default from
 /// PRD #802's one-key work until issue #1820 — read the instruction literally and answered
@@ -70,17 +72,18 @@ pub const TOOL_NAME: &str = "run_deck_action";
 /// of one of them, was false when it was written, and undersold how many there
 /// are (**eight**, not six).
 ///
-/// `open-settings-deck-collision` is the counterexample. It says *"go back to
-/// settings"* on the **overview**. The right answer is `open_settings`, which
-/// is `callable: false` there; `open_deck` is `callable: true` and its own
-/// description claims *"On the agent overview a bare 'go back' or 'back' means
-/// THIS one"*. Those words fit more than one action and exactly one of the two
-/// is callable, so the tie-break as written points at `open_deck` — the wrong
-/// row. What keeps the fixture green is the word **bare** in that description,
-/// scoping its claim to the unqualified phrase. That word is load-bearing
-/// rather than decorative (`voice_table_the_go_back_claims_stay_scoped_to_the_bare_phrase`
-/// pins it), and a rewrite of either row's prose has to be measured against
-/// this fixture as well as against `close-agent-view-back`.
+/// `open-settings-deck-collision` was the counterexample. It says *"go back to
+/// settings"* on the **overview**. When it was written the right answer,
+/// `open_settings`, was `callable: false` there while `open_deck` was
+/// `callable: true` and claimed a bare "go back", so the tie-break as written
+/// pointed at the wrong row. `open_settings` has been callable there since
+/// #1197 and `open_deck` is gone, but `close`, callable everywhere, still
+/// claims a bare "go back". What keeps the fixture green is the word **bare**
+/// in `close`'s description, scoping its claim to the unqualified phrase. That
+/// word is load-bearing rather than decorative
+/// (`voice_table_the_go_back_claims_stay_scoped_to_the_bare_phrase` pins it),
+/// and a rewrite of that row's prose has to be measured against this fixture
+/// as well as against `close-agent-view-back`.
 ///
 /// # The cause was addressed too, was measured, and lost
 ///
@@ -264,51 +267,22 @@ pub fn needs_labels(row: &super::table::CommandRow) -> bool {
         .any(|param| !param.optional && param.kind.names_something_observed())
 }
 
-/// Why `open_deck` is unavailable while the deck is hidden (issue #1198) —
-/// the hint the model is shown and the refusal a user reads
-/// (`Not here — <hint>.`).
-pub const DECK_HIDDEN_HINT: &str = "the Daemons screen is an experimental screen, and this app shows it \
-    only while the experimental flag is on";
-
-/// The registry entry the deck's row invokes (`desktop/src/lib/voiceActions.ts`).
-const OPEN_DECK_INVOKE: &str = "openDeck";
-
-/// Whether the experimental flag hides the screen this row goes to (issue
-/// #1198): the deck, for the row that invokes `openDeck`, while `show_deck` is
-/// false.
-///
-/// `show_deck` is an argument rather than a read of the flag here, so the
-/// command seams in `lib.rs` are where `features::show_desktop_deck()` is
-/// called (CLAUDE.md rule 9: gate at the seam) and this stays a pure function
-/// of what it is handed. It is a presentation gate: it decides what voice
-/// OFFERS and what it refuses, and changes nothing about what any row does.
-pub fn hidden_by_flag(row: &super::table::CommandRow, show_deck: bool) -> bool {
-    !show_deck && row.invoke == OPEN_DECK_INVOKE
-}
-
 /// [`annotate_with`], and then — when the voice settings withhold labels —
 /// every row that [`needs_labels`] marked `callable: false` with
-/// [`LABELS_WITHHELD_HINT`], whatever the screen would have said; and — while
-/// the deck is hidden (issue #1198) — the row [`hidden_by_flag`] marks
-/// `callable: false` with [`DECK_HIDDEN_HINT`]. The one annotation both the
-/// intent backend and the discovery overlay are handed.
+/// [`LABELS_WITHHELD_HINT`], whatever the screen would have said. The one
+/// annotation both the intent backend and the discovery overlay are handed.
 pub fn annotate_for(
     table: &CommandTable,
     screen: Screen,
     directories: Option<&VoiceDirectories>,
     new_agent: Option<&VoiceNewAgent>,
     labels: crate::settings::LabelSharing,
-    show_deck: bool,
 ) -> Vec<AnnotatedCommand> {
     let mut commands = annotate_with(table, screen, directories, new_agent);
     for (command, row) in commands.iter_mut().zip(table.rows()) {
         if labels == crate::settings::LabelSharing::Withheld && needs_labels(row) {
             command.callable = false;
             command.unavailable_hint = LABELS_WITHHELD_HINT.to_string();
-        }
-        if hidden_by_flag(row, show_deck) {
-            command.callable = false;
-            command.unavailable_hint = DECK_HIDDEN_HINT.to_string();
         }
     }
     commands
@@ -553,7 +527,6 @@ mod tests {
                 "open_overview".to_string(),
                 "filter_dashboard".to_string(),
                 "clear_dashboard_filter".to_string(),
-                "open_deck".to_string(),
                 "close".to_string(),
                 "open_settings".to_string(),
                 "open_substrate_settings".to_string(),
@@ -621,8 +594,6 @@ mod tests {
                 "stop_agent".to_string(),
                 "generate_config".to_string(),
                 "close_orchestration".to_string(),
-                "retry_inbox_message".to_string(),
-                "cancel_inbox_message".to_string(),
                 "set_overview_mode".to_string(),
                 "refresh_fleet_view".to_string(),
                 "press_fleet_control".to_string(),
@@ -707,7 +678,7 @@ mod tests {
     /// enum includes deck switching in table order.
     #[test]
     fn voice_schema_tool_schema_carries_the_enum_and_the_escape() {
-        let schema = tool_schema(table(), Screen::Deck);
+        let schema = tool_schema(table(), Screen::Overview);
         assert_eq!(schema["name"], TOOL_NAME);
         let enumeration = schema["input_schema"]["properties"]["action"]["enum"]
             .as_array()
@@ -723,7 +694,6 @@ mod tests {
                 "open_overview",
                 "filter_dashboard",
                 "clear_dashboard_filter",
-                "open_deck",
                 "close",
                 "open_settings",
                 "open_substrate_settings",
@@ -791,8 +761,6 @@ mod tests {
                 "stop_agent",
                 "generate_config",
                 "close_orchestration",
-                "retry_inbox_message",
-                "cancel_inbox_message",
                 "set_overview_mode",
                 "refresh_fleet_view",
                 "press_fleet_control",
@@ -854,7 +822,7 @@ mod tests {
         // the newline AND the leading whitespace, so the text is one paragraph
         // — this asserts that rather than trusting it, since a reformat that
         // broke it would push ragged indentation into the model's input.
-        let schema = tool_schema(table(), Screen::Deck);
+        let schema = tool_schema(table(), Screen::Overview);
         let description = schema["description"].as_str().expect("a string");
         assert!(
             !description.contains("  "),
@@ -921,7 +889,7 @@ mod tests {
                 ("clear_directory_filter".to_string(), true),
             ]
         );
-        for screen in [Screen::Deck, Screen::Agent] {
+        for screen in [Screen::Agent, Screen::PullRequest] {
             assert!(
                 flags(screen, Some(&with_parent))
                     .iter()
@@ -986,8 +954,8 @@ mod tests {
         }
     }
 
-    /// Scenario: annotate the shipped commands on each screen; deck switching
-    /// is callable on deck and overview, and unavailable behind the agent pane.
+    /// Scenario: annotate the shipped commands on each screen; daemon switching
+    /// is callable on the overview, and unavailable behind the agent pane.
     #[test]
     fn voice_schema_annotates_callable_per_screen() {
         let flags = |screen: Screen| {
@@ -997,155 +965,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            flags(Screen::Deck),
-            vec![
-                ("open_agent".to_string(), true),
-                ("open_overview".to_string(), true),
-                ("filter_dashboard".to_string(), true),
-                ("clear_dashboard_filter".to_string(), true),
-                ("open_deck".to_string(), true),
-                ("close".to_string(), true),
-                ("open_settings".to_string(), true),
-                ("open_substrate_settings".to_string(), true),
-                ("test_substrate_connection".to_string(), true),
-                ("add_daemon".to_string(), true),
-                ("add_deck_with_agent".to_string(), true),
-                ("show_host_metrics".to_string(), false),
-                ("show_dashboard_counters".to_string(), false),
-                ("show_interrupted_work".to_string(), false),
-                ("reclaim_interrupted".to_string(), false),
-                ("dismiss_interrupted".to_string(), false),
-                ("dismiss_all_interrupted".to_string(), false),
-                ("show_interrupted_details".to_string(), false),
-                ("show_interrupted_reports".to_string(), false),
-                ("next_interrupted_reports".to_string(), false),
-                ("previous_interrupted_reports".to_string(), false),
-                ("restore_interrupted".to_string(), false),
-                ("send_saved_task".to_string(), false),
-                ("switch_deck".to_string(), true),
-                ("voice_off".to_string(), true),
-                ("list_commands".to_string(), true),
-                // The dictation pair is `agent`-only: with no pane on screen
-                // there is no one agent whose prompt "type this" could mean.
-                ("dictate_to_agent".to_string(), false),
-                ("dictation_on".to_string(), false),
-                ("dictation_off".to_string(), false),
-                ("submit_prompt".to_string(), false),
-                ("interrupt_agent".to_string(), false),
-                ("clear_prompt".to_string(), false),
-                ("scratch_that".to_string(), false),
-                ("reading_on".to_string(), true),
-                ("reading_off".to_string(), true),
-                ("hush_reading".to_string(), true),
-                ("open_new_agent".to_string(), false),
-                // `requires` a listing, and nothing is declared here (PRD #1223).
-                ("open_dir".to_string(), false),
-                ("go_to_parent".to_string(), false),
-                ("use_this_directory".to_string(), false),
-                ("filter_directories".to_string(), false),
-                ("clear_directory_filter".to_string(), false),
-                // Turning a page: on the two screens that show lists (PR #1451 round 3, change 4).
-                ("next_page".to_string(), true),
-                ("previous_page".to_string(), true),
-                // Scrolling the dashboard: `overview` with the New agent dialog closed (issue #1492).
-                ("scroll_down".to_string(), false),
-                ("scroll_up".to_string(), false),
-                ("scroll_to_top".to_string(), false),
-                ("scroll_to_bottom".to_string(), false),
-                // PRD #1401: `open_pr` is the dashboard's and the agent screen's, the hand-off the browser's own.
-                ("open_pr".to_string(), false),
-                ("open_pr_in_browser".to_string(), false),
-                // `requires` a live New agent form, and none is declared here.
-                ("choose_mode".to_string(), false),
-                ("choose_agent_type".to_string(), false),
-                ("name_new_agent".to_string(), false),
-                ("set_new_agent_command".to_string(), false),
-                // `requires` the dialog open, and none is declared here (#1263, #1247).
-                ("choose_deck".to_string(), false),
-                ("start_new_agent".to_string(), false),
-                ("discard_new_agent".to_string(), false),
-                ("run_new_agent_in_substrate".to_string(), false),
-                ("run_new_agent_locally".to_string(), false),
-                // PRD #1885: callable where its dialog opens; the app answers
-                // that nothing is waiting when no review is open.
-                ("approve_project_commands".to_string(), true),
-                // PRD #1886: the stop-deck question's answers `require` the
-                // question on screen, and none is declared here.
-                ("keep_deck_stop_to_me".to_string(), false),
-                ("let_agents_stop_deck".to_string(), false),
-                // Issue #2511: the "approval waiting" marker's click; the app
-                // answers that none is waiting when none is.
-                ("show_approval_request".to_string(), true),
-                // PRD #2174: the star reminder's buttons, on every screen the
-                // app opens on; the app answers that it is not showing.
-                ("star_repo".to_string(), true),
-                ("remind_star_later".to_string(), true),
-                ("dismiss_star_prompt".to_string(), true),
-                ("open_antigravity_issues".to_string(), true),
-                ("dismiss_antigravity_notice".to_string(), true),
-                ("stop_agent".to_string(), false),
-                ("generate_config".to_string(), false),
-                ("close_orchestration".to_string(), false),
-                // Issue #2148: Retry and Cancel on a deck message, on the Daemons screen only.
-                ("retry_inbox_message".to_string(), true),
-                ("cancel_inbox_message".to_string(), true),
-                ("set_overview_mode".to_string(), false),
-                ("refresh_fleet_view".to_string(), false),
-                ("press_fleet_control".to_string(), false),
-                ("send_fleet_control_again".to_string(), false),
-                ("press_fleet_control_again".to_string(), false),
-                ("dismiss_fleet_uncertain".to_string(), false),
-                ("pick_fleet_choice".to_string(), false),
-                ("unpick_fleet_choice".to_string(), false),
-                ("clear_fleet_choice".to_string(), false),
-                ("message_fleet_dispatcher".to_string(), false),
-                ("restore_fleet_message".to_string(), false),
-                ("dismiss_fleet_message_warning".to_string(), false),
-                ("cancel_fleet_press".to_string(), false),
-                ("check_fleet_message_again".to_string(), false),
-                ("send_fleet_message_again".to_string(), false),
-                ("open_fleet_reference".to_string(), false),
-                ("toggle_fleet_item".to_string(), false),
-                ("show_agent_card".to_string(), false),
-                ("next_agent_card".to_string(), false),
-                ("previous_agent_card".to_string(), false),
-                ("next_needs_you_card".to_string(), false),
-                ("filter_needs_you_cards".to_string(), false),
-                ("show_card_tab".to_string(), false),
-                ("show_terminal_tab".to_string(), false),
-                ("open_card_tree".to_string(), false),
-                ("close_card_tree".to_string(), false),
-                ("open_card_pull_request".to_string(), false),
-                ("open_card_issue".to_string(), false),
-                ("run_card_action".to_string(), false),
-                ("cancel_card_press".to_string(), false),
-                ("run_card_action_batch".to_string(), false),
-                ("select_agent_card".to_string(), false),
-                ("unselect_agent_card".to_string(), false),
-                ("clear_card_selection".to_string(), false),
-                ("run_card_action_on_selection".to_string(), false),
-                ("open_card_actions_editor".to_string(), false),
-                ("add_card_action".to_string(), false),
-                ("edit_card_action".to_string(), false),
-                ("remove_card_action".to_string(), false),
-                ("refresh_card_actions".to_string(), false),
-                ("choose_card_action_icon".to_string(), false),
-                ("ask_before_sending_card_action".to_string(), false),
-                ("send_card_action_without_asking".to_string(), false),
-                ("offer_card_action_on_every_card".to_string(), false),
-                ("offer_card_action_when_agents_choose".to_string(), false),
-                ("show_card_action_on_the_card".to_string(), false),
-                ("show_card_action_only_in_the_card_tab".to_string(), false),
-            ]
-        );
-        assert_eq!(
             flags(Screen::Overview),
             vec![
                 ("open_agent".to_string(), true),
                 ("open_overview".to_string(), true),
                 ("filter_dashboard".to_string(), true),
                 ("clear_dashboard_filter".to_string(), true),
-                ("open_deck".to_string(), true),
                 ("close".to_string(), true),
                 // The shared rail offers Settings from the overview too.
                 ("open_settings".to_string(), true),
@@ -1227,9 +1052,6 @@ mod tests {
                 ("stop_agent".to_string(), true),
                 ("generate_config".to_string(), true),
                 ("close_orchestration".to_string(), true),
-                // Issue #2148: Retry and Cancel on a deck message, on the Daemons screen only.
-                ("retry_inbox_message".to_string(), false),
-                ("cancel_inbox_message".to_string(), false),
                 // PRD #2374: the agent cards, on the dashboard only.
                 ("set_overview_mode".to_string(), true),
                 ("refresh_fleet_view".to_string(), true),
@@ -1287,7 +1109,6 @@ mod tests {
                 ("open_overview".to_string(), false),
                 ("filter_dashboard".to_string(), false),
                 ("clear_dashboard_filter".to_string(), true),
-                ("open_deck".to_string(), false),
                 ("close".to_string(), true),
                 ("open_settings".to_string(), false),
                 ("open_substrate_settings".to_string(), false),
@@ -1363,9 +1184,6 @@ mod tests {
                 ("stop_agent".to_string(), true),
                 ("generate_config".to_string(), true),
                 ("close_orchestration".to_string(), false),
-                // Issue #2148: Retry and Cancel on a deck message, on the Daemons screen only.
-                ("retry_inbox_message".to_string(), false),
-                ("cancel_inbox_message".to_string(), false),
                 ("set_overview_mode".to_string(), false),
                 ("refresh_fleet_view".to_string(), false),
                 ("press_fleet_control".to_string(), false),
@@ -1447,7 +1265,7 @@ mod tests {
         assert!(!open_agent.callable);
         assert_eq!(
             open_agent.unavailable_hint,
-            "opening an agent works from the Daemons screen or the agent dashboard"
+            "opening an agent works from the agent dashboard"
         );
         assert_eq!(
             open_agent.params,
@@ -1499,7 +1317,7 @@ mod tests {
     /// deck reference to the model in the table's spelling.
     #[test]
     fn voice_schema_switch_deck_carries_a_required_deck_ref() {
-        let row = annotate(table(), Screen::Deck)
+        let row = annotate(table(), Screen::Overview)
             .into_iter()
             .find(|command| command.id == "switch_deck")
             .expect("switch_deck in schema");
@@ -1521,44 +1339,16 @@ mod tests {
         assert!(TOOL_INSTRUCTIONS.contains("`optional` is left out"));
     }
 
-    /// Scenario: annotate the shipped table for the overview with the deck
-    /// hidden, then shown (issue #1198). Hidden, `open_deck` alone turns
-    /// unavailable and carries the flag's reason; shown, every row reads
-    /// exactly as the unannotated table does.
+    /// Scenario: annotate the shipped table for each screen through
+    /// `annotate_for` with on-screen names shared; every row reads exactly as
+    /// the unannotated table does, so only withheld labels change a flag.
     #[test]
-    fn voice_schema_withholds_the_deck_row_while_the_deck_is_hidden() {
+    fn voice_schema_annotate_for_changes_nothing_while_labels_are_shared() {
         use crate::settings::LabelSharing;
-        let plain = annotate(table(), Screen::Overview);
-        let hidden = annotate_for(
-            table(),
-            Screen::Overview,
-            None,
-            None,
-            LabelSharing::Shared,
-            false,
-        );
-        for (hidden, plain) in hidden.iter().zip(&plain) {
-            if hidden.id == "open_deck" {
-                assert!(plain.callable, "the overview offers the deck when shown");
-                assert!(!hidden.callable);
-                assert_eq!(hidden.unavailable_hint, DECK_HIDDEN_HINT);
-            } else {
-                assert_eq!(
-                    hidden, plain,
-                    "`{}` changed with the deck hidden",
-                    hidden.id
-                );
-            }
+        for screen in Screen::ALL {
+            let shared = annotate_for(table(), screen, None, None, LabelSharing::Shared);
+            assert_eq!(shared, annotate(table(), screen), "{screen}");
         }
-        let shown = annotate_for(
-            table(),
-            Screen::Overview,
-            None,
-            None,
-            LabelSharing::Shared,
-            true,
-        );
-        assert_eq!(shown, plain);
     }
 
     #[test]
@@ -1566,7 +1356,7 @@ mod tests {
         // The app renders every user-facing sentence. The model is given the
         // hint (so it can reason about availability) and nothing it could
         // parrot back as prose.
-        let schema = tool_schema(table(), Screen::Deck).to_string();
+        let schema = tool_schema(table(), Screen::Overview).to_string();
         for row in table().rows() {
             assert!(
                 !schema.contains(&row.report),

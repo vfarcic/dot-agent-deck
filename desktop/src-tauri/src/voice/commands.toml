@@ -13,10 +13,10 @@
 #   description      a PROMPT, not documentation. The model picks on it, so it
 #                    is written for a model and reviewed as an interface.
 #   invoke           the registry entry to dispatch. M3's guard resolves it.
-#   screens          where the command can run: `deck`, `overview`, `agent` —
-#                    the three `DeckView` kinds (`desktop/src/types.ts`) — and
+#   screens          where the command can run: `overview` and `agent` — the
+#                    agent dashboard and an agent's pane over it — and
 #                    `pull_request`, the in-app pull request browser open over
-#                    any of them (PRD #1401), which the webview declares
+#                    either (PRD #1401), which the webview declares
 #                    instead of the view under it while the browser is open.
 #                    Absent or empty means available everywhere.
 #   requires         what else must hold, from the closed set in `table.rs`'s
@@ -102,9 +102,9 @@
 #                    Keyed only on `new_agent_dialog`, `new_agent_dialog_closed`
 #                    or `new_agent_form` (issue #1248): those are what the
 #                    webview re-checks before a pending answer dispatches, so a
-#                    directory context is refused. Two rows use it, `open_deck`
-#                    and `close`, both over the New agent dialog, which each
-#                    would unmount with its form
+#                    directory context is refused. One row uses it, `close`,
+#                    over the New agent dialog, which it would unmount with
+#                    its form
 #                    (`voice_table_context_grounded_rows_are_the_deliberate_set`).
 #   must_name        a REFUSE-ONLY guard: the transcript must contain one of
 #                    these, whatever the check answered. For a row whose verbs
@@ -113,14 +113,12 @@
 #                    `close_orchestration` stops every role of a run, and
 #                    "close the billing agent" must never stop it. Words of the
 #                    row's own `id` or `description`, which `table.rs` checks.
-#                    Five rows use it: that one,
+#                    Four rows use it: that one,
 #                    `approve_project_commands` (PRD #1885), which needs the
 #                    word "approve" so that a bare start never approves,
 #                    `keep_deck_stop_to_me` and `let_agents_stop_deck` (PRD
 #                    #1886), which need their answer said so that a bare
-#                    "stop" or "close" answers nothing, and
-#                    `cancel_inbox_message` (issue #2148), which needs the
-#                    message named so that a bare "cancel" stays `close`'s
+#                    "stop" or "close" answers nothing
 #                    (`voice_table_conjunctive_rows_are_the_deliberate_set`).
 #   must_not_say     a REFUSE-ONLY guard: a pick is refused when the
 #                    transcript contains one of these, whatever the check
@@ -223,8 +221,8 @@ scroll"), except for an agent named by what it is doing now (its status or its t
 card") is `show_agent_card`, not this one, and selecting an agent's card for a batch ("select the
 coder's card", "add the tester to the selection") is `select_agent_card`."""
 invoke      = "openAgent"
-screens     = ["deck", "overview"]
-unavailable_hint = "opening an agent works from the Daemons screen or the agent dashboard"
+screens     = ["overview"]
+unavailable_hint = "opening an agent works from the agent dashboard"
 report      = "Opening {agent}."
 asks_to     = "open an agent's pane"
 try_saying  = "open {agent}"
@@ -255,7 +253,7 @@ action_words = ["open", "show", "see", "focus", "enlarge", "zoom", "look", "watc
 # picks, and refused, and is `clear_dashboard_filter` in 12 of 12 without it.
 [[commands]]
 id          = "open_overview"
-description = """Leave the Daemons screen and show the agent dashboard: every agent of the daemons
+description = """Show the agent dashboard: every agent of the daemons
 the Daemon selector is showing, in one list, with each one's status and activity. It changes no
 selection — with the selector on one daemon it shows that daemon's agents only — so a request to
 select, switch to or show all daemons is `switch_deck`, not this one. Use when the user asks to see
@@ -266,7 +264,7 @@ It keeps the dashboard's filter as it is: "show everything", "show all agents", 
 "reset" ask for the WHOLE dashboard, unfiltered, and are `clear_dashboard_filter`, which opens the
 dashboard too."""
 invoke      = "openOverview"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 unavailable_hint = "the agent dashboard opens from the rail once the agent's pane is closed"
 report      = "Opening the agent dashboard."
 asks_to     = "show the agent dashboard"
@@ -337,7 +335,7 @@ status.
 While the New agent dialog shows a directory listing, "filter" is about its directories:
 `filter_directories`, not this one."""
 invoke      = "filterDashboard"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 requires    = ["new_agent_dialog_closed"]
 unavailable_hint = "the agent dashboard can be filtered once the agent's pane and the New agent dialog are closed"
 report      = "Filtering the agent dashboard."
@@ -419,40 +417,6 @@ report      = "Showing every agent."
 asks_to     = "clear the agent dashboard's filter"
 try_saying  = "show everything"
 
-[[commands]]
-id          = "open_deck"
-description = """Go back to the Daemons screen — the screen with the terminals on it — leaving the
-agent dashboard. On the agent dashboard a bare "go back" or "back" means THIS one, because the
-Daemons screen is the one the dashboard was opened from. Also use for open daemons and daemons —
-the labels of the dashboard's Open daemons button and its rail's Daemons button — and for return
-to the daemons, take me back, show me the terminals, or show the terminals or panes again. Users
-who knew the screen by its older name say deck, open deck, go back to the deck, back to the deck,
-return to the deck, the deck, show me the deck or show the deck, and those mean THIS one too.
-While the New agent dialog is open, a request that names WHICH daemon the new agent goes on is
-`choose_deck`, not this one."""
-invoke      = "openDeck"
-screens     = ["deck", "overview"]
-unavailable_hint = "the Daemons screen opens from the rail once the agent's pane is closed"
-report      = "Back to the Daemons screen."
-asks_to     = "go back to the Daemons screen"
-try_saying  = "open daemons"
-whole_while = "new_agent_dialog"
-# Over the New agent dialog this row is `close`'s destructive case by another
-# route (PRD #1223, closing audit H1): leaving the overview unmounts it, and the
-# form goes with it — since #1247 a close keeps the form as a draft, but that
-# draft lives in the dashboard's state, so leaving the dashboard still loses it.
-# So there it needs the whole utterance, and only an explicit request for the
-# Daemons screen — a bare "back" or "take me back" to a user filling a form is
-# as likely to mean the dialog or the parent directory. The dialog is modal, so
-# no click reaches the screen from behind it either.
-#
-# A bare "daemons"/"the daemons" and "deck"/"the deck" are not on this list
-# (#1263): over the dialog the visible "Daemon" is the dialog's own field
-# heading, whose row is `choose_deck` — the rail's Daemons button is behind the
-# modal — and the reading that loses nothing is the one to keep. Said alone they
-# name no daemon, so they get `choose_deck`'s "which daemon" rather than
-# navigating away.
-
 # PRD #802 — "close" means the thing on TOP, and this row replaced
 # `close_agent_view` rather than sitting beside it.
 #
@@ -478,9 +442,8 @@ whole_while = "new_agent_dialog"
 # No `screens`, so callable everywhere — the third row in that deliberate set,
 # and for the overlay's sake rather than for convenience: the voice surface is
 # a sibling of the screen switch, so its overlay can be open on any of the
-# three. The bare "go back" claim is scoped to a pane being open, exactly as
-# `close_agent_view`'s was, because `open_deck` claims the same phrase for the
-# overview.
+# three. A bare "go back" is this row's: it goes back to what is under the
+# pane, dialog or overlay on top.
 #
 # It closes a VIEW rather than a terminal pane. The agent keeps running and its
 # pane is untouched — the two are one word apart in speech, so the description
@@ -587,19 +550,14 @@ then says there is nothing to close. A request to close an agent or its view is 
 nothing is open over the screen: pick it anyway rather than a row that stops something, and the app
 says so. A request that names an orchestration or a run is NOT this one: it is `close_orchestration`. Closing the New agent dialog this way keeps what was entered
 in it for the next time it opens; only "discard" throws it away, and that is `discard_new_agent`. When closing a view
-and stopping something are both possible readings, closing the view is the one meant. A bare "go back" or "back" means THIS one ONLY when `open_deck` is not
-callable — a callable `open_deck` means the Daemons screen itself is what "back" leads to, and that one
-wins. This only closes what is on top: it does NOT stop any agent, does NOT close an agent's
+and stopping something are both possible readings, closing the view is the one meant. A bare "go back" or "back" means THIS one. This only closes what is on top: it does NOT stop any agent, does NOT close an agent's
 terminal pane, and does NOT turn voice off."""
 invoke      = "closeTopmost"
 unavailable_hint = "closing what is on top works anywhere"
 report      = "Closed."
-# PRD #1733: a "go back" over the agent dashboard with the Daemons screen
-# hidden is picked as `open_deck` and reaches this row only by this row's own
-# `yes` (audit A1). Asked together with `open_deck`, the meaning check answered
-# "go back" `no` for "close what is on top" 3 times in 3 manifest runs
-# (`deck-hidden-go-back`, 2026-10-20). Saying what the close does, as the
-# description's first sentence does, names the going back.
+# PRD #1733: saying what the close does, as the description's first sentence
+# does, names the going back, so the meaning check answers a bare "go back"
+# for this row (audit A1).
 asks_to     = "close what is on top and go back to what is under it"
 try_saying  = "close this"
 whole_while = "new_agent_dialog"
@@ -609,12 +567,11 @@ whole_while = "new_agent_dialog"
 # implementation — the nine tests that pin the shipped row set by value are what
 # the other five are. PRD #802's M8 milestone has the file-by-file accounting.
 #
-# `screens = ["deck", "overview"]`, and the list is the rule rather than
-# caution: a row exposes behaviour that already exists rather than defining it,
-# so it lists exactly the screens whose rail carries Settings. That was the deck
-# alone until issue #1197 made the rail one component with the same entries on
-# both screens; it is not the agent screen, whose rail sits inert behind the
-# modal pane, so voice there would open a surface no click can reach.
+# `screens = ["overview"]`, and the list is the rule rather than caution: a
+# row exposes behaviour that already exists rather than defining it, so it
+# lists exactly the screens whose rail carries Settings. It is not the agent
+# screen, whose rail sits inert behind the modal pane, so voice there would
+# open a surface no click can reach.
 [[commands]]
 id          = "open_settings"
 description = """Open the app's Settings sheet: appearance, the daemons this app connects to, voice,
@@ -625,7 +582,7 @@ the app notifies them about a question an agent is waiting on. This only
 opens the sheet — it changes no setting by itself. Adding a daemon is
 `add_daemon`, not this; a request naming Substrate is `open_substrate_settings`."""
 invoke      = "openSettings"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"
 report      = "Opening settings."
 asks_to     = "open settings"
@@ -645,7 +602,7 @@ connection, where do I configure Substrate. This only opens the section; it chan
 runs no check (testing the connection is `test_substrate_connection`). Plain settings with no
 mention of Substrate is `open_settings`."""
 invoke      = "openSubstrateSettings"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"
 report      = "Opening the Substrate settings."
 asks_to     = "open the Substrate settings"
@@ -666,7 +623,7 @@ Substrate, is Substrate working, run the Substrate check. It changes no setting 
 in the cluster it creates, then deletes, a temporary certificate request. Opening the section
 without testing is `open_substrate_settings`."""
 invoke      = "testSubstrateConnection"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"
 report      = "Testing the Substrate connection."
 asks_to     = "test the Substrate connection"
@@ -681,7 +638,7 @@ try_saying  = "test the Substrate connection"
 # user's habit trained on it keeps working.
 #
 # `screens` is `open_settings`'s, for the same reason: the selector sits on the
-# deck and on the overview, and not on the agent screen, whose rail and top bar
+# overview, and not on the agent screen, whose rail and top bar
 # sit inert behind the modal pane. It stores no setting; the agent it starts
 # registers the deck with `remote add` once the user has answered its
 # questions in its pane.
@@ -695,7 +652,7 @@ of the installed agents. Use when the user asks to add, connect or set up anothe
 machine or remote and names no agent to do it (naming one is `add_deck_with_agent`). It is not
 `switch_deck`, which changes which daemon is shown, and not `open_settings`."""
 invoke      = "addDaemon"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 unavailable_hint = "a deck is added from the dashboard once the agent's pane is closed"
 report      = "Adding a deck."
 asks_to     = "add a deck"
@@ -720,7 +677,7 @@ else: never answer with an agent they did not name. When the user names no agent
 `add_daemon`. It is not `choose_agent_type`, which fills the New agent form's Command, and not
 `switch_deck`."""
 invoke      = "addDeckWithAgent"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 unavailable_hint = "a deck is added from the dashboard once the agent's pane is closed"
 report      = "Adding a deck using {agent}."
 asks_to     = "add a deck using a named agent"
@@ -1079,13 +1036,13 @@ try_saying  = "send saved task"
   kind     = "agent_ref"
   optional = true
 
-# PRD #1195 M3 — the Deck selector at the top of the deck and the overview, by
+# PRD #1195 M3 — the Deck selector at the top of the overview, by
 # voice. The drop-down dispatches through the same registry entry
 # (`switchDeck`), so this row exposes the click rather than a second route to
 # the settings write behind it.
 #
-# **`screens = ["deck", "overview"]`** because those are the two screens that
-# carry the selector; it is inert on the agent pane (the pane is modal over its
+# **`screens = ["overview"]`** because that is the screen that carries the
+# selector; it is inert on the agent pane (the pane is modal over its
 # screen — `desktop/e2e/agent-pane-modal.spec.ts` asserts it), so voice there
 # would reach a control no click can. **`requires = ["new_agent_dialog_closed"]`
 # for the same rule**: the New agent dialog is modal over the overview's top
@@ -1163,7 +1120,7 @@ try_saying  = "send saved task"
 [[commands]]
 id          = "switch_deck"
 description = """Switch which daemon the app is showing — the Daemon selector at the top of the
-Daemons screen and of the agent dashboard. Use for switch daemon to the build box, switch to the
+agent dashboard. Use for switch daemon to the build box, switch to the
 build box daemon, change the daemon to local, change daemon to ci, select the build box daemon, or
 choose daemon build box. Users who knew the selector by its older name say deck in the same places —
 switch deck to the build box, switch to the build box deck, change the deck to local, select the
@@ -1173,15 +1130,14 @@ ones in `decks_without_new_agent`. The selector's first entry, All daemons, show
 daemon at once, and THIS row switches to it too: select all daemons, switch to all daemons, show all
 daemons or switch daemon to all. Speech-to-text often writes daemon as demon ("select mini PC,
 demon"); demon means daemon here too. This is
-not `open_deck`, which only moves from the agent dashboard to the Daemons screen without changing
-which daemon is shown, and it is not `open_overview`, which changes no selection. While the New agent dialog is open this cannot
+not `open_overview`, which changes no selection. While the New agent dialog is open this cannot
 run: a request that names a daemon then means the dialog's Daemon field, which is `choose_deck`. It
 changes which daemon is shown and nothing else — it starts, stops and closes nothing.
 Showing the AGENTS on a daemon — "show the agents on build box" — is `filter_dashboard`, not this one."""
 invoke      = "switchDeck"
-screens     = ["deck", "overview"]
+screens     = ["overview"]
 requires    = ["new_agent_dialog_closed"]
-unavailable_hint = "switching daemon works from the Daemons screen or the agent dashboard, once the agent's pane and the New agent dialog are closed"
+unavailable_hint = "switching daemon works from the agent dashboard, once the agent's pane and the New agent dialog are closed"
 report      = "Showing {deck}."
 asks_to     = "switch daemon"
 try_saying  = "switch daemon to {deck}"
@@ -1196,7 +1152,7 @@ unavailable_redirects = "choose_deck"
 # everywhere, and that is the requirement rather than an oversight: stopping
 # must never be unavailable. Every other row narrows because the behaviour it
 # exposes is reachable only from some screens; this one exposes the Voice
-# button, which is a peer of the screen switch and is mounted on all three.
+# button, which is a peer of the screen switch and is mounted on every screen.
 #
 # `unavailable_hint` is still required and is the one column here nothing
 # renders today: `Unavailable` is produced only by a row the current screen
@@ -1207,8 +1163,7 @@ unavailable_redirects = "choose_deck"
 # which rows are in this position so it stays a decision.
 #
 # It is `stopVoice` and not `toggleVoice`: the table cannot see which way a
-# toggle is pointing (the same reason `toggleEvidenceDrawer` carries a
-# `no_voice`), and "voice on" is a thing nothing could hear anyway.
+# toggle is pointing, and "voice on" is a thing nothing could hear anyway.
 [[commands]]
 id          = "voice_off"
 description = """Turn voice control off — close the microphone and stop listening, so nothing
@@ -1869,8 +1824,8 @@ try_saying  = "clear filter"
 # PR #1451 round 3, change 4 — turning the page of a list voice selects from.
 #
 # While voice is on, a list that does not fit on screen is split into pages
-# instead of scrolling — the Daemons screen's tiles, the New agent dialog's
-# directories and its Mode row — so everything voice can act on is visible, and
+# instead of scrolling — the New agent dialog's directories and its Mode
+# row — so everything voice can act on is visible, and
 # a number or a name refers to the page showing. These two rows turn it. The
 # agent dashboard is not paged (issue #1492): it scrolls, voice on or off, and
 # on it these two rows scroll it by about a screen, as `scroll_down` and
@@ -1880,20 +1835,20 @@ try_saying  = "clear filter"
 # report, without moving anything. Not callable over an agent's pane, where no
 # list is showing. A page turn moves the view only, and the next turn undoes it.
 #
-# "back" is this row's for "go back a page", and `open_deck`'s and `close`'s for
-# a bare "go back"; the descriptions separate them — a "page" said with it
+# "back" is this row's for "go back a page", and `close`'s for a bare
+# "go back"; the descriptions separate them — a "page" said with it
 # means this row.
 [[commands]]
 id          = "next_page"
-description = """Show the next page of the list on screen that is split into pages — the Daemons
-screen's agent tiles, or the New agent dialog's directories or Mode chips, which are shown a page at
+description = """Show the next page of the list on screen that is split into pages — the New
+agent dialog's directories or Mode chips, which are shown a page at
 a time while voice is on. On the agent dashboard, which scrolls instead of paging, it scrolls down by
 about one screen. Use for next page, go to the next page, the next page, page forward, forward a
 page, page down, more, or show more. It changes which items are showing and nothing else: it opens, chooses,
 starts and stops nothing."""
 invoke      = "nextPage"
-screens     = ["deck", "overview"]
-unavailable_hint = "turning a page works on the agent dashboard, the Daemons screen and the New agent dialog, once the agent's pane is closed"
+screens     = ["overview"]
+unavailable_hint = "turning a page works on the agent dashboard and the New agent dialog, once the agent's pane is closed"
 report      = "Next page."
 asks_to     = "show the next page"
 try_saying  = "next page"
@@ -1901,15 +1856,15 @@ try_saying  = "next page"
 [[commands]]
 id          = "previous_page"
 description = """Show the previous page of the list on screen that is split into pages — the
-Daemons screen's agent tiles, or the New agent dialog's directories or Mode chips, which are shown a
+New agent dialog's directories or Mode chips, which are shown a
 page at a time while voice is on. On the agent dashboard, which scrolls instead of paging, it scrolls
 up by about one screen. Use for previous page, go to the previous page, go back a page, back a page,
 the page before, page back, or page up. A "go back" that names a
 page means THIS one, not leaving the screen. It changes which items are showing and nothing else: it
 opens, chooses, starts and stops nothing."""
 invoke      = "previousPage"
-screens     = ["deck", "overview"]
-unavailable_hint = "turning a page works on the agent dashboard, the Daemons screen and the New agent dialog, once the agent's pane is closed"
+screens     = ["overview"]
+unavailable_hint = "turning a page works on the agent dashboard and the New agent dialog, once the agent's pane is closed"
 report      = "Previous page."
 asks_to     = "show the previous page"
 try_saying  = "previous page"
@@ -2303,7 +2258,7 @@ try_saying  = "set the command to {command}"
 # visibly, with the typed fields kept. The field's visible label is "Daemon",
 # so the label rule is met by "daemon <name>", as "mode <chip>" meets it for
 # the Mode row; "deck" stays in the description because people keep saying the
-# old name, the same reason `open_deck` keeps it.
+# old name.
 #
 # **"demon" is the same word, as speech-to-text writes it** ("Select mini PC,
 # Demon."): `action_words` holds it beside "daemon" and "deck", so all three
@@ -2340,8 +2295,7 @@ local deck, pick the remote deck —
 and those mean THIS one too, as does demon, which is how speech-to-text often writes daemon. Set
 `deck` to the daemon the user meant, exactly as listed in `decks`. Choosing a different daemon clears the chosen directory and the Mode and keeps a typed Name
 or Command. While the New agent dialog is open, a request that names WHICH daemon the new agent goes
-on is THIS one — never `open_deck`, which leaves the agent dashboard for the Daemons screen, and
-never `open_new_agent`, since the dialog is already open. It starts nothing, and never touches the
+on is THIS one — never `open_new_agent`, since the dialog is already open. It starts nothing, and never touches the
 Command field. A request that says it is about the NEW AGENT's daemon ("set the new agent's deck to
 local") is THIS one even while the dialog is closed, where the app says to open it first; with the
 dialog closed, a request that does not say new agent ("use the build box deck") is `switch_deck`."""
@@ -2591,7 +2545,7 @@ no review open the app says there is nothing to approve. Cancelling the review �
 mind, close this — is `close`, which approves and starts nothing. A start that does not say approve
 — "start it", "activate orchestration", "go ahead" — is `start_new_agent`, never this one."""
 invoke      = "approveProjectCommands"
-screens     = ["deck", "overview", "agent", "pull_request"]
+screens     = ["overview", "agent", "pull_request"]
 unavailable_hint = "approving project commands works while the Review project commands dialog is open"
 report      = "Approved the project commands."
 asks_to     = "approve the project commands on screen and start the orchestration"
@@ -2609,7 +2563,7 @@ must_name   = ["approve"]
 id          = "keep_deck_stop_to_me"
 description = "Answer the deck's 'Let agents stop the deck?' question with Keep it to me, so the deck refuses agents' requests to stop it and the user stops it — the voice form of that dialog's Keep it to me button. Use for keep it to me, keep it to myself, keep stopping the deck to me, only me, keep that to myself. The deck remembers the answer. Runs only while the question is on screen. A bare close or never mind is `close`, which dismisses the question without answering it; letting agents stop the deck is `let_agents_stop_deck`."
 invoke      = "keepDeckStopToMe"
-screens     = ["deck", "overview", "agent", "pull_request"]
+screens     = ["overview", "agent", "pull_request"]
 requires    = ["agent_permission_dialog"]
 unavailable_hint = "answering works while the deck is asking whether agents may stop it"
 report      = "Kept stopping the deck to you."
@@ -2621,7 +2575,7 @@ must_name   = ["keep", "only me", "myself"]
 id          = "let_agents_stop_deck"
 description = "Answer the deck's 'Let agents stop the deck?' question with Let agents, so agents running inside the deck may stop it from then on — the voice form of that dialog's Let agents button. Use for let agents, let the agents stop the deck, allow agents to stop the deck, allow it, yes let agents. The deck remembers the answer. Runs only while the question is on screen. A bare stop is `stop_agent` and a bare close or never mind is `close`, neither of which answers the question; keeping stopping the deck to the user is `keep_deck_stop_to_me`."
 invoke      = "letAgentsStopDeck"
-screens     = ["deck", "overview", "agent", "pull_request"]
+screens     = ["overview", "agent", "pull_request"]
 requires    = ["agent_permission_dialog"]
 unavailable_hint = "answering works while the deck is asking whether agents may stop it"
 report      = "Agents may now stop the deck."
@@ -2651,7 +2605,7 @@ approval, what approval is waiting, or show me what needs approving. It opens th
 approves nothing: approving is `approve_project_commands`, said once the review is on screen. With
 no approval waiting the app says so."""
 invoke      = "showApprovalRequest"
-screens     = ["deck", "overview", "agent", "pull_request"]
+screens     = ["overview", "agent", "pull_request"]
 unavailable_hint = "showing an approval works while one is waiting"
 report      = "Opening the approval review."
 asks_to     = "open the approval review"
@@ -2675,7 +2629,7 @@ open the repo to star it. It runs only while the star reminder ("Enjoying DOT De
 showing; with none showing the app says so. Asking to be reminded later is `remind_star_later`,
 and asking never to be asked again is `dismiss_star_prompt`."""
 invoke      = "starRepo"
-screens     = ["deck", "overview", "agent"]
+screens     = ["overview", "agent"]
 unavailable_hint = "starring works while the star reminder is showing"
 report      = "Opening the repository to star it."
 asks_to     = "star the repository"
@@ -2689,7 +2643,7 @@ ask me later, not now, maybe later, or snooze it. It runs only while the star re
 ("Enjoying DOT Deck?") is showing; with none showing the app says so. Starring is
 `star_repo`, and never being asked again is `dismiss_star_prompt`."""
 invoke      = "remindStarLater"
-screens     = ["deck", "overview", "agent"]
+screens     = ["overview", "agent"]
 unavailable_hint = "reminding later works while the star reminder is showing"
 report      = "The star reminder will ask again later."
 asks_to     = "be reminded about starring later"
@@ -2710,7 +2664,7 @@ whether it is, and says so when it is not. Starring is `star_repo`, and being as
 `remind_star_later`. "Don't show again" is the Antigravity notice's button,
 `dismiss_antigravity_notice`, never this one: this reminder ASKS, so its words are about asking."""
 invoke      = "dismissStarPrompt"
-screens     = ["deck", "overview", "agent"]
+screens     = ["overview", "agent"]
 unavailable_hint = "dismissing the star reminder works while it is showing"
 report      = "The star reminder will not ask again."
 asks_to     = "never be asked to star the repository again"
@@ -2735,7 +2689,7 @@ issue, file an issue, or tell them it works. It runs only while the Antigravity 
 support is experimental") is showing; with none showing the app says so. Never showing the notice
 again is `dismiss_antigravity_notice`, and closing it until next time is `close`."""
 invoke      = "openAntigravityIssues"
-screens     = ["deck", "overview", "agent"]
+screens     = ["overview", "agent"]
 unavailable_hint = "opening the issues page works while the Antigravity notice is showing"
 report      = "Opening the issues page."
 asks_to     = "open the issues page to tell how Antigravity works"
@@ -2752,7 +2706,7 @@ it is, and says so when it is not. "Don't ask again" is the star reminder's butt
 the issues page is
 `open_antigravity_issues`, and closing it until next time is `close`."""
 invoke      = "dismissAntigravityNotice"
-screens     = ["deck", "overview", "agent"]
+screens     = ["overview", "agent"]
 unavailable_hint = "dismissing the Antigravity notice works while it is showing"
 report      = "The Antigravity notice will not show again."
 asks_to     = "never be shown the Antigravity notice again"
@@ -2941,76 +2895,6 @@ must_name   = ["orchestration", "run", "every role", "all roles", "all the roles
   [[commands.params]]
   name = "orchestration"
   kind = "orchestration_ref"
-
-# Issue #2148 — the voice forms of Retry and Cancel on a deck message that
-# waits on the user (PRD #1666 §6.4): one the deck is not sure reached the
-# agent, one that ran out of attempts, one held for an hour, or one the agent
-# never started on. The Daemons screen lists them on the agent's tile, which
-# is the only place their buttons are drawn, so both rows run there alone.
-#
-# **Which message.** A deck message has no name a user would say — its subject
-# and sender are whatever another agent wrote — so a row names it by the agent
-# it was sent TO, an `agent_ref`, and acts on every message that agent's tile
-# lists for the verb: all of them for Cancel, all but those out of attempts for
-# Retry. Nothing about a message reaches the command model: the subjects and
-# senders are shown in the confirmation, on screen, and nowhere else.
-#
-# **Both only OPEN a confirmation**, as the stops and Generate config do: Retry
-# can deliver a message twice, Cancel stops a delivery for good, and either may
-# cover several messages, so the confirmation lists each one by sender and
-# subject and nothing happens until the user presses its button
-# (`voice_table_d5_rows_only_ask`). A click on a row's own button acts on that
-# one message at once, as it did before.
-#
-# **"Cancel" is a view word.** `close` owns "cancel" and "never mind", and the
-# confirmation is closed by them, so `cancel_inbox_message` needs the message
-# NAMED (`must_name`): a bare "cancel" closes what is on top and cancels no
-# message. That makes the Cancel button's bare label the one on this surface
-# that is not its own voice phrase; "Retry" is.
-[[commands]]
-id          = "retry_inbox_message"
-description = """Retry the deck messages waiting on the user for one agent on the Daemons screen —
-the voice form of the Retry button beside a deck message whose delivery is uncertain or that may
-not have reached the agent. Use for retry, retry the message, retry the message to the tester,
-retry the tester's message, send the coder's deck message again, resend the message to the
-reviewer. Set `agent` to the agent the message was sent TO, the way `open_agent` does. It never
-sends anything by itself: the app shows a confirmation listing every message it would retry and
-the user confirms by hand. Not for posting a new message, typing to an agent or opening one;
-cancelling a message is `cancel_inbox_message`."""
-invoke      = "confirmRetryInboxMessage"
-screens     = ["deck"]
-unavailable_hint = "retrying a deck message works from the Daemons screen, where each agent's tile lists the messages waiting on you"
-report      = "Confirm retrying the deck messages to {agent} — nothing has been sent yet."
-asks_to     = "retry a deck message"
-try_saying  = "retry the message to {agent}"
-
-  [[commands.params]]
-  name = "agent"
-  kind = "agent_ref"
-
-[[commands]]
-id          = "cancel_inbox_message"
-description = """Cancel the deck messages waiting on the user for one agent on the Daemons screen,
-so the deck stops delivering them — the voice form of the Cancel button beside a deck message whose
-delivery is uncertain, that ran out of attempts or that may not have reached the agent. Use for
-cancel the message to the tester, cancel the tester's deck message, cancel the messages to the
-coder, drop the message to the reviewer, give up on the message to the tester. Set `agent` to the
-agent the message was sent TO, the way `open_agent` does. The user must say "message": a bare
-"cancel" or "never mind" is `close`, which closes what is on top and cancels no message. It never
-cancels anything by itself: the app shows a confirmation listing every message it would cancel and
-the user confirms by hand. Not for stopping an agent (`stop_agent`); retrying a message is
-`retry_inbox_message`."""
-invoke      = "confirmCancelInboxMessage"
-screens     = ["deck"]
-unavailable_hint = "cancelling a deck message works from the Daemons screen, where each agent's tile lists the messages waiting on you"
-report      = "Confirm cancelling the deck messages to {agent} — nothing has been cancelled yet."
-asks_to     = "cancel a deck message"
-try_saying  = "cancel the message to {agent}"
-must_name   = ["message", "messages"]
-
-  [[commands.params]]
-  name = "agent"
-  kind = "agent_ref"
 
 # PRD #2374 — the agent dashboard's cards.
 #
@@ -3806,8 +3690,8 @@ try_saying  = "{action} on the selected agents"
 # PR #2491 review T1 (2026-11-25): the Card panel's Edit (since 2026-11-26 the Card tab's) opens the editor over
 # an agent's pane opened from the dashboard, so the editor's rows run on the
 # agent screen too. There an opening naming no daemon means the PANE's daemon,
-# never a selection behind the pane; a pane the Daemons screen opened, and one
-# whose daemon has no editor, are refused in words by the app.
+# never a selection behind the pane; a pane whose daemon has no editor is
+# refused in words by the app.
 #
 # PR #2491 decision 2026-11-25: the editor belongs to one daemon (each
 # daemon's ⋯ menu on the dashboard opens it bound to that daemon, and it has no

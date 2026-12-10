@@ -1018,10 +1018,10 @@ pub const CAP_AGENT_PERMISSIONS: &str = "agent-permissions";
 /// this (CLAUDE.md rule 18's second rung), so no [`PROTOCOL_VERSION`] bump: an
 /// older daemon has no such variant and would refuse it with the generic
 /// `malformed request: …`. The reply reuses the existing optional
-/// [`AttachResponse::project_trust`]. Held by
-/// [`crate::daemon_client::DaemonClient::set_project_role_commands`], so no
-/// call site checks it itself. Advertised on every platform: the dispatch arm
-/// is not `#[cfg]`-gated.
+/// [`AttachResponse::project_trust`]. The desktop's role-command editor was
+/// its one sender, and issue #1308 removed that editor and the client method
+/// that withheld the request; a future sender withholds it the same way.
+/// Advertised on every platform: the dispatch arm is not `#[cfg]`-gated.
 pub const CAP_PROJECT_ROLE_COMMANDS: &str = "project-role-commands";
 
 /// Issue #2330: one pending in-deck approval request — an attempt to start

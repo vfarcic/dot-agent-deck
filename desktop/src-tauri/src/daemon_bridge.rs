@@ -2263,8 +2263,7 @@ pub(crate) async fn start_deck_daemon(endpoint: &Endpoint) -> StartOutcome {
 }
 
 /// Start `endpoint`'s daemon and return what it did with the deck's snapshot
-/// afterwards — the one sequence the overview's **Start daemon** and the
-/// Daemons screen's both run.
+/// afterwards — the sequence the overview's **Start daemon** runs.
 pub(crate) async fn start_and_snapshot(
     endpoint: &Endpoint,
     links: &DaemonLinks,
@@ -6956,34 +6955,26 @@ mod tests {
         );
     }
 
-    /// A Runs-screen launch request that passes every shape check, so the
-    /// first thing it can fail on is reaching a deck.
-    #[cfg(unix)]
-    fn runs_launch(cwd: &std::path::Path) -> crate::ActivateOrchestrationRequest {
-        crate::ActivateOrchestrationRequest {
-            deck_id: None,
-            name: "review".into(),
-            display_title: None,
-            cwd: cwd.to_string_lossy().into_owned(),
-            rows: Some(24),
-            cols: Some(80),
-            config_revision: None,
-        }
-    }
-
-    /// Issue #1044. Scenario: a Runs launch names its run with a terminal
-    /// escape, or with a bidi override that would reverse the tab's text. It
-    /// is refused with the New agent
-    /// launch's own sentence before any deck is contacted, so the name cannot
-    /// reach a tab it could not be drawn in.
+    /// Issue #1044. Scenario: an orchestration launch names its run with a
+    /// terminal escape, or with a bidi override that would reverse the tab's
+    /// text. It is refused with the launch's own sentence before any deck is
+    /// contacted, so the name cannot reach a tab it could not be drawn in.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_runs_launch_with_an_unusable_run_name_is_refused_before_any_deck() {
+    async fn an_orchestration_launch_with_an_unusable_run_name_is_refused_before_any_deck() {
         let state = crate::terminal::DesktopState::default();
         for title in ["run\u{1b}[2J", "deploy\u{202e}er"] {
-            let mut request = runs_launch(std::path::Path::new("/nonexistent-1044"));
-            request.display_title = Some(title.into());
-            let Err(refused) = crate::activate_orchestration_action(&state, request).await else {
+            let request = crate::StartOrchestrationRequest {
+                path: "/nonexistent-1044".into(),
+                orchestration: "review".into(),
+                display_title: Some(title.into()),
+                config_revision: None,
+                rows: Some(24),
+                cols: Some(80),
+            };
+            let Err(refused) =
+                crate::start_orchestration_action(&state, "deck-00000000000000ff", request).await
+            else {
                 panic!("a run name of {title:?} must be refused");
             };
             assert_eq!(
@@ -6994,75 +6985,21 @@ mod tests {
         assert_eq!(state.daemon.handshake_count(), 0, "no deck was contacted");
     }
 
-    /// PRD #1885 review (auditor 4, reviewer 5). Scenario: the local deck is a
-    /// real daemon and is the selected deck, and a Runs launch names the deck
-    /// its project-commands review was approved on — one this app no longer
-    /// observes. The launch is refused with the unobserved-deck sentence and
-    /// contacts no deck: a launch that names its deck never falls back to the
-    /// selection. As a control, the same launch naming no deck reaches the
-    /// selected deck, which is what makes "no handshake" mean something.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_runs_launch_naming_its_deck_never_falls_back_to_the_selected_deck() {
-        let _selection = crate::dto::SELECTION_LOCK.lock().await;
-        let local = RealDeck::start("1885-runs-named-deck");
-        let (settings, _remote) = all_decks_with_one_remote_row("build-box.example.com");
-        let _local_deck = apply_all_decks_over(&local, &settings);
-        let mut only_local = settings.clone();
-        only_local
-            .endpoints
-            .as_mut()
-            .expect("built with an [endpoints] section")
-            .selection = crate::settings::Selection::Local;
-        crate::dto::apply_settings_selection(&only_local);
-        let state = crate::terminal::DesktopState::default();
-
-        let mut named = runs_launch(&local.dir);
-        named.deck_id = Some("deck-00000000000000ff".into());
-        let refused = crate::activate_orchestration_action(&state, named).await;
-        let handshakes_named = state.daemon.handshake_count();
-        let control = crate::activate_orchestration_action(&state, runs_launch(&local.dir)).await;
-        let handshakes_control = state.daemon.handshake_count();
-        local.shutdown();
-
-        let Err(refused) = refused else {
-            panic!("a launch naming a deck this app does not observe is refused");
-        };
-        assert!(
-            refused
-                .message()
-                .contains("that daemon is not one this app is observing"),
-            "{}",
-            refused.message()
-        );
-        assert_eq!(
-            handshakes_named, 0,
-            "no deck was contacted for the named one"
-        );
-        assert!(
-            handshakes_control > 0,
-            "the control launch, naming no deck, reached the selected deck: {:?}",
-            control.err().map(|e| e.message().to_string())
-        );
-    }
-
     /// Scenario (#1083): the local deck is a real daemon running one agent,
-    /// and **All Decks** is selected. A Runs-screen workflow launch is refused
-    /// with the "Select a deck" sentence, and so is the selected-deck link the
-    /// project listing and resolve use; the app performs no handshake and holds
-    /// no link, and the local deck's registry is exactly what it was. The
-    /// selected-deck snapshot it is still sent is marked `all_decks`. As a
-    /// control, the same launch with the local deck selected does reach that
-    /// daemon, which is what makes "no handshake" mean something, and its
-    /// snapshot is not marked.
+    /// and **All Decks** is selected. The selected-deck link
+    /// (`trusted_daemon`, which a project-commands review naming no deck
+    /// uses) is refused with the "Select a deck" sentence; the app performs no
+    /// handshake and holds no link, and the local deck's registry is exactly
+    /// what it was. The selected-deck snapshot it is still sent is marked
+    /// `all_decks`. As a control, the same link with the local deck selected
+    /// does reach that daemon, which is what makes "no handshake" mean
+    /// something, and its snapshot is not marked.
     ///
     /// **What it fails against.** `trusted_daemon` resolving the selection
-    /// through `DeckScope::selected()`, where All Decks is the local deck: the
-    /// launch handshook with `local` and asked it to prepare, and the refusal
-    /// it came back with was the daemon's, not this one.
+    /// through `DeckScope::selected()`, where All Decks is the local deck.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_runs_launch_under_all_decks_never_reaches_the_local_deck() {
+    async fn the_selected_deck_link_under_all_decks_never_reaches_the_local_deck() {
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
         let local = RealDeck::start("1083-all-local");
         let local_agent = local.spawn_agent("pane-local");
@@ -7070,7 +7007,6 @@ mod tests {
         let _local_deck = apply_all_decks_over(&local, &settings);
         let state = crate::terminal::DesktopState::default();
 
-        let launched = crate::activate_orchestration_action(&state, runs_launch(&local.dir)).await;
         let linked = trusted_daemon(&state.daemon).await.map(|_| ());
         let handshakes_under_all = state.daemon.handshake_count();
         let held_under_all = state.daemon.held().await;
@@ -7085,20 +7021,15 @@ mod tests {
             .expect("built with an [endpoints] section")
             .selection = crate::settings::Selection::Local;
         crate::dto::apply_settings_selection(&only_local);
-        let control = crate::activate_orchestration_action(&state, runs_launch(&local.dir)).await;
+        let control = trusted_daemon(&state.daemon).await.map(|_| ());
         let handshakes_under_local = state.daemon.handshake_count();
         let snapshot_under_local = get_snapshot(&state.daemon).await;
         local.shutdown();
 
-        let Err(refused) = launched else {
-            panic!("a launch under All Decks is refused");
-        };
-        let refused = refused.message().to_string();
-        assert_eq!(refused, crate::dto::ALL_DECKS_NEEDS_ONE_DECK);
         assert_eq!(
             linked,
             Err(crate::dto::ALL_DECKS_NEEDS_ONE_DECK.to_string()),
-            "the selected-deck link the project listing uses is refused too"
+            "the selected-deck link is refused under All Decks"
         );
         assert_eq!(
             handshakes_under_all, 0,
@@ -7110,18 +7041,14 @@ mod tests {
             vec![(local_agent, None)],
             "the local deck — the one All Decks resolves to — gains nothing"
         );
-        let Err(control) = control else {
-            panic!("the scratch dir is not a project, so the control launch is refused");
-        };
-        let control = control.message().to_string();
-        assert_ne!(
+        assert_eq!(
             control,
-            crate::dto::ALL_DECKS_NEEDS_ONE_DECK,
-            "with the local deck selected the refusal is the deck's own"
+            Ok(()),
+            "with the local deck selected the link is made"
         );
         assert!(
             handshakes_under_local > 0,
-            "control: with the local deck selected the same launch reaches it"
+            "control: with the local deck selected the same link reaches it"
         );
         assert!(
             snapshot_under_all.all_decks,
@@ -9129,282 +9056,15 @@ start = true
         );
     }
 
-    /// Scenario (issue #824): the Runs screen activates an approved
-    /// orchestration on the selected deck, a current real daemon. Both roles
-    /// start ON THAT DECK with the commands the project's
-    /// `.dot-agent-deck.toml` gives them — observed as the lines they write —
-    /// because the Runs launch now sends no command of its own.
-    ///
-    /// **What it fails against.** A Runs launch that still built commands of
-    /// its own (it used to send desktop agent-profile commands, which no review
-    /// had shown), or one that started the deck's default shell: neither line
-    /// would appear.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_runs_launch_runs_the_configured_commands() {
-        let _selection = crate::dto::SELECTION_LOCK.lock().await;
-        let local = RealDeck::start("824-runs-configured");
-        let (settings, _remote) = all_decks_with_one_remote_row("build-box.example.com");
-        let _local_deck = apply_all_decks_over(&local, &settings);
-        let mut only_local = settings.clone();
-        only_local
-            .endpoints
-            .as_mut()
-            .expect("built with an [endpoints] section")
-            .selection = crate::settings::Selection::Local;
-        crate::dto::apply_settings_selection(&only_local);
-        let project = configured_orchestration_project(&local.dir);
-        let state = crate::terminal::DesktopState::default();
-
-        let started = crate::activate_orchestration_action(
-            &state,
-            crate::ActivateOrchestrationRequest {
-                deck_id: None,
-                name: "m6".into(),
-                display_title: Some("m6-runs-1".into()),
-                cwd: project.to_string_lossy().into_owned(),
-                rows: Some(24),
-                cols: Some(80),
-                config_revision: None,
-            },
-        )
-        .await;
-        let log = project.join("configured.log");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .count()
-            < 2
-            && std::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let lines = std::fs::read_to_string(&log).unwrap_or_default();
-        let records = named_records(&local);
-        local.shutdown();
-
-        let started = match started {
-            Ok(started) => started,
-            Err(error) => panic!("the Runs launch starts: {}", error.message()),
-        };
-        assert_eq!(started.agent_ids.len(), 2, "both roles started");
-        let mut lines: Vec<&str> = lines.lines().collect();
-        lines.sort_unstable();
-        assert_eq!(
-            lines,
-            ["builder-configured", "planner-configured"],
-            "each role ran its configured command"
-        );
-        let mut names: Vec<Option<String>> = records.into_iter().map(|(_, name)| name).collect();
-        names.sort();
-        assert_eq!(
-            names,
-            [Some("builder".to_string()), Some("planner".to_string())],
-            "on the selected deck, under the config's role names"
-        );
-    }
-
-    /// Scenario (issue #824): under **All Decks**, the Runs screen activates
-    /// an orchestration on a remote row whose deck predates
-    /// `prepared-role-command`. The launch is refused with the sentence the New
-    /// agent launch gives that deck, and the deck receives nothing beyond the
-    /// handshake: the Runs launch never falls back to sending commands of its
-    /// own. The local deck gains nothing.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_runs_launch_on_a_deck_without_configured_commands_is_refused_and_sends_nothing() {
-        use dot_agent_deck::daemon_protocol::CAP_PREPARED_ROLE_COMMAND;
-        let _selection = crate::dto::SELECTION_LOCK.lock().await;
-        let local = RealDeck::start("824-runs-old-local");
-        let older = OlderDeck::withholding("824-runs-old-remote", &[CAP_PREPARED_ROLE_COMMAND]);
-        let project = configured_orchestration_project(&local.dir);
-        let (settings, older_endpoint) = all_decks_with_one_remote_row("old-runs.example.com");
-        let _local_deck = apply_all_decks_over(&local, &settings);
-        let state = crate::terminal::DesktopState::default();
-        state
-            .tunnels
-            .insert_route(&older_endpoint, &older.socket)
-            .await;
-
-        let launched = crate::activate_orchestration_action(
-            &state,
-            crate::ActivateOrchestrationRequest {
-                deck_id: Some(deck_wire_id(&older_endpoint)),
-                name: "m6".into(),
-                display_title: None,
-                cwd: project.to_string_lossy().into_owned(),
-                rows: Some(24),
-                cols: Some(80),
-                config_revision: None,
-            },
-        )
-        .await;
-        let refused = older.refused.load(Ordering::SeqCst);
-        let on_local = named_records(&local);
-        let ran = project.join("configured.log").exists();
-        local.shutdown();
-        older.shutdown();
-
-        match launched {
-            Ok(started) => panic!(
-                "the older deck cannot start configured roles, yet {} started",
-                started.start_agent_id
-            ),
-            Err(error) => assert_eq!(error.message(), crate::CONFIGURED_ROLE_COMMAND_UNSUPPORTED),
-        }
-        assert_eq!(refused, 0, "nothing but handshakes reached the older deck");
-        assert!(
-            on_local.is_empty(),
-            "nothing reached the local deck: {on_local:?}"
-        );
-        assert!(!ran, "no role ran");
-    }
-
-    /// Scenario (issue #824): under **All Decks**, the role-commands editor
-    /// writes to the deck it names. The local deck is a current real daemon
-    /// holding an approved project; reading its review gives the config
-    /// revision, and saving the planner's command there rewrites that one line
-    /// of `.dot-agent-deck.toml` (its comment kept) and answers the review of
-    /// the new text, `changed`. A save from the old revision is refused with
-    /// `stale-revision` and writes nothing. The same save naming a remote row
-    /// that is an older deck answers "unsupported", and naming a deck the app
-    /// does not observe is refused with the resolve error — neither touches
-    /// the file.
-    ///
-    /// **What it fails against.** A write that reached the selected deck
-    /// rather than the one it names: the older row's save would then have
-    /// written the file.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_role_command_write_reaches_only_the_deck_it_names() {
-        use crate::trust_review::{
-            DesktopProjectTrust, DesktopRoleCommandEdit, project_trust_state_on,
-            set_project_role_commands_on,
-        };
-        let _selection = crate::dto::SELECTION_LOCK.lock().await;
-        let local = RealDeck::start("824-write-local");
-        let older = OlderDeck::withholding(
-            "824-write-older",
-            &[dot_agent_deck::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS],
-        );
-        let project = configured_orchestration_project(&local.dir);
-        let config = project.join(".dot-agent-deck.toml");
-        let original = std::fs::read_to_string(&config).expect("read the fixture");
-        let commented = original.replace(
-            "command = \"sh -c 'echo planner-configured >> configured.log; sleep 600'\"",
-            "command = \"sh -c 'echo planner-configured >> configured.log; sleep 600'\" # the planner",
-        );
-        std::fs::write(&config, &commented).expect("add a same-line comment");
-        approve_project(&project);
-        let (settings, older_endpoint) = all_decks_with_one_remote_row("older-write.example.com");
-        let _local_deck = apply_all_decks_over(&local, &settings);
-        let state = crate::terminal::DesktopState::default();
-        state
-            .tunnels
-            .insert_route(&older_endpoint, &older.socket)
-            .await;
-        let local_wire = deck_wire_id(&local.endpoint);
-        let older_wire = deck_wire_id(&older_endpoint);
-        let path = project.to_str().expect("a UTF-8 path").to_string();
-        let edit = || {
-            vec![DesktopRoleCommandEdit {
-                name: "planner".into(),
-                command: "sh -c 'echo planner-edited >> configured.log; sleep 600'".into(),
-                agent: None,
-            }]
-        };
-
-        let review = project_trust_state_on(&state, Some(&local_wire), &path, "m6").await;
-        let revision = match &review {
-            Ok(DesktopProjectTrust::Review(view)) => view.config_revision.clone(),
-            other => panic!("the local deck answers the review: {other:?}"),
-        }
-        .expect("a current deck sends the config revision");
-        let older_save =
-            set_project_role_commands_on(&state, &older_wire, &path, "m6", &revision, edit()).await;
-        let unobserved_save = set_project_role_commands_on(
-            &state,
-            "deck-ffffffffffffffff",
-            &path,
-            "m6",
-            &revision,
-            edit(),
-        )
-        .await;
-        let untouched = std::fs::read_to_string(&config).expect("read the config");
-        let saved =
-            set_project_role_commands_on(&state, &local_wire, &path, "m6", &revision, edit()).await;
-        let written = std::fs::read_to_string(&config).expect("read the config");
-        let stale =
-            set_project_role_commands_on(&state, &local_wire, &path, "m6", &revision, edit()).await;
-        let after_stale = std::fs::read_to_string(&config).expect("read the config");
-        let refused = older.refused.load(Ordering::SeqCst);
-        local.shutdown();
-        older.shutdown();
-
-        assert_eq!(
-            older_save,
-            Ok(DesktopProjectTrust::Unsupported {
-                reason: crate::trust_review::ROLE_COMMANDS_UNSUPPORTED.to_string()
-            })
-        );
-        assert_eq!(refused, 0, "no write was sent to the older deck");
-        assert!(
-            unobserved_save
-                .as_ref()
-                .is_err_and(|error| error.contains("that daemon is not one this app is observing")),
-            "{unobserved_save:?}"
-        );
-        assert_eq!(
-            untouched, commented,
-            "neither refused save touched the file"
-        );
-        match saved {
-            Ok(DesktopProjectTrust::Review(view)) => {
-                assert_eq!(view.state, "changed", "the new text awaits approval");
-                assert_ne!(view.config_revision.as_deref(), Some(revision.as_str()));
-                let planner = view
-                    .roles
-                    .iter()
-                    .find(|role| role.name == "planner")
-                    .expect("the planner is in the review");
-                assert_eq!(
-                    planner.command,
-                    "sh -c 'echo planner-edited >> configured.log; sleep 600'"
-                );
-            }
-            other => panic!("the named deck writes the config: {other:?}"),
-        }
-        assert_eq!(
-            written,
-            commented.replace("echo planner-configured", "echo planner-edited"),
-            "exactly the planner's command changed, its comment kept"
-        );
-        assert!(
-            stale
-                .as_ref()
-                .is_err_and(|error| error.starts_with("stale-revision")),
-            "a save from the old revision is refused: {stale:?}"
-        );
-        assert_eq!(after_stale, written, "and writes nothing");
-    }
-
     /// Scenario (issue #824 review): a project's commands hold a tab, a
     /// literal backslash followed by `t`, quotes, and a line break, and one
     /// role's name holds a space, quotes, an accent and a text-direction
-    /// character. The editor's raw projection gives each command exactly as
-    /// the file holds it (the multi-line one not at all, so it stays
-    /// read-only), and writing the tab command back with an option appended
-    /// keeps its tab, while the role with the unusual name is still found by
-    /// its raw name.
+    /// character. The review shows every command and name escaped, quotes as
+    /// written.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_editor_writes_back_the_raw_commands_it_was_given() {
-        use crate::trust_review::{
-            DesktopProjectTrust, DesktopRoleCommandEdit, project_trust_state_on,
-            set_project_role_commands_on,
-        };
+    async fn the_review_shows_the_commands_and_names_escaped() {
+        use crate::trust_review::{DesktopProjectTrust, project_trust_state_on};
         let _selection = crate::dto::SELECTION_LOCK.lock().await;
         let local = RealDeck::start("824-raw-local");
         let project = local.dir.join("raw-project");
@@ -9437,168 +9097,26 @@ start = true
         let role = |name: &str| {
             view.roles
                 .iter()
-                .find(|role| role.edit.name == name)
+                .find(|role| role.name == name)
                 .unwrap_or_else(|| panic!("role {name:?} is in the review"))
                 .clone()
         };
         let planner = role("planner");
         let builder = role("builder");
         let notes = role("notes");
-        let unusual = role("r\u{f4}le \"x\" \u{202e}y");
-        let revision = view
-            .config_revision
-            .clone()
-            .expect("a current deck sends the revision");
-
-        let saved = set_project_role_commands_on(
-            &state,
-            &wire,
-            &path,
-            "raw",
-            &revision,
-            vec![
-                DesktopRoleCommandEdit {
-                    name: planner.edit.name.clone(),
-                    command: format!(
-                        "{} --effort high",
-                        planner.edit.command.clone().expect("a tab is editable")
-                    ),
-                    agent: None,
-                },
-                DesktopRoleCommandEdit {
-                    name: unusual.edit.name.clone(),
-                    command: "cat -n".into(),
-                    agent: None,
-                },
-            ],
-        )
-        .await;
-        let written = std::fs::read_to_string(&config).expect("read the config");
+        let unusual = role("r\u{f4}le \"x\" \\u{202e}y");
         local.shutdown();
 
         assert_eq!(planner.command, "claude\\t--model sonnet", "shown escaped");
         assert_eq!(
-            planner.edit.command.as_deref(),
-            Some("claude\t--model sonnet")
-        );
-        assert_eq!(builder.command, "echo a\\tb \"quoted\"");
-        assert_eq!(
-            builder.edit.command.as_deref(),
-            Some("echo a\\tb \"quoted\""),
-            "a literal backslash-t and quotes arrive as written"
-        );
-        assert_eq!(
-            notes.edit.command, None,
-            "a multi-line command is read-only"
+            builder.command, "echo a\\tb \"quoted\"",
+            "a literal backslash-t and quotes are shown as written"
         );
         assert_eq!(
             notes.command, "first line\\nsecond line",
-            "and shown escaped"
+            "a multi-line command is shown escaped"
         );
-        assert_eq!(
-            unusual.name, "r\u{f4}le \"x\" \\u{202e}y",
-            "the name is shown escaped"
-        );
-        assert_eq!(unusual.edit.command.as_deref(), Some("cat"));
-        let after = match saved {
-            Ok(DesktopProjectTrust::Review(view)) => view,
-            other => panic!("the deck writes both roles: {other:?}"),
-        };
-        let after_role = |name: &str| {
-            after
-                .roles
-                .iter()
-                .find(|role| role.edit.name == name)
-                .unwrap_or_else(|| panic!("role {name:?} is in the new review"))
-                .edit
-                .command
-                .clone()
-        };
-        assert_eq!(
-            after_role("planner").as_deref(),
-            Some("claude\t--model sonnet --effort high"),
-            "the tab is written back as a tab"
-        );
-        assert_eq!(
-            after_role("r\u{f4}le \"x\" \u{202e}y").as_deref(),
-            Some("cat -n"),
-            "the role with the unusual name was found by its raw name"
-        );
-        assert_eq!(
-            after_role("builder").as_deref(),
-            builder.edit.command.as_deref()
-        );
-        assert!(
-            written.contains("command = 'echo a\\tb \"quoted\"'\n")
-                && written.contains("command = \"\"\"\nfirst line\nsecond line\"\"\"\n"),
-            "the roles not saved keep their bytes: {written:?}"
-        );
-    }
-
-    /// Scenario (issue #824): under **All Decks**, the role-commands editor
-    /// asks whether each deck can write project config. The local deck, a
-    /// current daemon, can. A remote row that predates
-    /// `project-role-commands` answers the editor's read-only sentence, and a
-    /// save aimed at it answers "unsupported" with nothing sent beyond the
-    /// handshake.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_role_command_write_is_withheld_by_a_daemon_that_does_not_advertise_it() {
-        use crate::trust_review::{
-            DesktopProjectTrust, DesktopRoleCommandEdit, ROLE_COMMANDS_UNSUPPORTED,
-            project_role_commands_support_on, set_project_role_commands_on,
-        };
-        let _selection = crate::dto::SELECTION_LOCK.lock().await;
-        let local = RealDeck::start("824-support-local");
-        let older = OlderDeck::withholding(
-            "824-support-older",
-            &[dot_agent_deck::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS],
-        );
-        let project = configured_orchestration_project(&local.dir);
-        let before = std::fs::read(project.join(".dot-agent-deck.toml")).expect("read the fixture");
-        let (settings, older_endpoint) = all_decks_with_one_remote_row("older-support.example.com");
-        let _local_deck = apply_all_decks_over(&local, &settings);
-        let state = crate::terminal::DesktopState::default();
-        state
-            .tunnels
-            .insert_route(&older_endpoint, &older.socket)
-            .await;
-        let local_wire = deck_wire_id(&local.endpoint);
-        let older_wire = deck_wire_id(&older_endpoint);
-
-        let local_support = project_role_commands_support_on(&state, &local_wire).await;
-        let older_support = project_role_commands_support_on(&state, &older_wire).await;
-        let older_save = set_project_role_commands_on(
-            &state,
-            &older_wire,
-            project.to_str().expect("a UTF-8 path"),
-            "m6",
-            "fnv1a128-00000000000000000000000000000000",
-            vec![DesktopRoleCommandEdit {
-                name: "planner".into(),
-                command: "true".into(),
-                agent: None,
-            }],
-        )
-        .await;
-        let refused = older.refused.load(Ordering::SeqCst);
-        let after = std::fs::read(project.join(".dot-agent-deck.toml")).expect("read the config");
-        local.shutdown();
-        older.shutdown();
-
-        assert_eq!(local_support, Ok(None), "a current deck can write");
-        assert_eq!(
-            older_support,
-            Ok(Some(ROLE_COMMANDS_UNSUPPORTED.to_string()))
-        );
-        assert_eq!(
-            older_save,
-            Ok(DesktopProjectTrust::Unsupported {
-                reason: ROLE_COMMANDS_UNSUPPORTED.to_string()
-            })
-        );
-        assert_eq!(refused, 0, "nothing but handshakes reached the older deck");
-        assert_eq!(after, before, "the config is untouched");
+        assert_eq!(unusual.command, "cat", "the name is found shown escaped");
     }
 
     /// A daemon from an older release, run from its own binary in a private

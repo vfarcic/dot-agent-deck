@@ -41,8 +41,7 @@ function runtime(snapshot: DeckSnapshot): DeckRuntimeState {
     mode: "fixture", desktopFeatures: fixtureDesktopFeatures("?experimental=1"), snapshot, fleet: [snapshot], terminalData: {},
     clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
     sendTerminalInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), setShownTerminals: vi.fn(async () => {}),
-    reconnect: vi.fn(async () => {}), listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("not used by attention"); }), setZoom: vi.fn(async (level) => level),
+    reconnect: vi.fn(async () => {}), setZoom: vi.fn(async (level) => level),
     getSettings: vi.fn(async () => ({ settings: DEFAULT_DESKTOP_SETTINGS })), saveSettings: vi.fn(async (settings) => settings),
     testEndpoint: vi.fn(async (_settings, selection) => ({ endpointId: selection, deck: selection, state: "ssh_unavailable" as const, ok: false,
       message: "No daemon in a component test", disclosureKnown: false, forwards: [], knownHosts: [], clientProtocolVersion: 11, clientBuildVersion: "test" })),
@@ -51,9 +50,19 @@ function runtime(snapshot: DeckSnapshot): DeckRuntimeState {
 }
 
 function tile(mapped: DeckSnapshot, tab: PanelTab = "terminal") {
-  return <AgentTile agent={mapped.agents[0]} presentation="tile" showDetails={true} mode="live"
-    selected={false} tab={tab} evidence={mapped.evidence} onSelect={vi.fn()} onTabChange={vi.fn()}
-    onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} />;
+  return <AgentTile agent={mapped.agents[0]} mode="live"
+    tab={tab} onTabChange={vi.fn()}
+    onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
+}
+
+/** The agent dashboard's row for one of `team-away`'s agents, named by its own name. */
+function row(name: string): HTMLElement {
+  return screen.getByRole("row", { name: `Open ${name} agent` });
+}
+
+/** The `held` marker on that row, if it carries one. */
+function rowMarker(name: string): HTMLElement | null {
+  return row(name).querySelector<HTMLElement>(".held-marker");
 }
 
 function header(container: HTMLElement): HTMLElement {
@@ -90,21 +99,20 @@ function wake(agentId: string, paneId: string, hold?: string) {
 
 // Issue #2387: the header counted held agents that no tile or row marked.
 describe("inbox/status/044 — held agents are marked where they are listed", () => {
-  /// Scenario: inbox/status/044 — Open the deck with two held agents and one with mail but no hold. Each held tile shows a `held` marker beside its status, giving the hold's words on hover; the agent with no hold has none; the header names exactly the marked agents, inline in the top bar, and clicking a name opens that agent.
-  it("marks each held tile and names exactly those agents in the header", () => {
+  /// Scenario: inbox/status/044 — Open the agent dashboard with two held agents and one with mail but no hold. Each held row shows a `held` marker beside its status, giving the hold's words on hover; the agent with no hold has none; the header names exactly the marked agents, inline in the top bar, and clicking a name opens that agent.
+  it("marks each held row and names exactly those agents in the header", () => {
     const dto = snapshot();
     dto.agents.push({ ...dto.agents[1], id: "10", incarnation: "daemon-a-generation-10", paneId: "quiet-pane", displayName: "Quiet",
       tab: { kind: "orchestration", name: "team-away", orchestrationId: "away-19", roleIndex: 2, roleName: "tester", isStartRole: false },
       inbox: { queued: 2, fetched: 0, undeliverable: 0, wake: "doorbell" } });
     const mapped = mapDesktopSnapshot(dto);
-    const view = render(<DeckShell runtime={runtime(mapped)} initialView={{ kind: "deck" }} />);
-    const marked = (name: string) => screen.getByRole("article", { name: `team-away / ${name}` }).querySelector(".held-marker");
+    const view = render(<DeckShell runtime={runtime(mapped)} initialView={{ kind: "overview" }} />);
     for (const name of ["Coordinator", "Helper"]) {
-      expect(marked(name), `${name}'s tile carries the marker`).not.toBeNull();
-      expect(marked(name)).toHaveTextContent(words.attentionHeld);
-      expect(marked(name)).toHaveAttribute("title", words.wakeHolds.possible_draft);
+      expect(rowMarker(name), `${name}'s row carries the marker`).not.toBeNull();
+      expect(rowMarker(name)).toHaveTextContent(words.attentionHeld);
+      expect(rowMarker(name)).toHaveAttribute("title", words.wakeHolds.possible_draft);
     }
-    expect(marked("Quiet"), "no hold, no marker").toBeNull();
+    expect(rowMarker("Quiet"), "no hold, no marker").toBeNull();
     const top = header(view.container);
     expect(top.querySelector(".deck-attention")?.parentElement, "inline in the top bar, not a row of its own").toBe(top.querySelector(".top-actions"));
     expect(top).toHaveTextContent(`${words.glyph} ${words.attentionHeld}: team-away / Coordinator, team-away / Helper`);
@@ -119,11 +127,11 @@ describe("inbox/status/044 — held agents are marked where they are listed", ()
     expect(pane).not.toHaveTextContent("Coordinator");
   });
 
-  /// Scenario: inbox/status/044 — Open the deck on a daemon that is not answering, whose last snapshot listed two held agents. The header names nobody: those holds are a past reading, as on the agent dashboard.
+  /// Scenario: inbox/status/044 — Open the agent dashboard on a daemon that is not answering, whose last snapshot listed two held agents. The header names nobody: those holds are a past reading.
   it("names nobody for a daemon that is not answering", () => {
     const dto = snapshot();
     dto.connection = { ...dto.connection, status: "disconnected" };
-    const view = render(<DeckShell runtime={runtime(mapDesktopSnapshot(dto))} initialView={{ kind: "deck" }} />);
+    const view = render(<DeckShell runtime={runtime(mapDesktopSnapshot(dto))} initialView={{ kind: "overview" }} />);
     expect(header(view.container).querySelector(".deck-attention")).toBeNull();
   });
 
@@ -157,30 +165,25 @@ describe("inbox/status/044 — held agents are marked where they are listed", ()
 });
 
 describe("inbox/status/034 — orchestrator wake attention", () => {
-  /// Scenario: inbox/status/034 — Render an unselected start role's Diff tab with a possible draft, then open the real deck and select Coder while Captain remains held. The header must name Captain first and the other held worker after it, giving Captain's hold on hover, before and after selecting Coder, and retain attention through a dashboard round-trip with Coder selected again on return.
-  it("shows an off-selected-tab orchestrator in the deck header and on its tile", () => {
+  /// Scenario: inbox/status/034 — Render a start role's tile with a possible draft, then open the agent dashboard and open Helper's pane while Captain remains held. The header must name Captain first and the other held worker after it, giving Captain's hold on hover, before, while and after Helper's pane is open.
+  it("shows a held orchestrator in the dashboard header and on its tile", () => {
     const mapped = mapDesktopSnapshot(snapshot());
-    const offTab = render(tile(mapped, "diff"));
+    const offTab = render(tile(mapped));
     expect(screen.getByRole("article", { name: "team-away / Coordinator" })).toHaveTextContent(words.wakeHolds.possible_draft);
-    expect(screen.getByRole("tab", { name: "Diff" })).toHaveAttribute("aria-selected", "true");
     offTab.unmount();
-    const view = render(<DeckShell runtime={runtime(mapped)} initialView={{ kind: "deck" }} />);
-    const coder = screen.getByRole("article", { name: "team-away / Helper" });
-    expect(coder).not.toHaveClass("is-selected");
+    const view = render(<DeckShell runtime={runtime(mapped)} initialView={{ kind: "overview" }} />);
     expectAttention(header(view.container));
-    fireEvent.mouseDown(coder);
-    expect(coder).toHaveClass("is-selected");
-    expect(screen.getByRole("article", { name: "team-away / Coordinator" })).not.toHaveClass("is-selected");
+    fireEvent.click(row("Helper"));
+    const pane = view.container.querySelector<HTMLElement>(".agent-pane-overlay");
+    expect(pane, "Helper's pane is open").not.toBeNull();
+    expect(pane).toHaveTextContent("Helper");
     expectAttention(header(view.container));
-    fireEvent.click(screen.getByTestId("open-overview"));
-    expectAttention(header(view.container));
-    fireEvent.click(screen.getByTestId("open-deck"));
-    fireEvent.mouseDown(screen.getByRole("article", { name: "team-away / Helper" }));
-    expect(screen.getByRole("article", { name: "team-away / Helper" })).toHaveClass("is-selected");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(view.container.querySelector(".agent-pane-overlay"), "the pane closed back to the dashboard").toBeNull();
     expectAttention(header(view.container));
   });
 
-  /// Scenario: inbox/status/034 — A connected real bridge receives a wake-update reason change and then its clear for the listed generation. The already-mounted tile and header must follow both without a replacement snapshot; clearing Captain's hold removes its name from the header while the other held worker stays named.
+  /// Scenario: inbox/status/034 — A connected real bridge receives a wake-update reason change and then its clear for the listed generation. The already-mounted dashboard row and header must follow both without a replacement snapshot; clearing Captain's hold removes its name from the header while the other held worker stays named.
   it.each(["awaiting_prompt", null])("renders a broadcast reason change or clear (%s) without waiting for a snapshot", async (nextHold) => {
     invoke.mockResolvedValue(snapshot());
     const bridge = new TauriDeckBridge();
@@ -188,39 +191,38 @@ describe("inbox/status/034 — orchestrator wake attention", () => {
     try {
       await bridge.subscribe((next) => { fleet = next; }, vi.fn());
       fleet = await bridge.connect();
-      const shell = () => <DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "deck" }} />;
+      const shell = () => <DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "overview" }} />;
       const view = render(shell());
-      expect(screen.getByRole("article", { name: "team-away / Coordinator" })).toHaveTextContent(words.wakeHolds.possible_draft);
+      expect(rowMarker("Coordinator")).toHaveAttribute("title", words.wakeHolds.possible_draft);
       expectAttention(header(view.container));
       await act(async () => { wake("7", "captain-pane", nextHold ?? undefined); });
       view.rerender(shell());
-      expect(screen.getByRole("article", { name: "team-away / Coordinator" })).not.toHaveTextContent(words.wakeHolds.possible_draft);
-      expect(screen.getByRole("article", { name: "team-away / Coordinator" })).toHaveTextContent(nextHold ? words.wakeHolds.awaiting_prompt : words.wakeStalled);
+      if (nextHold) expect(rowMarker("Coordinator")).toHaveAttribute("title", words.wakeHolds.awaiting_prompt);
+      else expect(rowMarker("Coordinator"), "a cleared hold leaves no marker").toBeNull();
       expect(header(view.container)).not.toHaveTextContent(words.wakeHolds.possible_draft);
       if (nextHold) expectAttention(header(view.container), words.wakeHolds.awaiting_prompt);
       else expectOnlyHelper(header(view.container));
       await act(async () => { wake("7", "captain-pane"); });
       view.rerender(shell());
-      expect(screen.getByRole("article", { name: "team-away / Coordinator" })).not.toHaveTextContent(words.wakeHolds.awaiting_prompt);
-      expect(screen.getByRole("article", { name: "team-away / Coordinator" })).toHaveTextContent(words.wakeStalled);
+      expect(rowMarker("Coordinator"), "a cleared hold leaves no marker").toBeNull();
       expectOnlyHelper(header(view.container));
     } finally { await bridge.dispose(); }
   });
 
-  /// Scenario: inbox/status/034 — Reconnect to a daemon whose snapshot already lists a held start role without receiving a wake broadcast. The newly mounted deck header must show the same attention directly from that snapshot.
-  it("restores deck-header attention from the reconnect snapshot alone", async () => {
+  /// Scenario: inbox/status/034 — Reconnect to a daemon whose snapshot already lists a held start role without receiving a wake broadcast. The newly mounted dashboard header must show the same attention directly from that snapshot.
+  it("restores header attention from the reconnect snapshot alone", async () => {
     invoke.mockResolvedValue(snapshot());
     const bridge = new TauriDeckBridge();
     try {
       await bridge.subscribe(vi.fn(), vi.fn());
       await bridge.connect();
       const fleet = await bridge.connect();
-      const view = render(<DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "deck" }} />);
+      const view = render(<DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "overview" }} />);
       expectAttention(header(view.container));
     } finally { await bridge.dispose(); }
   });
 
-  /// Scenario: inbox/status/034 — Replace a held start-role generation with a clean successor in the same pane, then receive a delayed predecessor wake update. Neither the successor tile nor header may inherit that hold; a fresh update for the successor must appear under its own role.
+  /// Scenario: inbox/status/034 — Replace a held start-role generation with a clean successor in the same pane, then receive a delayed predecessor wake update. Neither the successor's dashboard row nor the header may inherit that hold; a fresh update for the successor must appear under its own role.
   it("binds attention to the current generation and start-role membership", async () => {
     invoke.mockResolvedValue(snapshot());
     const bridge = new TauriDeckBridge();
@@ -233,11 +235,11 @@ describe("inbox/status/034 — orchestrator wake attention", () => {
       replacement.agents[1] = { ...replacement.agents[1], inbox: { ...replacement.agents[1].inbox!, wakeHold: "possible_draft" } };
       await act(async () => { listeners.get("desktop://snapshot")?.({ payload: replacement }); });
       await act(async () => { wake("7", "captain-pane", "possible_draft"); });
-      const view = render(<DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "deck" }} />);
-      expect(screen.getByRole("article", { name: "team-away / Coordinator" })).not.toHaveTextContent(words.wakeHolds.possible_draft);
+      const view = render(<DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "overview" }} />);
+      expect(rowMarker("Coordinator"), "the successor inherits no hold").toBeNull();
       expect(header(view.container)).not.toHaveTextContent(words.wakeHolds.possible_draft);
       await act(async () => { wake("9", "captain-pane", "awaiting_prompt"); });
-      view.rerender(<DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "deck" }} />);
+      view.rerender(<DeckShell runtime={runtime(fleet[0])} initialView={{ kind: "overview" }} />);
       expectAttention(header(view.container), words.wakeHolds.awaiting_prompt);
     } finally { await bridge.dispose(); }
   });

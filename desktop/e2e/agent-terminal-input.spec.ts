@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { hostPastesWith } from "./support/host";
-import { enterDeck } from "./support/overview";
+import { openOverview, ROW_EDGE } from "./support/overview";
 
 interface SharedShortcut {
   key: string;
@@ -76,7 +76,26 @@ async function reportPlatform(page: Page, platform: "MacIntel" | "Win32" | "Linu
 }
 
 /**
- * Open the crowded deck, focus the writable agent's terminal, and return a
+ * Open `displayName`'s pane from its row on the crowded dashboard and resolve
+ * once the pane is up. `.first()`, because the crowded fixture runs two
+ * agents named "orchestrator" (and two named "reviewer").
+ */
+async function openPane(page: Page, displayName: string) {
+  await page.getByRole("row", { name: `Open ${displayName} agent`, exact: true }).first().click({ position: ROW_EDGE });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  return pane;
+}
+
+/** Leave the open pane through its Back to dashboard button. */
+async function closePane(page: Page) {
+  const pane = page.getByTestId("agent-pane-overlay");
+  await pane.getByRole("button", { name: "Back to dashboard" }).click();
+  await expect(pane).toHaveCount(0);
+}
+
+/**
+ * Open the writable agent's pane on the crowded dashboard, focus its terminal, and return a
  * function that presses one chord with the engine's own key events and
  * resolves to exactly what the terminal handed the app for the agent's PTY.
  */
@@ -94,8 +113,8 @@ async function openWritableTerminalAndOutput(page: Page): Promise<{
   programWrites: (data: string) => Promise<void>;
 }> {
   await captureTerminals(page);
-  await page.goto("/?fixture=1&state=crowded");
-  await enterDeck(page);
+  await openOverview(page, "crowded");
+  await openPane(page, "coder");
 
   const viewport = page.getByTestId("terminal-2");
   await expect(viewport).toHaveAttribute("aria-disabled", "false");
@@ -152,40 +171,42 @@ async function recordCancelled(page: Page): Promise<() => Promise<boolean[]>> {
 }
 
 /**
- * The deck's terminal-input contract, exercised against the crowded fixture so
- * the rendered page includes coordinator, writable, history-only, and
- * no-live-target tiles without a daemon or an agent credential.
+ * The agent pane's terminal-input contract, exercised against the crowded
+ * fixture so its agents include coordinator, writable, history-only, and
+ * no-live-target panes without a daemon or an agent credential.
  */
 test.describe("agent terminal input", () => {
   /**
-   * Scenario: open the crowded deck and wait for all fifteen xterm inputs to
-   * mount. Each tile has exactly that one textarea, including the orchestrator;
-   * no role-labelled composer or Send control is rendered beside it.
+   * Scenario: on the crowded dashboard open the coder's pane, then the
+   * orchestrator's. Each pane has exactly one text input, its xterm, including
+   * the orchestrator's; no role-labelled composer or Send control is rendered
+   * beside it.
    */
-  test("renders xterm as each tile's only text input", async ({ page }) => {
-    await page.goto("/?fixture=1&state=crowded");
-    await enterDeck(page);
+  test("renders xterm as each pane's only text input", async ({ page }) => {
+    await openOverview(page, "crowded");
 
-    const tiles = page.locator(".agent-tile");
-    const terminalInputs = tiles.locator("textarea.xterm-helper-textarea");
-    await expect(tiles).toHaveCount(15);
-    await expect(terminalInputs).toHaveCount(15);
-    await expect(tiles.locator('[data-testid^="composer-"]')).toHaveCount(0);
-    await expect(tiles.locator("textarea:not(.xterm-helper-textarea)")).toHaveCount(0);
-    await expect(tiles.getByText("Message orchestrator", { exact: true })).toHaveCount(0);
-    await expect(tiles.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
+    for (const name of ["coder", "orchestrator"]) {
+      const pane = await openPane(page, name);
+      await expect(pane.locator("textarea.xterm-helper-textarea")).toHaveCount(1);
+      await expect(pane.locator('[data-testid^="composer-"]')).toHaveCount(0);
+      await expect(pane.locator("textarea:not(.xterm-helper-textarea)")).toHaveCount(0);
+      await expect(pane.getByText("Message orchestrator", { exact: true })).toHaveCount(0);
+      await expect(pane.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
+      await closePane(page);
+    }
   });
 
   /**
-   * Scenario: open the crowded deck, which carries one live writer, one
-   * history-only pane, and one pane with no live target. The writer stays
-   * enabled while both non-live terminal surfaces are disabled, marked with
-   * their exact verdict, and accompanied by a human-readable status.
+   * Scenario: on the crowded dashboard open, in turn, the history-only
+   * agent's pane, the pane with no live target, and the live writer's pane.
+   * The writer stays enabled while both non-live terminal surfaces are
+   * disabled, marked with their exact verdict, and accompanied by a
+   * human-readable status.
    */
   test("marks non-live fixture panes instead of accepting terminal input", async ({ page }) => {
-    await page.goto("/?fixture=1&state=crowded");
-    await enterDeck(page);
+    await openOverview(page, "crowded");
 
+    await openPane(page, "Second opinion");
     const historyOnly = page.getByTestId("terminal-11");
     await expect(historyOnly).toHaveAttribute("data-input-state", "history-only");
     await expect(historyOnly).toHaveAttribute("aria-disabled", "true");
@@ -193,7 +214,9 @@ test.describe("agent terminal input", () => {
     await expect(page.getByTestId("terminal-input-status-11")).toHaveText(
       "Terminal input unavailable: this agent has no live terminal, only its history",
     );
+    await closePane(page);
 
+    await openPane(page, "pi-extension spike");
     const noLiveTarget = page.getByTestId("terminal-15");
     await expect(noLiveTarget).toHaveAttribute("data-input-state", "no-live-target");
     await expect(noLiveTarget).toHaveAttribute("aria-disabled", "true");
@@ -201,7 +224,9 @@ test.describe("agent terminal input", () => {
     await expect(page.getByTestId("terminal-input-status-15")).toHaveText(
       "Terminal input unavailable: this agent has no live terminal",
     );
+    await closePane(page);
 
+    await openPane(page, "coder");
     const applied = page.getByTestId("terminal-2");
     await expect(applied).toHaveAttribute("data-input-state", "applied");
     await expect(applied).toHaveAttribute("aria-disabled", "false");
@@ -209,7 +234,7 @@ test.describe("agent terminal input", () => {
   });
 
   /**
-   * Scenario: open the crowded deck, click into the writable agent's terminal
+   * Scenario: open the coder's pane on the crowded dashboard, click into its terminal
    * and press Enter, Shift+Enter, Ctrl+Enter and Ctrl+/ with the browser's own
    * key events. Each reaches the agent as the TUI sends it: Enter as the
    * carriage return that submits, Shift+Enter and Ctrl+Enter as sequences the
