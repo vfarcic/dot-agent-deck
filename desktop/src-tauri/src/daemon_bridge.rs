@@ -8476,17 +8476,22 @@ agent = "opencode"
     /// A deck at a new socket in a scratch directory of its own that relays
     /// every connection to `deck`'s, with `withheld` left out of each
     /// `Hello` reply's capabilities: the real daemon, as an older one that
-    /// does not name that capability would look. Returns the socket and the
-    /// ops relayed. The socket is not under `deck`'s directory: that path is
-    /// already near the Unix socket length limit, and macOS's temp root
-    /// pushed a socket below it past it.
+    /// does not name that capability would look. Returns the scratch
+    /// directory, which the caller removes as every other `scratch_socket`
+    /// user does, the socket and the ops relayed. The socket is not under
+    /// `deck`'s directory: that path is already near the Unix socket length
+    /// limit, and macOS's temp root pushed a socket below it past it.
     #[cfg(unix)]
     fn withholding_relay(
         deck: &RealDeck,
         withheld: &'static str,
-    ) -> (std::path::PathBuf, Arc<std::sync::Mutex<Vec<String>>>) {
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
-        let (_dir, socket) = scratch_socket("relay");
+        let (dir, socket) = scratch_socket("relay");
         let listener =
             crate::test_listener::bind_owner_only(&socket).expect("bind the relaying deck");
         let upstream = deck
@@ -8533,7 +8538,7 @@ agent = "opencode"
                 });
             }
         });
-        (socket, ops)
+        (dir, socket, ops)
     }
 
     /// Scenario (PRD #2662 M3, re-audit H1): the desktop app launches an approved orchestration on a deck routed through a relay that leaves `substrate-role-placement` out of the real daemon's Hello, so the deck reads as one that runs agents in Substrate but does not place roles. The launch is refused with the upgrade sentence before anything is prepared: no `prepare-orchestration` or role start reaches the deck, and it holds no agent. Through a relay that withholds nothing, the same launch prepares and starts.
@@ -8551,7 +8556,7 @@ agent = "opencode"
         let _local_deck = apply_all_decks_over(&local, &settings);
         let remote_wire = deck_wire_id(&remote_endpoint);
 
-        let (withholding, ops) = withholding_relay(
+        let (withholding_dir, withholding, ops) = withholding_relay(
             &remote,
             dot_agent_deck::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT,
         );
@@ -8584,7 +8589,7 @@ agent = "opencode"
         assert!(named_records(&remote).is_empty(), "the deck holds no agent");
 
         // Control: the same launch through a relay that withholds nothing.
-        let (open, _) = withholding_relay(&remote, "no-such-capability");
+        let (open_dir, open, _) = withholding_relay(&remote, "no-such-capability");
         let state = crate::terminal::DesktopState::default();
         state.tunnels.insert_route(&remote_endpoint, &open).await;
         let started = crate::start_orchestration_action(
@@ -8598,6 +8603,8 @@ agent = "opencode"
             "control: the launch starts: {:?}",
             started.err()
         );
+        let _ = std::fs::remove_dir_all(withholding_dir);
+        let _ = std::fs::remove_dir_all(open_dir);
     }
 
     /// PRD #1223 audit V4: the same project with the orchestration name
