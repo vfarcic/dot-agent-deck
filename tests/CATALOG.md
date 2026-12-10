@@ -21714,3 +21714,10 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Asserts:** runs_in=substrate provisions the worker through the direct agent host; its own card and pane say Substrate while the local role does not. A delegated directive visibly advances Thinking → Working/Bash → Idle, writes a uniquely named sentinel and delivers a correlated work-done report read back in the orchestrator's pane.
 - **Does not assert:** cluster provisioning, Substrate's credential gateway or an in-cluster real agent.
 - **Platform coverage:** mac+linux with an authenticated Claude Code.
+
+##### substrate/live/003 — A sleeping interactive Haiku worker wakes for a delegate and reports completion.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_team_live.rs`), with the direct host and SIGSTOP/SIGCONT stand-in.
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001 using the developer's scratch OAuth login; local shell orchestrator.
+- **Asserts:** Claude completes an initial turn through its real hooks; the unviewed worker's card says Substrate · asleep and its host remains suspended for four seconds; a delegate wakes it before a client shows it; a directive writes a unique sentinel, visibly passes through Thinking, Working/Bash and Idle, and produces a correlated work-done report read in the orchestrator's terminal.
+- **Does not assert:** real cluster suspension, Substrate's credential gateway, or an in-cluster real agent.
+- **Platform coverage:** mac+linux with an authenticated Claude Code.
