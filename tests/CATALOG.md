@@ -21076,9 +21076,9 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Platform coverage:** mac+linux.
 
 ##### substrate/placement/009 — The desktop refuses an orchestration launch whose roles' placement it cannot hold.
-- **Layer:** L1/fast unit (`desktop/src-tauri/src/lib.rs`).
+- **Layer:** L1/fast unit (`src/daemon_client.rs`'s `launch_placement_refusal`, which the desktop app's `start_orchestration_on` calls before preparing).
 - **Agent:** none.
-- **Asserts:** a daemon naming `substrate-role-placement` is not refused; one naming only `substrate-agents` is refused with the upgrade sentence on any deck; one naming neither is refused on a deck on this machine when the project's config puts a role in Substrate or cannot be read, not when every role is local, and not on a remote deck.
+- **Asserts:** a daemon naming `substrate-role-placement` is not refused; one naming only `substrate-agents` is refused with the upgrade sentence; one naming neither (it predates Substrate) is not refused, since the app reads no project config itself.
 - **Does not assert:** the launch command's wiring (it calls this before preparing), or a real older daemon.
 - **Platform coverage:** mac+linux.
 #### substrate/mail

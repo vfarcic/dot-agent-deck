@@ -249,8 +249,13 @@ fn placement_006_tui_refuses_a_substrate_role_on_an_old_daemon_before_any_role_s
         !grid.contains("roles started"),
         "the refusal must come before any role starts:\n{grid}"
     );
-    // Give a start that was wrongly sent time to run its command.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Give a start that was wrongly sent time to run its command, holding
+    // the refusal on screen meanwhile.
+    deck.wait_until_grid_then_hold(
+        "the refusal, with no role started",
+        std::time::Duration::from_secs(2),
+        |g| g.contains("too old to run roles in") && !g.contains("roles started"),
+    );
     assert!(
         !deck.workdir().join("ORCH-RAN-2662").exists(),
         "the local start role ran although the orchestration was refused:\n{grid}"

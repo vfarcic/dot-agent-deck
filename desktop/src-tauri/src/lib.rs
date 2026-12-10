@@ -250,63 +250,6 @@ fn ensure_daemon_can_prepare(
     ))
 }
 
-/// PRD #2662 M3 (re-audit H1): why an orchestration launch must be refused
-/// because the app cannot hold its roles to where their config places them,
-/// decided before anything is prepared or started; `None` to go on.
-///
-/// - A deck that places roles (`substrate-role-placement`) reports each
-///   role's placement in the preparation and is held to it at each start:
-///   nothing to refuse here.
-/// - A deck that runs agents in Substrate but does not place roles
-///   (`substrate-agents` alone) would report every role as local whatever its
-///   config says, so the app cannot tell which role runs where: every launch
-///   is refused with the upgrade sentence.
-/// - A deck on this machine (`local_project` is the project's directory) with
-///   neither: the app reads the project's config itself, as that deck would,
-///   and refuses when a role of `orchestration` runs in Substrate, or when the
-///   config cannot be read. A config without that orchestration is left to the
-///   preparation, which refuses it from the same file.
-/// - A deck on another machine with neither: its config is not readable here,
-///   so nothing is refused; the user docs ("When the daemon is too old" in
-///   `docs/substrate.md`) say to upgrade it.
-fn role_placement_refusal(
-    capabilities: &dot_agent_deck::daemon_client::DaemonCapabilities,
-    local_project: Option<&std::path::Path>,
-    orchestration: &str,
-) -> Option<String> {
-    use dot_agent_deck::daemon_protocol::{
-        CAP_SUBSTRATE_AGENTS, CAP_SUBSTRATE_ROLE_PLACEMENT, ROLE_PLACEMENT_DAEMON_TOO_OLD, RunsIn,
-    };
-    if capabilities.supports(CAP_SUBSTRATE_ROLE_PLACEMENT) {
-        return None;
-    }
-    if capabilities.supports(CAP_SUBSTRATE_AGENTS) {
-        return Some(ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string());
-    }
-    let dir = local_project?;
-    let config = match dot_agent_deck::project_config::load_project_config(dir) {
-        Ok(Some(config)) => config,
-        Ok(None) => return None,
-        Err(error) => {
-            return Some(format!(
-                "this deck's daemon does not say where roles run, and the project's config could \
-                 not be read here to check ({}). Nothing was started.",
-                safe_message(error.to_string())
-            ));
-        }
-    };
-    config
-        .orchestrations
-        .iter()
-        .filter(|o| {
-            dot_agent_deck::project_config::resolve_orchestration_name(&o.name, dir)
-                == orchestration
-        })
-        .flat_map(|o| o.roles.iter())
-        .any(|role| role.runs_in == RunsIn::Substrate)
-        .then(|| ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string())
-}
-
 #[allow(async_fn_in_trait)]
 trait OrchestrationDaemon {
     /// PRD #819 M6: ask the daemon to resolve the project, compose the
@@ -7616,18 +7559,10 @@ async fn start_orchestration_on(
         launch_client.capabilities(),
     )
     .await?;
-    let local_project = scope
-        .endpoint()
-        .as_local()
-        .map(|_| std::path::PathBuf::from(&path));
-    let launched_name = orchestration.clone();
-    let refusal = tokio::task::spawn_blocking(move || {
-        role_placement_refusal(&capabilities, local_project.as_deref(), &launched_name)
-    })
-    .await
-    .map_err(|_| "checking where the orchestration's roles run did not finish".to_string())?;
-    if let Some(why) = refusal {
-        return Err(why.into());
+    // PRD #2662 M3 (re-audit H1): refuse before anything is prepared when
+    // this daemon cannot say where the roles run (`substrate/placement/009`).
+    if let Some(why) = dot_agent_deck::daemon_client::launch_placement_refusal(&capabilities) {
+        return Err(why.to_string().into());
     }
     let prepared = prepare_orchestration_launch(
         &launch_client,
@@ -9194,65 +9129,6 @@ async fn release_on_exit(state: &DesktopState, voice: &VoiceState) {
 
 #[cfg(test)]
 mod tests {
-    /// `substrate/placement/009` (re-audit H1): the desktop refuses an
-    /// orchestration launch before anything is prepared when it cannot hold
-    /// the roles to their placement.
-    ///
-    /// Scenario: The desktop app checks an orchestration launch against daemons of three ages: one that places roles, one that runs agents in Substrate but does not place roles, and one with neither, on this machine and on another. A daemon that places roles is not refused; the Substrate-only daemon refuses every launch with the upgrade sentence; a daemon on this machine with neither is refused when the project's own config puts a role in Substrate or cannot be read, and not when every role is local; one on another machine is not refused, since its config cannot be read here.
-    #[spec::spec("substrate/placement/009")]
-    #[test]
-    fn placement_009_the_desktop_refuses_a_launch_whose_placement_it_cannot_hold() {
-        use dot_agent_deck::daemon_client::DaemonCapabilities;
-        use dot_agent_deck::daemon_protocol::{
-            AttachResponse, CAP_SUBSTRATE_AGENTS, CAP_SUBSTRATE_ROLE_PLACEMENT, PROTOCOL_VERSION,
-            ROLE_PLACEMENT_DAEMON_TOO_OLD,
-        };
-        let caps = |names: &[&str]| {
-            DaemonCapabilities::from_hello(&AttachResponse {
-                capabilities: Some(names.iter().map(|n| n.to_string()).collect()),
-                ..AttachResponse::hello(PROTOCOL_VERSION)
-            })
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join(".dot-agent-deck.toml");
-        let write = |worker: &str| {
-            std::fs::write(
-                &config,
-                format!(
-                    "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n[[orchestrations.roles]]\nname='worker'\nruns_in='{worker}'\ncommand='sh'\n"
-                ),
-            )
-            .unwrap();
-        };
-        write("substrate");
-        let local = Some(dir.path());
-        let places = caps(&[CAP_SUBSTRATE_AGENTS, CAP_SUBSTRATE_ROLE_PLACEMENT]);
-        assert_eq!(role_placement_refusal(&places, local, "team"), None);
-        let substrate_only = caps(&[CAP_SUBSTRATE_AGENTS]);
-        let too_old = Some(ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string());
-        assert_eq!(
-            role_placement_refusal(&substrate_only, local, "team"),
-            too_old
-        );
-        assert_eq!(
-            role_placement_refusal(&substrate_only, None, "team"),
-            too_old
-        );
-        let neither = caps(&[]);
-        assert_eq!(role_placement_refusal(&neither, local, "team"), too_old);
-        assert_eq!(
-            role_placement_refusal(&neither, None, "team"),
-            None,
-            "a remote deck's config cannot be read here"
-        );
-        write("local");
-        assert_eq!(role_placement_refusal(&neither, local, "team"), None);
-        std::fs::write(&config, "[[orchestrations]\nname='team'\n").unwrap();
-        let unread = role_placement_refusal(&neither, local, "team").expect("refused");
-        assert!(unread.contains("could not be read"), "{unread}");
-        assert!(unread.contains("Nothing was started"), "{unread}");
-    }
-
     use super::*;
     use std::collections::{HashSet, VecDeque};
     use std::sync::Mutex;
@@ -13497,17 +13373,27 @@ command = "configured-planner"
         let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted deck");
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
             .expect("restate 0o600 on the socket inode");
-        // Each call opens its own short-lived connection, and
-        // `start_prepared_role` re-handshakes before every start — so the
-        // script is: hello, the start that is dropped, hello, the start that is
-        // refused.
+        // `start_prepared_role` re-handshakes before every start, and sends
+        // the start on the hello's own connection when the hello asked to keep
+        // it open (`hello-follow-on`, which this deck advertises, so it honours
+        // it as the daemon does: PRD #2662 M3, review NN1). So the script is:
+        // hello, the start that is dropped, hello, the start that is refused.
         let deck = tokio::spawn(async move {
             let mut answered_starts = 0usize;
+            let mut kept: Option<(
+                tokio::net::unix::OwnedReadHalf,
+                tokio::net::unix::OwnedWriteHalf,
+            )> = None;
             loop {
-                let Ok((stream, _peer)) = listener.accept().await else {
-                    return;
+                let (mut reader, mut writer) = match kept.take() {
+                    Some(halves) => halves,
+                    None => {
+                        let Ok((stream, _peer)) = listener.accept().await else {
+                            return;
+                        };
+                        stream.into_split()
+                    }
                 };
-                let (mut reader, mut writer) = stream.into_split();
                 let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
                     continue;
                 };
@@ -13523,6 +13409,9 @@ command = "configured-planner"
                     );
                     let encoded = serde_json::to_vec(&reply).expect("serialize the hello");
                     let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
+                    if request["follow_on"] == true {
+                        kept = Some((reader, writer));
+                    }
                     continue;
                 }
                 answered_starts += 1;

@@ -179,14 +179,32 @@ fn prepared_role_placement_to_send(
     capabilities: &DaemonCapabilities,
     runs_in: crate::daemon_protocol::RunsIn,
 ) -> Result<Option<crate::daemon_protocol::RunsIn>, ClientError> {
-    if !capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT)
-        && capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
-    {
-        return Err(ClientError::Server(
-            crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD.to_string(),
-        ));
+    if let Some(why) = launch_placement_refusal(capabilities) {
+        return Err(ClientError::Server(why.to_string()));
     }
     role_placement_to_send(capabilities, runs_in)
+}
+
+/// PRD #2662 M3 (re-audit H1): why a client that learns each role's placement
+/// from the daemon's preparation (the desktop app) must refuse to launch an
+/// orchestration on this daemon, before anything is prepared or started;
+/// `None` to go on.
+///
+/// - A daemon that places roles (`substrate-role-placement`) reports each
+///   role's placement and is held to it at each start: nothing to refuse.
+/// - A daemon that runs agents in Substrate but does not place roles
+///   (`substrate-agents` alone) reports every role as local whatever its
+///   config says, so no role's placement is known: refused.
+/// - A daemon with neither predates Substrate and reports no placement either.
+///   The desktop app reads no project config itself (linkage-check rule 12,
+///   PRD #819), so it cannot tell; nothing is refused here, and the user docs
+///   ("When the daemon is too old" in `docs/substrate.md`) say to upgrade such
+///   a daemon first. The TUI reads the config itself and refuses there
+///   (`substrate/placement/006`).
+pub fn launch_placement_refusal(capabilities: &DaemonCapabilities) -> Option<&'static str> {
+    (!capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT)
+        && capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS))
+    .then_some(crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD)
 }
 
 /// The `start-prepared-agent` request.
@@ -3830,27 +3848,67 @@ impl DaemonClient {
         prep_token: &str,
         runs_in: crate::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, ClientError> {
-        // Review NN1: the capabilities that decide what is sent are the ones
-        // the start's own connection's `Hello` named. A daemon without
-        // `hello-follow-on` (older than role placement, so it is sent no
-        // placement either way) is asked on a connection of its own first.
-        if let Some((mut rd, mut wr, capabilities, _)) = self
-            .follow_on_connection_learning(crate::daemon_protocol::CAP_PREPARED_ROLE_COMMAND)
-            .await?
-        {
-            let expected = prepared_role_placement_to_send(&capabilities, runs_in)?;
-            let req = start_prepared_agent_request(opts, prep_token, true, expected);
-            return started_prepared_agent_id(issue_command(&mut rd, &mut wr, &req).await?)
-                .map(GatedQuery::Answered);
-        }
-        let capabilities = self.fresh_capabilities().await?;
+        // Review NN1: what is sent is decided from one `Hello`, the one on the
+        // start's own connection; the start goes on that connection when the
+        // daemon keeps it open (`hello-follow-on`). An older daemon, which
+        // closes it, gets the start on a connection of its own, decided from
+        // the same `Hello` (it predates role placement, so it is sent none).
+        let (follow_on, capabilities) = self.follow_on_hello().await?;
         if !capabilities.supports(crate::daemon_protocol::CAP_PREPARED_ROLE_COMMAND) {
             return Ok(GatedQuery::Unsupported);
         }
         let expected = prepared_role_placement_to_send(&capabilities, runs_in)?;
-        self.send_start_prepared_agent(opts, prep_token, true, expected)
-            .await
+        let Some((mut rd, mut wr)) = follow_on else {
+            return self
+                .send_start_prepared_agent(opts, prep_token, true, expected)
+                .await
+                .map(GatedQuery::Answered);
+        };
+        let req = start_prepared_agent_request(opts, prep_token, true, expected);
+        started_prepared_agent_id(issue_command(&mut rd, &mut wr, &req).await?)
             .map(GatedQuery::Answered)
+    }
+
+    /// Review NN1: one `Hello` asking to keep the connection open, answering
+    /// the capabilities it named and, when they include `hello-follow-on`,
+    /// the connection to send on. Through the protocol gate when this client
+    /// has one, as [`Self::follow_on_connection_learning`] is.
+    async fn follow_on_hello(
+        &self,
+    ) -> Result<
+        (
+            Option<(TransportReadHalf, TransportWriteHalf)>,
+            DaemonCapabilities,
+        ),
+        ClientError,
+    > {
+        let (rd, wr, caps) = if self.protocol_gate || self.bound.is_some() {
+            let (rd, wr, caps, _) = self.protocol_hello(true).await?;
+            (rd, wr, caps)
+        } else {
+            let (mut rd, mut wr) = self.connect().await?;
+            let hello = issue_command(
+                &mut rd,
+                &mut wr,
+                &AttachRequest::Hello {
+                    client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+                    client_build_version: None,
+                    follow_on: true,
+                },
+            )
+            .await?;
+            if !hello.ok {
+                return Err(ClientError::Server(
+                    hello
+                        .error
+                        .unwrap_or_else(|| "handshake failed before send".into()),
+                ));
+            }
+            let caps = self.store_capabilities_from_hello(&hello);
+            (rd, wr, caps)
+        };
+        let open = caps.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON);
+        Ok((open.then_some((rd, wr)), caps))
     }
 
     /// PRD #2662 M3: start an orchestration role whose config places it
@@ -10531,6 +10589,33 @@ mod tests {
         }
     }
 
+    /// `substrate/placement/009` (re-audit H1): the desktop app's launch check.
+    ///
+    /// Scenario: The desktop app checks an orchestration launch against daemons of three ages: one that places roles, one that runs agents in Substrate but does not place roles, and one with neither. Only the second is refused, with the upgrade sentence, before anything is prepared, since it reports every role as local whatever the config says.
+    #[spec("substrate/placement/009")]
+    #[test]
+    fn placement_009_the_desktop_refuses_a_launch_whose_placement_it_cannot_hold() {
+        use crate::daemon_protocol::{
+            CAP_SUBSTRATE_AGENTS, CAP_SUBSTRATE_ROLE_PLACEMENT, PROTOCOL_VERSION,
+            ROLE_PLACEMENT_DAEMON_TOO_OLD,
+        };
+        let caps = |names: &[&str]| {
+            DaemonCapabilities::from_hello(&AttachResponse {
+                capabilities: Some(names.iter().map(|n| n.to_string()).collect()),
+                ..AttachResponse::hello(PROTOCOL_VERSION)
+            })
+        };
+        assert_eq!(
+            launch_placement_refusal(&caps(&[CAP_SUBSTRATE_AGENTS, CAP_SUBSTRATE_ROLE_PLACEMENT])),
+            None
+        );
+        assert_eq!(
+            launch_placement_refusal(&caps(&[CAP_SUBSTRATE_AGENTS])),
+            Some(ROLE_PLACEMENT_DAEMON_TOO_OLD)
+        );
+        assert_eq!(launch_placement_refusal(&caps(&[])), None);
+    }
+
     /// `substrate/placement/007` (re-audit H1, review NN1): the desktop's
     /// prepared role start decides what it sends from the capabilities its
     /// own connection named, and refuses every role on a daemon that runs
@@ -11578,6 +11663,11 @@ start = true
             "hello",
             "{gated:?} stale {stale:?}: the gated call handshakes before it decides"
         );
+        // A daemon that names `hello-follow-on` keeps the connection of a
+        // `Hello { follow_on: true }` open, and a start decided from that
+        // `Hello` goes on it (PRD #2662 M3, review NN1).
+        let follows_on = request["follow_on"] == true
+            && fresh.contains(&crate::daemon_protocol::CAP_HELLO_FOLLOW_ON);
 
         // 3. The stale fetch lands in the shared cache mid-refresh.
         crate::daemon_protocol::write_resp(&mut stale_stream, &hello_advertising(stale))
@@ -11600,7 +11690,19 @@ start = true
             .await
             .expect("answer the gated call's handshake");
         let outcome = if fresh.contains(&capability) {
-            let (mut start_stream, request) = next_held(&mut held).await;
+            let (mut start_stream, request) = if follows_on {
+                let Some((KIND_REQ, payload)) = read_frame(&mut fresh_stream)
+                    .await
+                    .expect("read the start on the hello's connection")
+                else {
+                    panic!("{gated:?}: the hello's connection closed without a start");
+                };
+                let request: serde_json::Value =
+                    serde_json::from_slice(&payload).expect("decode the start");
+                (fresh_stream, request)
+            } else {
+                next_held(&mut held).await
+            };
             assert_eq!(
                 op(&request),
                 gated.op(),
