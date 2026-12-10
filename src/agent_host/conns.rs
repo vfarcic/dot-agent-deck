@@ -24,7 +24,10 @@
 //!   host stops reading the agent's connections until the daemon catches
 //!   up, and never sheds them; a new connection is opened only with room
 //!   under it for its open, its peer evidence and its end (re-audit N1), and
-//!   one that finds none within [`OPEN_WAIT`] is not carried;
+//!   one that finds none within [`OPEN_WAIT`], or whose agent closes it or
+//!   whose daemon detaches first, is not carried (review N-R3-1); what the
+//!   connections here at once may add past the bound is in
+//!   [`HOST_CONN_BYTES`];
 //! - the daemon's bytes for one connection wait in a queue of
 //!   [`REPLY_QUEUE`] chunks: a connection whose agent does not read them is
 //!   closed rather than allowed to hold the link back;
@@ -195,17 +198,27 @@ pub(crate) async fn serve(
             .as_ref()
             .map_or(0, |peer| Sequenced::Mail(peer.clone()).weight())
         + END_WEIGHT;
-    let room = host
-        .link
-        .wait_conn_room(
+    // Review N-R3-1: the wait holds one of the host's connection slots, so
+    // it ends as soon as nothing could be carried anyway — the agent closed
+    // the connection, or no daemon that takes connections is attached —
+    // rather than holding the slot for the rest of `OPEN_WAIT`.
+    let room = tokio::select! {
+        // Room first: a connection its agent already closed (a hook that
+        // wrote its event and exited) is still carried when it fits.
+        biased;
+        room = host.link.wait_conn_room(
             HOST_CONN_BYTES.saturating_sub(needed),
             tokio::time::Instant::now() + OPEN_WAIT,
-        )
-        .await;
-    if !room {
-        tracing::warn!(
-            "agent host: the daemon has not acknowledged the connections' frames; a connection was not carried"
-        );
+            || !host.carries_conns(),
+        ) => room.then_some(()).ok_or(if host.carries_conns() {
+            "the daemon has not acknowledged the connections' frames"
+        } else {
+            "no daemon carries it any more"
+        }),
+        () = peer_gone(&stream) => Err("the agent closed it while it waited"),
+    };
+    if let Err(why) = room {
+        tracing::warn!(why, "agent host: a connection was not carried");
         return Err(NotCarried(stream));
     }
     let conn = host.next_conn();
@@ -232,6 +245,36 @@ pub(crate) async fn serve(
         Ok(Ended::Here) | Err(_) => host.push(Sequenced::ConnClose { conn }),
     }
     Ok(())
+}
+
+/// Resolve once the agent has closed its end of `stream` entirely, not
+/// merely half-closed it (a command that sent its request and waits for the
+/// answer). It watches a duplicate of the descriptor for the hang-up, so the
+/// stream's own readiness, which the pump reads later, is left as it was.
+/// Never resolves when the duplicate cannot be watched.
+async fn peer_gone(stream: &tokio::net::UnixStream) {
+    use std::os::fd::AsFd;
+    use tokio::io::Interest;
+    let Ok(watched) = stream
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|fd| tokio::net::UnixStream::from_std(std::os::unix::net::UnixStream::from(fd)))
+    else {
+        return std::future::pending().await;
+    };
+    loop {
+        let Ok(ready) = watched.ready(Interest::WRITABLE).await else {
+            return std::future::pending().await;
+        };
+        if ready.is_write_closed() {
+            return;
+        }
+        // Writable and still open: forget this readiness, on the duplicate's
+        // own registration, and wait for the next change to the socket.
+        let _ = watched.try_io(Interest::WRITABLE, || {
+            Err::<(), _>(std::io::ErrorKind::WouldBlock.into())
+        });
+    }
 }
 
 enum Ended {
@@ -264,7 +307,11 @@ async fn pump(
             read = async {
                 let room = host
                     .link
-                    .wait_conn_room(HOST_CONN_BYTES, tokio::time::Instant::now() + CONN_LIFETIME)
+                    .wait_conn_room(
+                        HOST_CONN_BYTES,
+                        tokio::time::Instant::now() + CONN_LIFETIME,
+                        || false,
+                    )
                     .await;
                 if !room {
                     return Err(std::io::Error::other("no room in the log"));
@@ -394,5 +441,85 @@ mod tests {
         host.link.ack_for_test(host.link.out_range().1);
         let _ = lifetime(Arc::clone(&host)).await;
         assert_eq!(opens(&host), 1, "carried once acknowledged");
+    }
+
+    /// Scenario: A daemon is attached but acknowledges nothing and the host's log is full of connection bytes, so a new agent connection waits for room. When the agent closes that connection, or the daemon's link drops, the wait ends at once and the connection is handed back without being carried, freeing its slot well before the open wait runs out; an agent that only half-closes still waits for room.
+    #[spec("substrate/host/013")]
+    #[tokio::test(start_paused = true)]
+    async fn host_013_a_connection_waiting_for_room_lets_go_when_its_agent_closes_or_the_link_detaches()
+     {
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let options = super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: dir.path().join("state"),
+            hook_socket: dir.path().join("run").join("h.sock"),
+            home: dir.path().join("home"),
+            work: dir.path().join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+            claim_file: None,
+        };
+        let (host, _inbound) = Host::new(options);
+        let attach = |host: &Host| {
+            host.attached.store(true, Ordering::SeqCst);
+            host.link_version.store(MAIL_LINK_VERSION, Ordering::SeqCst);
+        };
+        attach(&host);
+        let admitted = Some(super::super::agent::RunningId {
+            generation: 1,
+            leader: std::process::id(),
+            live: true,
+        });
+        // The log is at the bound and the daemon acknowledges nothing: a new
+        // connection has to wait for room.
+        host.push(Sequenced::ConnData {
+            conn: u32::MAX,
+            bytes: vec![0; HOST_CONN_BYTES],
+        });
+        let not_carried = |served: Result<(), NotCarried>| matches!(served, Err(NotCarried(_)));
+
+        // Control: an agent that only half-closes (its command sent, its
+        // answer awaited) still waits the whole open wait for room.
+        let (agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+        let std_side = agent_side.into_std().unwrap();
+        std_side.shutdown(std::net::Shutdown::Write).unwrap();
+        let started = tokio::time::Instant::now();
+        let served = serve(&host, ours, ConnKind::Hook, admitted).await;
+        assert!(not_carried(served), "no room: not carried");
+        assert!(
+            started.elapsed() >= OPEN_WAIT,
+            "a half-closed connection waits for room ({:?})",
+            started.elapsed()
+        );
+        drop(std_side);
+
+        // The agent gives up and closes the connection while it waits.
+        let (agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+        let started = tokio::time::Instant::now();
+        let (served, ()) = tokio::join!(serve(&host, ours, ConnKind::Hook, admitted), async {
+            tokio::task::yield_now().await;
+            drop(agent_side);
+        });
+        assert!(not_carried(served), "a closed connection is not carried");
+        assert!(
+            started.elapsed() < OPEN_WAIT,
+            "a closed connection let go at once, not after {:?}",
+            started.elapsed()
+        );
+
+        // The daemon's link drops while a connection waits.
+        let (_agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+        let started = tokio::time::Instant::now();
+        let (served, ()) = tokio::join!(serve(&host, ours, ConnKind::Hook, admitted), async {
+            tokio::task::yield_now().await;
+            host.drop_link();
+        });
+        assert!(not_carried(served), "no daemon: not carried");
+        assert!(
+            started.elapsed() < OPEN_WAIT,
+            "a detached link let go at once, not after {:?}",
+            started.elapsed()
+        );
     }
 }

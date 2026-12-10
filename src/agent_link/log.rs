@@ -29,10 +29,12 @@ pub const DAEMON_LOG_BYTES: usize = 256 << 10;
 
 /// The host's outbound log keeps at most this many bytes of logical
 /// connection frames ([`Sequenced::is_conn`]) and the peer evidence opened
-/// with them (`MAIL {peer}`) waiting for the daemon, give or take what the
-/// connections already open add before they end. They are never shed: past
-/// it, the host stops reading the agent's connections, and opens no new one,
-/// until the daemon has caught up (re-audit N1).
+/// with them (`MAIL {peer}`) waiting for the daemon, plus at most, for each
+/// connection open or opening (`agent_host::conns::CONNECTIONS` at once),
+/// one chunk read after its room was checked, its open and peer evidence
+/// when it found room together with others, and its end. They are never
+/// shed: past it, the host stops reading the agent's connections, and opens
+/// no new one, until the daemon has caught up (re-audit N1).
 pub const HOST_CONN_BYTES: usize = 4 << 20;
 
 /// The host's outbound log keeps at most this many bytes of receipt records

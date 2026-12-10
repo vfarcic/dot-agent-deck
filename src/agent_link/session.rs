@@ -221,8 +221,15 @@ impl LinkEnd {
     }
 
     /// Wait until the outbound log's logical connection entries weigh at
-    /// most `limit`, or until `deadline`; whether they do.
-    pub async fn wait_conn_room(&self, limit: usize, deadline: tokio::time::Instant) -> bool {
+    /// most `limit`, or until `deadline`, or until `give_up` holds, which is
+    /// read again on each acknowledgement and each
+    /// [`Self::wake_conn_waiters`]; whether they do.
+    pub async fn wait_conn_room(
+        &self,
+        limit: usize,
+        deadline: tokio::time::Instant,
+        give_up: impl Fn() -> bool,
+    ) -> bool {
         loop {
             let acked = self.acked.notified();
             tokio::pin!(acked);
@@ -230,10 +237,20 @@ impl LinkEnd {
             if self.lock_out().conn_bytes() <= limit {
                 return true;
             }
+            if give_up() {
+                return false;
+            }
             if tokio::time::timeout_at(deadline, acked).await.is_err() {
                 return false;
             }
         }
+    }
+
+    /// Wake every task waiting in [`Self::wait_conn_room`] (and
+    /// [`Self::push_waiting`]) to look again at whether it still waits: the
+    /// host's daemon detached (review N-R3-1).
+    pub fn wake_conn_waiters(&self) {
+        self.acked.notify_waiters();
     }
 
     fn note_acked(&self, seq: u64) {

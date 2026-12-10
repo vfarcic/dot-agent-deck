@@ -332,6 +332,9 @@ impl Host {
             if let Some(previous) = current.replace(Arc::clone(&cancel)) {
                 previous.notify_one();
             }
+            // Not `mark_detached`: this connection's own end wakes the
+            // connections waiting for room if it does not attach, and a
+            // waiting connection outlives a replaced link.
             self.attached.store(false, Ordering::SeqCst);
         }
         let _current = CurrentConnection {
@@ -372,6 +375,14 @@ impl Host {
         tracing::info!(?ended, "agent host: the link connection ended");
     }
 
+    /// Mark no daemon attached, and wake the connections waiting for room in
+    /// the log ([`conns::serve`]), which then stop waiting for a daemon that
+    /// is gone (review N-R3-1).
+    fn mark_detached(&self) {
+        self.attached.store(false, Ordering::SeqCst);
+        self.link.wake_conn_waiters();
+    }
+
     fn lock_current(&self) -> std::sync::MutexGuard<'_, Option<Arc<Notify>>> {
         self.current.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -382,7 +393,7 @@ impl Host {
         if let Some(cancel) = current.take() {
             cancel.notify_one();
         }
-        self.attached.store(false, Ordering::SeqCst);
+        self.mark_detached();
     }
 
     fn boot_id(&self) -> String {
@@ -583,7 +594,7 @@ impl Drop for CurrentConnection<'_> {
             .is_some_and(|c| Arc::ptr_eq(c, &self.cancel))
         {
             *current = None;
-            self.host.attached.store(false, Ordering::SeqCst);
+            self.host.mark_detached();
         }
     }
 }

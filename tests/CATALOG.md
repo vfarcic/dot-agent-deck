@@ -20999,6 +20999,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real reconnecting link (the test marks the daemon attached), the attach socket (it goes through the same `serve`), or what concurrent opens may add before their ends.
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/013 — A connection waiting for room in the host's log lets go when its agent closes it or the daemon detaches.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` on a paused clock, with the log at `HOST_CONN_BYTES` and an attached daemon that acknowledges nothing.
+- **Agent:** none (the test process is the peer).
+- **Asserts:** a connection whose agent only half-closes waits the whole `OPEN_WAIT` and is not carried; one whose agent closes it while it waits, and one waiting when the link is dropped (`Host::drop_link`), are handed back not carried with no time passed, so the connection slot its caller holds is freed before `OPEN_WAIT` (review N-R3-1).
+- **Does not assert:** the slot itself (`accept_loop` holds it around `serve`), the hook fallback the caller then runs, or a link replaced by a new attach (which leaves a waiting connection waiting).
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
