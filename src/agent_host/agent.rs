@@ -255,6 +255,16 @@ impl AgentSlot {
         }
     }
 
+    /// Mark `generation` as started and still spawning its process, as
+    /// [`Self::start`] leaves the slot before its spawn returns.
+    #[cfg(test)]
+    pub(crate) fn starting_for_test(&self, generation: u32) {
+        let mut inner = self.lock();
+        inner.generation = generation;
+        inner.started_any = true;
+        inner.running = None;
+    }
+
     /// The running generation's process group.
     pub fn pgid(&self) -> Option<i32> {
         self.lock().running.as_ref().and_then(|r| r.pgid)

@@ -21176,6 +21176,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the accept loop's own scheduling (it runs the same two checks on a spawned task), the daemon's side of a carried connection, the long-lived wrapper's sends, which outlive any check, or a hook on the daemon's own machine, which does not wait.
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/015 — A connection that waited for room is not opened for a retired generation or a detached daemon.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` on a paused clock, with the log at `HOST_CONN_BYTES` and an attached daemon.
+- **Agent:** none (the test process is the peer and stands in for the generation's leader).
+- **Asserts:** control: room appearing with nothing else changed opens the connection; a newer generation starting (`AgentSlot::starting_for_test`) while it waits, or the link dropping just as room appears, hands it back not carried with no `ConnOpen` in the log (review Q44).
+- **Does not assert:** the hook fallback the caller then runs, or a generation that exits (rather than is replaced) while it waits, which takes the same check.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/016 — A connection whose agent stops reading lets go when the deck closes it or its queue overflows.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` and `Conns::deliver` on a real clock, with a socket pair whose agent side is never read.
+- **Agent:** none (the test process is the peer).
+- **Asserts:** with more queued than the socket holds, the deck's `ConnClose` ends `serve` within seconds (after `CLOSE_DRAIN`), and a queue overflow (`deliver` returning the connection) ends it too, both well before `CONN_LIFETIME` (review Q10).
+- **Does not assert:** the slot itself (`accept_loop` holds it around `serve`), or the daemon relay's matching cancel, which has no test of its own.
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.

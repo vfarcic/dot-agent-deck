@@ -30,7 +30,9 @@
 //!   [`HOST_CONN_BYTES`];
 //! - the daemon's bytes for one connection wait in a queue of
 //!   [`REPLY_QUEUE`] chunks: a connection whose agent does not read them is
-//!   closed rather than allowed to hold the link back;
+//!   closed rather than allowed to hold the link back, and so is one the
+//!   daemon closed while its agent stopped reading, after [`CLOSE_DRAIN`]
+//!   (review Q10);
 //! - a connection lasts at most [`CONN_LIFETIME`].
 
 use std::collections::HashMap;
@@ -65,6 +67,33 @@ pub const OPEN_WAIT: Duration = Duration::from_millis(200);
 /// half-close and its close ([`Sequenced::weight`]).
 const END_WEIGHT: usize = 2 * 64;
 
+/// How long a connection the daemon closed keeps writing what the daemon
+/// sent it before the close to an agent that has stopped reading it, before
+/// it lets go anyway (review Q10).
+#[cfg(not(test))]
+const CLOSE_DRAIN: Duration = Duration::from_secs(5);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const CLOSE_DRAIN: Duration = Duration::from_millis(200);
+
+/// Why a connection was ended from outside its pump ([`Conns::deliver`]),
+/// told to it out of band so a write it is blocked in does not hide it
+/// (review Q10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The daemon closed it: what it sent first is still written, for
+    /// [`CLOSE_DRAIN`] at most.
+    Drain,
+    /// Its queue overflowed: it ends now.
+    Now,
+}
+
+/// One open connection's way in from the daemon.
+struct Open {
+    tx: mpsc::Sender<ToAgent>,
+    stop: tokio::sync::watch::Sender<Option<Stop>>,
+}
+
 /// What the daemon sends one connection.
 #[derive(Debug)]
 enum ToAgent {
@@ -76,18 +105,25 @@ enum ToAgent {
 /// The logical connections open now, by number.
 #[derive(Default)]
 pub struct Conns {
-    open: Mutex<HashMap<u32, mpsc::Sender<ToAgent>>>,
+    open: Mutex<HashMap<u32, Open>>,
 }
 
 impl Conns {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, mpsc::Sender<ToAgent>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Open>> {
         self.open.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn open(&self, conn: u32) -> mpsc::Receiver<ToAgent> {
+    fn open(
+        &self,
+        conn: u32,
+    ) -> (
+        mpsc::Receiver<ToAgent>,
+        tokio::sync::watch::Receiver<Option<Stop>>,
+    ) {
         let (tx, rx) = mpsc::channel(REPLY_QUEUE);
-        self.lock().insert(conn, tx);
-        rx
+        let (stop, stopped) = tokio::sync::watch::channel(None);
+        self.lock().insert(conn, Open { tx, stop });
+        (rx, stopped)
     }
 
     fn forget(&self, conn: u32) {
@@ -96,7 +132,9 @@ impl Conns {
 
     /// Hand the daemon's frame for a connection to it. Never waits: a
     /// connection whose queue is full is closed, and its number returned,
-    /// so the caller tells the daemon.
+    /// so the caller tells the daemon. A close, and an overflow, also reach
+    /// the connection's pump out of band ([`Stop`]), so one blocked writing
+    /// to an agent that stopped reading still lets go (review Q10).
     pub(crate) fn deliver(&self, body: Sequenced) -> Option<u32> {
         let (conn, item) = match body {
             Sequenced::ConnData { conn, bytes } => (conn, ToAgent::Data(bytes)),
@@ -106,10 +144,11 @@ impl Conns {
         };
         let closing = matches!(item, ToAgent::Close);
         let mut open = self.lock();
-        let tx = open.get(&conn)?;
-        match tx.try_send(item) {
+        let entry = open.get(&conn)?;
+        match entry.tx.try_send(item) {
             Ok(()) => {
                 if closing {
+                    let _ = entry.stop.send(Some(Stop::Drain));
                     open.remove(&conn);
                 }
                 None
@@ -119,6 +158,7 @@ impl Conns {
                     conn,
                     "agent host: an agent did not read the deck's answer; closed its connection"
                 );
+                let _ = entry.stop.send(Some(Stop::Now));
                 open.remove(&conn);
                 (!closing).then_some(conn)
             }
@@ -217,12 +257,24 @@ pub(crate) async fn serve(
         }),
         () = peer_gone(&stream) => Err("the agent closed it while it waited"),
     };
+    // Review Q44: the wait may have crossed a restart of the role or a
+    // detach, so who the connection is for and who carries it are read
+    // again before it is opened.
+    let room = room.and_then(|()| {
+        if !host.carries_conns() {
+            Err("no daemon carries it any more")
+        } else if retired(host.agent.admission(), id) {
+            Err("its generation is no longer the running one")
+        } else {
+            Ok(())
+        }
+    });
     if let Err(why) = room {
         tracing::warn!(why, "agent host: a connection was not carried");
         return Err(NotCarried(stream));
     }
     let conn = host.next_conn();
-    let to_agent = host.conns.open(conn);
+    let (to_agent, stopped) = host.conns.open(conn);
     host.push(Sequenced::ConnOpen {
         conn,
         kind,
@@ -236,8 +288,17 @@ pub(crate) async fn serve(
         }));
     }
     let flush = kind == ConnKind::Hook;
-    let ended =
-        tokio::time::timeout(CONN_LIFETIME, pump(host, conn, stream, to_agent, flush)).await;
+    // Review Q10: the pump may be blocked writing to an agent that stopped
+    // reading, where it sees neither the close queued behind that write nor
+    // its queue overflowing, so both are raced against the whole pump.
+    let ended = tokio::time::timeout(CONN_LIFETIME, async {
+        tokio::select! {
+            biased;
+            ended = pump(host, conn, stream, to_agent, flush) => ended,
+            () = stopped_by_daemon(stopped) => Ended::ByDaemon,
+        }
+    })
+    .await;
     host.conns.forget(conn);
     match ended {
         // The daemon ended it: nothing more to tell it.
@@ -245,6 +306,29 @@ pub(crate) async fn serve(
         Ok(Ended::Here) | Err(_) => host.push(Sequenced::ConnClose { conn }),
     }
     Ok(())
+}
+
+/// Whether the generation `admitted` was admitted for is no longer the one
+/// running, as `now` reads the slot: a later one started, or it exited.
+/// Before any generation has started there is nothing to compare.
+fn retired(now: super::agent::Admission, admitted: super::agent::RunningId) -> bool {
+    now.started_any
+        && !now
+            .running
+            .is_some_and(|r| r.generation == admitted.generation && r.live)
+}
+
+/// Resolve when [`Conns::deliver`] ended the connection: at once for an
+/// overflow, after [`CLOSE_DRAIN`] for the daemon's close. Never resolves
+/// otherwise.
+async fn stopped_by_daemon(mut stopped: tokio::sync::watch::Receiver<Option<Stop>>) {
+    let stop = stopped.wait_for(Option::is_some).await.map(|stop| *stop);
+    let Ok(stop) = stop else {
+        return std::future::pending().await;
+    };
+    if stop == Some(Stop::Drain) {
+        tokio::time::sleep(CLOSE_DRAIN).await;
+    }
 }
 
 /// Resolve once the agent has closed its end of `stream` entirely, not
@@ -521,5 +605,191 @@ mod tests {
             "a detached link let go at once, not after {:?}",
             started.elapsed()
         );
+    }
+
+    /// A host with a daemon on the newest link attached.
+    fn attached_host(dir: &std::path::Path) -> Arc<Host> {
+        let options = super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: dir.join("state"),
+            hook_socket: dir.join("run").join("h.sock"),
+            home: dir.join("home"),
+            work: dir.join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+            claim_file: None,
+        };
+        let (host, _inbound) = Host::new(options);
+        host.attached.store(true, Ordering::SeqCst);
+        host.link_version.store(MAIL_LINK_VERSION, Ordering::SeqCst);
+        host
+    }
+
+    fn opens(host: &Host) -> usize {
+        host.link.with_out(|out| {
+            out.after(0)
+                .filter(|(_, body)| matches!(body, Sequenced::ConnOpen { .. }))
+                .count()
+        })
+    }
+
+    /// Scenario: A connection admitted for the running generation waits for room in the host's log. While it waits, the role restarts (a newer generation starts), or the daemon's link drops just as room appears; the connection is then handed back without being opened, so nothing stale reaches the daemon and its slot is freed, while one that finds room with nothing changed is carried.
+    #[spec("substrate/host/015")]
+    #[tokio::test(start_paused = true)]
+    async fn host_015_a_connection_that_waited_for_room_is_not_opened_for_a_retired_generation_or_a_detached_daemon()
+     {
+        let admitted = Some(super::super::agent::RunningId {
+            generation: 1,
+            leader: std::process::id(),
+            live: true,
+        });
+        let fill = |host: &Host| {
+            host.push(Sequenced::ConnData {
+                conn: u32::MAX,
+                bytes: vec![0; HOST_CONN_BYTES],
+            })
+        };
+        let ack_all = |host: &Host| host.link.ack_for_test(host.link.out_range().1);
+
+        // Control: room appears with nothing else changed: carried.
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let host = attached_host(dir.path());
+        fill(&host);
+        let (agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+        let (served, ()) = tokio::join!(
+            tokio::time::timeout(OPEN_WAIT, serve(&host, ours, ConnKind::Attach, admitted)),
+            async {
+                tokio::task::yield_now().await;
+                ack_all(&host);
+                tokio::task::yield_now().await;
+                drop(agent_side);
+            }
+        );
+        // Carried: it is still pumping when the bound runs out, or done.
+        assert!(
+            !matches!(served, Ok(Err(NotCarried(_)))),
+            "control: carried once room appears"
+        );
+        assert_eq!(opens(&host), 1, "control: opened");
+
+        // The role restarts while the connection waits for room.
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let host = attached_host(dir.path());
+        fill(&host);
+        let (_agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+        let (served, ()) = tokio::join!(
+            tokio::time::timeout(OPEN_WAIT, serve(&host, ours, ConnKind::Attach, admitted)),
+            async {
+                tokio::task::yield_now().await;
+                host.agent.starting_for_test(2);
+                ack_all(&host);
+            }
+        );
+        assert!(
+            matches!(served, Ok(Err(NotCarried(_)))),
+            "a connection of a retired generation is not opened"
+        );
+        assert_eq!(opens(&host), 0, "nothing opened for a retired generation");
+
+        // The daemon detaches just as room appears.
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let host = attached_host(dir.path());
+        fill(&host);
+        let (_agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+        let (served, ()) = tokio::join!(
+            tokio::time::timeout(OPEN_WAIT, serve(&host, ours, ConnKind::Attach, admitted)),
+            async {
+                tokio::task::yield_now().await;
+                ack_all(&host);
+                host.drop_link();
+            }
+        );
+        assert!(
+            matches!(served, Ok(Err(NotCarried(_)))),
+            "a connection is not opened once no daemon carries it"
+        );
+        assert_eq!(opens(&host), 0, "nothing opened for a detached daemon");
+    }
+
+    /// Scenario: An agent opens a connection, then stops reading while the deck sends it more than its socket holds. When the deck closes the connection, or the connection's queue overflows, the host lets go of it within moments instead of holding its slot until the connection's lifetime runs out.
+    #[spec("substrate/host/016")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_016_a_connection_whose_agent_stops_reading_lets_go_when_closed() {
+        let admitted = Some(super::super::agent::RunningId {
+            generation: 1,
+            leader: std::process::id(),
+            live: true,
+        });
+        // Bounded well under the connection's lifetime.
+        let prompt = Duration::from_secs(20);
+        let open_one = |host: &Arc<Host>| {
+            let host = Arc::clone(host);
+            async move {
+                let (agent_side, ours) = tokio::net::UnixStream::pair().unwrap();
+                let before = host.next_conn.load(Ordering::SeqCst);
+                let served = tokio::spawn({
+                    let host = Arc::clone(&host);
+                    async move { serve(&host, ours, ConnKind::Attach, admitted).await.is_ok() }
+                });
+                // Wait until the connection is open on the host.
+                tokio::time::timeout(prompt, async {
+                    while !host.conns.lock().contains_key(&before) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the connection opens");
+                (agent_side, before, served)
+            }
+        };
+        let chunk = || vec![7u8; CONN_CHUNK];
+
+        // The deck closes a connection whose agent stopped reading with more
+        // than its socket holds still queued.
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let host = attached_host(dir.path());
+        let (_agent_side, conn, served) = open_one(&host).await;
+        for _ in 0..(REPLY_QUEUE / 2) {
+            assert_eq!(
+                host.conns.deliver(Sequenced::ConnData {
+                    conn,
+                    bytes: chunk()
+                }),
+                None,
+                "queued"
+            );
+        }
+        assert_eq!(host.conns.deliver(Sequenced::ConnClose { conn }), None);
+        let carried = tokio::time::timeout(prompt, served)
+            .await
+            .expect("a closed connection lets go of its slot well before its lifetime")
+            .unwrap();
+        assert!(carried, "it was carried");
+
+        // The connection's queue overflows while its agent does not read.
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let host = attached_host(dir.path());
+        let (_agent_side, conn, served) = open_one(&host).await;
+        let mut overflowed = false;
+        for _ in 0..(REPLY_QUEUE * 64) {
+            if host.conns.deliver(Sequenced::ConnData {
+                conn,
+                bytes: chunk(),
+            }) == Some(conn)
+            {
+                overflowed = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            overflowed,
+            "an agent that does not read overflows its queue"
+        );
+        tokio::time::timeout(prompt, served)
+            .await
+            .expect("an overflowed connection lets go of its slot well before its lifetime")
+            .unwrap();
     }
 }

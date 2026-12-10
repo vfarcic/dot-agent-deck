@@ -335,104 +335,18 @@ async fn relay(
     _permit: OwnedSemaphorePermit,
 ) {
     let deadline = tokio::time::Instant::now() + CONN_LIFETIME;
+    // Review Q10: the cancel is raced against the whole relay, so a write
+    // or a wait for room it is blocked in does not hide it.
+    let cancelled = async {
+        handle.cancel.notified().await;
+        Err::<(), String>("ended".to_string())
+    };
     let ran = tokio::time::timeout_at(deadline, async {
-        let mut local = Some(local);
-        let mut halves = None;
-        if filter.is_none() {
-            let stream = local.take().expect("not taken yet").connect().await;
-            halves = Some(stream.map_err(|e| e.to_string())?.into_split());
+        tokio::select! {
+            biased;
+            ended = cancelled => ended,
+            ran = relay_until_done(&core, conn, local, &mut filter, &mut rx, deadline) => ran,
         }
-        let mut host_done = false;
-        let mut local_done = false;
-        // Once a line is refused, the rest of what the host sends is read
-        // and dropped, and this is delivered after the daemon's answers.
-        let mut refusal: Option<Vec<u8>> = None;
-        let mut refused = false;
-        // Who opened the connection, when the host said: the first line the
-        // daemon's hook socket reads.
-        let mut peer: Option<Vec<u8>> = None;
-        let mut buf = vec![0u8; CONN_CHUNK];
-        while !(host_done && local_done) {
-            let reading = async {
-                match halves.as_mut() {
-                    Some((read, _)) => read.read(&mut buf).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                item = rx.recv(), if !host_done => {
-                    let (bytes, last) = match item {
-                        Some(FromHost::Data(bytes)) => (bytes, false),
-                        Some(FromHost::Eof) => (Vec::new(), true),
-                        Some(FromHost::Peer(remote)) => {
-                            // Only before anything went to the daemon, and
-                            // only on a hook connection.
-                            if halves.is_none() && filter.is_some() {
-                                peer = remote.line();
-                            }
-                            continue;
-                        }
-                        None => return Err("the connection was closed".to_string()),
-                    };
-                    if !refused {
-                        let out = match filter.as_mut() {
-                            Some(filter) => filter.feed(&bytes, last),
-                            None => Filtered { forward: bytes, refusal: None },
-                        };
-                        if !out.forward.is_empty() {
-                            if halves.is_none() {
-                                let local = local.take().expect("connected once");
-                                let stream = local.connect().await.map_err(|e| e.to_string())?;
-                                let mut split = stream.into_split();
-                                // Only for a connection that opens with a
-                                // mail verb, the one use the daemon has for
-                                // it: a status connection goes as before.
-                                if let Some(line) = peer.take()
-                                    && opens_with_mail(&out.forward)
-                                {
-                                    split.1.write_all(&line).await.map_err(|e| e.to_string())?;
-                                }
-                                halves = Some(split);
-                            }
-                            let (_, write) = halves.as_mut().expect("connected");
-                            write.write_all(&out.forward).await.map_err(|e| e.to_string())?;
-                        }
-                        if let Some(reply) = out.refusal {
-                            refused = true;
-                            refusal = Some(reply);
-                        }
-                    }
-                    if last {
-                        host_done = true;
-                    }
-                    if refused || last {
-                        match halves.as_mut() {
-                            Some((_, write)) => {
-                                let _ = write.shutdown().await;
-                            }
-                            // Nothing went to the daemon: nothing to wait for.
-                            None if !local_done => {
-                                local_done = true;
-                                finish(&core, conn, refusal.take(), deadline).await?;
-                            }
-                            None => {}
-                        }
-                    }
-                }
-                read = reading, if !local_done => match read {
-                    Ok(0) => {
-                        local_done = true;
-                        finish(&core, conn, refusal.take(), deadline).await?;
-                    }
-                    Ok(n) => {
-                        push(&core, Sequenced::ConnData { conn, bytes: buf[..n].to_vec() }, deadline).await?;
-                    }
-                    Err(e) => return Err(e.to_string()),
-                },
-                () = handle.cancel.notified() => return Err("ended".to_string()),
-            }
-        }
-        Ok(())
     })
     .await;
     match ran {
@@ -452,6 +366,113 @@ async fn relay(
     if !handle.by_host.load(Ordering::SeqCst) {
         core.tell_closed(conn);
     }
+}
+
+/// [`relay`]'s work, until both sides have half-closed or either fails.
+async fn relay_until_done(
+    core: &Core,
+    conn: u32,
+    local: Local,
+    filter: &mut Option<LineFilter>,
+    rx: &mut mpsc::Receiver<FromHost>,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    let mut local = Some(local);
+    let mut halves = None;
+    if filter.is_none() {
+        let stream = local.take().expect("not taken yet").connect().await;
+        halves = Some(stream.map_err(|e| e.to_string())?.into_split());
+    }
+    let mut host_done = false;
+    let mut local_done = false;
+    // Once a line is refused, the rest of what the host sends is read
+    // and dropped, and this is delivered after the daemon's answers.
+    let mut refusal: Option<Vec<u8>> = None;
+    let mut refused = false;
+    // Who opened the connection, when the host said: the first line the
+    // daemon's hook socket reads.
+    let mut peer: Option<Vec<u8>> = None;
+    let mut buf = vec![0u8; CONN_CHUNK];
+    while !(host_done && local_done) {
+        let reading = async {
+            match halves.as_mut() {
+                Some((read, _)) => read.read(&mut buf).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            item = rx.recv(), if !host_done => {
+                let (bytes, last) = match item {
+                    Some(FromHost::Data(bytes)) => (bytes, false),
+                    Some(FromHost::Eof) => (Vec::new(), true),
+                    Some(FromHost::Peer(remote)) => {
+                        // Only before anything went to the daemon, and
+                        // only on a hook connection.
+                        if halves.is_none() && filter.is_some() {
+                            peer = remote.line();
+                        }
+                        continue;
+                    }
+                    None => return Err("the connection was closed".to_string()),
+                };
+                if !refused {
+                    let out = match filter.as_mut() {
+                        Some(filter) => filter.feed(&bytes, last),
+                        None => Filtered { forward: bytes, refusal: None },
+                    };
+                    if !out.forward.is_empty() {
+                        if halves.is_none() {
+                            let local = local.take().expect("connected once");
+                            let stream = local.connect().await.map_err(|e| e.to_string())?;
+                            let mut split = stream.into_split();
+                            // Only for a connection that opens with a
+                            // mail verb, the one use the daemon has for
+                            // it: a status connection goes as before.
+                            if let Some(line) = peer.take()
+                                && opens_with_mail(&out.forward)
+                            {
+                                split.1.write_all(&line).await.map_err(|e| e.to_string())?;
+                            }
+                            halves = Some(split);
+                        }
+                        let (_, write) = halves.as_mut().expect("connected");
+                        write.write_all(&out.forward).await.map_err(|e| e.to_string())?;
+                    }
+                    if let Some(reply) = out.refusal {
+                        refused = true;
+                        refusal = Some(reply);
+                    }
+                }
+                if last {
+                    host_done = true;
+                }
+                if refused || last {
+                    match halves.as_mut() {
+                        Some((_, write)) => {
+                            let _ = write.shutdown().await;
+                        }
+                        // Nothing went to the daemon: nothing to wait for.
+                        None if !local_done => {
+                            local_done = true;
+                            finish(core, conn, refusal.take(), deadline).await?;
+                        }
+                        None => {}
+                    }
+                }
+            }
+            read = reading, if !local_done => match read {
+                Ok(0) => {
+                    local_done = true;
+                    finish(core, conn, refusal.take(), deadline).await?;
+                }
+                Ok(n) => {
+                    push(core, Sequenced::ConnData { conn, bytes: buf[..n].to_vec() }, deadline).await?;
+                }
+                Err(e) => return Err(e.to_string()),
+            },
+        }
+    }
+    Ok(())
 }
 
 /// Whether the first line of `forward` is one of [`MAIL_COMMANDS`].
