@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { deliverySentence, cardPressCancellable } from "./agentCards";
 import { FleetControlUnanswered, isTypedUnanswered } from "./bridge";
-import { FLEET_UPDATED_VIEW_LINE, cardTypedLedger, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "./typedDelivery";
+import { FLEET_UPDATED_VIEW_LINE, cardTypedLedger, inboxHandoffUncertainWords, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "./typedDelivery";
 
 /*
  * Issue #2620 — what a press says once the deck types it into the agent's
@@ -18,7 +18,7 @@ describe("typed delivery words (issue #2620)", () => {
       agent_busy: /the dispatcher is busy\. It is sent when the dispatcher is idle/,
       agent_not_ready: /at a prompt or a dialog/,
       input_not_empty: /you have text in its input box/,
-      cannot_check_input: /can't check that its input box is empty/,
+      cannot_check_input: /can't check yet that its input box is empty, and keeps trying\. If it still can't after two minutes, it sends this to the dispatcher's inbox instead\./,
       paste_open: /paste/,
       cannot_type: /can't type into the dispatcher/,
       screen_not_recognised: /doesn't recognise its screen/,
@@ -31,6 +31,8 @@ describe("typed delivery words (issue #2620)", () => {
       expect(status?.cancellable, reason).toBe(true);
     }
     expect(typedWaitWords("a_reason_from_a_newer_deck", "the dispatcher")).toBe("Waiting.");
+    // Issue #2736: the box may already be empty, so the line does not tell the user to clear it.
+    expect(typedWaitWords("cannot_check_input", "the dispatcher")).not.toMatch(/clear|Submit/);
   });
 
   /// Scenario: a press is typing, handed over, delivered, typed but not confirmed, handed over but not confirmed, failed for each reason, and cancelled; each reads as its own words and none can be cancelled.
@@ -49,6 +51,24 @@ describe("typed delivery words (issue #2620)", () => {
     for (const state of ["typing", "delivered", "unconfirmed", "failed", "cancelled"]) {
       expect(typedStatus({ route: "typed", typedState: state }, "x")?.cancellable, state).toBe(false);
     }
+  });
+
+  /// Scenario: the deck claims a typed press to post it to the agent's inbox because it couldn't check the box, and later that post ends without an answer, which the daemon reports on the inbox route as uncertain; the press reads as being sent to the inbox, never as typed into the box, can't be cancelled, and the uncertain end tells the user to check the inbox rather than calling it unsent, while an inbox delivery uncertain for a reason the inbox names keeps the inbox's words (issue #2736, third review: auditor S2; fourth review: auditor B1).
+  it("says a press handed to the inbox is being sent there, not typed", () => {
+    const handing = { route: "typed", typedState: "typing", inboxReason: "cannot_check_input" };
+    expect(typedStatus(handing, "the dispatcher")).toEqual({ text: "Sending to the dispatcher's inbox…", cancellable: false });
+    expect(typedRouteWords("typed", "cannot_check_input")).toMatch(/^going to its inbox: the deck couldn't check/);
+    const ended = { route: "inbox", inboxReason: "cannot_check_input" };
+    expect(typedStatus(ended, "the dispatcher"), "no typed state").toBeUndefined();
+    const uncertain = inboxHandoffUncertainWords({ ...ended, state: "uncertain" }, "the dispatcher");
+    expect(uncertain).toBe("Not confirmed: the deck couldn't check that its input box was empty, so it tried to send this to the dispatcher's inbox instead, and it may have reached it. Check its inbox before you send it again.");
+    expect(uncertain).not.toMatch(/Not sent|Typed|pane/);
+    expect(deliverySentence({ state: "uncertain", detail: null, route: "inbox", inbox_reason: "cannot_check_input" }, "Ada")).toBe("Not confirmed: the deck couldn't check that its input box was empty, so it tried to send this to Ada's inbox instead, and it may have reached it. Check its inbox before you send it again.");
+    expect(inboxHandoffUncertainWords({ ...ended, state: "uncertain", detail: "out_of_attempts" }, "Ada"), "the inbox's own reason").toBeUndefined();
+    expect(inboxHandoffUncertainWords({ ...ended, state: "queued" }, "Ada")).toBeUndefined();
+    expect(inboxHandoffUncertainWords({ route: "inbox", inboxReason: "no_input_signal", state: "uncertain" }, "Ada")).toBeUndefined();
+    expect(deliverySentence({ state: "queued", detail: null, route: "typed", typed_state: "typing", inbox_reason: "cannot_check_input" }, "Ada")).toBe("Sending to Ada's inbox… (going to its inbox: the deck couldn't check that this agent's input box was empty for two minutes)");
+    expect(cardPressCancellable({ route: "typed", typed_state: "typing", inbox_reason: "cannot_check_input" })).toBe(false);
   });
 
   /// Scenario: a press made with an inbox verb carries no typed state, so it keeps the inbox's words; each route reads as how the press reached its agent, the inbox route with why.
@@ -70,6 +90,7 @@ describe("typed delivery words (issue #2620)", () => {
     expect(typedRouteWords("inbox", "integration_not_connected")).toMatch(/is not connected to the deck/);
     expect(typedRouteWords("inbox", "no_input_signal")).toMatch(/can't see whether this agent's input box is empty/);
     expect(typedRouteWords("inbox", "screen_not_recognised")).toMatch(/doesn't recognise this agent's screen/);
+    expect(typedRouteWords("inbox", "cannot_check_input")).toMatch(/^sent to its inbox: the deck couldn't check that this agent's input box was empty for two minutes/);
     expect(typedRouteWords("inbox", "a_reason_from_a_newer_deck")).toBe("sent to its inbox: the deck can't type into this agent");
     expect(cardTypedLedger({ route: "inbox", inbox_reason: "integration_outdated" })).toEqual({ route: "inbox", inboxReason: "integration_outdated" });
     expect(deliverySentence({ state: "queued", detail: null, route: "inbox", inbox_reason: "integration_outdated" })).toMatch(/\(sent to its inbox: this agent was started with the deck's OpenCode plugin/);

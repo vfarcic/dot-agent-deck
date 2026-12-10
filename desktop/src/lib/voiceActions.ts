@@ -744,6 +744,19 @@ export type VoiceActionContext = {
    */
   pressFleetControl: (text: string) => string | undefined | Promise<string | undefined>;
   /**
+   * PRD #2737 — press a button of the page a dispatcher designed (catalog
+   * version 3's `HtmlPage`): its `data-fleet-prompt` text, exactly, goes to
+   * the dispatcher that composed the page. A click in the page passes a
+   * context bound to that page and button.
+   */
+  pressFleetPageAction: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * PRD #2737 — open a web page a button of the dispatcher's page names
+   * (`data-fleet-open`) in the user's browser. Only an `http` or `https`
+   * address opens.
+   */
+  openFleetPageLink: (url: string) => string | undefined | Promise<string | undefined>;
+  /**
    * PRD #2557 — send again the Fleet control whose text is `text`, after a
    * press of it was not confirmed and may have been sent: a new press with a
    * new request id, so the dispatcher may get the text twice. Refused when
@@ -1021,9 +1034,13 @@ export type VoiceActionEntry = {
    */
   needs: readonly (keyof VoiceActionContext)[];
   run: (...args: never[]) => void;
-  /** Set when `commands.toml` carries a row whose `invoke` names this entry. */
-  voice?: true;
-  /** Why this capability is not a spoken command. Mutually exclusive with `voice`. */
+  /**
+   * `true` when `commands.toml` carries a row whose `invoke` names this entry.
+   * An explicit `false` (PRD #2737) says the same as leaving it out, and still
+   * needs a `no_voice` reason.
+   */
+  voice?: boolean;
+  /** Why this capability is not a spoken command. Mutually exclusive with `voice: true`. */
   no_voice?: string;
 };
 
@@ -1854,6 +1871,30 @@ export const VOICE_ACTIONS = {
     needs: ["pressFleetControl"],
     run: async (context: Pick<VoiceActionContext, "pressFleetControl"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
       const refused = target?.text ? await context.pressFleetControl(target.text) : FLEET_CONTROL_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* PRD #2737 — a button of the page a dispatcher designed in HTML: its
+     declared prompt, exactly, goes to that dispatcher through the same press
+     as a PromptButton's. */
+  pressFleetPageAction: {
+    label: "Press a button of the page a dispatcher designed for its Fleet view",
+    voice: false,
+    no_voice: "the buttons of an agent-designed page are named by the agent in HTML the daemon does not parse, and change with every page it sends, so there is no fixed spoken name a command row could match; the prompt each one sends is shown on hover, and the deck's own Fleet controls and message box stay reachable by voice",
+    needs: ["pressFleetPageAction"],
+    run: async (context: Pick<VoiceActionContext, "pressFleetPageAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.pressFleetPageAction(target.text) : FLEET_CONTROL_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* PRD #2737 — a link button of the page a dispatcher designed: the web page it names opens in the user's browser. */
+  openFleetPageLink: {
+    label: "Open a web page a dispatcher's Fleet page links to in the browser",
+    voice: false,
+    no_voice: "the links of an agent-designed page are named by the agent in HTML the daemon does not parse, and change with every page it sends, so no command row could name one; the issues, pull requests and CI the deck checks itself open by voice through `open_fleet_reference`",
+    needs: ["openFleetPageLink"],
+    run: async (context: Pick<VoiceActionContext, "openFleetPageLink"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.openFleetPageLink(target.text) : "Nothing was opened: the page named no address.";
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
@@ -3216,7 +3257,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pressFleetPageAction" | "openFleetPageLink" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */

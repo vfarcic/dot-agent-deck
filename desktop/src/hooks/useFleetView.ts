@@ -4,6 +4,7 @@ import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, comparableText, fle
 import { isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { followAlso, fleetMessageKey, type FleetMessageEntry } from "../lib/fleetMessages";
 import { createFleetPressStore, type FleetControlIdentity, type FleetForgotten } from "../lib/fleetPresses";
+import { FLEET_PAGE_COMPONENT, fleetWebAddress } from "../lib/fleetPage";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { FleetReferenceTarget } from "../lib/prBrowser";
 import type { FleetDispatcherTarget, VoiceActionContext } from "../lib/voiceActions";
@@ -127,7 +128,7 @@ export interface FleetViewState {
   voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "openFleetReference" | "toggleFleetItem" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain">>;
 }
 
-type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "cancelTypedPress" | "typedPressStatus" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses"> & Partial<Pick<DeckRuntimeState, "fleet">>;
+type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "cancelTypedPress" | "typedPressStatus" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses"> & Partial<Pick<DeckRuntimeState, "fleet" | "openWebPage">>;
 
 /** What the user picked or typed for one dispatcher, and the view (`viewId` and revision) it was done in. */
 interface Held {
@@ -301,7 +302,10 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
      itself is held by its own state, not marked pressed. */
   const decisionOf = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string): FleetDecisionState | undefined => {
     if (!dispatcher.view) return undefined;
-    const decision = fleetDecisionOf(parsedFleetView(dispatcher.view.messages), sourceComponentId);
+    const parsed = parsedFleetView(dispatcher.view.messages);
+    /* PRD #2737 — the buttons of a page the dispatcher designed are independent of each other: a press holds none of them. */
+    if (parsed.byId.get(sourceComponentId)?.component === FLEET_PAGE_COMPONENT) return undefined;
+    const decision = fleetDecisionOf(parsed, sourceComponentId);
     const pressed = decision.filter((id) => controlTaken(deckId, dispatcher, id));
     const inFlight = decision.filter((id) => id !== sourceComponentId && controlUnsettled(deckId, dispatcher, id));
     if (pressed.length === 0 && inFlight.length === 0) return undefined;
@@ -425,7 +429,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     if (mine.length === 0) return undefined;
     const uncertain = mine.filter((entry) => entry.state === "uncertain");
     const last = uncertain[uncertain.length - 1];
-    return { sending: mine.some((entry) => entry.state === "sending"), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}), ...(last?.typed === true ? { typed: true } : {}), ...(last?.forgotten !== undefined ? { forgotten: last.forgotten } : {}) };
+    /* PRD #2737 — the text of the press in flight, which a page's progress shows while the deck has not answered. */
+    const inFlight = mine.filter((entry) => entry.state === "sending").at(-1);
+    return { sending: inFlight !== undefined, ...(inFlight ? { sendingText: inFlight.text } : {}), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}), ...(last?.typed === true ? { typed: true } : {}), ...(last?.forgotten !== undefined ? { forgotten: last.forgotten } : {}) };
   }, [controlOf, store]);
 
   /* Issue #2616 — a dispatcher's message field is keyed by its deck, pane and agent, and by the daemon process that listed it (audit round 2, N1): a new agent in the pane, or a restarted daemon's dispatcher under the same pane and agent id, starts with an empty field and no Restore message. */
@@ -613,6 +619,19 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   /* Issue #2616 (PR #2622 review) — whether an Item's details are open on deck `deckId`, as drawn: voice acts only on what is drawn. */
   const itemOpenOf = useCallback((deckId: string): FleetItemOpen => (dispatcher, itemId) => latest.current.expanded.has(itemKey(deckId, dispatcher, itemId)), [itemKey]);
 
+  /* PRD #2737 — a button of a dispatcher's page that names a web page: only an `http` or `https` address is handed to the user's browser, through the app's own opener. */
+  const openWebPage = useCallback(async (url: string): Promise<string | undefined> => {
+    const address = fleetWebAddress(url);
+    if (address === undefined) return "Nothing was opened: the page's link or button names no http or https address.";
+    const open = latest.current.runtime.openWebPage;
+    if (!open) return "This window cannot open a web page in your browser.";
+    try {
+      return await open(address);
+    } catch (error) {
+      return `Not opened: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }, []);
+
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
     refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
     press: (dispatcher, sourceComponentId, text, values) => press(deckId, dispatcher, sourceComponentId, text, values),
@@ -640,6 +659,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       return control && last !== undefined ? store.failureOf(control, last) : undefined;
     },
     openReference: (dispatcher, componentId) => openReferenceOf(deckId, dispatcher, componentId),
+    openWebPage: (url) => openWebPage(url),
     itemExpanded: (dispatcher, itemId) => expanded.has(itemKey(deckId, dispatcher, itemId)),
     toggleItem: (dispatcher, itemId) => toggleItem(deckId, dispatcher, itemId),
     message: {
@@ -654,10 +674,12 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     },
     restartLost: () => store.lost().filter((entry) => entry.deckId === deckId),
     dismissRestartLost: (requestId) => store.dismissLost(deckId, requestId),
+    pageReceiptDismissed: (_dispatcher, requestId) => store.receiptDismissed(deckId, requestId),
+    dismissPageReceipt: (_dispatcher, requestId) => store.dismissReceipt(deckId, requestId),
     pressRestartLost: (dispatcher, requestId, sourceComponentId, text, values) => pressRestartLost(deckId, dispatcher, requestId, sourceComponentId, text, values),
     sendRestartLost: (dispatcher, requestId) => sendRestartLost(deckId, dispatcher, requestId),
     /* `pressVersion` is read through the store: a press's change redraws its button. */
-  }), [cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
+  }), [openWebPage, cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
 
   /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
   const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {
