@@ -4602,6 +4602,10 @@ pub struct Viewer {
     /// does not say, which counts as showing it: an older client keeps the
     /// agent awake.
     pub shown: Option<bool>,
+    /// Qodo finding 4883751554: the number of the last numbered
+    /// `SetViewerShown` applied to this viewer. One numbered no higher
+    /// arrived late, after a newer one, and is not applied.
+    pub shown_seq: Option<u64>,
 }
 
 /// PRD #2662 M4: what the registry knows of who views an agent, beside its
@@ -20089,6 +20093,7 @@ impl AgentPtyRegistry {
                         geometry: seeded,
                         client_id: client_id.map(str::to_string),
                         shown,
+                        shown_seq: None,
                     },
                 );
                 // Apply BEFORE the snapshot below.
@@ -20274,11 +20279,18 @@ impl AgentPtyRegistry {
 
     /// PRD #2662 M4: viewer `token` of agent `id` is now shown, or hidden.
     /// Showing a sleeping agent wakes it.
+    ///
+    /// Qodo finding 4883751554: an update numbered `seq` no higher than the
+    /// last numbered one applied to this viewer arrived after a newer one (a
+    /// client that gave up waiting on it sent the next one on another
+    /// connection), so it is answered and not applied. An unnumbered update
+    /// is applied as it arrives.
     pub fn set_viewer_shown(
         &self,
         id: &str,
         token: &str,
         shown: bool,
+        seq: Option<u64>,
     ) -> Result<(), AgentPtyError> {
         {
             let mut inner = self.inner.lock();
@@ -20290,6 +20302,12 @@ impl AgentPtyRegistry {
                 .viewers
                 .get_mut(token)
                 .ok_or_else(|| AgentPtyError::NotFound(format!("viewer {token} of {id}")))?;
+            if let Some(seq) = seq {
+                if viewer.shown_seq.is_some_and(|last| seq <= last) {
+                    return Ok(());
+                }
+                viewer.shown_seq = Some(seq);
+            }
             viewer.shown = Some(shown);
             agent.viewing.changed_at = Some(std::time::Instant::now());
         }

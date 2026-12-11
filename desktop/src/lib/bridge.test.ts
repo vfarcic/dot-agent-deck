@@ -359,6 +359,43 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
+  /** Scenario: switch away from agent-1's terminal and the daemon never answers the hide, then switch back to agent-1 while the hide is still waiting (Qodo finding 4883751554). The hide gives up at its deadline, and the show is sent straight after it rather than after a retry wait, so agent-1's terminal ends shown. */
+  it("sends a show at once when the hide before it timed out", async () => {
+    const { TauriDeckBridge, SHOWN_RETRY_FIRST_MS } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    let timeOutHide: (() => void) | undefined;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown" && args?.sessionId === "session-agent-1" && args?.shown === false) {
+        // No reply from the daemon: the Rust side gives up at its deadline.
+        return new Promise((_resolve, reject) => {
+          timeOutHide = () => reject(new Error("the deck did not answer the visibility update in time"));
+        });
+      }
+      return { ok: true };
+    });
+    const agentOneCalls = () => invoke.mock.calls.filter(([command, args]) => command === "desktop_terminal_set_shown" && args.sessionId === "session-agent-1").map(([, args]) => args.shown);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+    const away = bridge.setShownTerminals([on("agent-2")]);
+    await vi.waitFor(() => expect(timeOutHide).toBeDefined());
+    const back = bridge.setShownTerminals([on("agent-1")]);
+    await Promise.resolve();
+    expect(agentOneCalls()).toEqual([false]);
+    timeOutHide?.();
+    await vi.waitFor(() => expect(agentOneCalls()).toEqual([false, true]), { timeout: SHOWN_RETRY_FIRST_MS / 2, interval: 5 });
+    await away;
+    await back;
+    await bridge.dispose();
+  });
+
   // Issue #953's driver tier caught this in the real window: typing
   // `echo dad-driver-…` reached bash as `echo dadd-river-…`. Every keystroke is
   // its own `desktop_terminal_write` command, and Tauri runs each async command

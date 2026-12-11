@@ -3176,6 +3176,15 @@ pub enum AttachRequest {
         id: String,
         viewer: String,
         shown: bool,
+        /// Qodo finding 4883751554: the order the client made this update in,
+        /// larger for a later one. A client that gave up waiting on an update
+        /// sends the next one on a new connection, and the one it gave up on
+        /// can still arrive after it; the daemon applies an update only when
+        /// its number is larger than the last one it applied for this viewer,
+        /// so the latest wins. Absent, the update is applied as it arrives.
+        /// Additive and optional: no [`PROTOCOL_VERSION`] bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     Snapshot {
         id: String,
@@ -10471,12 +10480,15 @@ async fn handle_connection(
             }
             Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
         },
-        AttachRequest::SetViewerShown { id, viewer, shown } => {
-            match registry.set_viewer_shown(&id, &viewer, shown) {
-                Ok(()) => write_resp(&mut stream, &AttachResponse::ok()).await?,
-                Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
-            }
-        }
+        AttachRequest::SetViewerShown {
+            id,
+            viewer,
+            shown,
+            seq,
+        } => match registry.set_viewer_shown(&id, &viewer, shown, seq) {
+            Ok(()) => write_resp(&mut stream, &AttachResponse::ok()).await?,
+            Err(e) => write_resp(&mut stream, &AttachResponse::err(e.to_string())).await?,
+        },
         AttachRequest::FocusGained { client_id } => {
             // PRD #1105: accept the claim through the registry's coalescing
             // gate, which bounds how often claims re-apply sizes, and answer

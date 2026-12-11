@@ -1250,6 +1250,15 @@ pub async fn read_response<R: AsyncRead + Unpin>(
     }
 }
 
+/// Qodo finding 4883751554: the next number for a
+/// [`AttachRequest::SetViewerShown`], larger than every one this process
+/// handed out before. One counter for the process: a viewer belongs to one
+/// client, so its updates are numbered in the order that client made them.
+fn next_shown_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One-shot request/response: send `req`, read one RESP, return it. Used for
 /// non-streaming operations (`list-agents`, `start-agent`, `stop-agent`).
 pub async fn issue_command<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
@@ -6654,12 +6663,19 @@ impl DaemonClient {
     /// [`ShownReport::Withheld`] with nothing sent. A daemon whose
     /// capabilities cannot be read is an error, not a withheld update, so a
     /// caller retries it (Qodo finding 11).
+    ///
+    /// Qodo finding 4883751554: each update is numbered when it is made
+    /// ([`next_shown_seq`]), so a caller that gives up waiting on one and
+    /// sends the next cannot have the one it gave up on undo it by arriving
+    /// late: the daemon applies only the newest it has seen for the viewer.
     pub async fn set_viewer_shown(
         &self,
         id: &str,
         viewer: &str,
         shown: bool,
     ) -> Result<ShownReport, ClientError> {
+        // Numbered before the first await, in the order the caller made it.
+        let seq = next_shown_seq();
         if !self
             .capabilities()
             .await?
@@ -6683,6 +6699,7 @@ impl DaemonClient {
                 id: id.to_string(),
                 viewer: viewer.to_string(),
                 shown,
+                seq: Some(seq),
             },
         )
         .await?;
@@ -7996,6 +8013,7 @@ mod tests {
                 geometry: Some((22, 153)),
                 client_id: desktop.client_id().map(str::to_string),
                 shown: None,
+                shown_seq: None,
             }
         );
         assert_eq!(
@@ -8004,6 +8022,7 @@ mod tests {
                 geometry: Some((42, 58)),
                 client_id: None,
                 shown: None,
+                shown_seq: None,
             },
             "a client that sends no identity is recorded as having none"
         );
@@ -8018,6 +8037,7 @@ mod tests {
                 geometry: Some((30, 120)),
                 client_id: desktop.client_id().map(str::to_string),
                 shown: None,
+                shown_seq: None,
             },
             "a resize moves the viewer's geometry and keeps the client it attached as"
         );
@@ -8311,6 +8331,77 @@ mod tests {
             "the verb is withheld from an older daemon: {ops:?}"
         );
         server.abort();
+    }
+
+    /// Scenario: A client hides a pane, but the daemon is slow to answer, so the client gives up on it and shows the pane again; the show lands first and the late hide arrives after it. The daemon keeps the pane shown, because the hide carries an older update number than the show (Qodo finding 4883751554); an update that carries no number is still applied.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_late_shown_update_does_not_undo_a_newer_one() {
+        let (_dir, path, registry) = spawn_test_server().await;
+        let client = DaemonClient::new(path).with_client_id(generate_client_id());
+        let id = client
+            .start_agent(StartAgentOptions {
+                command: Some("/bin/sh".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("start");
+        let viewer = client
+            .attach_as_viewer_shown(&id, (24, 80), false)
+            .await
+            .expect("a hydrate attach");
+        let token = viewer.viewer().expect("a viewer token").to_string();
+        // Raw requests, so the test, not the client, numbers the updates.
+        let send = |shown: bool, seq: Option<u64>| {
+            let client = client.clone();
+            let id = id.clone();
+            let token = token.clone();
+            async move {
+                let mut request = serde_json::json!({
+                    "op": "set-viewer-shown",
+                    "id": id,
+                    "viewer": token,
+                    "shown": shown,
+                });
+                if let Some(seq) = seq {
+                    request["seq"] = seq.into();
+                }
+                let (mut rd, mut wr) = client.connect().await.expect("connect");
+                crate::daemon_protocol::write_frame(
+                    &mut wr,
+                    crate::daemon_protocol::KIND_REQ,
+                    &serde_json::to_vec(&request).unwrap(),
+                )
+                .await
+                .expect("send");
+                let resp = read_response(&mut rd).await.expect("an answer");
+                assert!(resp.ok, "{shown} #{seq:?}: {:?}", resp.error);
+            }
+        };
+        send(true, Some(2)).await;
+        assert!(registry.shown_by_anyone(&id), "the show is applied");
+        send(false, Some(1)).await;
+        assert!(
+            registry.shown_by_anyone(&id),
+            "a hide numbered before the show it arrived after left the pane hidden"
+        );
+        send(false, Some(3)).await;
+        assert!(!registry.shown_by_anyone(&id), "a newer hide is applied");
+        send(true, None).await;
+        assert!(
+            registry.shown_by_anyone(&id),
+            "an update with no number is applied as it arrives"
+        );
+        drop(viewer);
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A client makes two shown updates. The later one carries the larger update number, so a daemon can tell which is newer whatever order they arrive in (Qodo finding 4883751554).
+    #[test]
+    fn shown_updates_are_numbered_in_the_order_they_are_made() {
+        let first = next_shown_seq();
+        let second = next_shown_seq();
+        assert!(second > first, "{first} then {second}");
     }
 
     /// Audit A2: a daemon that advertises `host-metrics` and answers it with

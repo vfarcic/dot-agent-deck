@@ -5656,6 +5656,14 @@ export class TauriDeckBridge implements DeckBridge {
           wait = SHOWN_RETRY_FIRST_MS;
           continue;
         }
+        // Qodo finding 4883751554: a value that changed while the failed send
+        // was out (one the deck never answered gives up at Rust's deadline) is
+        // sent at once, not after a retry wait. Rust numbers each send, so the
+        // one given up on cannot undo it by reaching the daemon late.
+        if (update.wanted !== shown) {
+          wait = SHOWN_RETRY_FIRST_MS;
+          continue;
+        }
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
             update.cutBackoff = undefined;
