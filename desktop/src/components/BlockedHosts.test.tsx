@@ -11,7 +11,10 @@ vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
 }));
 
-import { AgentOverview, BLOCKED_SEVERAL } from "./AgentOverview";
+import type { PlacedCard } from "../lib/agentCards";
+import type { AgentCardEntry } from "../types";
+import { AgentCardsDeckBody } from "./AgentCardsGrid";
+import { AgentOverview, BLOCKED_NONE, BLOCKED_SEVERAL, cardBlocked } from "./AgentOverview";
 
 const now = Math.floor(Date.now() / 1000);
 const PYPI: BlockedHost = { host: "pypi.org", count: 3, last: now - 40 };
@@ -108,5 +111,77 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
     expect(blockedLineOf([PYPI, DOCS])).toBe("Blocked: pypi.org (+1 more)");
     expect(VOICE_ACTIONS.allowBlockedHost.voice).toBe(true);
     for (const id of ["allowBlockedHostOnDeck", "openBlockedHosts", "closeBlockedHosts"] as const) expect(VOICE_ACTIONS[id].no_voice.length).toBeGreaterThan(40);
+  });
+});
+
+/** A card the daemon lists for agent `agentId` of process `instance`. */
+function cardOf(agentId: string, name: string, instance = "process-a"): PlacedCard {
+  const entry = {
+    key: `pane-${agentId}/${agentId}`,
+    instance_id: instance,
+    pane_id: `pane-${agentId}`,
+    agent_id: agentId,
+    agent_type: null,
+    name,
+    status: "working",
+    needs_you: false,
+    needs_you_reasons: [],
+    group: null,
+    relations: {},
+    report: null,
+    fields: [],
+    questions: [],
+    actions: [],
+    primary_action_id: null,
+    facts: { source: "deck", pull_request: null },
+    revision: 1,
+    updated_at: "2026-12-10T00:00:00Z",
+  } as unknown as AgentCardEntry;
+  return { deckId: "deck-a", entry };
+}
+
+describe("substrate/net/005: blocked hosts in the Cards view (review R11-2)", () => {
+  /** Scenario: the Cards view shows a Substrate coder whose network refused PyPI and a docs site, beside a local reviewer (PRD #2662 M5a review R11-2, CLAUDE.md rule 22). The coder's card carries the table row's "Blocked: pypi.org (+1 more)" and the reviewer's none; clicking the line opens the coder's blocked hosts list through the registry, with the row's own target. */
+  it("shows the Blocked line on the card and opens the same list", () => {
+    const agents = [
+      { id: "1", daemonId: "deck-a", incarnation: "process-a", blockedLine: blockedLineOf([PYPI, DOCS]) },
+      { id: "2", daemonId: "deck-a", incarnation: "process-a" },
+    ];
+    const openBlockedHosts = vi.fn();
+    const controls = { openBlockedHosts };
+    render(<AgentCardsDeckBody deckId="deck-a" cards={[cardOf("1", "coder"), cardOf("2", "reviewer")]} needsYouOnly={false} controls={{} as never} blockedOf={(card) => cardBlocked(agents, card.entry, controls)} />);
+    const lines = screen.getAllByTestId("agent-card-blocked-line");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveTextContent("Blocked: pypi.org (+1 more)");
+    expect(lines[0]!.closest("article")).toHaveTextContent("coder");
+    fireEvent.click(lines[0]!);
+    expect(openBlockedHosts).toHaveBeenCalledWith(AGENT);
+  });
+
+  /** Scenario: the card's Blocked line is looked up as its placement is (PRD #2662 M5a review R11-2): a card of another daemon process's agent under the same id has none, and on a deck that cannot allow hosts the line shows but opens nothing. */
+  it("finds the line for the card's own agent and offers no list without allows", () => {
+    const agents = [{ id: "1", daemonId: "deck-a", incarnation: "process-a", blockedLine: "Blocked: pypi.org" }];
+    expect(cardBlocked(agents, cardOf("1", "coder", "process-b").entry, undefined)).toBeUndefined();
+    expect(cardBlocked(agents, cardOf("1", "coder").entry, undefined)).toEqual({ line: "Blocked: pypi.org", target: AGENT });
+    render(<AgentCardsDeckBody deckId="deck-a" cards={[cardOf("1", "coder")]} needsYouOnly={false} controls={{} as never} blockedOf={(card) => cardBlocked(agents, card.entry, undefined)} />);
+    expect(screen.getByTestId("agent-card-blocked-line").tagName).toBe("SPAN");
+  });
+});
+
+describe("substrate/net/005: a named allow is bound to its agent (review R11-3)", () => {
+  /** Scenario: "allow the blocked site for coder" is said while no deck is selected, so the spoken target names the deck as "" (PRD #2662 M5a review R11-3). The coder's only blocked host is allowed for it alone, bound to the daemon process the voice panel resolved. */
+  it("allows for a named agent when the spoken target names no deck", async () => {
+    const one = await shown([PYPI]);
+    await act(async () => { await one.channel.current!.allowBlockedHost!({ deckId: "", agentId: "1", incarnation: "process-a" }); });
+    expect(one.allow).toHaveBeenCalledWith({ ...AGENT, host: "pypi.org" }, false);
+  });
+
+  /** Scenario: the voice panel resolved "coder" as agent 1 of daemon process A, and the deck has since restarted as process B with another agent under id 1 that has a blocked host (PRD #2662 M5a review R11-3). Nothing is allowed, and voice hears that no agent on screen has a blocked host, instead of the host being allowed for the new process's agent. */
+  it("allows nothing for an agent of a daemon process that is gone", async () => {
+    const stale = await shown([PYPI]);
+    let answer: string | undefined | Promise<string | undefined>;
+    await act(async () => { answer = stale.channel.current!.allowBlockedHost!({ deckId: "deck-a", agentId: "1", incarnation: "process-old" }); });
+    expect(await answer).toBe(BLOCKED_NONE);
+    expect(stale.allow).not.toHaveBeenCalled();
   });
 });

@@ -4,6 +4,7 @@ import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget, type BlockedHostTarget } from "../types";
 import { BlockedHostsDialog } from "./BlockedHostsDialog";
+import type { CardBlocked } from "./AgentCard";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
@@ -1645,9 +1646,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      its last allow came to. */
   const [blockedOpen, setBlockedOpen] = useState<BlockedHostTarget>(); // voice-registry-exempt: which agent's blocked hosts list is open, set by `openBlockedHosts` and `allowBlockedHost`
   const [blockedStatus, setBlockedStatus] = useState<{ text: string; failed: boolean; pending?: boolean }>(); // voice-registry-exempt: what the list's last allow came to, reporting a press
+  /* Review R11-3: an agent is found by the deck its row names (`daemonId`, the
+     key the row and the card pass) and, where the target names one, by its
+     daemon process, so a restarted deck's agent under the same id is not it. */
   const blockedAgent = useCallback((target: Pick<BlockedHostTarget, "deckId" | "agentId" | "incarnation">) => runtime.fleet
-    .find((deck) => deck.connection.deckId === target.deckId)
-    ?.agents.find((one) => one.id === target.agentId && (target.incarnation === undefined || one.incarnation === undefined || one.incarnation === target.incarnation)), [runtime.fleet]);
+    .flatMap((deck) => deck.agents)
+    .find((one) => one.daemonId === target.deckId && one.id === target.agentId && sameProcess(one.incarnation, target.incarnation)), [runtime.fleet]);
   const openBlockedHosts = useCallback((target: BlockedHostTarget) => {
     setBlockedStatus(undefined);
     setBlockedOpen(target);
@@ -1668,11 +1672,15 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     });
   }, [runtime.allowSubstrateHost]);
   const allowBlockedHost = useCallback((target?: Partial<BlockedHostTarget>): string | undefined | Promise<string | undefined> => {
-    const withHosts = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => (one.blockedHosts?.length ?? 0) > 0).map((one) => ({ deckId: deck.connection.deckId ?? one.daemonId, agent: one })));
-    const named = target?.agentId ? withHosts.find((one) => one.agent.id === target.agentId && (target.deckId === undefined || one.deckId === target.deckId)) : undefined;
+    const withHosts = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => (one.blockedHosts?.length ?? 0) > 0).map((one) => ({ deckId: one.daemonId, agent: one })));
+    /* Review R11-3: a spoken command with no deck resolved names it `""`, which
+       is no deck; a target naming a daemon process matches only that process's
+       agent, and the allow is bound to the process the target named. */
+    const named = target?.agentId ? withHosts.find((one) => one.agent.id === target.agentId && (!target.deckId || one.deckId === target.deckId) && sameProcess(one.agent.incarnation, target.incarnation)) : undefined;
     const picked = named ?? (target?.agentId ? undefined : withHosts.length === 1 ? withHosts[0] : undefined);
     if (!picked) return target?.agentId ? BLOCKED_NONE : withHosts.length > 1 ? BLOCKED_SEVERAL : BLOCKED_NONE;
-    const agentTarget: BlockedHostTarget = { deckId: picked.deckId, agentId: picked.agent.id, ...(picked.agent.incarnation ? { incarnation: picked.agent.incarnation } : {}) };
+    const incarnation = target?.incarnation ?? picked.agent.incarnation;
+    const agentTarget: BlockedHostTarget = { deckId: picked.deckId, agentId: picked.agent.id, ...(incarnation ? { incarnation } : {}) };
     const hosts = picked.agent.blockedHosts ?? [];
     const host = target?.host ?? (hosts.length === 1 ? hosts[0].host : undefined);
     /* Host names are not dictated: with several, the list opens to pick one. */
@@ -2116,7 +2124,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const shown = cardsOnScreen(deck);
     const deckId = deck.snapshot.connection.deckId;
     if (shown === undefined || deckId === undefined) return undefined;
-    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry)} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
+    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry)} blockedOf={(card) => cardBlocked(deck.agents, card.entry, runtime.allowSubstrateHost ? blockedRowContext : undefined)} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
   };
   /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
      each dispatcher's view and, below them, its agents that belong to no
@@ -2977,6 +2985,30 @@ function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, ag
  */
 export function cardPlacement(agents: readonly Pick<OverviewAgent, "id" | "incarnation" | "placement">[], entry: Pick<AgentCardEntry, "agent_id" | "instance_id">): string | undefined {
   return agents.find((candidate) => cardIsAgent(entry, candidate))?.placement;
+}
+
+/** Review R11-3 — whether an agent of process `agent` is the one a target bound to process `target` names; either side unknown matches. */
+function sameProcess(agent: string | undefined, target: string | undefined): boolean {
+  return target === undefined || agent === undefined || agent === target;
+}
+
+/**
+ * PRD #2662 M5a (review R11-2) — `entry`'s agent's Blocked line, as its table
+ * row shows it, and what opens the agent's blocked hosts list from the card:
+ * the row's own target, so the card and the row open the same list.
+ */
+export function cardBlocked(
+  agents: readonly Pick<OverviewAgent, "id" | "daemonId" | "incarnation" | "blockedLine">[],
+  entry: Pick<AgentCardEntry, "agent_id" | "instance_id">,
+  controls: Pick<VoiceActionContext, "openBlockedHosts"> | undefined,
+): CardBlocked | undefined {
+  const agent = agents.find((candidate) => cardIsAgent(entry, candidate));
+  if (!agent?.blockedLine) return undefined;
+  return {
+    line: agent.blockedLine,
+    target: { deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) },
+    ...(controls ? { controls } : {}),
+  };
 }
 
 /** One group as the filter leaves it: its matching agents, or a line saying none match. */

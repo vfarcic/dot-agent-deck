@@ -21873,10 +21873,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the DNS stub in a real actor or Substrate applying the rewritten policy (`substrate/kind/004`), or the desktop's list (`substrate/net/005`).
 - **Platform coverage:** linux.
 
-##### substrate/net/005 — The desktop shows a blocked host on the dashboard row and tile, and allows it for the agent, the deck, or by voice.
+##### substrate/net/005 — The desktop shows a blocked host on the dashboard row, the card and the tile, and allows it for the agent, the deck, or by voice.
 - **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, the table both clients read), desktop unit (`desktop/src-tauri/src/agent_view.rs`) and vitest (`desktop/src/components/BlockedHosts.test.tsx`).
 - **Agent:** none.
-- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count, the role hint and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; voice's `allowBlockedHost` allows the only blocked host for the agent alone and opens the list when there are several; the registry entry speaks and the deck allow, open and close carry `no_voice` reasons.
+- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count, the role hint and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; voice's `allowBlockedHost` allows the only blocked host for the agent alone and opens the list when there are several; the Cards view's card carries the same line and opens the same list with the row's target, a card of another daemon process's agent carries none, and the line opens nothing on a deck that cannot allow; a named voice allow whose deck is `""` still finds its agent, and one bound to a daemon process that is gone allows nothing; the registry entry speaks and the deck allow, open and close carry `no_voice` reasons.
 - **Does not assert:** the Tauri command against a live daemon (`substrate/net/004` drives the same request from the TUI and the CLI).
 - **Platform coverage:** mac+linux+windows.
 

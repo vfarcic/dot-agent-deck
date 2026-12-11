@@ -1977,6 +1977,10 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .agent-card-foot { flex: none; height: 22px; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .agent-card-foot > .agent-card-rollup-block { flex: 1 1 auto; min-width: 0; }
 .agent-card-foot-actions { flex: none; margin-left: auto; }
+/* PRD #2662 M5a (review R11-2) — the Blocked line, in red as the table row's, cut to the row so it never resizes a card. */
+.agent-card-blocked { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.agent-card-blocked-line { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+span.agent-card-blocked-line { cursor: default; }
 /* PR #2491 review — one box around every set of action icons, drawn the same on a card, in the selection bar and in an overlay's batch row, so the actions are found in the same place everywhere; each icon keeps its own outline and focus ring inside it. */
 .action-icon-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; justify-self: start; width: fit-content; min-width: 0; max-width: 100%; padding: 1px; border: 1px solid var(--teal-rim); border-radius: 6px; background: var(--teal-soft); }
 .agent-card-action-icons { flex: none; flex-wrap: nowrap; }
