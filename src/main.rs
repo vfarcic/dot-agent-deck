@@ -1991,15 +1991,55 @@ fn delegate_verdict(
             dot_agent_deck::state::busy_worker_remedy()
         ));
     }
-    if resp.unresolved_roles.is_empty() {
+    // Issue #929 (review R7): a role whose on-demand instance did not start
+    // is named with the reason, not with the causes of reaching no worker.
+    let start_failed: Vec<&str> = resp
+        .instance_start_failures
+        .iter()
+        .map(|failure| failure.role.as_str())
+        .collect();
+    if !resp.instance_start_failures.is_empty() {
+        let reasons: Vec<String> = resp
+            .instance_start_failures
+            .iter()
+            .map(|failure| {
+                format!(
+                    "{}: {}",
+                    dot_agent_deck::untrusted_text::escape_control_and_bidi(&failure.role),
+                    dot_agent_deck::untrusted_text::escape_control_and_bidi(&failure.error)
+                )
+            })
+            .collect();
+        let delivered = if resp.delivered.is_empty() {
+            String::new()
+        } else {
+            format!(" It WAS delivered to: {}.", resp.delivered.join(", "))
+        };
+        notes.insert(
+            0,
+            format!(
+                "Warning: delegate from pane {pane_id} could not start a new instance of \
+                 role(s): {}.{delivered} Retry only the roles that missed.",
+                reasons.join("; ")
+            ),
+        );
+    }
+    let unresolved_roles: Vec<&str> = resp
+        .unresolved_roles
+        .iter()
+        .map(String::as_str)
+        .filter(|role| !start_failed.contains(role))
+        .collect();
+    if unresolved_roles.is_empty() {
         return DelegateVerdict {
             // A reply with `busy` and an empty `delivered` but no `error` is not
             // one this daemon writes; if one arrives, nothing landed.
-            failed: resp.delivered.is_empty() && !resp.busy.is_empty(),
+            failed: resp.delivered.is_empty()
+                && (!resp.busy.is_empty() || !start_failed.is_empty()),
             message: (!notes.is_empty()).then(|| notes.join("\n")),
         };
     }
-    let unresolved = resp.unresolved_roles.join(", ");
+    let unresolved = unresolved_roles.join(", ");
     // The five causes, stated as the five causes rather than as the one that
     // happens to be most common. Issue #554 added the fourth: the daemon routes
     // by the role name a pane was started with, so a role renamed in the toml
@@ -6164,6 +6204,28 @@ mod tests {
             serde_json::from_str(r#"{"kind":"delegate","delivered":["coder"]}"#).unwrap();
         assert!(old.blocked.is_empty());
         assert!(delegate_verdict("pane-1", &old).message.is_none());
+    }
+
+    /// Issue #929 (review R7): from an on-demand orchestration, a role whose
+    /// instance did not start beside one that did is reported with its start
+    /// error, not as a role that reached no worker.
+    #[test]
+    fn delegate_verdict_names_why_an_instance_did_not_start() {
+        let mut resp = reply(&["reviewer-1"], &["coder"], None);
+        resp.instance_start_failures = vec![dot_agent_deck::event::InstanceStartFailure {
+            role: "coder".into(),
+            error: "failed to start `coder-1`: no such command".into(),
+        }];
+        let v = delegate_verdict("pane-1", &resp);
+        assert!(!v.failed, "reviewer-1 has the task: exit 0");
+        let msg = v.message.expect("the failed start must be reported");
+        assert!(
+            msg.contains("could not start a new instance")
+                && msg.contains("coder: failed to start `coder-1`: no such command")
+                && msg.contains("It WAS delivered to: reviewer-1"),
+            "{msg}"
+        );
+        assert!(!msg.contains("reached no worker"), "{msg}");
     }
 
     /// Issue #580: a busy worker beside a delivered one is a partial outcome.

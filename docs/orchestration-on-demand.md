@@ -62,9 +62,7 @@ You can also ask the orchestrator in its pane: for "list your instances" it runs
 
 When the orchestrator's conversation is compacted or cleared, the instructions the deck sends it again include the instances that are open, with each one's role and state ([When the orchestrator's conversation is compacted or cleared](orchestration.md#when-the-orchestrators-conversation-is-compacted-or-cleared) lists which agents get them).
 
-When the deck's daemon restarts, every instance that was open comes back under its name, as other agents come back ([Interrupted Work](interrupted-work.md)), whether or not it had a task in progress. `instance list` and `instance close` wait until the restart has brought the instances back before answering.
-
-A known limitation: after a restart, a new instance can be given the name of one that was closed before the restart, when the closed one had the highest number of its role. A name the orchestrator closed earlier can then belong to a new instance that knows nothing of the old one's work.
+When the deck's daemon restarts, every instance that was open comes back under its name, as other agents come back ([Interrupted Work](interrupted-work.md)), whether or not it had a task in progress. Until they are back, `instance list` and `instance close` keep asking for up to a minute before they answer, the instructions sent after a compaction say the list may be incomplete and name the instances still coming back, and a new instance does not take the name of one coming back. Numbering continues across the restart: when you closed `reviewer-2` before it, the next instance of `reviewer` is `reviewer-3`, not a second `reviewer-2`.
 
 ## When the daemon is older than the mode
 

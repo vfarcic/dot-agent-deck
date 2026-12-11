@@ -4168,11 +4168,17 @@ pub(crate) enum ReportPost {
 /// instance. The deck never closes an instance on its own, so the
 /// orchestrator is told, with every report, that this one is still open and
 /// how to reuse or close it.
+///
+/// Audit A4: the name is a role label from the project config, so in the two
+/// commands it is quoted for a POSIX shell, and in the sentence it is kept to
+/// one line with no terminal controls.
 pub(crate) fn instance_stays_open_notice(instance: &str) -> String {
+    let shown = crate::untrusted_text::escape_control_and_bidi(instance);
+    let word = crate::platform::paths::shell_quote_if_needed(&shown);
     format!(
-        " Instance {instance} stays open until closed (dot-agent-deck daemon report): send it \
-         a follow-up with `dot-agent-deck delegate --to {instance}`, or close it with \
-         `dot-agent-deck instance close {instance}` once you no longer need it."
+        " Instance {shown} stays open until closed (dot-agent-deck daemon report): send it \
+         a follow-up with `dot-agent-deck delegate --to {word}`, or close it with \
+         `dot-agent-deck instance close {word}` once you no longer need it."
     )
 }
 
@@ -13703,7 +13709,10 @@ pub async fn handle_attested_delegate(
 ) -> crate::event::DelegateResponse {
     // Issue #929: from an on-demand orchestration, each role named starts a
     // new instance first, and the delegate is then routed to the instances.
-    let signal = match on_demand::start_on_demand_instances(
+    let on_demand::OnDemandStart {
+        signal,
+        start_failures,
+    } = match on_demand::start_on_demand_instances(
         signal,
         state,
         registry,
@@ -13712,12 +13721,12 @@ pub async fn handle_attested_delegate(
     )
     .await
     {
-        Ok(signal) => signal,
+        Ok(start) => start,
         Err(response) => return *response,
     };
     let (guard, configs) =
         read_guard_with_project_configs(state, |s| s.delegate_config_dirs(&signal, registry)).await;
-    let response = guard
+    let mut response = guard
         .handle_attested_delegate_with_configs(
             signal,
             registry,
@@ -13741,6 +13750,9 @@ pub async fn handle_attested_delegate(
             "delegate: replying before every task was posted (a respawn is still under way)"
         );
     }
+    // Issue #929 (review R7): a role whose instance did not start is in
+    // `unresolved_roles`; the reply also says why.
+    response.instance_start_failures = start_failures;
     response
 }
 

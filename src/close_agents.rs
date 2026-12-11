@@ -968,9 +968,7 @@ async fn facts(
     // another — so closing it alone strands nothing.
     let strands = strands
         && !match members[0].record.pane_id_env.as_deref() {
-            Some(pane) => {
-                crate::state::on_demand::pane_is_on_demand_instance(state, registry, pane).await
-            }
+            Some(pane) => crate::state::on_demand::pane_is_on_demand_instance(state, pane).await,
             None => false,
         };
     (

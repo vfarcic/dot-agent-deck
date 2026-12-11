@@ -3554,6 +3554,15 @@ pub const GATED_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs
 /// The longest line [`send_gated`] reads.
 const GATED_MAX_LINE: usize = 64 * 1024;
 
+/// Issue #929 (audit A3): the longest answer to an `instance list` or
+/// `instance close` the CLI reads. A list names every open instance of an
+/// orchestration, and the deck sets no limit on how many there are, so
+/// [`GATED_MAX_LINE`] could cut one short; the daemon refuses a list longer
+/// than this with [`crate::state::on_demand::instance_code::REPLY_TOO_LARGE`]
+/// rather than send a line the CLI would not read. 1 MiB holds thousands of
+/// instances under ordinary role names, more agents than one machine runs.
+pub const INSTANCE_REPLY_MAX_LINE: usize = 1024 * 1024;
+
 /// PRD #1666 part 3, round 5 (plan D1): ask the daemon, on one connection,
 /// whether it serves a verb (`question`), and send `mutation` on the same
 /// connection only when `confirms` accepts the answer. It never reconnects,
@@ -3583,6 +3592,29 @@ pub fn send_gated_at(
     confirms: impl Fn(&str) -> Result<(), Option<(String, String)>>,
     question_wait: std::time::Duration,
     reply_wait: std::time::Duration,
+) -> Gated {
+    send_gated_at_within(
+        path,
+        question,
+        mutation,
+        confirms,
+        question_wait,
+        reply_wait,
+        GATED_MAX_LINE,
+    )
+}
+
+/// [`send_gated_at`] reading an answer of at most `reply_max_line` bytes
+/// rather than [`GATED_MAX_LINE`], for a verb whose answer is a list
+/// (issue #929's `instance list`, [`INSTANCE_REPLY_MAX_LINE`]).
+pub fn send_gated_at_within(
+    path: &std::path::Path,
+    question: &str,
+    mutation: &str,
+    confirms: impl Fn(&str) -> Result<(), Option<(String, String)>>,
+    question_wait: std::time::Duration,
+    reply_wait: std::time::Duration,
+    reply_max_line: usize,
 ) -> Gated {
     let not_confirmed = |why| Gated::NotConfirmed { refusal: None, why };
     // Each wait is a deadline for its whole exchange, not a timeout per read
@@ -3628,7 +3660,7 @@ pub fn send_gated_at(
     {
         return Gated::Unconfirmed("the report could not be written whole");
     }
-    match read_gated_line(&mut client, reply_deadline) {
+    match read_gated_line_within(&mut client, reply_deadline, reply_max_line) {
         Ok(Some(line)) => Gated::Reply(line),
         Ok(None) => Gated::Unconfirmed("the daemon closed the connection with no answer"),
         Err(_) => Gated::Unconfirmed("no answer within the wait"),
@@ -3741,6 +3773,15 @@ fn read_gated_line(
     client: &mut crate::platform::ipc::IpcClient,
     deadline: std::time::Instant,
 ) -> std::io::Result<Option<String>> {
+    read_gated_line_within(client, deadline, GATED_MAX_LINE)
+}
+
+/// [`read_gated_line`] for a line of at most `max_line` bytes.
+fn read_gated_line_within(
+    client: &mut crate::platform::ipc::IpcClient,
+    deadline: std::time::Instant,
+    max_line: usize,
+) -> std::io::Result<Option<String>> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -3758,7 +3799,7 @@ fn read_gated_line(
                     std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8")
                 });
             }
-            _ if line.len() >= GATED_MAX_LINE => {
+            _ if line.len() >= max_line => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "the line is too long",
@@ -3888,7 +3929,15 @@ pub fn send_instance_request(request: &crate::event::InstanceRequest) -> Gated {
             why: "the request could not be encoded",
         };
     };
-    send_gated(&question, &mutation, confirms_on_demand_instances)
+    send_gated_at_within(
+        &client_socket_path(),
+        &question,
+        &mutation,
+        confirms_on_demand_instances,
+        GATED_QUESTION_WAIT,
+        GATED_REPLY_WAIT,
+        INSTANCE_REPLY_MAX_LINE,
+    )
 }
 
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook

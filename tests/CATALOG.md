@@ -7665,6 +7665,15 @@ without depending on the config struct API.
 - **Does not assert:** an omitted flag, which orchestration/on-demand/001 covers, real-agent operation, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
+##### orchestration/on-demand/014 — A restored instance is an instance before anything lists it, and a closed number is not reused after a restart.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** bare synthetic `devin` executables run the shell orchestrator and reviewer command loops, as in orchestration/on-demand/011; no genuine agent binary or credential.
+- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and finish reviewer-1's task; after the restart, with no `instance list` run, a follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears.
+- **Test:** `on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it`.
+- **Does not assert:** a delegate sent while the restore is still bringing agents back (the daemon's reservation of those names is unit-tested in `src/state_on_demand.rs`), real-agent conversation resumption or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
 ### Orchestration delegation
 
 #### orchestration/delegate

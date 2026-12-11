@@ -9376,6 +9376,24 @@ async fn handle_connection(
                     // broadcast, and one that does not see it registers and
                     // announces nothing — it would re-create a role and a card
                     // for a pane already closed.
+                    // Issue #929 (review R1): a client that starts an
+                    // on-demand instance again under its name (a saved
+                    // session reopened) has it adopted as the instance it is
+                    // as it is registered; the config is read before the
+                    // guard is taken.
+                    let instance_names = match orchestration_meta.as_ref() {
+                        Some(meta) => {
+                            crate::state::on_demand::instance_role_names_for(
+                                meta.orchestration_cwd
+                                    .as_deref()
+                                    .or(cwd_for_state.as_deref()),
+                                &meta.name,
+                                &meta.role_name,
+                            )
+                            .await
+                        }
+                        None => None,
+                    };
                     registry.before_role_registration().await;
                     {
                         let mut state = state.write().await;
@@ -9406,6 +9424,9 @@ async fn handle_connection(
                                     identity.clone(),
                                     cwd_for_state.as_deref(),
                                 );
+                                if let Some(names) = instance_names.as_ref() {
+                                    state.adopt_restored_instances(&identity, names);
+                                }
                                 // Issue #697: outside cards the registration
                                 // dropped leave every attached client's view too.
                                 state.announce_unproven_evictions(&event_tx);

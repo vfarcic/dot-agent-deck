@@ -3101,6 +3101,24 @@ pub struct DelegateResponse {
     /// older CLI ignores the key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivered_panes: Vec<DeliveredPane>,
+    /// Issue #929 (review R7): from an on-demand orchestration, the roles
+    /// whose new instance did not start while another role's did, with why.
+    /// Such a role is also in [`Self::unresolved_roles`], so a CLI that
+    /// predates this field still reports it as reaching no worker; this one
+    /// prints the reason instead. Additive on the hook socket like every
+    /// field of this reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_start_failures: Vec<InstanceStartFailure>,
+}
+
+/// Issue #929: one role whose on-demand instance a delegate could not start.
+/// See [`DelegateResponse::instance_start_failures`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceStartFailure {
+    /// The `--to` role the instance was to be of.
+    pub role: String,
+    /// Why it did not start.
+    pub error: String,
 }
 
 /// Issue #545: one worker pane a delegate was dispatched to. See
@@ -3170,6 +3188,7 @@ impl Default for DelegateResponse {
             blocked: Vec::new(),
             message_ids: Vec::new(),
             delivered_panes: Vec::new(),
+            instance_start_failures: Vec::new(),
         }
     }
 }

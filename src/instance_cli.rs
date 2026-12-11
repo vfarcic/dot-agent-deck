@@ -80,7 +80,38 @@ fn send(action: InstanceAction, verb: &str) -> Result<InstanceReply, CliOutput> 
         action,
         timestamp: chrono::Utc::now(),
     };
-    reply_of(crate::hook::send_instance_request(&request), verb)
+    // Audit A5: while the deck's automatic restore is still bringing the
+    // orchestration's agents back, the daemon answers at once that it is,
+    // rather than hold the connection; ask again until it has, or until
+    // `RESTORING_RETRY_WAIT` has passed, when that answer is printed.
+    let deadline = std::time::Instant::now() + RESTORING_RETRY_WAIT;
+    loop {
+        let sent = crate::hook::send_instance_request(&request);
+        if is_restoring(&sent) && std::time::Instant::now() + RESTORING_RETRY_INTERVAL < deadline {
+            std::thread::sleep(RESTORING_RETRY_INTERVAL);
+            continue;
+        }
+        return reply_of(sent, verb);
+    }
+}
+
+/// How long `instance list` and `instance close` keep asking while the
+/// daemon answers [`crate::state::on_demand::instance_code::RESTORING`].
+const RESTORING_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long they wait between two such asks.
+const RESTORING_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether `sent` is the daemon's answer that its automatic restore is still
+/// bringing the orchestration's agents back.
+fn is_restoring(sent: &Gated) -> bool {
+    let Gated::Reply(line) = sent else {
+        return false;
+    };
+    serde_json::from_str::<InstanceReply>(line.trim()).is_ok_and(|reply| {
+        !reply.ok
+            && reply.code.as_deref() == Some(crate::state::on_demand::instance_code::RESTORING)
+    })
 }
 
 /// What a gated send's outcome means for `verb`: the daemon's accepted
@@ -187,6 +218,36 @@ fn escape(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::event::InstanceState;
+
+    /// Audit A5: only the daemon's `restoring` refusal is asked again; any
+    /// other answer, or no answer, is final.
+    #[test]
+    fn only_a_restoring_answer_is_asked_again() {
+        let restoring = serde_json::to_string(&InstanceReply::refused(
+            crate::state::on_demand::instance_code::RESTORING,
+            "the deck is still bringing back reviewer-1 after its restart",
+        ))
+        .unwrap();
+        assert!(is_restoring(&Gated::Reply(restoring.clone())));
+        let unknown = serde_json::to_string(&InstanceReply::refused(
+            crate::state::on_demand::instance_code::UNKNOWN_INSTANCE,
+            "no such instance",
+        ))
+        .unwrap();
+        assert!(!is_restoring(&Gated::Reply(unknown)));
+        let listed = serde_json::to_string(&InstanceReply {
+            ok: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!is_restoring(&Gated::Reply(listed)));
+        assert!(!is_restoring(&Gated::Unconfirmed(
+            "no answer within the wait"
+        )));
+        // Once the wait is over, the answer is printed with its code.
+        let printed = reply_of(Gated::Reply(restoring), "instance list").unwrap_err();
+        assert!(printed.stderr.contains("[restoring]"), "{}", printed.stderr);
+    }
 
     fn entry(name: &str, state: InstanceState) -> InstanceEntry {
         InstanceEntry {
