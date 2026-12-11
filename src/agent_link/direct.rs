@@ -246,19 +246,52 @@ impl DirectSleeper {
     }
 
     /// `SIGCONT` the host and the agent's group, when a suspend stopped
-    /// them.
+    /// them. Review A5-5: the group is continued only while this machine's
+    /// own process table still shows it as the host's agent.
     pub fn thaw(&self) {
         let Some(pgid) = self.frozen.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return;
         };
-        // SAFETY: `kill(2)` with a signal that only resumes; the host is our
-        // own child, not yet reaped, and the group is the one we stopped.
+        // SAFETY: `kill(2)` with a signal that only resumes, on the host,
+        // our own child, not yet reaped.
         unsafe {
             libc::kill(self.host_pid as libc::pid_t, libc::SIGCONT);
-            libc::kill(-pgid, libc::SIGCONT);
+        }
+        if self.agent_group(pgid).is_ok() {
+            // SAFETY: as above, on a group this machine's process table
+            // shows is led by a descendant of the host.
+            unsafe {
+                libc::kill(-pgid, libc::SIGCONT);
+            }
         }
     }
+
+    /// Review A5-5: `pgid` checked on this machine's own process table, not
+    /// on the host's word: a group whose leader (pid `pgid`) leads it and
+    /// descends from this sleeper's host, our own child.
+    fn agent_group(&self, pgid: i32) -> Result<(), String> {
+        if pgid <= 1 {
+            return Err("the agent's process group is not known".into());
+        }
+        // SAFETY: `getpgid(2)` only reads.
+        if unsafe { libc::getpgid(pgid as libc::pid_t) } != pgid as libc::pid_t {
+            return Err("the agent's process group has no leader here".into());
+        }
+        let mut at = pgid as u32;
+        for _ in 0..MAX_AGENT_DEPTH {
+            match crate::platform::proc::parent_pid_of(at) {
+                Some(up) if up == self.host_pid => return Ok(()),
+                Some(up) if up > 1 && up != at => at = up,
+                _ => break,
+            }
+        }
+        Err("the agent's process group is not the host's agent".into())
+    }
 }
+
+/// Review A5-5: how far below its host the stand-in looks for an agent's
+/// group leader (the host starts it directly, under at most a shell).
+const MAX_AGENT_DEPTH: usize = 8;
 
 impl super::transport::Sleeper for DirectSleeper {
     fn suspend(
@@ -270,19 +303,36 @@ impl super::transport::Sleeper for DirectSleeper {
                 .agent_pgid
                 .filter(|pgid| *pgid > 1)
                 .ok_or("the agent's process group is not known")?;
-            if hint.host_pid.is_some_and(|pid| pid != self.host_pid) {
-                return Err("the process table is another host's".to_string());
+            // Review A5-5: the hint must name this host, and the group must
+            // be its agent's on this machine's own process table.
+            if hint.host_pid != Some(self.host_pid) {
+                return Err("the process table is not this host's".to_string());
             }
-            std::fs::write(
-                self.dir.join(crate::agent_host::E2E_DROP_LINK_FILE),
-                "asleep",
-            )
-            .map_err(|e| format!("the host could not be held: {e}"))?;
-            // SAFETY: `kill(2)` on the agent's group, which the host started
-            // and reported, and on the host, our own child, not yet reaped.
-            unsafe {
-                libc::kill(-pgid, libc::SIGSTOP);
-                libc::kill(self.host_pid as libc::pid_t, libc::SIGSTOP);
+            self.agent_group(pgid)?;
+            let drop_link = self.dir.join(crate::agent_host::E2E_DROP_LINK_FILE);
+            std::fs::write(&drop_link, "asleep")
+                .map_err(|e| format!("the host could not be held: {e}"))?;
+            // SAFETY: `kill(2)` on the agent's group, checked just above to
+            // be led by a descendant of the host, and on the host, our own
+            // child, not yet reaped.
+            let group = unsafe { libc::kill(-pgid, libc::SIGSTOP) };
+            if group != 0 {
+                let _ = std::fs::remove_file(&drop_link);
+                return Err(format!(
+                    "the agent could not be stopped: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            // SAFETY: as above.
+            let host = unsafe { libc::kill(self.host_pid as libc::pid_t, libc::SIGSTOP) };
+            if host != 0 {
+                let why = std::io::Error::last_os_error();
+                // SAFETY: continues the group stopped just above.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGCONT);
+                }
+                let _ = std::fs::remove_file(&drop_link);
+                return Err(format!("the agent host could not be stopped: {why}"));
             }
             *self.frozen.lock().unwrap_or_else(|e| e.into_inner()) = Some(pgid);
             self.write_state("suspended")
@@ -349,21 +399,35 @@ mod e2e_only_tests {
     /// host, holds the link, and says so in its state file; a resume with a
     /// failure written fails with it and leaves them stopped; a resume
     /// without one continues them and lets the link go; the cleanup's thaw
-    /// continues a host left asleep.
+    /// continues a host left asleep. Review A5-5: a hint that does not name
+    /// this host, or names a group that is not the host's agent on this
+    /// machine, stops nothing.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_stand_in_sleeper_stops_and_continues_the_agent_and_its_host() {
         use crate::agent_link::transport::{Sleeper, SuspendHint};
+        use std::io::BufRead;
         use std::os::unix::process::CommandExt;
         let dir = crate::test_temp::tempdir().unwrap();
-        let spawn = || {
-            std::process::Command::new("sleep")
-                .arg("60")
-                .process_group(0)
-                .spawn()
-                .unwrap()
-        };
-        let (mut host, mut agent) = (spawn(), spawn());
+        // The host starts its agent in a group of its own (job control),
+        // as the agent host does, and says its pid.
+        let mut host = std::process::Command::new("sh")
+            .args(["-c", "set -m; sleep 60 & echo $!; exec sleep 60"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(host.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let agent: u32 = line.trim().parse().unwrap();
+        // A group on this machine that is not the host's agent.
+        let mut stranger = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
         let sleeper = DirectSleeper::new(host.id(), dir.path().to_path_buf());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -371,7 +435,7 @@ mod e2e_only_tests {
             .unwrap();
         let hint = SuspendHint {
             host_pid: Some(host.id()),
-            agent_pgid: Some(agent.id() as i32),
+            agent_pgid: Some(agent as i32),
         };
         let state = || std::fs::read_to_string(dir.path().join(SLEEP_STATE_FILE)).unwrap();
         let held = || {
@@ -386,9 +450,27 @@ mod e2e_only_tests {
                 .is_err(),
             "no group known: it stays awake"
         );
+        for wrong in [
+            SuspendHint {
+                host_pid: None,
+                agent_pgid: Some(agent as i32),
+            },
+            SuspendHint {
+                host_pid: Some(host.id()),
+                agent_pgid: Some(stranger.id() as i32),
+            },
+        ] {
+            assert!(
+                runtime.block_on(sleeper.suspend(wrong)).is_err(),
+                "{wrong:?} stops nothing"
+            );
+        }
+        assert_ne!(proc_state(stranger.id()), 'T', "the stranger runs on");
+        assert!(!held());
+
         runtime.block_on(sleeper.suspend(hint)).unwrap();
         wait_state(host.id(), 'T');
-        wait_state(agent.id(), 'T');
+        wait_state(agent, 'T');
         assert_eq!(state(), "suspended");
         assert!(held(), "the link is held while asleep");
 
@@ -401,24 +483,24 @@ mod e2e_only_tests {
             runtime.block_on(sleeper.resume()),
             Err("the cluster has no room for the agent".to_string())
         );
-        assert_eq!(
-            proc_state(agent.id()),
-            'T',
-            "a failed resume leaves it asleep"
-        );
+        assert_eq!(proc_state(agent), 'T', "a failed resume leaves it asleep");
         std::fs::remove_file(dir.path().join(RESUME_FAIL_FILE)).unwrap();
         runtime.block_on(sleeper.resume()).unwrap();
         wait_state(host.id(), 'S');
-        wait_state(agent.id(), 'S');
+        wait_state(agent, 'S');
         assert_eq!(state(), "running");
         assert!(!held(), "the link is let go");
 
         runtime.block_on(sleeper.suspend(hint)).unwrap();
-        wait_state(agent.id(), 'T');
+        wait_state(agent, 'T');
         sleeper.thaw();
         wait_state(host.id(), 'S');
-        wait_state(agent.id(), 'S');
-        for child in [&mut host, &mut agent] {
+        wait_state(agent, 'S');
+        // SAFETY: the agent is the host's child, which the test ends.
+        unsafe {
+            libc::kill(agent as libc::pid_t, libc::SIGKILL);
+        }
+        for child in [&mut host, &mut stranger] {
             let _ = child.kill();
             let _ = child.wait();
         }

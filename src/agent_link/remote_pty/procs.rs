@@ -63,11 +63,16 @@ impl ProcsAsker {
     pub(crate) fn reply(&self, reply: ProcsReply) {
         let waiter = {
             let mut state = self.lock();
-            state.last = crate::agent_link::transport::SuspendHint {
-                host_pid: reply.host_pid,
-                agent_pgid: reply.agent_pgid,
-            };
-            state.waiting.remove(&reply.req)
+            let waiter = state.waiting.remove(&reply.req);
+            // Review A5-5: only an answer to a question the daemon asked
+            // updates what a suspend is told; an unsolicited one does not.
+            if waiter.is_some() {
+                state.last = crate::agent_link::transport::SuspendHint {
+                    host_pid: reply.host_pid,
+                    agent_pgid: reply.agent_pgid,
+                };
+            }
+            waiter
         };
         match waiter {
             Some(tx) => {
@@ -152,9 +157,18 @@ mod tests {
         });
         tokio::task::yield_now().await;
         let req = asked(&end).await[0];
-        asker.reply(reply(req + 1));
+        asker.reply(ProcsReply {
+            agent_pgid: Some(99),
+            ..reply(req + 1)
+        });
+        assert_eq!(
+            asker.hint().agent_pgid,
+            None,
+            "review A5-5: an answer to no question tells a suspend nothing"
+        );
         asker.reply(reply(req));
         assert_eq!(waiting.await.unwrap().map(|r| r.req), Some(req));
+        assert_eq!(asker.hint().agent_pgid, Some(10));
 
         let cut = tokio::spawn({
             let asker = Arc::clone(&asker);

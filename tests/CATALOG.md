@@ -21619,9 +21619,9 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Platform coverage:** linux (lane 1); not run on macOS.
 
 ##### substrate/sleep/012 — The desktop shows the daemon which terminals are on screen, shows the sleep badges, and sets `sleep_after` by voice.
-- **Layer:** fast unit (`src/substrate/settings.rs`: every spoken delay is a `sleep_after` the deck accepts), desktop Rust voice table and resolver (`desktop/src-tauri/src/voice/outcome.rs`, `set_agent_sleep` row in `commands.toml`) and vitest (`desktop/src/lib/bridge.test.ts` "tells the daemon which attached terminals are on screen", `desktop/src/components/SubstratePanel.test.tsx` "saves a sleep delay asked for by voice"); the asleep badge in the Playwright docs scene `substrate-team-asleep` (`desktop/screenshots/desktop.shot.ts`).
+- **Layer:** fast unit (`src/substrate/settings.rs`: every spoken delay is a `sleep_after` the deck accepts), desktop Rust voice table and resolver (`desktop/src-tauri/src/voice/outcome.rs`, `set_agent_sleep` row in `commands.toml`) and vitest (`desktop/src/lib/bridge.test.ts` "tells the daemon which attached terminals are on screen" and "tells the daemon a terminal that went warm while attaching is hidden", `desktop/src/components/SubstratePanel.test.tsx` "saves a sleep delay asked for by voice"); the asleep badge in the Playwright docs scene `substrate-team-asleep` (`desktop/screenshots/desktop.shot.ts`).
 - **Agent:** none.
-- **Asserts:** each delay the voice row offers (`off`, `1m`, `5m`, `10m`, `15m`, `30m`, `1h`) is accepted as `sleep_after` and means what its name says; a terminal moved off screen is reported hidden and one brought back is reported shown, each once; "let agents sleep after ten minutes" resolves to `set_agent_sleep` with `10m`, "keep agents awake" to `off`, and a delay nobody said is refused; the Substrate section saves the spoken value on the deck it shows and shows the deck's refusal for one it rejects.
+- **Asserts:** each delay the voice row offers (`off`, `1m`, `5m`, `10m`, `15m`, `30m`, `1h`) is accepted as `sleep_after` and means what its name says; a terminal moved off screen is reported hidden and one brought back is reported shown, each once, and one moved off screen while its attach was in flight is reported hidden once the attach completes (review R5-6); "let agents sleep after ten minutes" resolves to `set_agent_sleep` with `10m`, "keep agents awake" to `off`, and a delay nobody said is refused; the Substrate section saves the spoken value on the deck it shows and shows the deck's refusal for one it rejects.
 - **Does not assert:** the daemon's reading of the signal (`substrate/sleep/006`, `substrate/sleep/008`), or the TUI (`substrate/sleep/013`).
 - **Platform coverage:** mac+linux.
 
@@ -21635,7 +21635,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/sleep/015 — The deck's own inbox waiter neither holds the link busy nor counts as the agent's work.
 - **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper against an agent host served in-process, as `substrate/sleep/003`.
 - **Agent:** none (`/bin/sh` relaying two hook connections from inside the generation).
-- **Asserts:** a hook connection whose first request is `inbox_receipt_wait` (Claude Code's native waiter), held open by the daemon's socket, leaves `link_busy` false, and the link names its opener's host pid (as the host attested it) as the deck's waiter; a second connection carrying an ordinary command and held open makes the link busy, its opener is never named, and its end frees the link.
+- **Asserts:** a hook connection whose first request is `inbox_receipt_wait` (Claude Code's native waiter), held open by the daemon's socket, keeps `link_busy` true and names nothing until the daemon's socket answers with a registration (review A5-2); once admitted it leaves `link_busy` false, and the link names its opener's host pid (as the host attested it) as the deck's waiter; a second connection carrying an ordinary command and held open makes the link busy, its opener is never named, and its end frees the link; when the daemon's side of the waiter ends, nothing is named any more.
 - **Does not assert:** the process check that uses the names (`substrate/sleep/016`), the wake of a sleeping agent for its waiter's batch (`substrate/sleep/017`), or a real Claude Code (`substrate/live/003`).
 - **Platform coverage:** mac+linux.
 
@@ -21651,6 +21651,48 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** arming a once-waiter tells the waker nothing; a message posted for its agent goes to the waiter as a batch and the waker is told that pane and agent once.
 - **Does not assert:** the daemon's waker waking the link (`substrate/sleep/003` covers `RemoteLaunch::wake`; `substrate/live/003` the whole path with a real Claude Code).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/018 — A wake, a resume or a restart counts as activity.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper against an agent host served in-process, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` running `cat`).
+- **Asserts:** a `Person` or `Delivery` wake of an awake agent restarts its quiet time (review R5-1); a woken host's quiet time starts at the wake; a generation started on a session that sleeps (a restart whose old generation already ended) resumes the host and runs on it (review R5-7).
+- **Does not assert:** the monitor's use of the quiet time (`substrate/sleep/021`, `substrate/sleep/022`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/019 — A process table the deck does not read keeps the agent awake, and a deep one is walked once.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), hand-built `ProcsReply` tables.
+- **Agent:** none.
+- **Asserts:** a table longer than `MAX_PROCS`, one listing a pid twice, or one with a name longer than `MAX_COMM_BYTES` gives no baseline and keeps the agent awake as unknown; a 3,000-deep chain under the agent is checked within 500 ms and its bottom process still blocks; a cycle of parents that never reaches the host is not under it (review A5-1).
+- **Does not assert:** the host's own table size.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/020 — A waiter vouches only for what the process table bears out.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `DeckWaiter` and `check_except` over hand-built tables.
+- **Agent:** none.
+- **Asserts:** a waiter chain ending under the agent exempts its processes; a chain naming no agent, not ending under it, broken, or longer than `MAX_WAITER_CHAIN` is never built; a waiter tied to another root, contradicted by the table's parents, or longer than the bound exempts nothing (review A5-2).
+- **Does not assert:** admission of the waiter (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/021 — A sleep decided before activity is refused.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` running `cat`).
+- **Asserts:** `try_sleep_since` with an activity mark taken before a shown pane, mail, a hidden pane or keystrokes is refused and nothing is suspended; a mark with nothing since is taken and the agent sleeps (review R5-2, A5-3).
+- **Does not assert:** the monitor's re-check of its inputs (`substrate/sleep/022`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/022 — The monitor reads its decision again after the round trip, and logs a bounded reason.
+- **Layer:** fast unit (`src/substrate/sleep_monitor.rs`), `recheck` and `describe`.
+- **Agent:** none.
+- **Asserts:** a decision is refused when, by the time the process table arrives, the pane is shown, mail is queued, keystrokes are outstanding, a command is open, the status is busy, the quiet time restarted, or `sleep_after` changed (review R5-2, A5-3); a reason naming 500 processes with control characters and 10,000-character names is one line, with no control characters, at most `MAX_REASON_BYTES`, naming eight and counting the rest (review A5-4).
+- **Does not assert:** a tick against a live registry (`substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/023 — The end of the deck's own waiter is not activity.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), the rig of `substrate/sleep/015`.
+- **Agent:** none (`/bin/sh` relaying a hook connection from inside the generation).
+- **Asserts:** after an admitted waiter's connection ends, as `CONN_LIFETIME` ends it, the agent's quiet time has kept counting rather than restarting (review R5-4).
+- **Does not assert:** the five-minute lifetime itself.
 - **Platform coverage:** mac+linux.
 
 #### substrate/kind
@@ -21739,6 +21781,6 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/live/003 — A sleeping interactive Haiku worker wakes for a delegate and reports completion.
 - **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_team_live.rs`), with the direct host and SIGSTOP/SIGCONT stand-in.
 - **Agent:** interactive Claude Code on claude-haiku-4-5-20251001 using the developer's scratch OAuth login; local shell orchestrator.
-- **Asserts:** Claude completes an initial turn through its real hooks; the unviewed worker's card says Substrate · asleep and its host remains suspended for four seconds; a delegate wakes it before a client shows it; a directive writes a unique sentinel, visibly passes through Thinking, Working/Bash and Idle, and produces a correlated work-done report read in the orchestrator's terminal.
+- **Asserts:** Claude completes an initial turn through its real hooks; the unviewed worker's card says Substrate · asleep and its host remains suspended for four seconds; a delegate wakes it before a client shows it; a directive writes a unique sentinel, visibly passes through Thinking, Working/Bash and Idle, and produces a correlated work-done report read in the orchestrator's terminal; exactly one report for the task arrives, and the worker's inbox has nothing queued, fetched or claimed afterwards (review R5-10).
 - **Does not assert:** real cluster suspension, Substrate's credential gateway, or an in-cluster real agent.
 - **Platform coverage:** mac+linux with an authenticated Claude Code.

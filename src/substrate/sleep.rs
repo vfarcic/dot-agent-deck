@@ -75,6 +75,79 @@ pub enum Awake {
     Unknown(&'static str),
 }
 
+/// Review A5-1: the most processes a table the daemon weighs may list. A
+/// host's table is the host's word, and the agent's own sandbox runs far
+/// fewer; a longer one is not read, and the agent stays awake.
+pub const MAX_PROCS: usize = 4096;
+
+/// Review A5-1: the longest command name a weighed table may carry (the
+/// kernel's own is at most 15 bytes).
+pub const MAX_COMM_BYTES: usize = 64;
+
+/// Review A5-1: the longest process state a weighed table may carry (the
+/// kernel's is one letter).
+const MAX_STATE_BYTES: usize = 8;
+
+/// Review A5-2: the most processes one waiter's connection may vouch for:
+/// the waiter and the wrappers between it and the agent (Claude Code's is
+/// two: `sh -c` and `dot-agent-deck inbox wait`).
+pub const MAX_WAITER_CHAIN: usize = 4;
+
+/// PRD #2662 M4: the deck's own inbox waiter on one of the link's open
+/// connections, as the host attested who opened it and the daemon admitted
+/// it ([`crate::agent_link::remote_pty::RemoteLaunch::deck_waiters`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckWaiter {
+    /// The agent's own process, which the chain ends under.
+    pub root: u32,
+    /// `(pid, ppid)` of the opener and of each ancestor below `root`,
+    /// nearest first, each one's parent the next (the last one's `root`).
+    pub procs: Vec<(u32, u32)>,
+}
+
+impl DeckWaiter {
+    /// A waiter from the host's word on who opened its connection: the
+    /// opener and its ancestors below `root`. `None` when the word ties it
+    /// to no agent, the chain does not reach `root`, breaks (a parent that
+    /// is not the next entry), or is longer than [`MAX_WAITER_CHAIN`]: then
+    /// nothing is vouched for, and the connection counts as a command.
+    pub fn from_chain(root: Option<u32>, chain: &[(u32, u32)]) -> Option<Self> {
+        let root = root?;
+        let at = chain
+            .iter()
+            .take(MAX_WAITER_CHAIN + 1)
+            .position(|&(pid, _)| pid == root)?;
+        if at == 0 || at > MAX_WAITER_CHAIN {
+            return None;
+        }
+        let procs = chain[..at].to_vec();
+        let continuous = procs
+            .iter()
+            .zip(chain[1..=at].iter())
+            .all(|(&(_, ppid), &(up, _))| ppid == up);
+        continuous.then_some(Self { root, procs })
+    }
+
+    /// The pids this waiter vouches for.
+    pub fn pids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.procs.iter().map(|&(pid, _)| pid)
+    }
+}
+
+/// Review A5-1: whether `reply` is a table the daemon weighs: at most
+/// [`MAX_PROCS`] processes, each pid once, and names and states of a size a
+/// real table has. Anything else is the host's word the daemon does not
+/// read, and the agent stays awake.
+fn well_formed(reply: &ProcsReply) -> bool {
+    if reply.procs.len() > MAX_PROCS {
+        return false;
+    }
+    let mut seen = HashSet::with_capacity(reply.procs.len());
+    reply.procs.iter().all(|p| {
+        p.comm.len() <= MAX_COMM_BYTES && p.state.len() <= MAX_STATE_BYTES && seen.insert(p.pid)
+    })
+}
+
 /// Whether the statuses alone let an agent sleep: `Idle`, and
 /// `WaitingForInput` (a prompt waiting for a person costs nothing asleep).
 /// `Waiting` has a command from its turn still running; `Blocked` may clear
@@ -135,27 +208,30 @@ impl Baseline {
     }
 }
 
-/// Every process in `reply` that descends from `host_pid` (not the host).
+/// Every process in `reply` that descends from `host_pid` (not the host),
+/// in the table's order. Review A5-1: one walk down from the host over a
+/// children index, each process visited once, so a deep or cyclic table
+/// costs time in its length, not its square.
 fn descendants(reply: &ProcsReply, host_pid: u32) -> Vec<&ProcInfo> {
-    let parent: HashMap<u32, u32> = reply.procs.iter().map(|p| (p.pid, p.ppid)).collect();
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::with_capacity(reply.procs.len());
+    for p in &reply.procs {
+        if p.pid != p.ppid {
+            children.entry(p.ppid).or_default().push(p.pid);
+        }
+    }
+    let mut under: HashSet<u32> = HashSet::new();
+    let mut next = vec![host_pid];
+    while let Some(at) = next.pop() {
+        for &child in children.get(&at).map(Vec::as_slice).unwrap_or_default() {
+            if child != host_pid && under.insert(child) {
+                next.push(child);
+            }
+        }
+    }
     reply
         .procs
         .iter()
-        .filter(|p| p.pid != host_pid)
-        .filter(|p| {
-            // Walk up the parents; a cycle or a missing parent ends it.
-            let mut at = p.ppid;
-            for _ in 0..parent.len() {
-                if at == host_pid {
-                    return true;
-                }
-                match parent.get(&at) {
-                    Some(&up) if up != at => at = up,
-                    _ => return false,
-                }
-            }
-            false
-        })
+        .filter(|p| under.contains(&p.pid))
         .collect()
 }
 
@@ -163,6 +239,9 @@ fn descendants(reply: &ProcsReply, host_pid: u32) -> Vec<&ProcInfo> {
 /// answer cannot give one: an older host (no `host_pid`), no agent running
 /// (no `agent_pgid`), or the agent's group leader missing from the table.
 pub fn baseline(reply: &ProcsReply) -> Option<Baseline> {
+    if !well_formed(reply) {
+        return None;
+    }
     let host_pid = reply.host_pid?;
     let pgid = reply.agent_pgid?;
     let leader = reply
@@ -184,16 +263,50 @@ pub fn blocking(baseline: &Baseline, reply: &ProcsReply) -> Vec<ProcInfo> {
     blocking_except(baseline, reply, &[])
 }
 
-/// [`blocking`], not counting the processes `deck_waiters` names: the
+/// [`blocking`], not counting the processes `deck_waiters` vouch for: the
 /// deck's own inbox waiter for the pane and the processes between it and
 /// the agent, which wait for the agent's mail rather than do its work.
-fn blocking_except(baseline: &Baseline, reply: &ProcsReply, deck_waiters: &[u32]) -> Vec<ProcInfo> {
+fn blocking_except(
+    baseline: &Baseline,
+    reply: &ProcsReply,
+    deck_waiters: &[DeckWaiter],
+) -> Vec<ProcInfo> {
+    let exempt = vouched_for(reply, deck_waiters);
     descendants(reply, baseline.host_pid)
         .into_iter()
         .filter(|p| p.state != "Z")
         .filter(|p| !baseline.members.contains(&(p.pid, p.start_ticks)))
-        .filter(|p| !deck_waiters.contains(&p.pid))
+        .filter(|p| !exempt.contains(&p.pid))
         .cloned()
+        .collect()
+}
+
+/// Review A5-2: the pids `deck_waiters` vouch for that this table bears
+/// out: a waiter counts only when it ends under the running agent's own
+/// process (the group leader `reply` names), is no longer than
+/// [`MAX_WAITER_CHAIN`], and every process it names is in the table with
+/// the parent it was attested with. A waiter the table does not bear out
+/// vouches for nothing.
+fn vouched_for(reply: &ProcsReply, deck_waiters: &[DeckWaiter]) -> HashSet<u32> {
+    let Some(leader) = reply.agent_pgid.and_then(|g| u32::try_from(g).ok()) else {
+        return HashSet::new();
+    };
+    let parent: HashMap<u32, u32> = reply.procs.iter().map(|p| (p.pid, p.ppid)).collect();
+    deck_waiters
+        .iter()
+        .filter(|w| w.root == leader && !w.procs.is_empty() && w.procs.len() <= MAX_WAITER_CHAIN)
+        .filter(|w| {
+            let continuous = w
+                .procs
+                .iter()
+                .zip(w.procs.iter().skip(1).map(|&(pid, _)| pid).chain([w.root]))
+                .all(|(&(_, ppid), up)| ppid == up);
+            continuous
+                && w.procs
+                    .iter()
+                    .all(|&(pid, ppid)| parent.get(&pid) == Some(&ppid))
+        })
+        .flat_map(DeckWaiter::pids)
         .collect()
 }
 
@@ -203,18 +316,24 @@ pub fn check(baseline: Option<&Baseline>, reply: Option<&ProcsReply>) -> Result<
 }
 
 /// [`check`], not counting the deck's own inbox waiter for the pane
-/// (`deck_waiters`: the pids the host attested for the waiter's connection,
-/// [`crate::agent_link::remote_pty::RemoteLaunch::deck_waiter_pids`]). Claude
-/// Code runs its waiter as a hook command after every turn, so without this
-/// every idle Claude would hold a process the baseline does not know.
+/// (`deck_waiters`: what the host attested for each admitted waiter's
+/// connection, [`crate::agent_link::remote_pty::RemoteLaunch::deck_waiters`],
+/// as far as this table bears it out). Claude Code runs its waiter as a hook
+/// command after every turn, so without this every idle Claude would hold a
+/// process the baseline does not know.
 pub fn check_except(
     baseline: Option<&Baseline>,
     reply: Option<&ProcsReply>,
-    deck_waiters: &[u32],
+    deck_waiters: &[DeckWaiter],
 ) -> Result<(), Awake> {
     let Some(reply) = reply else {
         return Err(Awake::Unknown("the agent host did not answer"));
     };
+    if !well_formed(reply) {
+        return Err(Awake::Unknown(
+            "the agent host's process table is not one the deck reads",
+        ));
+    }
     let Some(baseline) = baseline else {
         return Err(Awake::Unknown("no baseline of the agent's processes"));
     };
@@ -458,30 +577,164 @@ mod tests {
         let wrapper = proc(60, 10, 10, 10, "S", "sh");
         let waiter = proc(61, 60, 10, 10, "S", "dot-agent-deck");
         let idle = table(vec![wrapper.clone(), waiter.clone()]);
+        let named = [
+            DeckWaiter::from_chain(Some(10), &[(61, 60), (60, 10), (10, 1)])
+                .expect("the waiter ends under the agent"),
+        ];
         assert!(
             matches!(check(Some(&base), Some(&idle)), Err(Awake::Processes(_))),
             "unnamed, the waiter keeps it awake"
         );
-        assert_eq!(check_except(Some(&base), Some(&idle), &[61, 60]), Ok(()));
+        assert_eq!(check_except(Some(&base), Some(&idle), &named), Ok(()));
         // A command beside it, in its own session.
         let command = proc(70, 10, 70, 70, "S", "npm");
         let busy = table(vec![wrapper.clone(), waiter.clone(), command]);
-        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&busy), &[61, 60]) else {
+        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&busy), &named) else {
             panic!("the command keeps it awake");
         };
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![70]);
         // A command the wrapper itself started is not the waiter.
         let sibling = proc(62, 60, 62, 62, "S", "server");
         let shared = table(vec![wrapper, waiter, sibling]);
-        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&shared), &[61, 60])
-        else {
+        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&shared), &named) else {
             panic!("the wrapper's other child keeps it awake");
         };
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![62]);
         // Naming does not stand in for an answer.
         assert!(matches!(
-            check_except(Some(&base), None, &[61, 60]),
+            check_except(Some(&base), None, &named),
             Err(Awake::Unknown(_))
+        ));
+    }
+
+    /// Scenario: The daemon is handed process tables it should not trust: one too long, one listing a pid twice, one with an over-long name, and a deep chain and a cycle of parents. It keeps the agent awake for each malformed one, walks the deep and cyclic ones once rather than once per process, and still finds the command at the bottom of the deep one.
+    #[spec("substrate/sleep/019")]
+    #[test]
+    fn sleep_019_a_table_the_deck_does_not_read_keeps_the_agent_awake() {
+        let base = baseline(&table(vec![])).expect("a baseline");
+        let unknown = |reply: &ProcsReply| {
+            matches!(check(Some(&base), Some(reply)), Err(Awake::Unknown(_)))
+                && baseline(reply).is_none()
+        };
+        let long = table(
+            (0..MAX_PROCS as u32)
+                .map(|i| proc(1000 + i, 1, 1, 1, "S", "x"))
+                .collect(),
+        );
+        assert!(unknown(&long), "longer than the deck reads");
+        let twice = table(vec![proc(11, 10, 10, 10, "S", "again")]);
+        assert!(unknown(&twice), "a pid listed twice");
+        let named = table(vec![proc(
+            30,
+            10,
+            30,
+            30,
+            "S",
+            &"n".repeat(MAX_COMM_BYTES + 1),
+        )]);
+        assert!(unknown(&named), "a name no kernel gives");
+
+        // A chain 3000 deep under the agent: one walk, and the command at
+        // its bottom still keeps the agent awake.
+        let mut deep: Vec<ProcInfo> = (0..3000u32)
+            .map(|i| {
+                proc(
+                    2000 + i,
+                    if i == 0 { 10 } else { 1999 + i },
+                    2000,
+                    2000,
+                    "S",
+                    "d",
+                )
+            })
+            .collect();
+        deep.push(proc(9000, 4999, 9000, 9000, "S", "server"));
+        let started = std::time::Instant::now();
+        let Err(Awake::Processes(found)) = check(Some(&base), Some(&table(deep))) else {
+            panic!("the deep chain's processes keep it awake");
+        };
+        assert!(found.iter().any(|p| p.pid == 9000));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "walked once: {:?}",
+            started.elapsed()
+        );
+        // A cycle of parents that never reaches the host is not under it.
+        let cycle = table(vec![
+            proc(80, 81, 80, 80, "S", "a"),
+            proc(81, 80, 80, 80, "S", "b"),
+        ]);
+        assert_eq!(check(Some(&base), Some(&cycle)), Ok(()));
+    }
+
+    /// Scenario: The daemon weighs an idle agent whose admitted inbox waiter the host vouched for, against process tables that do and do not bear that word out. The waiter is not counted only while the table shows each process it names with the parent it was named with, under the running agent; a chain too long, broken, tied to another process, or contradicted by the table vouches for nothing, and the waiter keeps the agent awake.
+    #[spec("substrate/sleep/020")]
+    #[test]
+    fn sleep_020_a_waiter_vouches_only_for_what_the_table_bears_out() {
+        let base = baseline(&table(vec![])).expect("a baseline");
+        let wrapper = proc(60, 10, 10, 10, "S", "sh");
+        let waiter = proc(61, 60, 10, 10, "S", "dot-agent-deck");
+        let idle = table(vec![wrapper.clone(), waiter.clone()]);
+        let good = DeckWaiter::from_chain(Some(10), &[(61, 60), (60, 10), (10, 1)])
+            .expect("a waiter under the agent");
+        assert_eq!(good.pids().collect::<Vec<_>>(), vec![61, 60]);
+        assert_eq!(
+            check_except(Some(&base), Some(&idle), std::slice::from_ref(&good)),
+            Ok(())
+        );
+
+        // What the host's word may not claim.
+        assert_eq!(
+            DeckWaiter::from_chain(None, &[(61, 60), (60, 10)]),
+            None,
+            "no agent"
+        );
+        assert_eq!(
+            DeckWaiter::from_chain(Some(10), &[(61, 60), (60, 1)]),
+            None,
+            "not under the agent"
+        );
+        assert_eq!(
+            DeckWaiter::from_chain(Some(10), &[(61, 59), (60, 10), (10, 1)]),
+            None,
+            "a broken chain"
+        );
+        let long: Vec<(u32, u32)> = (0..=MAX_WAITER_CHAIN as u32)
+            .map(|i| (100 + i, 101 + i))
+            .chain([(100 + MAX_WAITER_CHAIN as u32 + 1, 10), (10, 1)])
+            .collect();
+        assert_eq!(DeckWaiter::from_chain(Some(10), &long), None, "too long");
+
+        // A waiter the table contradicts vouches for nothing.
+        let awake = |named: DeckWaiter, reply: &ProcsReply| {
+            matches!(
+                check_except(Some(&base), Some(reply), &[named]),
+                Err(Awake::Processes(_))
+            )
+        };
+        let other_agent = DeckWaiter {
+            root: 11,
+            procs: vec![(61, 60), (60, 11)],
+        };
+        assert!(
+            awake(other_agent, &idle),
+            "tied to a process that is not the agent"
+        );
+        let reparented = table(vec![proc(60, 1, 60, 60, "S", "sh"), waiter.clone()]);
+        assert!(
+            awake(good.clone(), &reparented),
+            "a parent the table does not show"
+        );
+        let forged = DeckWaiter {
+            root: 10,
+            procs: vec![(61, 60), (60, 10), (62, 61), (63, 62), (64, 63)],
+        };
+        assert!(awake(forged, &idle), "longer than a waiter's chain");
+        let mut no_agent = idle.clone();
+        no_agent.agent_pgid = Some(-1);
+        assert!(matches!(
+            check_except(Some(&base), Some(&no_agent), &[good]),
+            Err(Awake::Processes(_) | Awake::Unknown(_))
         ));
     }
 }

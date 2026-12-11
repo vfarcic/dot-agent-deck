@@ -216,6 +216,41 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
+  /** Scenario: show agent-1's terminal and, while its attach is still on its way, show agent-2's instead (PRD #2662 M4, substrate/sleep/012, review R5-6). Once agent-1's attach completes, the daemon is told its terminal is hidden, so a terminal that went warm mid-attach does not keep its agent awake. */
+  it("tells the daemon a terminal that went warm while attaching is hidden", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    let finishFirst: (() => void) | undefined;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        const result = { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+        if (agentId === "agent-1") {
+          return new Promise((resolve) => {
+            finishFirst = () => resolve(result);
+          });
+        }
+        return result;
+      }
+      return { ok: true };
+    });
+    const shownCalls = () => invoke.mock.calls.filter(([command]) => command === "desktop_terminal_set_shown").map(([, args]) => args);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+
+    const first = bridge.setShownTerminals([on("agent-1")]);
+    await vi.waitFor(() => expect(finishFirst).toBeDefined());
+    await bridge.setShownTerminals([on("agent-2")]);
+    expect(shownCalls()).toEqual([]);
+    finishFirst?.();
+    await first;
+    await vi.waitFor(() => expect(shownCalls()).toEqual([{ sessionId: "session-agent-1", shown: false }]));
+    await bridge.dispose();
+  });
+
   // Issue #953's driver tier caught this in the real window: typing
   // `echo dad-driver-…` reached bash as `echo dadd-river-…`. Every keystroke is
   // its own `desktop_terminal_write` command, and Tauri runs each async command

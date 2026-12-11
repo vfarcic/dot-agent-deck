@@ -35,6 +35,10 @@ use serde::{Deserialize, Serialize};
 ///   the running generation's terminal mode ([`Frame::Mode`]), which the
 ///   deck's doorbell needs before it types into the agent: a version-3 peer
 ///   is never asked, so the doorbell does not type into its agent.
+///
+/// PRD #2662 M4 added [`ProcsReply::host_pid`] without a bump: an optional
+/// field of a link-version-1 frame's JSON body, which an older host omits
+/// (the daemon then keeps its agent awake) and an older daemon ignores.
 pub const LINK_VERSION: u32 = 4;
 
 /// The first link version whose host sends [`Frame::InputDone`].

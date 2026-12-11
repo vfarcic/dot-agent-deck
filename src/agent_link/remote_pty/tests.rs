@@ -2482,6 +2482,121 @@ fn sleep_004_a_stop_while_asleep_does_not_wake_and_a_restart_does() {
     drop((child, reader));
 }
 
+/// Scenario: Start an agent on an in-process host whose launch can sleep, let it be quiet, and then wake it while it is awake, as showing its pane or mail does; separately, end its generation while a restart holds the session, put the session to sleep, and start the next generation. The wake restarts its quiet time, so a sleep due before it is not taken; the new generation wakes the sleeping host and runs on it.
+#[spec("substrate/sleep/018")]
+#[test]
+fn sleep_018_a_wake_or_a_restart_counts_as_activity() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        process_group,
+        ..
+    } = launch
+        .start(start_command("echo first-generation; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "first-generation");
+    wait_link(&launch, LinkState::Connected);
+
+    // Review R5-1: a wake of an awake agent is activity.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(launch.quiet_for().unwrap() >= Duration::from_millis(500));
+    launch.wake(WakeTrigger::Person);
+    assert!(
+        launch.quiet_for().unwrap() < Duration::from_millis(300),
+        "a shown pane restarts the quiet time: {:?}",
+        launch.quiet_for()
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    launch.wake(WakeTrigger::Delivery);
+    assert!(
+        launch.quiet_for().unwrap() < Duration::from_millis(300),
+        "mail on its way restarts it too: {:?}",
+        launch.quiet_for()
+    );
+
+    // Review R5-1: a woken host's quiet time starts when it is awake.
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    std::thread::sleep(Duration::from_millis(500));
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Connected);
+    assert!(
+        launch.quiet_for().unwrap() < Duration::from_millis(400),
+        "{:?}",
+        launch.quiet_for()
+    );
+
+    // Review R5-7: the old generation is gone, the session sleeps, and the
+    // restart's next generation wakes it.
+    let hold = launch.hold().expect("held for the restart");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    drop((child, reader));
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    let resumes = sleeper.count("resume");
+    let crate::agent_pty::AgentPty {
+        child, mut reader, ..
+    } = launch
+        .start(start_command("echo second-generation; exec cat"))
+        .expect("the next generation starts");
+    wait_calls(&sleeper, "resume", resumes + 1);
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "second-generation");
+    wait_link(&launch, LinkState::Connected);
+    drop(hold);
+    drop((child, reader));
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep, and have the deck decide it may sleep, then, before the deck asks, show its pane, hand it mail, hide its pane, or type into it. Each of those refuses the sleep decided before it, and nothing is suspended; a decision with nothing happening since is taken, and the agent sleeps.
+#[spec("substrate/sleep/021")]
+#[test]
+fn sleep_021_a_sleep_decided_before_activity_is_refused() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        mut writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+
+    let mark = launch.activity_mark().expect("running");
+    launch.wake(WakeTrigger::Person);
+    assert!(!launch.try_sleep_since(mark), "a pane shown since");
+    let mark = launch.activity_mark().unwrap();
+    launch.wake(WakeTrigger::Delivery);
+    assert!(!launch.try_sleep_since(mark), "mail since");
+    let mark = launch.activity_mark().unwrap();
+    launch.note_activity();
+    assert!(!launch.try_sleep_since(mark), "a pane hidden since");
+    let mark = launch.activity_mark().unwrap();
+    writer.write_all(b"typed\n").unwrap();
+    read_until(&mut *reader, &mut seen, "typed");
+    assert!(!launch.try_sleep_since(mark), "keystrokes since");
+    assert_eq!(sleeper.count("suspend-start"), 0, "nothing was suspended");
+    assert_eq!(launch.link_state(), LinkState::Connected);
+
+    let mark = launch.activity_mark().unwrap();
+    assert!(launch.try_sleep_since(mark), "nothing since");
+    wait_link(&launch, LinkState::Asleep);
+    assert_eq!(sleeper.count("suspend-end"), 1);
+    drop((child, writer, reader));
+}
+
 /// Wait until `cond` holds, or fail with `what`.
 fn wait_for(what: &str, cond: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -2491,14 +2606,34 @@ fn wait_for(what: &str, cond: impl Fn() -> bool) {
     }
 }
 
-/// Scenario: Start an agent on an in-process host whose launch can sleep, and from inside it open a hook connection that asks the deck for an inbox waiter (`inbox_receipt_wait`), as Claude Code's native waiter does after every turn, and leave it parked. The link does not read busy, and it names the waiter's process (as the host attested it) as the deck's own; a second connection carrying an ordinary command and held open does make the link busy, and its process is not named.
-#[spec("substrate/sleep/015")]
-#[test]
-fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
+/// An agent on an in-process host whose launch can sleep, with a daemon hook
+/// socket that holds every connection it is given and never answers on its
+/// own, and two relays inside the generation: one for a waiter, one for a
+/// command, each with its own opener.
+struct WaiterRig {
+    // Dropped in this order: the agent, its launch, then the host's dir.
+    _pty: (
+        Box<dyn portable_pty::Child + Send + Sync>,
+        Box<dyn std::io::Write + Send>,
+        Box<dyn std::io::Read + Send>,
+    ),
+    launch: RemoteLaunch,
+    held: Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    waiter_relay: std::path::PathBuf,
+    command_relay: std::path::PathBuf,
+    waiter_pid: u32,
+    command_pid: u32,
+    _served: Served,
+}
+
+const WAIT_LINE: &[u8] =
+    b"{\"message_type\":\"inbox_receipt_wait\",\"mode\":\"once\",\"component\":\"claude_waiter\"}\n";
+const REGISTERED_LINE: &[u8] =
+    b"{\"registered\":{\"rx\":1,\"slot\":\"claude_waiter\",\"keepalive_ms\":30000}}\n";
+
+fn waiter_rig() -> WaiterRig {
     use super::LinkState;
     let served = serve_host();
-    // The daemon's hook socket: it reads what it is sent and never
-    // answers, as the hub holds a once-waiter until mail comes.
     let daemon_hooks = served.dir.path().join("daemon-hook.sock");
     let listener = std::os::unix::net::UnixListener::bind(&daemon_hooks).unwrap();
     let held = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2517,8 +2652,6 @@ fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
         Box::new(|| {}),
     )
     .with_sleeper(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>);
-    // Two relays inside the generation, so each connection has its own
-    // opener: the waiter's and the command's.
     let waiter_relay = served.dir.path().join("waiter-hook.sock");
     let command_relay = served.dir.path().join("command-hook.sock");
     let hook = served.dir.path().join("run").join("h.sock");
@@ -2562,46 +2695,127 @@ fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
             .unwrap()
     };
     let (waiter_pid, command_pid) = (pid_of("waiter"), pid_of("command"));
+    WaiterRig {
+        _pty: (child, writer, reader),
+        launch,
+        held,
+        waiter_relay,
+        command_relay,
+        waiter_pid,
+        command_pid,
+        _served: served,
+    }
+}
+
+impl WaiterRig {
+    /// Open a waiter's connection as Claude Code's native waiter does, and
+    /// wait until it reaches the daemon's socket.
+    fn park_waiter(&self) -> std::os::unix::net::UnixStream {
+        let mut waiter = crate::agent_host::test_support::connect_blocking(&self.waiter_relay);
+        waiter.write_all(WAIT_LINE).unwrap();
+        let n = self.held.lock().unwrap().len() + 1;
+        wait_for("the waiter reaches the daemon's socket", || {
+            self.held.lock().unwrap().len() >= n
+        });
+        waiter
+    }
+
+    /// The daemon's inbox answers the waiter it holds first: admitted.
+    fn admit_waiter(&self) {
+        self.held.lock().unwrap()[0]
+            .write_all(REGISTERED_LINE)
+            .unwrap();
+    }
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep, and from inside it open a hook connection that asks the deck for an inbox waiter (`inbox_receipt_wait`), as Claude Code's native waiter does after every turn, and leave it parked. Until the deck's inbox answers with a registration the connection counts as a command in flight; once it is admitted, the link does not read busy and names the waiter's process (as the host attested it) as the deck's own; a second connection carrying an ordinary command and held open does make the link busy, and its process is not named.
+#[spec("substrate/sleep/015")]
+#[test]
+fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
+    let rig = waiter_rig();
+    let launch = &rig.launch;
     assert!(!launch.link_busy(), "nothing open yet");
 
-    // The waiter parks: it is the agent waiting for mail, not its work.
-    let mut waiter = crate::agent_host::test_support::connect_blocking(&waiter_relay);
-    waiter
-        .write_all(b"{\"message_type\":\"inbox_receipt_wait\",\"mode\":\"once\",\"component\":\"claude_waiter\"}\n")
-        .unwrap();
-    wait_for("the waiter reaches the daemon's socket", || {
-        held.lock().unwrap().len() == 1
-    });
-    // The daemon's socket took the connection, so the link holds it open.
-    wait_for("a parked waiter does not keep the link busy", || {
+    // The waiter parks. Review A5-2: asking is not being admitted.
+    let waiter = rig.park_waiter();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        launch.link_busy(),
+        "a waiter the deck has not admitted is a command in flight"
+    );
+    assert!(
+        launch.deck_waiter_pids().is_empty(),
+        "nothing is vouched for before the deck admits the waiter: {:?}",
+        launch.deck_waiter_pids()
+    );
+
+    // Admitted, it is the agent waiting for mail, not its work.
+    rig.admit_waiter();
+    wait_for("an admitted waiter does not keep the link busy", || {
         !launch.link_busy()
     });
     wait_for("the link names the waiter", || {
-        launch.deck_waiter_pids().contains(&waiter_pid)
+        launch.deck_waiter_pids().contains(&rig.waiter_pid)
     });
     assert!(
-        !launch.deck_waiter_pids().contains(&command_pid),
+        !launch.deck_waiter_pids().contains(&rig.command_pid),
         "only the waiter is named: {:?}",
         launch.deck_waiter_pids()
     );
 
     // A command in flight still does, and is not the deck's waiter.
-    let mut busy = crate::agent_host::test_support::connect_blocking(&command_relay);
+    let mut busy = crate::agent_host::test_support::connect_blocking(&rig.command_relay);
     busy.write_all(b"{\"message_type\":\"list_targets\"}\n")
         .unwrap();
     wait_for("the command reaches the daemon's socket", || {
-        held.lock().unwrap().len() == 2
+        rig.held.lock().unwrap().len() == 2
     });
     wait_for("a command in flight makes the link busy", || {
         launch.link_busy()
     });
     assert!(
-        !launch.deck_waiter_pids().contains(&command_pid),
+        !launch.deck_waiter_pids().contains(&rig.command_pid),
         "a command's opener is never the waiter: {:?}",
         launch.deck_waiter_pids()
     );
     drop(busy);
-    held.lock().unwrap().remove(1);
+    rig.held.lock().unwrap().remove(1);
     wait_for("the command's end frees the link", || !launch.link_busy());
-    drop((waiter, child, writer, reader));
+
+    // The daemon's side of the waiter ends (superseded, say): it vouches
+    // for nothing any more.
+    rig.held.lock().unwrap().remove(0);
+    wait_for("an ended waiter is not named", || {
+        launch.deck_waiter_pids().is_empty()
+    });
+    drop(waiter);
+}
+
+/// Scenario: Park and admit Claude Code's native inbox waiter on an agent whose launch can sleep, let the pane stay quiet, then let the waiter's connection end, as its five-minute lifetime ends it. The agent's quiet time keeps counting through the waiter's end, so the end does not push its sleep out by another delay.
+#[spec("substrate/sleep/023")]
+#[test]
+fn sleep_023_the_end_of_the_decks_own_waiter_is_not_activity() {
+    let rig = waiter_rig();
+    let launch = &rig.launch;
+    let waiter = rig.park_waiter();
+    rig.admit_waiter();
+    wait_for("the waiter is admitted", || {
+        launch.deck_waiter_pids().contains(&rig.waiter_pid)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let before = launch.quiet_for().expect("running");
+    assert!(before >= Duration::from_millis(600), "{before:?}");
+    // The host ends the waiter's connection, as its lifetime ends it.
+    drop(waiter);
+    std::thread::sleep(Duration::from_millis(300));
+    rig.held.lock().unwrap().clear();
+    wait_for("the waiter's connection is gone", || {
+        launch.deck_waiter_pids().is_empty() && !launch.link_busy()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let after = launch.quiet_for().expect("running");
+    assert!(
+        after >= before,
+        "the waiter's end restarted the quiet time: {before:?} then {after:?}"
+    );
 }

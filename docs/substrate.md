@@ -159,7 +159,7 @@ The sandbox keeps the newest 64 such copies. A copy is the agent's own file, so 
 
 ## Sleeping agents
 
-An idle agent in Substrate goes to sleep after a while, so it holds no CPU or memory in the cluster while nobody needs it, and wakes up where it left off when somebody does. Its card and pane read `Substrate · asleep`, as does the `PLACE` column of `dot-agent-deck daemon status`, and nothing else changes: its conversation, files and running state are all there when it wakes.
+An idle agent in Substrate goes to sleep after a while, so it holds no CPU or memory in the cluster while nobody needs it, and wakes up where it left off when somebody does. Its card and pane read `Substrate · asleep`, as does the `PLACE` column of `dot-agent-deck daemon status`, and nothing else changes: its conversation, files and running state are all there when it wakes. Only agents in Substrate sleep: an agent on this machine or over SSH never does.
 
 The deck puts an agent to sleep once all of these have held for the `sleep_after` delay (five minutes unless you change it):
 

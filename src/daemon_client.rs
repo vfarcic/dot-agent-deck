@@ -6661,7 +6661,15 @@ impl DaemonClient {
         if !self.viewer_shown_supported().await {
             return Ok(ShownReport::Withheld);
         }
-        let (mut rd, mut wr) = self.connect().await?;
+        // Review R5-5: viewer tokens are per-process counters, so a caller
+        // holding one binds the handle to the daemon that issued it
+        // (`bound_to`), and the request then rides a connection whose `Hello`
+        // named that process, as `resize_agent_as_viewer` does.
+        let (mut rd, mut wr) = if self.bound.is_some() {
+            self.admitted_connect().await?
+        } else {
+            self.connect().await?
+        };
         let resp = issue_command(
             &mut rd,
             &mut wr,
@@ -14634,6 +14642,10 @@ mod incarnation_binding_tests {
                 "attach-stream",
                 client.attach_as_viewer("1", Some((24, 80))).await.map(drop),
             ),
+            (
+                "set-viewer-shown",
+                client.set_viewer_shown("1", "v1", false).await.map(drop),
+            ),
             ("list-agents", client.list_agents().await.map(drop)),
         ]
     }
@@ -14695,6 +14707,7 @@ mod incarnation_binding_tests {
             "record-orchestrator-context",
             "resize",
             "attach-stream",
+            "set-viewer-shown",
             "list-agents",
         ] {
             assert!(

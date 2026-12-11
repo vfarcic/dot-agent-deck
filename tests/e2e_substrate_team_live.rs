@@ -180,6 +180,29 @@ fn haiku_delegate(sleepy: bool) {
     );
     common::wait_for_file_trimmed_eq(&deck.workdir().join(sentinel), nonce, team::LIMIT)
         .expect("real Haiku must write the uniquely named sentinel");
+    // Review R5-10: exactly one report for the task, and nothing of it left
+    // waiting for the worker (a batch delivered twice across the sleep would
+    // show as a second report or a copy still queued).
+    let reports = || {
+        team::messages(&deck, "orchestrator")
+            .into_iter()
+            .filter(|m| m["provenance"]["task_id"] == task_id)
+            .count()
+    };
+    assert!(
+        !common::wait_until(Duration::from_secs(5), || reports() > 1),
+        "exactly one work-done for the task: {:?}",
+        team::messages(&deck, "orchestrator")
+    );
+    assert_eq!(reports(), 1, "the report for the task arrived once");
+    assert!(
+        common::wait_until(team::LIMIT, || {
+            let inbox = &team::role(&deck, "worker")["inbox"];
+            inbox["queued"] == 0 && inbox["fetched"] == 0 && inbox["claimed"] == 0
+        }),
+        "the worker's queue is empty once the task is done: {}",
+        team::role(&deck, "worker")
+    );
     team::type_line(&deck, &orchestrator, "\"$DOT_AGENT_DECK_EXE\" inbox fetch");
     team::wait_output(&deck, &orchestrator, nonce, team::LIMIT);
     assert_eq!(

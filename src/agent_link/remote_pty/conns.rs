@@ -35,6 +35,7 @@ use crate::agent_link::frame::{
 };
 use crate::agent_link::mail::RemotePeer;
 use crate::control_plane::BoundCaller;
+use crate::substrate::sleep::DeckWaiter;
 
 /// The daemon's AGENT attach endpoint as a service: serve the attach
 /// connection at the far end of the stream, bound to the caller.
@@ -116,39 +117,92 @@ pub(super) struct ConnHandle {
     cancel: Notify,
     /// The host ended it: the relay does not tell it so.
     by_host: AtomicBool,
-    /// PRD #2662 M4: set once the connection carries the deck's own inbox
-    /// waiter for the pane (its first request was `inbox_receipt_wait`, and
-    /// the host said who opened it): the pids, on the host, of the process
-    /// that opened it and of its ancestors below the agent, nearest first.
-    /// A waiter is the agent waiting for its mail, not a command it runs, so
-    /// neither its connection nor these processes keep the agent awake
-    /// ([`Core::deck_waiter_pids`]).
-    waiter: std::sync::Mutex<Option<Vec<u32>>>,
+    /// PRD #2662 M4: set while the connection carries the deck's own inbox
+    /// waiter for the pane: its request was `inbox_receipt_wait`, the host
+    /// said who opened it, and (review A5-2) the daemon's inbox admitted it
+    /// (its answer carried a registration). It names the opener and its
+    /// ancestors below the agent, as the host attested them, and is cleared
+    /// when the daemon's side of the waiter ends. A waiter is the agent
+    /// waiting for its mail, not a command it runs, so neither its
+    /// connection nor those processes keep the agent awake
+    /// ([`Core::deck_waiters`]).
+    waiter: std::sync::Mutex<Option<DeckWaiter>>,
 }
 
 impl ConnHandle {
-    fn waiter(&self) -> Option<Vec<u32>> {
+    fn waiter(&self) -> Option<DeckWaiter> {
         self.waiter
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+
+    fn set_waiter(&self, waiter: Option<DeckWaiter>) {
+        *self.waiter.lock().unwrap_or_else(|e| e.into_inner()) = waiter;
+    }
 }
 
-/// PRD #2662 M4: the processes a waiter's connection vouches for: `peer`'s
+/// PRD #2662 M4: the waiter a connection opened by `peer` would be: its
 /// opener and its ancestors, nearest first, up to and not including the
-/// agent's own process (`root`). Empty when the host named no agent or the
-/// opener does not descend from it: then nothing is vouched for, the
-/// connection counts as a command in flight, and the sleep check counts the
-/// processes as any other.
-pub(crate) fn waiter_pids(peer: &RemotePeer) -> Vec<u32> {
-    let Some(root) = peer.root else {
-        return Vec::new();
-    };
-    let Some(at) = peer.chain.iter().position(|p| p.pid == root) else {
-        return Vec::new();
-    };
-    peer.chain[..at].iter().map(|p| p.pid).collect()
+/// agent's own process (`root`), at most
+/// [`crate::substrate::sleep::MAX_WAITER_CHAIN`] of them, each the parent of
+/// the one before. `None` when the host named no agent or the chain does
+/// not tie the opener to it: then nothing is vouched for, the connection
+/// counts as a command in flight, and the sleep check counts the processes
+/// as any other.
+pub(crate) fn deck_waiter(peer: &RemotePeer) -> Option<DeckWaiter> {
+    let chain: Vec<(u32, u32)> = peer
+        .chain
+        .iter()
+        .take(crate::substrate::sleep::MAX_WAITER_CHAIN + 1)
+        .map(|p| (p.pid, p.ppid))
+        .collect();
+    DeckWaiter::from_chain(peer.root, &chain)
+}
+
+/// Review A5-2: the most bytes of the daemon's answers to a waiter read for
+/// its registration, and the most lines.
+const ADMISSION_BYTES: usize = 64 * 1024;
+const ADMISSION_LINES: usize = 8;
+
+/// Review A5-2: reads the daemon's first answers on a waiter's connection
+/// for the registration that admits it.
+#[derive(Default)]
+struct Admission {
+    line: Vec<u8>,
+    lines: usize,
+}
+
+/// What [`Admission::feed`] found.
+#[derive(Debug, PartialEq, Eq)]
+enum Admitted {
+    Yes,
+    /// Refused, superseded, or not found within the bound: never admitted.
+    No,
+    Undecided,
+}
+
+impl Admission {
+    fn feed(&mut self, bytes: &[u8]) -> Admitted {
+        for &b in bytes {
+            if b != b'\n' {
+                if self.line.len() >= ADMISSION_BYTES {
+                    return Admitted::No;
+                }
+                self.line.push(b);
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            self.lines += 1;
+            match serde_json::from_slice::<crate::event::InboxWaitReply>(&line) {
+                Ok(reply) if reply.refused.is_some() || reply.superseded => return Admitted::No,
+                Ok(reply) if reply.registered.is_some() => return Admitted::Yes,
+                _ if self.lines >= ADMISSION_LINES => return Admitted::No,
+                _ => {}
+            }
+        }
+        Admitted::Undecided
+    }
 }
 
 impl Core {
@@ -322,14 +376,26 @@ impl Core {
             .any(|open| open.handle.waiter().is_none())
     }
 
-    /// PRD #2662 M4: the host pids of the deck's own inbox waiters on this
-    /// link's open connections ([`ConnHandle::waiter`]).
-    pub(super) fn deck_waiter_pids(&self) -> Vec<u32> {
+    /// PRD #2662 M4: the deck's own admitted inbox waiters on this link's
+    /// open connections ([`ConnHandle::waiter`]).
+    pub(super) fn deck_waiters(&self) -> Vec<DeckWaiter> {
         self.lock_conns()
             .values()
             .filter_map(|open| open.handle.waiter())
-            .flatten()
             .collect()
+    }
+
+    /// PRD #2662 M4 (review R5-4): whether a frame for `conn` from the host
+    /// is the agent doing something. Not when it is the end (`ConnEof`,
+    /// `ConnClose`) of the deck's own admitted waiter, which a connection's
+    /// lifetime ends every few minutes whether or not anything happened,
+    /// and not when the connection is no longer open (the frame goes
+    /// nowhere).
+    pub(super) fn conn_frame_is_activity(&self, conn: u32, end: bool) -> bool {
+        match self.lock_conns().get(&conn) {
+            None => false,
+            Some(open) => !(end && open.handle.waiter().is_some()),
+        }
     }
 
     /// End every connection of `generation`: it has exited.
@@ -456,6 +522,10 @@ async fn relay_until_done(
     // The same, kept for the sleep check once the connection turns out to
     // be the deck's own waiter.
     let mut opener: Option<RemotePeer> = None;
+    // Review A5-2: the waiter this connection would be, until the daemon's
+    // answer admits it (or does not).
+    let mut pending: Option<DeckWaiter> = None;
+    let mut admission = Admission::default();
     let mut buf = vec![0u8; CONN_CHUNK];
     while !(host_done && local_done) {
         let reading = async {
@@ -504,12 +574,12 @@ async fn relay_until_done(
                         write.write_all(&out.forward).await.map_err(|e| e.to_string())?;
                         // A waiter the host's word does not tie to the
                         // agent stays a command: when unsure, stay awake.
+                        // One it does is the deck's only once the daemon's
+                        // inbox admits it (below).
                         if let Some(remote) = opener.take_if(|_| {
                             filter.as_ref().is_some_and(LineFilter::is_waiter)
-                        }) && let pids = waiter_pids(&remote)
-                            && !pids.is_empty()
-                        {
-                            *handle.waiter.lock().unwrap_or_else(|e| e.into_inner()) = Some(pids);
+                        }) {
+                            pending = deck_waiter(&remote);
                         }
                     }
                     if let Some(reply) = out.refusal {
@@ -537,9 +607,19 @@ async fn relay_until_done(
             read = reading, if !local_done => match read {
                 Ok(0) => {
                     local_done = true;
+                    // The daemon's side of a waiter ended: it waits no more.
+                    pending = None;
+                    handle.set_waiter(None);
                     finish(core, conn, refusal.take(), deadline).await?;
                 }
                 Ok(n) => {
+                    if pending.is_some() {
+                        match admission.feed(&buf[..n]) {
+                            Admitted::Yes => handle.set_waiter(pending.take()),
+                            Admitted::No => pending = None,
+                            Admitted::Undecided => {}
+                        }
+                    }
                     push(core, Sequenced::ConnData { conn, bytes: buf[..n].to_vec() }, deadline).await?;
                 }
                 Err(e) => return Err(e.to_string()),
@@ -1122,16 +1202,41 @@ mod tests {
             root: Some(10),
             chain: chain(&[(61, 60), (60, 10), (10, 1)]),
         };
-        assert_eq!(waiter_pids(&peer), vec![61, 60]);
+        let waiter = deck_waiter(&peer).expect("a waiter under the agent");
+        assert_eq!(waiter.pids().collect::<Vec<_>>(), vec![61, 60]);
         let foreign = RemotePeer {
             root: Some(10),
             chain: chain(&[(61, 60), (60, 1)]),
         };
-        assert!(waiter_pids(&foreign).is_empty());
+        assert!(deck_waiter(&foreign).is_none());
         let unnamed = RemotePeer {
             root: None,
             chain: chain(&[(61, 60), (60, 10)]),
         };
-        assert!(waiter_pids(&unnamed).is_empty());
+        assert!(deck_waiter(&unnamed).is_none());
+    }
+
+    /// Scenario: Read the daemon's answers on a waiter's connection, in pieces, for the registration that admits it. A registration admits it, after an earlier answer or a keepalive too; a refusal, a supersession, an answer too long or too many lines without one never do.
+    #[test]
+    fn a_waiter_is_admitted_only_by_its_registration() {
+        let registered =
+            b"{\"registered\":{\"rx\":1,\"slot\":\"claude_waiter\",\"keepalive_ms\":30000}}\n";
+        let mut scan = Admission::default();
+        assert_eq!(scan.feed(&registered[..10]), Admitted::Undecided);
+        assert_eq!(scan.feed(&registered[10..]), Admitted::Yes);
+        let mut scan = Admission::default();
+        assert_eq!(scan.feed(b"{\"keepalive\":true}\n"), Admitted::Undecided);
+        assert_eq!(scan.feed(registered), Admitted::Yes);
+        let mut scan = Admission::default();
+        assert_eq!(
+            scan.feed(b"{\"refused\":\"unattested\",\"error\":\"no\"}\n"),
+            Admitted::No
+        );
+        let mut scan = Admission::default();
+        assert_eq!(scan.feed(b"{\"superseded\":true}\n"), Admitted::No);
+        let mut scan = Admission::default();
+        assert_eq!(scan.feed(&vec![b'x'; ADMISSION_BYTES + 1]), Admitted::No);
+        let mut scan = Admission::default();
+        assert_eq!(scan.feed(&b"{}\n".repeat(ADMISSION_LINES)), Admitted::No);
     }
 }

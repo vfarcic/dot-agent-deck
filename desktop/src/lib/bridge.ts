@@ -5821,6 +5821,10 @@ export class TauriDeckBridge implements DeckBridge {
         this.sessions.set(key, { target, result: session });
         this.sessionKeys.set(session.sessionId, key);
         this.pendingAttachments.delete(key);
+        // PRD #2662 M4 (review R5-6): a terminal that moved to warm while its
+        // attach was in flight was told nothing then (it had no session), and
+        // a fresh attach counts as shown, so say now that it is hidden.
+        if (!this.shown.has(key)) void this.setTerminalShown(key, false);
 
         const replayLength = attempt.output.reduce((total, chunk) => total + chunk.byteLength, 0);
         const replay = new Uint8Array(replayLength);

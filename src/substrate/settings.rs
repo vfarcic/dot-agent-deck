@@ -728,6 +728,11 @@ pub fn parse_sleep_after(value: &str) -> Result<Option<std::time::Duration>, Str
     }
     let refuse =
         || format!("{value:?} is not a delay: give it as 90s, 5m or 1h (at least 1m), or off");
+    // Review R5-3: every value this accepts is ASCII, and splitting off the
+    // last byte of anything else could cut a character in two.
+    if !value.is_ascii() {
+        return Err(refuse());
+    }
     let (number, unit) = value.split_at(value.len().saturating_sub(1));
     let seconds_per: u64 = match unit {
         "s" => 1,
@@ -812,7 +817,21 @@ mod sleep_tests {
         assert_eq!(parse_sleep_after("5m"), Ok(Some(Duration::from_secs(300))));
         assert_eq!(parse_sleep_after("90s"), Ok(Some(Duration::from_secs(90))));
         assert_eq!(parse_sleep_after("2h"), Ok(Some(Duration::from_secs(7200))));
-        for refused in ["30s", "0m", "5", "five minutes", "5d", "-5m", ""] {
+        // Review R5-3: a value ending in a character wider than one byte is
+        // refused, never a panic in the daemon's settings handler.
+        for refused in [
+            "30s",
+            "0m",
+            "5",
+            "five minutes",
+            "5d",
+            "-5m",
+            "",
+            "5é",
+            "—",
+            "1µ",
+            "５m",
+        ] {
             let why = parse_sleep_after(refused).expect_err(refused);
             assert!(!why.is_empty(), "{refused}");
         }

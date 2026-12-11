@@ -9,8 +9,17 @@
 //! calls [`RemoteLaunch::wake`] where it happens.
 //!
 //! **The timer is in-process.** A daemon that is not running puts nothing to
-//! sleep, and an agent asleep when the daemon stops stays asleep until a
-//! restarted daemon reattaches and wakes it.
+//! sleep. Stopping or restarting the daemon deletes its Substrate agents'
+//! actors, sleeping ones as running ones (design D7): a sleeping agent is
+//! not kept across a daemon restart.
+//!
+//! **A decision is not acted on stale** (review R5-2, A5-3). The monitor
+//! takes the link's activity count ([`RemoteLaunch::activity_mark`]) before
+//! it reads anything, gathers every input again once the process check's
+//! round trip has returned, and asks the link to sleep only for that count
+//! ([`RemoteLaunch::try_sleep_since`]): a wake, a shown pane, mail, a hook or
+//! output since the count refuses the sleep, or cancels it before the
+//! suspend, and a changed `sleep_after` keeps the agent awake this tick.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +30,20 @@ use crate::agent_pty::AgentPtyRegistry;
 use crate::state::SharedState;
 
 use super::sleep::{self, Awake, Baseline, Inputs};
+
+/// Review A5-4: the most blocking processes one log line names; the rest are
+/// counted.
+const LOGGED_PROCS: usize = 8;
+
+/// Review A5-4: the most characters of a process's name one log line keeps.
+const LOGGED_COMM_CHARS: usize = 32;
+
+/// Review A5-4: the longest a reason the log writes may be, in bytes.
+const MAX_REASON_BYTES: usize = 1024;
+
+/// Review A5-4: the least time between two `info` lines about one agent
+/// staying awake; a reason that changes sooner is logged at `debug`.
+const REASON_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How often the monitor looks.
 pub const SLEEP_TICK: Duration = Duration::from_secs(15);
@@ -67,9 +90,11 @@ fn sleep_after() -> Option<Duration> {
 #[derive(Debug, Default)]
 pub struct Monitor {
     baselines: HashMap<String, Baseline>,
-    /// The last reason each agent stayed awake, so the log names a reason
-    /// once when it changes rather than every tick.
-    reasons: HashMap<String, String>,
+    /// The last reason each agent stayed awake, and when an `info` line
+    /// last named one, so the log names a reason once when it changes
+    /// rather than every tick, and no more than once a
+    /// [`REASON_LOG_INTERVAL`] (review A5-4).
+    reasons: HashMap<String, (String, Option<std::time::Instant>)>,
 }
 
 struct Candidate {
@@ -135,16 +160,31 @@ impl Monitor {
             }
             Err(why) => describe(why),
         };
-        if self.reasons.get(&candidate.agent_id) == Some(&reason) {
-            return;
+        let now = std::time::Instant::now();
+        let last_info = match self.reasons.get(&candidate.agent_id) {
+            Some((same, _)) if *same == reason => return,
+            Some((_, at)) => *at,
+            None => None,
+        };
+        let info = last_info.is_none_or(|at| now.duration_since(at) >= REASON_LOG_INTERVAL);
+        if info {
+            tracing::info!(
+                pane = %candidate.pane_id,
+                agent = %candidate.agent_id,
+                why = %reason,
+                "sleep: the agent stays awake"
+            );
+        } else {
+            tracing::debug!(
+                pane = %candidate.pane_id,
+                agent = %candidate.agent_id,
+                why = %reason,
+                "sleep: the agent stays awake"
+            );
         }
-        tracing::info!(
-            pane = %candidate.pane_id,
-            agent = %candidate.agent_id,
-            why = %reason,
-            "sleep: the agent stays awake"
-        );
-        self.reasons.insert(candidate.agent_id.clone(), reason);
+        let logged = if info { Some(now) } else { last_info };
+        self.reasons
+            .insert(candidate.agent_id.clone(), (reason, logged));
     }
 
     async fn consider(
@@ -159,6 +199,11 @@ impl Monitor {
         if launch.sleeping() {
             return Err(Awake::Unknown("already asleep or falling asleep"));
         }
+        // Taken before anything is read: whatever happens for the agent from
+        // here on refuses the sleep this look decides.
+        let Some(mark) = launch.activity_mark() else {
+            return Err(Awake::Unknown("the link is not running"));
+        };
         let status = state.read().await.pane_status_of(&candidate.pane_id);
         if !sleep::status_may_sleep(status.as_ref()) {
             return Err(Awake::Status(status));
@@ -174,30 +219,27 @@ impl Monitor {
                 None => return Err(Awake::Unknown("no baseline of the agent's processes")),
             }
         }
-        let Some(link_quiet) = launch.quiet_for() else {
-            return Err(Awake::Unknown("the link is not running"));
-        };
-        let quiet_for = match registry.viewing_changed_ago(&candidate.agent_id) {
-            Some(viewing) => link_quiet.min(viewing),
-            None => link_quiet,
-        };
-        let inputs = Inputs {
+        let decided = gather(
+            registry,
+            candidate,
             status,
-            quiet_for,
-            sleep_after: after,
-            shown: registry.shown_by_anyone(&candidate.agent_id),
-            queued_mail: queued.contains(&candidate.pane_id),
-            typed_delivery: registry
-                .typed_deliveries()
-                .has_open(&candidate.pane_id, &candidate.agent_id),
-            input_outstanding: false,
-            open_connections: launch.link_busy(),
-        };
-        sleep::may_sleep(&inputs)?;
+            after,
+            queued.contains(&candidate.pane_id),
+        )?;
+        sleep::may_sleep(&decided)?;
         let reply = launch.procs().await;
+        // Review R5-2, A5-3: the round trip took time. Everything is read
+        // again, and the setting too, before the answer is acted on.
+        let status = state.read().await.pane_status_of(&candidate.pane_id);
+        let queued_now = registry
+            .inbox()
+            .panes_with_queued()
+            .contains(&candidate.pane_id);
+        let now = gather(registry, candidate, status, sleep_after(), queued_now)?;
+        recheck(&decided, &now)?;
         // Read after the answer: a waiter that connected meanwhile is in the
         // table, and its connection says it is the deck's.
-        let deck_waiters = launch.deck_waiter_pids();
+        let deck_waiters = launch.deck_waiters();
         let checked = sleep::check_except(
             self.baselines.get(&candidate.agent_id),
             reply.as_ref(),
@@ -209,27 +251,117 @@ impl Monitor {
             self.baselines.remove(&candidate.agent_id);
         }
         checked?;
-        if launch.try_sleep() {
+        if launch.try_sleep_since(mark) {
             Ok(())
         } else {
-            Err(Awake::Unknown("the link would not sleep"))
+            Err(Awake::Unknown(
+                "something happened for the agent while the deck decided",
+            ))
         }
     }
 }
 
+/// What [`sleep::may_sleep`] decides from for `candidate` now, with its
+/// `status`, the delay `after` and whether mail is `queued` for it.
+fn gather(
+    registry: &AgentPtyRegistry,
+    candidate: &Candidate,
+    status: Option<crate::state::SessionStatus>,
+    after: Option<Duration>,
+    queued: bool,
+) -> Result<Inputs, Awake> {
+    let launch = &candidate.launch;
+    let Some(link_quiet) = launch.quiet_for() else {
+        return Err(Awake::Unknown("the link is not running"));
+    };
+    let quiet_for = match registry.viewing_changed_ago(&candidate.agent_id) {
+        Some(viewing) => link_quiet.min(viewing),
+        None => link_quiet,
+    };
+    Ok(Inputs {
+        status,
+        quiet_for,
+        sleep_after: after,
+        shown: registry.shown_by_anyone(&candidate.agent_id),
+        queued_mail: queued,
+        typed_delivery: registry
+            .typed_deliveries()
+            .has_open(&candidate.pane_id, &candidate.agent_id),
+        // Review R5-9: each in its own clause, so the log names which.
+        input_outstanding: launch.input_outstanding(),
+        open_connections: launch.commands_open(),
+    })
+}
+
+/// Review R5-2, A5-3: whether a sleep decided from `decided` still holds by
+/// `now`, read once the process check's round trip returned: the
+/// `sleep_after` setting unchanged, and every clause of
+/// [`sleep::may_sleep`] still met.
+pub fn recheck(decided: &Inputs, now: &Inputs) -> Result<(), Awake> {
+    if decided.sleep_after != now.sleep_after {
+        return Err(Awake::Unknown(
+            "the sleep_after setting changed while the deck decided",
+        ));
+    }
+    sleep::may_sleep(now)
+}
+
 /// A reason to stay awake as one line: the clause, and for the process check
 /// each blocking process's pid, parent, session and command name.
+///
+/// Review A5-4: the names come from the host, so each is cut to
+/// [`LOGGED_COMM_CHARS`] with its control characters escaped, no more than
+/// [`LOGGED_PROCS`] are named (the rest counted), and the line is at most
+/// [`MAX_REASON_BYTES`].
 pub fn describe(why: &Awake) -> String {
-    match why {
+    let line = match why {
         Awake::Processes(procs) => {
-            let listed: Vec<String> = procs
+            let mut listed: Vec<String> = procs
                 .iter()
-                .map(|p| format!("pid {} ({}, ppid {}, sid {})", p.pid, p.comm, p.ppid, p.sid))
+                .take(LOGGED_PROCS)
+                .map(|p| {
+                    format!(
+                        "pid {} ({}, ppid {}, sid {})",
+                        p.pid,
+                        printable(&p.comm, LOGGED_COMM_CHARS),
+                        p.ppid,
+                        p.sid
+                    )
+                })
                 .collect();
+            if procs.len() > LOGGED_PROCS {
+                listed.push(format!("and {} more", procs.len() - LOGGED_PROCS));
+            }
             format!("processes outside the agent: {}", listed.join(", "))
         }
-        other => format!("{other:?}"),
+        other => printable(&format!("{other:?}"), MAX_REASON_BYTES),
+    };
+    if line.len() <= MAX_REASON_BYTES {
+        return line;
     }
+    let mut cut = MAX_REASON_BYTES;
+    while !line.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &line[..cut])
+}
+
+/// `text` cut to `chars` characters, each control character escaped, so a
+/// name from a host cannot break or forge a log line.
+fn printable(text: &str, chars: usize) -> String {
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i == chars {
+            out.push('…');
+            break;
+        }
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The monitor's loop, spawned by the daemon beside its other monitors.
@@ -240,5 +372,128 @@ pub async fn run(registry: Arc<AgentPtyRegistry>, state: SharedState) {
     loop {
         ticker.tick().await;
         monitor.tick(&registry, &state).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_link::frame::ProcInfo;
+    use crate::state::SessionStatus;
+    use spec::spec;
+
+    fn quiet() -> Inputs {
+        Inputs {
+            status: Some(SessionStatus::Idle),
+            quiet_for: Duration::from_secs(600),
+            sleep_after: Some(Duration::from_secs(300)),
+            shown: false,
+            queued_mail: false,
+            typed_delivery: false,
+            input_outstanding: false,
+            open_connections: false,
+        }
+    }
+
+    fn named(pid: u32, comm: &str) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid: 1,
+            pgid: pid as i32,
+            sid: pid as i32,
+            state: "S".into(),
+            comm: comm.into(),
+            start_ticks: 0,
+            cpu_ticks: 0,
+        }
+    }
+
+    /// Scenario: The daemon decides an idle, unviewed agent may sleep, and then, while it waits for the host's process table, the pane is shown, mail is queued, a key is typed, the agent turns busy, or someone changes `sleep_after`. Read again once the table arrives, each of those keeps the agent awake; with nothing changed it may still sleep. A reason naming a host's processes is logged escaped and cut short, however long or strange the names.
+    #[spec("substrate/sleep/022")]
+    #[test]
+    fn sleep_022_a_decision_is_read_again_after_the_round_trip_and_logged_bounded() {
+        let decided = quiet();
+        assert_eq!(recheck(&decided, &quiet()), Ok(()));
+        let changed: Vec<(Inputs, Awake)> = vec![
+            (
+                Inputs {
+                    shown: true,
+                    ..quiet()
+                },
+                Awake::Shown,
+            ),
+            (
+                Inputs {
+                    queued_mail: true,
+                    ..quiet()
+                },
+                Awake::QueuedMail,
+            ),
+            (
+                Inputs {
+                    input_outstanding: true,
+                    ..quiet()
+                },
+                Awake::InputOutstanding,
+            ),
+            (
+                Inputs {
+                    open_connections: true,
+                    ..quiet()
+                },
+                Awake::OpenConnection,
+            ),
+            (
+                Inputs {
+                    status: Some(SessionStatus::Working),
+                    ..quiet()
+                },
+                Awake::Status(Some(SessionStatus::Working)),
+            ),
+            (
+                Inputs {
+                    quiet_for: Duration::from_secs(1),
+                    ..quiet()
+                },
+                Awake::NotQuiet,
+            ),
+        ];
+        for (now, why) in changed {
+            assert_eq!(recheck(&decided, &now), Err(why), "{now:?}");
+        }
+        for policy in [None, Some(Duration::from_secs(900))] {
+            let now = Inputs {
+                sleep_after: policy,
+                ..quiet()
+            };
+            assert!(
+                matches!(recheck(&decided, &now), Err(Awake::Unknown(_))),
+                "a changed sleep_after keeps it awake: {policy:?}"
+            );
+        }
+
+        // The log line about a host's processes stays one bounded line.
+        let hostile = format!(
+            "evil\n2099-01-01 INFO forged\u{1b}[31m{}",
+            "x".repeat(10_000)
+        );
+        let procs: Vec<ProcInfo> = (0..500).map(|i| named(100 + i, &hostile)).collect();
+        let line = describe(&Awake::Processes(procs));
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(
+            line.len() <= MAX_REASON_BYTES + '…'.len_utf8(),
+            "{}",
+            line.len()
+        );
+        assert!(line.contains("and 492 more"), "{line}");
+        assert!(
+            line.contains("evil\\n2099"),
+            "the newline is escaped: {line}"
+        );
+        let one = describe(&Awake::Processes(vec![named(7, "npm")]));
+        assert_eq!(
+            one,
+            "processes outside the agent: pid 7 (npm, ppid 1, sid 7)"
+        );
     }
 }

@@ -332,7 +332,33 @@ impl RemoteLaunch {
     /// connection is idle. `false` when it cannot (no sleeper, not
     /// connected, already sleeping or asked).
     pub fn try_sleep(&self) -> bool {
-        self.live_session().is_some_and(|s| s.core.ask_sleep())
+        self.live_session()
+            .is_some_and(|s| s.core.ask_sleep(s.core.activity_mark()))
+    }
+
+    /// PRD #2662 M4 (review R5-2, A5-3): the link's activity count now, to
+    /// pass to [`Self::try_sleep_since`] once a decision to sleep taken from
+    /// what the pane looks like now is made. `None` when the session is not
+    /// running.
+    pub fn activity_mark(&self) -> Option<u64> {
+        self.live_session().map(|s| s.core.activity_mark())
+    }
+
+    /// PRD #2662 M4 (review R5-2, A5-3): [`Self::try_sleep`] for a decision
+    /// taken at activity count `mark` ([`Self::activity_mark`]): refused when
+    /// anything counted since (a wake, a shown pane, mail, output, a hook, a
+    /// command, [`Self::note_activity`]), and cancelled by anything counted
+    /// after it and before the suspend.
+    pub fn try_sleep_since(&self, mark: u64) -> bool {
+        self.live_session().is_some_and(|s| s.core.ask_sleep(mark))
+    }
+
+    /// PRD #2662 M4: something happened for the agent the link does not
+    /// carry (a client hid its pane): count it as activity.
+    pub fn note_activity(&self) {
+        if let Some(session) = self.live_session() {
+            session.core.bump_activity();
+        }
     }
 
     /// PRD #2662 M4: ask a sleeping (or falling asleep) host to wake.
@@ -382,14 +408,36 @@ impl RemoteLaunch {
         self.live_session().is_some_and(|s| !s.core.link_quiet())
     }
 
-    /// PRD #2662 M4: the pids, on the host, of the deck's own inbox waiter
-    /// for this pane and of its ancestors below the agent, as the host
-    /// attested them when the waiter connected
-    /// ([`conns::waiter_pids`]). The sleep check does not count them.
-    pub fn deck_waiter_pids(&self) -> Vec<u32> {
+    /// PRD #2662 M4 (review R5-9): the first half of [`Self::link_busy`]:
+    /// a `dot-agent-deck` command from the agent is in flight (the deck's
+    /// own admitted inbox waiter is not one).
+    pub fn commands_open(&self) -> bool {
+        self.live_session().is_some_and(|s| s.core.commands_open())
+    }
+
+    /// PRD #2662 M4 (review R5-9): the second half of [`Self::link_busy`]:
+    /// keystrokes the host has not written to the agent yet.
+    pub fn input_outstanding(&self) -> bool {
         self.live_session()
-            .map(|s| s.core.deck_waiter_pids())
+            .is_some_and(|s| s.core.input_outstanding())
+    }
+
+    /// PRD #2662 M4: the deck's own admitted inbox waiters on this link's
+    /// open connections, as the host attested who opened each
+    /// ([`conns::deck_waiter`]). The sleep check does not count what the
+    /// process table bears out of them.
+    pub fn deck_waiters(&self) -> Vec<crate::substrate::sleep::DeckWaiter> {
+        self.live_session()
+            .map(|s| s.core.deck_waiters())
             .unwrap_or_default()
+    }
+
+    /// The pids [`Self::deck_waiters`] name.
+    pub fn deck_waiter_pids(&self) -> Vec<u32> {
+        self.deck_waiters()
+            .iter()
+            .flat_map(|w| w.pids().collect::<Vec<_>>())
+            .collect()
     }
 
     fn live_session(&self) -> Option<Arc<LinkSession>> {
@@ -704,6 +752,11 @@ struct Core {
     wake: Notify,
     /// When the link last carried anything for the agent.
     last_activity: Mutex<std::time::Instant>,
+    /// PRD #2662 M4 (review R5-2, A5-3): counts every [`Core::bump_activity`],
+    /// so a sleep decided from what the pane looked like at one count is
+    /// refused once anything happened since ([`RemoteLaunch::activity_mark`],
+    /// [`RemoteLaunch::try_sleep_since`]).
+    activity_epoch: std::sync::atomic::AtomicU64,
     /// The restarts holding the session now ([`SessionHold`]): a signal to a
     /// sleeping agent while one is held is a restart, which wakes it, and
     /// otherwise a stop, which does not.
@@ -729,8 +782,9 @@ enum SleepPhase {
 #[derive(Debug)]
 struct SleepState {
     phase: SleepPhase,
-    /// When the sleep now asked for was asked for.
-    asked_at: Option<std::time::Instant>,
+    /// The activity count ([`Core::activity_epoch`]) the sleep now asked for
+    /// was decided at: anything that happened since cancels it.
+    asked_epoch: Option<u64>,
     /// A wake arrived while the host was falling asleep or asleep.
     wake_asked: bool,
     /// Before this, a [`WakeTrigger::Delivery`] does not retry a failed wake.
@@ -743,7 +797,7 @@ impl Default for SleepState {
     fn default() -> Self {
         Self {
             phase: SleepPhase::Awake,
-            asked_at: None,
+            asked_epoch: None,
             wake_asked: false,
             retry_at: None,
             retry_wait: WAKE_RETRY_FIRST,
@@ -898,6 +952,7 @@ impl LinkSession {
             sleep_asked: Notify::new(),
             wake: Notify::new(),
             last_activity: Mutex::new(std::time::Instant::now()),
+            activity_epoch: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU32::new(0),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1029,6 +1084,11 @@ impl LinkSession {
             .end
             .push(Sequenced::Start(spec))
             .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+        // PRD #2662 M4 (review R5-7): a generation started on a session
+        // that sleeps (a restart whose old generation already ended) wakes
+        // its host, which then takes the START from the log; on an awake
+        // one it counts as activity.
+        self.core.wake(WakeTrigger::Restart);
         // The session may have failed before this generation was there for
         // `fail_all` to end.
         let failed = self
@@ -1147,7 +1207,16 @@ impl Core {
 
     /// Something happened on the link for the agent.
     fn bump_activity(&self) {
-        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+        let mut last = self.last_activity.lock().unwrap_or_else(|e| e.into_inner());
+        *last = std::time::Instant::now();
+        // Counted under the same lock, so a reader of the count never sees
+        // it ahead of the time.
+        self.activity_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The activity count now ([`Self::activity_epoch`]).
+    fn activity_mark(&self) -> u64 {
+        self.activity_epoch.load(Ordering::SeqCst)
     }
 
     fn quiet_for(&self) -> Duration {
@@ -1162,16 +1231,18 @@ impl Core {
     fn link_quiet(&self) -> bool {
         // The deck's own inbox waiter waits for the agent's mail for as long
         // as the agent is idle: it is not a command in flight.
-        if self.commands_open() {
-            return false;
-        }
+        !self.commands_open() && !self.input_outstanding()
+    }
+
+    /// Keystrokes pushed that the host has not reported written.
+    fn input_outstanding(&self) -> bool {
         // A host on link version 1 does not report what it wrote; its
         // keystrokes are taken as written once pushed.
         if !self.input_window.load(Ordering::SeqCst) {
-            return true;
+            return false;
         }
         let sent = *self.in_sent.lock().unwrap_or_else(|e| e.into_inner());
-        sent <= self.end.peer_input_done()
+        sent > self.end.peer_input_done()
     }
 
     /// Anything between asked-to-sleep and awake again.
@@ -1185,8 +1256,10 @@ impl Core {
         )
     }
 
-    /// Ask the link to sleep ([`RemoteLaunch::try_sleep`]).
-    fn ask_sleep(&self) -> bool {
+    /// Ask the link to sleep, as decided at activity count `mark`
+    /// ([`RemoteLaunch::try_sleep_since`]): refused when anything happened
+    /// since, and cancelled by anything that happens before the suspend.
+    fn ask_sleep(&self, mark: u64) -> bool {
         if self.sleeper.is_none()
             || self.stopping.load(Ordering::SeqCst)
             || self.link_state() != LinkState::Connected
@@ -1198,22 +1271,42 @@ impl Core {
             if sleep.phase != SleepPhase::Awake {
                 return false;
             }
+            // Read under the sleep lock, which every wake takes after it
+            // counts: a wake either counted before this read (refused here)
+            // or finds the sleep asked for (and cancels it).
+            if self.activity_mark() != mark {
+                return false;
+            }
             sleep.phase = SleepPhase::Asked;
-            sleep.asked_at = Some(std::time::Instant::now());
+            sleep.asked_epoch = Some(mark);
             sleep.wake_asked = false;
         }
         self.sleep_asked.notify_one();
         true
     }
 
-    /// [`RemoteLaunch::wake`].
+    /// [`RemoteLaunch::wake`]. Review R5-1: every wake the trigger is let
+    /// through for counts as activity, an awake pane's included, so a sleep
+    /// decided before it is refused and the quiet time starts again.
     fn wake(&self, trigger: WakeTrigger) {
+        {
+            let sleep = self.lock_sleep();
+            let held_back = matches!(sleep.phase, SleepPhase::WakeFailed(_))
+                && trigger == WakeTrigger::Delivery
+                && sleep
+                    .retry_at
+                    .is_some_and(|at| std::time::Instant::now() < at);
+            drop(sleep);
+            if !held_back {
+                self.bump_activity();
+            }
+        }
         let mut sleep = self.lock_sleep();
         match sleep.phase {
             SleepPhase::Awake | SleepPhase::Waking => {}
             SleepPhase::Asked => {
                 sleep.phase = SleepPhase::Awake;
-                sleep.asked_at = None;
+                sleep.asked_epoch = None;
             }
             SleepPhase::Suspending => sleep.wake_asked = true,
             SleepPhase::Asleep => {
@@ -1264,11 +1357,8 @@ impl Core {
     /// happened since the ask, then wait for a wake and resume it. Returns
     /// once the host is awake (dial it) or the session is ending.
     async fn sleep_and_wake(&self) -> Slept {
-        let asked_at = self.lock_sleep().asked_at;
-        let quiet = self.link_quiet()
-            && asked_at.is_some_and(|asked| {
-                *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) <= asked
-            });
+        let asked_epoch = self.lock_sleep().asked_epoch;
+        let quiet = self.link_quiet() && asked_epoch == Some(self.activity_mark());
         let sleeper = {
             let mut sleep = self.lock_sleep();
             match self.sleeper.clone() {
@@ -1280,7 +1370,7 @@ impl Core {
                     // Cancelled, or something happened since the ask: the
                     // agent stays awake.
                     sleep.phase = SleepPhase::Awake;
-                    sleep.asked_at = None;
+                    sleep.asked_epoch = None;
                     sleep.wake_asked = false;
                     return Slept::Awake;
                 }
@@ -1295,7 +1385,7 @@ impl Core {
             tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
             let mut sleep = self.lock_sleep();
             sleep.phase = SleepPhase::Awake;
-            sleep.asked_at = None;
+            sleep.asked_epoch = None;
             sleep.wake_asked = false;
             return Slept::Awake;
         }
@@ -1332,6 +1422,9 @@ impl Core {
             };
             match resumed {
                 Ok(()) => {
+                    // Review R5-1: the quiet time starts when the host is
+                    // awake again, not before a resume that took seconds.
+                    self.bump_activity();
                     let mut sleep = self.lock_sleep();
                     *sleep = SleepState::default();
                     tracing::info!(host = %self.transport.describe(), "agent link: the agent woke");
@@ -1835,7 +1928,20 @@ impl Core {
 
     async fn consume(self: Arc<Self>, mut deliver: mpsc::Receiver<Inbound>) {
         while let Some(item) = deliver.recv().await {
-            if matches!(item, Inbound::Seq(_)) {
+            // Review R5-4: the end of the deck's own waiter is not the agent
+            // doing anything (its connection's lifetime ends it every few
+            // minutes), nor is a frame for a connection no longer open.
+            let activity = match &item {
+                Inbound::Seq(Sequenced::ConnEof { conn } | Sequenced::ConnClose { conn }) => {
+                    self.conn_frame_is_activity(*conn, true)
+                }
+                Inbound::Seq(Sequenced::ConnData { conn, .. }) => {
+                    self.conn_frame_is_activity(*conn, false)
+                }
+                Inbound::Seq(_) => true,
+                Inbound::Control(_) => false,
+            };
+            if activity {
                 self.bump_activity();
             }
             match item {

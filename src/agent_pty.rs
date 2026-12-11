@@ -20295,6 +20295,13 @@ impl AgentPtyRegistry {
         }
         if shown {
             self.wake_agent(id, WakeReason::Person);
+        } else {
+            // Review R5-2: a change either way is activity, so a sleep the
+            // monitor decided before it is not acted on.
+            #[cfg(unix)]
+            if let Some(launch) = self.remote_launch_of(id) {
+                launch.note_activity();
+            }
         }
         Ok(())
     }
