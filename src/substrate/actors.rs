@@ -379,8 +379,59 @@ pub struct Connection {
     pub resolved: Resolved,
     kube: KubeClient,
     ca: Vec<u8>,
-    token_file: Option<std::path::PathBuf>,
+    token_file: Option<TokenRead>,
     anthropic_secret: Option<String>,
+}
+
+/// What reads a token file: [`kube::read_regular_file`], or a test's stand-in.
+type ReadFile = Arc<dyn Fn(&std::path::Path) -> std::io::Result<Vec<u8>> + Send + Sync>;
+
+/// The control API token's file, read on the blocking pool for each
+/// [`Connection::control`].
+///
+/// Audit A8-1: a read on a stalled mount cannot be cancelled, and the caller
+/// waiting on it can give up (the state questions after a failed suspend
+/// time out and are asked again). The unfinished read is kept, and the next
+/// caller waits on it instead of starting another, so a connection has at
+/// most one token read in flight.
+struct TokenRead {
+    path: std::path::PathBuf,
+    read_file: ReadFile,
+    in_flight: tokio::sync::Mutex<Option<tokio::task::JoinHandle<std::io::Result<Vec<u8>>>>>,
+}
+
+impl TokenRead {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self::reading_with(
+            path,
+            Arc::new(|path: &std::path::Path| {
+                kube::read_regular_file(path, kube::MAX_CREDENTIAL_BYTES)
+            }),
+        )
+    }
+
+    fn reading_with(path: std::path::PathBuf, read_file: ReadFile) -> Self {
+        Self {
+            path,
+            read_file,
+            in_flight: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// The file's bytes: the read in flight's, or a new read's.
+    async fn read(&self) -> Result<Vec<u8>, String> {
+        let mut in_flight = self.in_flight.lock().await;
+        let read = in_flight.get_or_insert_with(|| {
+            let path = self.path.clone();
+            let read_file = Arc::clone(&self.read_file);
+            tokio::task::spawn_blocking(move || read_file(&path))
+        });
+        // Dropped here (its caller gave up), the read stays in flight.
+        let done = read.await;
+        *in_flight = None;
+        done.map_err(|_| "reading the token file did not finish".to_string())?
+            .map_err(|e| format!("the token file could not be read: {e}"))
+    }
 }
 
 impl Connection {
@@ -410,7 +461,7 @@ impl Connection {
             .map_err(|e| format!("the cluster's CA for Substrate could not be read: {e}"))?;
         let anthropic_secret = plan.settings.anthropic_key_secret.clone();
         Ok(Self {
-            token_file: resolved.token_file.clone(),
+            token_file: resolved.token_file.clone().map(TokenRead::new),
             resolved,
             kube,
             ca,
@@ -428,13 +479,7 @@ impl Connection {
             .ok_or("control_api is not set")?;
         let token = match &self.token_file {
             Some(file) => {
-                let file = file.clone();
-                let bytes = tokio::task::spawn_blocking(move || {
-                    kube::read_regular_file(&file, kube::MAX_CREDENTIAL_BYTES)
-                })
-                .await
-                .map_err(|_| "reading the token file did not finish".to_string())?
-                .map_err(|e| format!("the token file could not be read: {e}"))?;
+                let bytes = file.read().await?;
                 String::from_utf8_lossy(&bytes).trim().to_string()
             }
             None => cluster::mint_control_api_token(&self.kube)
@@ -900,6 +945,50 @@ impl LinkTransport for SubstrateTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scenario: The control API token's file sits on a mount that stalls, so its read never returns while each caller gives up after its deadline, as the link's repeated state questions after a failed suspend do. Only one read is started however many callers give up, the next caller after the mount recovers takes that read's answer, and a later caller starts a fresh read (audit A8-1).
+    #[tokio::test]
+    async fn a_stalled_token_read_is_kept_and_reused_not_started_again() {
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (unstall, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = Arc::new(std::sync::Mutex::new(stalled));
+        let read = TokenRead::reading_with("/token".into(), {
+            let started = Arc::clone(&started);
+            Arc::new(move |_: &std::path::Path| {
+                let n = started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if n == 1 {
+                    let _ = stalled
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(30));
+                }
+                Ok(format!("token-{n}").into_bytes())
+            })
+        });
+
+        for _ in 0..3 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), read.read())
+                    .await
+                    .is_err(),
+                "the stalled read answered"
+            );
+        }
+        assert_eq!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a read was started while one was still stalled"
+        );
+
+        unstall.send(()).unwrap();
+        assert_eq!(
+            read.read().await.unwrap(),
+            b"token-1",
+            "the kept read's answer"
+        );
+        assert_eq!(read.read().await.unwrap(), b"token-2", "a fresh read");
+        assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
 
     /// States read by a closure that returns each read's future.
     struct Scripted<F>(F);

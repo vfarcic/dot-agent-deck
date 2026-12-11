@@ -822,6 +822,16 @@ enum SleepPhase {
     WakeFailed(String),
 }
 
+/// How [`Core::reconcile`] ended.
+#[derive(Debug)]
+enum Reconciled {
+    Answer(AfterFailedSuspend),
+    /// A wake was asked before the answer came.
+    Woken,
+    /// The session is ending.
+    Stop,
+}
+
 #[derive(Debug)]
 struct SleepState {
     phase: SleepPhase,
@@ -842,6 +852,11 @@ struct SleepState {
     /// retried by the link itself once its backoff ends, if work for the
     /// agent still needs its host then ([`Core::delivery_need`], audit A7-3).
     delivery_pending: bool,
+    /// Review R9-1: counts each [`WakeTrigger::Delivery`] that sets
+    /// `delivery_pending`, so a retry that found no work still needing the
+    /// host (asked with no lock held) clears it only when no delivery came
+    /// in while it asked.
+    delivery_epoch: u64,
     /// Audit A7-1: when a host whose state could not be read after a failed
     /// suspend is asked again; `None` once its state is known.
     reconcile_at: Option<std::time::Instant>,
@@ -858,6 +873,7 @@ impl Default for SleepState {
             retry_at: None,
             retry_wait: WAKE_RETRY_FIRST,
             delivery_pending: false,
+            delivery_epoch: 0,
             reconcile_at: None,
             reconcile_wait: RECONCILE_RETRY_FIRST,
         }
@@ -1412,6 +1428,7 @@ impl Core {
             )
         {
             sleep.delivery_pending = true;
+            sleep.delivery_epoch = sleep.delivery_epoch.wrapping_add(1);
         }
         match sleep.phase {
             SleepPhase::Awake | SleepPhase::Waking => {}
@@ -1484,6 +1501,29 @@ impl Core {
             .filter_map(|g| g.out.as_ref())
         {
             let _ = out.try_send(line.as_bytes().to_vec());
+        }
+    }
+
+    /// Ask `sleeper` again whether a sleeping host whose suspend erred and
+    /// whose state could not be read is asleep (audit A7-1). Review R9-4: a
+    /// wake asked meanwhile does not wait for a slow answer; the question is
+    /// dropped and the wake goes ahead, resuming the host (which leaves a
+    /// running host as it is).
+    async fn reconcile(&self, sleeper: &dyn Sleeper) -> Reconciled {
+        let asked = sleeper.asleep_after_failed_suspend();
+        tokio::pin!(asked);
+        loop {
+            let woken = self.wake.notified();
+            if self.lock_sleep().wake_asked {
+                return Reconciled::Woken;
+            }
+            tokio::select! {
+                after = &mut asked => return Reconciled::Answer(after),
+                // A delivery held back by a backoff notifies too, but asks
+                // for no wake: the question goes on.
+                () = woken => {}
+                () = self.stop.notified() => return Reconciled::Stop,
+            }
         }
     }
 
@@ -1572,7 +1612,7 @@ impl Core {
             // Wait for a wake: no dial meanwhile.
             loop {
                 let notified = self.wake.notified();
-                let (retry_at, reconcile_at) = {
+                let (retry_at, delivery_epoch, reconcile_at) = {
                     let mut sleep = self.lock_sleep();
                     if sleep.wake_asked {
                         sleep.wake_asked = false;
@@ -1590,6 +1630,7 @@ impl Core {
                     };
                     (
                         retry_at,
+                        sleep.delivery_epoch,
                         sleep.reconcile_at.map(tokio::time::Instant::from_std),
                     )
                 };
@@ -1598,18 +1639,22 @@ impl Core {
                     () = until(retry_at) => {
                         // Audit A7-3: only while work still needs the host;
                         // a delivery retired meanwhile wakes nothing.
+                        // Review R9-1: a delivery that came in while that was
+                        // asked keeps its retry.
                         let needed = self.delivery_needed();
                         let mut sleep = self.lock_sleep();
                         if needed {
                             sleep.wake_asked = true;
-                        } else {
+                        } else if sleep.delivery_epoch == delivery_epoch {
                             sleep.delivery_pending = false;
                         }
                     }
                     () = until(reconcile_at) => {
-                        let after = tokio::select! {
-                            after = sleeper.asleep_after_failed_suspend() => after,
-                            () = self.stop.notified() => return Slept::Stop,
+                        let after = match self.reconcile(sleeper.as_ref()).await {
+                            Reconciled::Answer(after) => after,
+                            // Still due: asked again if this wake fails.
+                            Reconciled::Woken => continue,
+                            Reconciled::Stop => return Slept::Stop,
                         };
                         let mut sleep = self.lock_sleep();
                         match after {

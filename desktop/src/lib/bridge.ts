@@ -5651,6 +5651,10 @@ export class TauriDeckBridge implements DeckBridge {
           landed = false;
         }
         for (const resolve of waiters) resolve();
+        // Review R9-3: let go while the send was out (evicted, replaced,
+        // ended or disposed), the session is told nothing more and no retry
+        // wait is armed for it.
+        if (this.sessions.get(key)?.result.sessionId !== sessionId) return;
         if (landed) {
           if (update.wanted === shown && update.waiters.length === 0) return;
           wait = SHOWN_RETRY_FIRST_MS;

@@ -20085,7 +20085,7 @@ impl AgentPtyRegistry {
         // on it having a geometry yet — see the `viewers` field docs.
         let viewer = match (geometry_updates || viewport.is_some()).then_some(viewport) {
             Some(viewport) => {
-                let token = format!("v{seq}");
+                let token = viewer_token(seq);
                 let seeded = viewport.map(|(rows, cols)| clamp_pty_dims_reporting(id, rows, cols));
                 agent.viewers.insert(
                     token.clone(),
@@ -25013,6 +25013,26 @@ impl Drop for AgentPtyRegistry {
         // audit names, not a destructor it proved cannot panic.
         self.shutdown_all();
     }
+}
+
+/// PRD #2662 M4, review R9-2: a viewer's token, which names it in
+/// [`AgentPtyRegistry::resize_for_viewer`] and
+/// [`AgentPtyRegistry::set_viewer_shown`]. Clients treat it as opaque. Its
+/// 128 random bits keep a client from naming a viewer another client
+/// attached, and so from pinning its shown state with a huge `seq`. Should
+/// the OS have no randomness to give, they are clock-derived instead, and
+/// `seq` still keeps the token unique.
+fn viewer_token(seq: u64) -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        bytes = nanos.to_le_bytes();
+    }
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("v{seq}-{hex}")
 }
 
 #[cfg(test)]
@@ -35722,6 +35742,48 @@ mod spawn_tests {
     /// **No token** is the compatibility contract for a client predating the
     /// policy: applied directly, joining no minimum, exactly as before.
     ///
+    /// Scenario: Two clients attach to one agent as viewers. Each gets a viewer token that another client cannot work out from the attach order, so a client that sends a numbered shown update for `v1` or `v2` reaches no viewer and cannot pin another client's viewer with a huge sequence number; the token each client was given still works (review R9-2).
+    #[test]
+    fn viewer_tokens_cannot_be_guessed_from_the_attach_order() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let id = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/cat"),
+                rows: 24,
+                cols: 80,
+                ..SpawnOptions::default()
+            })
+            .expect("spawn should succeed");
+        let first = registry
+            .subscribe_shown(&id, Some((24, 80)), true, None, Some(true))
+            .expect("attach the first viewer");
+        let second = registry
+            .subscribe_shown(&id, Some((24, 80)), true, None, Some(true))
+            .expect("attach the second viewer");
+        let first = first.viewer.clone().expect("a token");
+        let second = second.viewer.clone().expect("a token");
+        assert_ne!(first, second);
+        for token in [&first, &second] {
+            assert!(token.len() >= 32, "too short to be unguessable: {token}");
+        }
+
+        for guess in ["v1", "v2", "v3"] {
+            assert!(
+                matches!(
+                    registry.set_viewer_shown(&id, guess, false, Some(u64::MAX)),
+                    Err(AgentPtyError::NotFound(_))
+                ),
+                "a guessed token {guess} reached a viewer"
+            );
+        }
+        registry
+            .set_viewer_shown(&id, &first, false, Some(1))
+            .expect("the owner's update");
+        assert_eq!(registry.viewers_of(&id)[&first].shown, Some(false));
+        assert_eq!(registry.viewers_of(&id)[&second].shown, Some(true));
+        registry.shutdown_all();
+    }
+
     /// **A token the daemon does not know** is a stale one — its attach ended
     /// while the resize was in flight, which is ordinary since the two travel on
     /// separate connections — and is IGNORED. Treating it as an unattributed

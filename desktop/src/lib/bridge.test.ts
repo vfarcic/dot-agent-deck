@@ -396,6 +396,38 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
+  /** Scenario: switch away from agent-1's terminal while the daemon has not yet answered the hide, then close the deck window so its terminals are let go, and the hide then fails (review R9-3). Nothing is left waiting to try the hide again for a terminal that is gone. */
+  it("arms no retry for a failed shown update whose terminal was let go meanwhile", async () => {
+    const { TauriDeckBridge, SHOWN_RETRY_FIRST_MS } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    let failHide: (() => void) | undefined;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown" && args?.sessionId === "session-agent-1" && args?.shown === false) {
+        return new Promise((_resolve, reject) => {
+          failHide = () => reject(new Error("the deck did not answer the visibility update in time"));
+        });
+      }
+      return { ok: true };
+    });
+    const bridge = new TauriDeckBridge();
+    const updates = () => (bridge as unknown as { shownUpdates: Map<string, unknown> }).shownUpdates;
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+    const away = bridge.setShownTerminals([on("agent-2")]);
+    await vi.waitFor(() => expect(failHide).toBeDefined());
+    await bridge.dispose();
+    failHide?.();
+    await away;
+    await vi.waitFor(() => expect(updates().size).toBe(0), { timeout: SHOWN_RETRY_FIRST_MS / 2, interval: 5 });
+  });
+
   // Issue #953's driver tier caught this in the real window: typing
   // `echo dad-driver-…` reached bash as `echo dadd-river-…`. Every keystroke is
   // its own `desktop_terminal_write` command, and Tauri runs each async command

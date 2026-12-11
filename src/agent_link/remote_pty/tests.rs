@@ -2156,6 +2156,9 @@ struct FakeSleeper {
     after_failed_suspend: std::sync::Mutex<crate::agent_link::transport::AfterFailedSuspend>,
     /// Permits a resume waits for; [`FakeSleeper::new`] gives it plenty.
     resume_gate: tokio::sync::Semaphore,
+    /// Permits a state question after a failed suspend waits for;
+    /// [`FakeSleeper::new`] gives it plenty.
+    reconcile_gate: tokio::sync::Semaphore,
 }
 
 impl FakeSleeper {
@@ -2170,7 +2173,19 @@ impl FakeSleeper {
                 crate::agent_link::transport::AfterFailedSuspend::Awake,
             ),
             resume_gate: tokio::sync::Semaphore::new(1 << 20),
+            reconcile_gate: tokio::sync::Semaphore::new(1 << 20),
         })
+    }
+
+    /// Hold every later state question after a failed suspend, once it has
+    /// been asked, until [`Self::release_reconciles`].
+    fn hold_reconciles(&self) {
+        let open = self.reconcile_gate.available_permits();
+        self.reconcile_gate.forget_permits(open);
+    }
+
+    fn release_reconciles(&self) {
+        self.reconcile_gate.add_permits(1 << 20);
     }
 
     fn answer_after_failed_suspend(
@@ -2248,6 +2263,11 @@ impl crate::agent_link::transport::Sleeper for FakeSleeper {
     {
         Box::pin(async move {
             self.calls.lock().unwrap().push("reconcile");
+            let _permit = self
+                .reconcile_gate
+                .acquire()
+                .await
+                .expect("the gate stays open");
             *self.after_failed_suspend.lock().unwrap()
         })
     }
@@ -2707,6 +2727,120 @@ fn a_retired_delivery_disarms_the_links_wake_retries() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(sleeper.count("resume"), 3);
+    drop((child, writer, reader));
+}
+
+/// Scenario: Mail's wake of a sleeping agent fails, and during the backoff that mail is retired. As the backoff ends, while the link is checking whether anything still needs the host, another batch is handed to the agent's inbox waiter and asks for a wake, and that wake fails too. The new batch's need is kept, so once the next backoff ends the link retries by itself and the agent wakes (review R9-1).
+#[test]
+fn a_delivery_arriving_while_the_link_checks_a_retired_one_is_still_retried() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+
+    let core = Arc::downgrade(&launch.live_session().expect("a live session").core);
+    let needed = Arc::new(AtomicBool::new(true));
+    let interject = Arc::new(AtomicBool::new(false));
+    let need: super::DeliveryNeed = {
+        let needed = Arc::clone(&needed);
+        let interject = Arc::clone(&interject);
+        Arc::new(move || {
+            let answer = needed.load(Ordering::SeqCst);
+            if interject.swap(false, Ordering::SeqCst) {
+                // A new batch's wake lands after this answer was read and
+                // before the link acts on it.
+                needed.store(true, Ordering::SeqCst);
+                if let Some(core) = core.upgrade() {
+                    core.wake(WakeTrigger::Delivery);
+                }
+            }
+            answer
+        })
+    };
+    *sleeper.fail_resume.lock().unwrap() = Some("the cluster has no room for the agent".into());
+    launch.wake_for_delivery(need);
+    wait_link(&launch, LinkState::WakeFailed);
+    assert_eq!(sleeper.count("resume"), 1);
+
+    // The first batch is retired; the second arrives as the backoff ends.
+    needed.store(false, Ordering::SeqCst);
+    interject.store(true, Ordering::SeqCst);
+    wait_calls(&sleeper, "resume", 2);
+    wait_link(&launch, LinkState::WakeFailed);
+    assert!(!interject.load(Ordering::SeqCst), "the batch arrived");
+
+    // The second batch still needs the host: its failed wake is retried.
+    *sleeper.fail_resume.lock().unwrap() = None;
+    let deadline = Instant::now() + super::WAKE_RETRY_MAX + Duration::from_secs(5);
+    while launch.link_state() != LinkState::Connected {
+        assert!(
+            Instant::now() < deadline,
+            "the new batch's wake was never retried: {:?}, {:?}",
+            launch.link_state(),
+            sleeper.calls()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(sleeper.count("resume"), 3);
+    drop((child, writer, reader));
+}
+
+/// Scenario: An agent on an in-process host is put to sleep, its suspend errs and whether the host is asleep cannot be read, so the link asks again later, and that later question hangs, as a stalled control plane's would. A person shows the pane meanwhile: the host is resumed and reconnected at once, without waiting for the hanging question (review R9-4).
+#[test]
+fn a_persons_wake_does_not_wait_for_a_hanging_state_question() {
+    use super::{LinkState, WakeTrigger};
+    use crate::agent_link::transport::AfterFailedSuspend;
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    *sleeper.fail_suspend.lock().unwrap() = Some("DeadlineExceeded: the call took too long".into());
+    sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
+
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    sleeper.hold_reconciles();
+    wait_calls(&sleeper, "reconcile", 2);
+
+    // The question hangs; a person's wake goes ahead of it.
+    launch.wake(WakeTrigger::Person);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while launch.link_state() != LinkState::Connected {
+        assert!(
+            Instant::now() < deadline,
+            "the wake waited for the hanging question: {:?}, {:?}",
+            launch.link_state(),
+            sleeper.calls()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(sleeper.count("resume"), 1, "woken by a resume");
+    sleeper.release_reconciles();
     drop((child, writer, reader));
 }
 
