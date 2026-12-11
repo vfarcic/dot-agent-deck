@@ -1118,10 +1118,15 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 # agent"), so kind_002 and kind_004 then waited out 300 s for a pane that
 # never came (2026-12-11, a QUIET machine). They passed together before only
 # when kind_001 finished in time to free its worker. The cap is the pool's
-# limit, not a mask over a test defect: one at a time fits any pool.
+# limit, not a mask over a test defect. Fix 3 (review R13-4): lane 2's
+# `tests/e2e_substrate_live.rs` starts an actor in the same cluster, so
+# `cargo test-e2e-live` puts it in the same group. Each test in these two
+# binaries runs one Substrate actor at a time, so the group asks the pool for
+# one worker at a time within one nextest run; it does not coordinate
+# separate runs, nor a worker the cluster holds for something else.
 [test-groups]
 substrate-kind = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(e2e_substrate_kind)'
+filter = 'binary(e2e_substrate_kind) | binary(e2e_substrate_live)'
 test-group = 'substrate-kind'
