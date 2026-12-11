@@ -52,7 +52,9 @@ fn runtime() -> tokio::runtime::Runtime {
 
 /// A shell agent that reports itself idle at once and then does what it is
 /// typed: `fetch` reads its mail, `background` starts a command in a session
-/// of its own (as Claude Code runs a Bash-tool command) and records its pid.
+/// of its own (as Claude Code runs a Bash-tool command) and records its pid,
+/// and `orphan` does the same from a subshell that exits at once, so the
+/// command is left with no parent in the agent.
 const STAND_IN: &str = r#"stty -echo
 printf 'READY\n'
 "$DOT_AGENT_DECK_EXE" agent-event --type finished
@@ -67,6 +69,12 @@ while IFS= read -r line; do
             setsid sh -c 'printf "%s\n" "$$" > "$FIXTURE/bg.pid"; exec sleep 300' </dev/null >/dev/null 2>&1 &
             while [ ! -s "$FIXTURE/bg.pid" ]; do sleep 0.02; done
             printf 'BACKGROUND:started\n'
+            "$DOT_AGENT_DECK_EXE" agent-event --type finished
+            ;;
+        orphan)
+            ( setsid sh -c 'printf "%s\n" "$$" > "$FIXTURE/bg.pid"; exec sleep 300' </dev/null >/dev/null 2>&1 & )
+            while [ ! -s "$FIXTURE/bg.pid" ]; do sleep 0.02; done
+            printf 'ORPHAN:started\n'
             "$DOT_AGENT_DECK_EXE" agent-event --type finished
             ;;
     esac
@@ -242,10 +250,28 @@ fn sleep_008_an_idle_unviewed_agent_sleeps_and_mail_or_showing_it_wakes_it() {
 #[spec("substrate/sleep/010")]
 #[test]
 fn sleep_010_a_command_in_its_own_session_keeps_the_agent_awake() {
+    own_session_command_keeps_the_agent_awake(
+        "substrate-sleep-010",
+        "background",
+        "BACKGROUND:started",
+    );
+}
+
+/// Scenario: Start a shell agent in Substrate that reports itself idle, then type `orphan` so a subshell starts `sleep 300` in a session of its own and exits at once, leaving the command with no parent in the agent, and the agent reports idle again with no client showing its pane. It stays awake well past the delay while that command runs; once the command is killed, it sleeps.
+#[spec("substrate/sleep/030")]
+#[test]
+fn sleep_030_an_orphaned_command_in_its_own_session_keeps_the_agent_awake() {
+    own_session_command_keeps_the_agent_awake("substrate-sleep-030", "orphan", "ORPHAN:started");
+}
+
+/// [`sleep_010_a_command_in_its_own_session_keeps_the_agent_awake`] and
+/// [`sleep_030_an_orphaned_command_in_its_own_session_keeps_the_agent_awake`]:
+/// type `command` into an idle agent, wait for `started`, and check the
+/// command keeps the agent awake until it is killed.
+fn own_session_command_keeps_the_agent_awake(pane: &str, command: &str, started: &str) {
     let fixture = common::harness_tempdir().unwrap();
     let _background = KillBackground(fixture.path().join("bg.pid"));
     let daemon = spawn_daemon();
-    let pane = "substrate-sleep-010";
     let id = start(&daemon, fixture.path(), pane);
     let host = host_dir(&daemon.home, pane);
     let _host_log = HostLogOnPanic(host.clone());
@@ -258,8 +284,9 @@ fn sleep_010_a_command_in_its_own_session_keeps_the_agent_awake() {
     let mut output = String::new();
     read_until(&rt, &mut hidden, &mut output, "READY");
     // The first idle is the baseline; typing wakes it if it already slept.
-    rt.block_on(hidden.write_input(b"background\n")).unwrap();
-    read_until(&rt, &mut hidden, &mut output, "BACKGROUND:started");
+    rt.block_on(hidden.write_input(format!("{command}\n").as_bytes()))
+        .unwrap();
+    read_until(&rt, &mut hidden, &mut output, started);
     let pid: i32 = std::fs::read_to_string(fixture.path().join("bg.pid"))
         .unwrap()
         .trim()

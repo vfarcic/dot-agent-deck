@@ -33,6 +33,9 @@
 //!   direct host never sleeps. What it does not emulate: the frozen
 //!   monotonic clock, and freezing a command the agent started in a session
 //!   of its own (the deck's process check keeps such an agent awake).
+//! - On Linux each direct host is a child subreaper, so a command the agent
+//!   leaves with no parent is re-parented to the host, as it is in an actor,
+//!   where the host is the sandbox's first process.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -155,7 +158,29 @@ pub fn provision(
     let claim_file = dir.join("claim");
     std::fs::write(&claim_file, super::claim_commitment(&session_key))
         .map_err(|e| fail("no claim file", &e))?;
-    let mut child = std::process::Command::new(&exe)
+    let mut command = std::process::Command::new(&exe);
+    // Qodo finding 45: in an actor the host is the sandbox's first process
+    // (measured on KinD: `/proc/1/cmdline` is `dot-agent-deck agent-host`),
+    // so a command the agent leaves with no parent is re-parented to the host
+    // and the process check counts it. The stand-in host is made a child
+    // subreaper for the same effect; without it such a command would be
+    // re-parented away from the host, and the agent would sleep while it ran.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `prctl(2)` is async-signal-safe and touches only the
+        // child between `fork` and `exec`; the attribute survives `exec`.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+    }
+    let mut child = command
         .arg("agent-host")
         .arg("--claim-file")
         .arg(&claim_file)

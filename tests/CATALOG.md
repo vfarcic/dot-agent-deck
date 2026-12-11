@@ -21606,6 +21606,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a helper in the agent's own session started after its first idle (that keeps it awake by design, and is covered by the unit `substrate/sleep/002`).
 - **Platform coverage:** linux (lane 1); not run on macOS.
 
+##### substrate/sleep/030 — An orphaned command in its own session keeps the agent awake.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`.
+- **Agent:** none (a shell stand-in).
+- **Asserts:** an idle agent whose subshell started `sleep 300` in a session of its own and exited, leaving the command with no parent in the agent, stays awake well past the delay; once that command is killed it sleeps. The orphan is re-parented to the agent host, as it is in an actor, where the host is the sandbox's first process, so the host's process table counts it.
+- **Does not assert:** what the actor's own init does (`substrate/kind/003` runs a real actor).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
 ##### substrate/sleep/013 — The TUI shows the daemon the panes it draws and hides the rest.
 - **Layer:** fast unit (`src/embedded_pane.rs`, `focus_claims`), the TUI's pane controller against a real in-process daemon.
 - **Agent:** none (`/bin/cat`).
