@@ -21534,6 +21534,8 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 
 #### substrate/sleep
 
+The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, `substrate/sleep/015`, `substrate/sleep/023`, `substrate/live/003` and the `substrate-team-asleep` screenshot) are compiled on Linux only: the host reads the table from `/proc`, which macOS does not have, so a stand-in host there never reads idle and its agent stays awake. The agent host in a real actor runs on Linux.
+
 ##### substrate/sleep/001 — An idle, unseen, quiet agent in Substrate may sleep, and each clause alone keeps it awake.
 - **Layer:** L1/fast unit (`src/substrate/sleep.rs`), the pure predicate `may_sleep`.
 - **Agent:** none.

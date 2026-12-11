@@ -2598,6 +2598,7 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
 }
 
 /// Wait until `cond` holds, or fail with `what`.
+#[cfg(target_os = "linux")]
 fn wait_for(what: &str, cond: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !cond() {
@@ -2609,7 +2610,9 @@ fn wait_for(what: &str, cond: impl Fn() -> bool) {
 /// An agent on an in-process host whose launch can sleep, with a daemon hook
 /// socket that holds every connection it is given and never answers on its
 /// own, and two relays inside the generation: one for a waiter, one for a
-/// command, each with its own opener.
+/// command, each with its own opener. Linux only, as the tests that use
+/// it are.
+#[cfg(target_os = "linux")]
 struct WaiterRig {
     // Dropped in this order: the agent, its launch, then the host's dir.
     _pty: (
@@ -2626,11 +2629,14 @@ struct WaiterRig {
     _served: Served,
 }
 
+#[cfg(target_os = "linux")]
 const WAIT_LINE: &[u8] =
     b"{\"message_type\":\"inbox_receipt_wait\",\"mode\":\"once\",\"component\":\"claude_waiter\"}\n";
+#[cfg(target_os = "linux")]
 const REGISTERED_LINE: &[u8] =
     b"{\"registered\":{\"rx\":1,\"slot\":\"claude_waiter\",\"keepalive_ms\":30000}}\n";
 
+#[cfg(target_os = "linux")]
 fn waiter_rig() -> WaiterRig {
     use super::LinkState;
     let served = serve_host();
@@ -2707,6 +2713,7 @@ fn waiter_rig() -> WaiterRig {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl WaiterRig {
     /// Open a waiter's connection as Claude Code's native waiter does, and
     /// wait until it reaches the daemon's socket.
@@ -2729,6 +2736,10 @@ impl WaiterRig {
 }
 
 /// Scenario: Start an agent on an in-process host whose launch can sleep, and from inside it open a hook connection that asks the deck for an inbox waiter (`inbox_receipt_wait`), as Claude Code's native waiter does after every turn, and leave it parked. Until the deck's inbox answers with a registration the connection counts as a command in flight; once it is admitted, the link does not read busy and names the waiter's process (as the host attested it) as the deck's own; a second connection carrying an ordinary command and held open does make the link busy, and its process is not named.
+// Linux only: the host vouches for a waiter's processes by their start
+// times in `/proc`, which macOS does not have, so there a waiter stays a
+// command in flight and the agent stays awake.
+#[cfg(target_os = "linux")]
 #[spec("substrate/sleep/015")]
 #[test]
 fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
@@ -2792,6 +2803,10 @@ fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
 }
 
 /// Scenario: Park and admit Claude Code's native inbox waiter on an agent whose launch can sleep, let the pane stay quiet, then let the waiter's connection end, as its five-minute lifetime ends it. The agent's quiet time keeps counting through the waiter's end, so the end does not push its sleep out by another delay.
+// Linux only: the host vouches for a waiter's processes by their start
+// times in `/proc`, which macOS does not have, so there a waiter stays a
+// command in flight and the agent stays awake.
+#[cfg(target_os = "linux")]
 #[spec("substrate/sleep/023")]
 #[test]
 fn sleep_023_the_end_of_the_decks_own_waiter_is_not_activity() {

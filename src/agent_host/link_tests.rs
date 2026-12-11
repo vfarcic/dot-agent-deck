@@ -982,7 +982,10 @@ async fn a_version_one_daemon_can_drop_every_input_done() {
 
 /// PRD #2662 M4: the host answers `PROCS` with its own pid, the running
 /// generation's group and a table holding the agent, so the daemon's sleep
-/// check can scope to the host's descendants.
+/// check can scope to the host's descendants. Linux only: the table is
+/// read from `/proc`, which macOS does not have (the agent host runs in
+/// Linux containers), so there it is empty.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn procs_is_answered_with_the_hosts_pid_and_the_agents_group() {
     use futures_util::StreamExt as _;

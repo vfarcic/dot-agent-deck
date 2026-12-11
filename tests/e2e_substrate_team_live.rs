@@ -25,6 +25,9 @@ fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
 }
 
 /// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. A local orchestrator delegates a directive that wakes Haiku to write a unique sentinel and report correlated work-done. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
+// Linux only, as `tests/e2e_substrate_sleep.rs` is: the stand-in host
+// reads its process table from `/proc`.
+#[cfg(target_os = "linux")]
 #[spec("substrate/live/003")]
 #[test]
 fn live_003_sleeping_haiku_wakes_for_a_delegate_and_reports_work_done() {

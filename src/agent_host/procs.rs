@@ -94,7 +94,9 @@ pub fn deck_pids(
 }
 
 /// The pids in `procs` under `host_pid`, the host itself not counted, each
-/// once whatever the table's parents say.
+/// once whatever the table's parents say. Linux only, as [`deck_pids`]'s
+/// reading is.
+#[cfg(target_os = "linux")]
 fn descendants_of(procs: &[ProcInfo], host_pid: u32) -> Vec<u32> {
     let mut children: std::collections::HashMap<u32, Vec<u32>> =
         std::collections::HashMap::with_capacity(procs.len());

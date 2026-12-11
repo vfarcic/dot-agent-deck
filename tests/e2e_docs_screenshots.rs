@@ -4879,6 +4879,8 @@ fn substrate_team_idle(deck: &TuiDeck, role: &str) {
 /// the reviewer's card once the deck has put it to sleep, reading
 /// `Substrate · asleep`, beside the coder's card and pane border saying
 /// `Substrate` and the local orchestrator with no mark.
+// Linux only: the stand-in host that sleeps reads `/proc`.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_team_asleep() {

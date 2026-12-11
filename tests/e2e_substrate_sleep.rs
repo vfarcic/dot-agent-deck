@@ -1,4 +1,4 @@
-#![cfg(all(feature = "e2e", unix))]
+#![cfg(all(feature = "e2e", target_os = "linux"))]
 
 //! PRD #2662 M4: an agent on a host that can sleep, through a real daemon on
 //! the direct transport with the stand-in suspend switched on
@@ -6,6 +6,11 @@
 //! process group and its host with `SIGSTOP` and records `suspended` in the
 //! host directory's `e2e-sleep-state`; a wake continues them and records
 //! `running`.
+//!
+//! Linux only: the stand-in host reads its process table from `/proc`,
+//! which macOS does not have, so there the daemon's process check cannot
+//! tell the agent is idle and it never sleeps. The agent host in a real
+//! actor runs on Linux.
 
 dot_agent_deck_test_harness::link!();
 
