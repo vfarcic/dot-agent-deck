@@ -781,6 +781,35 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
         })
     }
 
+    /// Qodo finding 9: the actor's state decides, once a suspend erred. One
+    /// that is suspended or still suspending is asleep, and a resume (which
+    /// leaves a running actor as it is) wakes it; any other state, or one
+    /// that cannot be read in time, is awake, as before, and the link dials
+    /// it.
+    fn asleep_after_failed_suspend(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let read = async {
+                let ready = self.ready().await?;
+                let mut control = ready.conn.control().await?;
+                control
+                    .actor_state(&ready.conn.resolved.atespace, &self.actor)
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            match tokio::time::timeout(super::control::CALL_TIMEOUT, read).await {
+                Ok(Ok((state, _))) => {
+                    state == api::ActorState::Suspended as i32
+                        || state == api::ActorState::Suspending as i32
+                }
+                Ok(Err(why)) => {
+                    tracing::debug!(why, actor = %self.actor, "substrate: the actor's state after a failed suspend could not be read");
+                    false
+                }
+                Err(_) => false,
+            }
+        })
+    }
+
     fn resume(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let ready = self.ready().await?;

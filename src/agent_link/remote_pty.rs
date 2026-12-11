@@ -1424,12 +1424,24 @@ impl Core {
             () = self.stop.notified() => return Slept::Stop,
         };
         if let Err(why) = suspended {
-            tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
-            let mut sleep = self.lock_sleep();
-            sleep.phase = SleepPhase::Awake;
-            sleep.asked_epoch = None;
-            sleep.wake_asked = false;
-            return Slept::Awake;
+            // Qodo finding 9: an error can hide a suspend that committed (its
+            // answer lost to the call's deadline). Dialling such a host would
+            // wake it with nobody asking, and a wake asked meanwhile would be
+            // dropped, so the sleeper is asked first.
+            let asleep_anyway = tokio::select! {
+                asleep = sleeper.asleep_after_failed_suspend() => asleep,
+                () = self.stop.notified() => return Slept::Stop,
+            };
+            if asleep_anyway {
+                tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost, but the agent host is asleep");
+            } else {
+                tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
+                let mut sleep = self.lock_sleep();
+                sleep.phase = SleepPhase::Awake;
+                sleep.asked_epoch = None;
+                sleep.wake_asked = false;
+                return Slept::Awake;
+            }
         }
         let asleep = {
             let mut sleep = self.lock_sleep();

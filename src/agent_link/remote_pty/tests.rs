@@ -2152,6 +2152,9 @@ struct FakeSleeper {
     fail_suspend: std::sync::Mutex<Option<String>>,
     fail_resume: std::sync::Mutex<Option<String>>,
     hints: std::sync::Mutex<Vec<crate::agent_link::transport::SuspendHint>>,
+    /// What [`Sleeper::asleep_after_failed_suspend`] answers: a failed
+    /// suspend that committed anyway.
+    asleep_anyway: AtomicBool,
 }
 
 impl FakeSleeper {
@@ -2162,6 +2165,7 @@ impl FakeSleeper {
             fail_suspend: std::sync::Mutex::new(None),
             fail_resume: std::sync::Mutex::new(None),
             hints: std::sync::Mutex::new(Vec::new()),
+            asleep_anyway: AtomicBool::new(false),
         })
     }
 
@@ -2208,6 +2212,13 @@ impl crate::agent_link::transport::Sleeper for FakeSleeper {
                 Some(why) => Err(why),
                 None => Ok(()),
             }
+        })
+    }
+
+    fn asleep_after_failed_suspend(&self) -> crate::agent_link::transport::BoxFuture<'_, bool> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("reconcile");
+            self.asleep_anyway.load(Ordering::SeqCst)
         })
     }
 }
@@ -2405,6 +2416,64 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     launch.wake(WakeTrigger::Delivery);
     wait_link(&launch, LinkState::Connected);
     assert_eq!(launch.view().wake_error, None);
+    drop((child, writer, reader));
+}
+
+/// Scenario: An agent on an in-process host is put to sleep, and the suspend's answer is lost (it errs) although the host did go to sleep. The link asks whether the host is asleep anyway; told it is, it shows the agent asleep and does not dial it, and the next wake resumes it. When a wake was asked while that suspend ran, it is kept: the host is resumed as soon as the suspend returns (Qodo finding 9).
+#[test]
+fn a_suspend_whose_answer_was_lost_but_committed_is_asleep_and_keeps_its_wake() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    *sleeper.fail_suspend.lock().unwrap() = Some("DeadlineExceeded: the call took too long".into());
+    sleeper.asleep_anyway.store(true, Ordering::SeqCst);
+
+    // The answer is lost, the host is asleep: asleep, and no dial.
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    assert_eq!(sleeper.count("reconcile"), 1);
+    let dials = transport.dials.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(launch.link_state(), LinkState::Asleep);
+    assert_eq!(
+        transport.dials.load(Ordering::SeqCst),
+        dials,
+        "a host that may be asleep is not dialled"
+    );
+    assert_eq!(sleeper.count("resume"), 0);
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(sleeper.count("resume"), 1, "woken by a resume");
+
+    // A wake asked while that suspend ran is kept.
+    sleeper.close_gate();
+    assert!(launch.try_sleep());
+    wait_calls(&sleeper, "suspend-start", 2);
+    launch.wake(WakeTrigger::Delivery);
+    sleeper.release();
+    wait_calls(&sleeper, "resume", 2);
+    wait_link(&launch, LinkState::Connected);
+
+    // Told the host is awake, a failed suspend leaves it awake, as before.
+    sleeper.asleep_anyway.store(false, Ordering::SeqCst);
+    assert!(launch.try_sleep());
+    wait_calls(&sleeper, "reconcile", 3);
+    wait_link(&launch, LinkState::Connected);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sleeper.count("resume"), 2, "nothing to resume");
     drop((child, writer, reader));
 }
 

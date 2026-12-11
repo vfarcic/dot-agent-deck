@@ -146,6 +146,16 @@ pub trait Sleeper: Send + Sync + std::fmt::Debug {
     /// Bring the host back, ready to be dialled; `Err` with the reason it
     /// could not be woken, which the pane shows.
     fn resume(&self) -> BoxFuture<'_, Result<(), String>>;
+    /// Asked only after [`Self::suspend`] returned an error (Qodo finding
+    /// 9): whether the host is asleep anyway. An error that is not a
+    /// definitive refusal, such as a reply lost to the call's deadline, can
+    /// hide a suspend that committed; the link then treats the host as
+    /// asleep, keeping a wake asked meanwhile, and wakes it with
+    /// [`Self::resume`] rather than dialling it. `false` by default, for a
+    /// sleeper whose errors all leave the host awake.
+    fn asleep_after_failed_suspend(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// A plain connection: a loopback TCP port, or a Unix socket.
