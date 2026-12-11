@@ -1724,6 +1724,7 @@ fn revalidate_approved_roles(
             command: role.command.clone(),
             agent_type: role.resolved_agent_type(),
             runs_in: role.runs_in,
+            network: role.network.clone(),
         })
         .collect();
 
@@ -1755,6 +1756,8 @@ struct ApprovedRole {
     agent_type: Option<crate::event::AgentType>,
     /// PRD #2662 M3: where the role runs, from the same read.
     runs_in: crate::daemon_protocol::RunsIn,
+    /// PRD #2662 M5a: the role's `network`, from the same read.
+    network: Vec<String>,
 }
 
 /// PRD #1223 M6: the configured role a prepared start was matched to, as the
@@ -1781,6 +1784,9 @@ pub struct PreparedRoleConfig {
     /// passed the staleness checks, so the start is placed by the snapshot it
     /// verified rather than by a second read that could disagree.
     pub runs_in: crate::daemon_protocol::RunsIn,
+    /// PRD #2662 M5a (audit A10-1): the role's `network`, from that same
+    /// read, so an agent in Substrate reaches only what was approved.
+    pub network: Vec<String>,
 }
 
 /// What [`verify_prepared_start_role`] answers: the configured role the request
@@ -2258,6 +2264,7 @@ pub fn verify_prepared_start_role(
         command: role.command.clone(),
         agent_type: role.agent_type.clone(),
         runs_in: role.runs_in,
+        network: role.network.clone(),
     };
     Ok(VerifiedPreparedStart {
         role,

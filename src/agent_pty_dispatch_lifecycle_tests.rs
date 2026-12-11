@@ -170,6 +170,7 @@ pub(super) async fn dispatch_orchestration(
         command: "cat".to_string(),
         is_start_role: idx == 0,
         runs_in: Default::default(),
+        network: Vec::new(),
     };
     let req = SpawnRequest {
         work_id: None,

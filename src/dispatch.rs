@@ -4229,6 +4229,7 @@ mod tests {
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
                 runs_in: Default::default(),
+                network: Vec::new(),
             };
             let req = SpawnRequest {
                 work_id: None,
@@ -4483,6 +4484,7 @@ mod tests {
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
                 runs_in: Default::default(),
+                network: Vec::new(),
             };
             let resolved_target = if orchestration {
                 SpawnTarget::Orchestration {

@@ -76,7 +76,7 @@ mod net;
 mod procs;
 
 pub use conns::AgentAttachService;
-pub use net::{NetState, NetworkPolicy};
+pub use net::{NetState, NetworkPolicy, PolicyChange};
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
 /// generation is ended without it.
@@ -359,10 +359,16 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M5a: the agent may reach `allow` (its actor's policy as
-    /// written at the start), and `policy` rewrites that policy when a person
-    /// allows a host for it. Set before [`Self::start`].
-    pub fn with_network(self, allow: Vec<String>, policy: Option<Arc<dyn NetworkPolicy>>) -> Self {
-        self.net.set(allow, policy);
+    /// written at the start), of which `role` is its role's `network`, and
+    /// `policy` rewrites that policy when the agent's network changes. Set
+    /// before [`Self::start`].
+    pub fn with_network(
+        self,
+        allow: Vec<String>,
+        role: Vec<String>,
+        policy: Option<Arc<dyn NetworkPolicy>>,
+    ) -> Self {
+        self.net.set(allow, role, policy);
         self
     }
 
@@ -378,18 +384,19 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) for this
-    /// agent: the host stops counting it, the card clears it, and the actor's
-    /// egress policy is rewritten with it (Substrate applies that without a
-    /// restart). With `deck`, the host was added to the deck's own list,
-    /// whose settings are now `deck`, and the policy is written from those.
-    /// Answers why the policy could not be written.
+    /// agent: the actor's egress policy is rewritten with it (Substrate
+    /// applies that without a restart), and once it was, the host stops
+    /// counting it and the card clears it. With `deck`, the host is being
+    /// added to the deck's own list, whose settings are then `deck`, and the
+    /// policy is written from those. Answers why the policy could not be
+    /// written, in which case nothing changed (audit A10-3).
     pub async fn allow_host(
         &self,
         host: &str,
         deck: Option<crate::substrate::settings::NetworkSettings>,
     ) -> Result<(), String> {
         let host = crate::substrate::egress::validate_pattern(host)?;
-        let agent = self.net.allow(&host, deck.is_none());
+        self.net.allow(&host, deck).await?;
         if let Some(session) = self.live_session() {
             session
                 .core
@@ -399,10 +406,32 @@ impl RemoteLaunch {
                 }));
             session.core.poke_watcher();
         }
-        match self.net.policy() {
-            Some(policy) => policy.apply(agent, deck).await,
-            None => Ok(()),
-        }
+        Ok(())
+    }
+
+    /// PRD #2662 M5a (audit A10-3): whether the deck's network settings
+    /// `deck` would still make a policy Substrate takes for this agent,
+    /// without writing anything: the preflight of a deck-wide allow, before
+    /// the deck's settings are saved.
+    pub fn check_network(
+        &self,
+        deck: &crate::substrate::settings::NetworkSettings,
+    ) -> Result<(), String> {
+        self.net.check(deck)
+    }
+
+    /// PRD #2662 M5a (audit A10-2): a restart of the agent on this host,
+    /// under the role `network` its newly approved config gives and the
+    /// deck's network settings `deck` as they now stand: the policy is
+    /// rewritten from them and the hosts allowed for this agent alone, before
+    /// the next generation starts. Answers why it could not be, in which case
+    /// the old policy stays and the restart is to be refused.
+    pub async fn set_role_network(
+        &self,
+        role: Vec<String>,
+        deck: Option<crate::substrate::settings::NetworkSettings>,
+    ) -> Result<(), String> {
+        self.net.set_role(role, deck).await
     }
 
     /// PRD #2662 M4: this host can sleep, by `sleeper`. Set before

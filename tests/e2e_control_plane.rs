@@ -1047,6 +1047,185 @@ fn placement_002_configured_mixed_team_reuses_the_worker_actor_after_clear() {
     }
 }
 
+/// The direct host's allow list, as its e2e status file reports it.
+fn host_allow(status: &Value) -> Vec<String> {
+    status["allow"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|h| h.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A mixed team whose `clear = true` worker runs in Substrate with `network`.
+fn network_team(plane: &Plane, network: &str) {
+    std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='substrate'\nnetwork={network}\ncommand={}\n",
+        toml::Value::String(plane.command.clone()), toml::Value::String(plane.command.clone())
+    )).unwrap();
+    plane.daemon.approve_project_trust(&plane.repo);
+}
+
+/// Scenario: A Substrate worker starts with `network = ['keep.example.com', 'drop.example.com']`, and its host is handed both. The config is changed to `['keep.example.com', 'add.example.com']` and approved, and a delegate restarts the `clear = true` worker on the same host: the new generation's host is handed keep and add and no longer drop, so a narrowed role network withdraws a host on a reused actor (PRD #2662 M5a, audit A10-2).
+#[spec("substrate/net/008")]
+#[test]
+fn net_008_a_clear_restart_on_the_same_host_applies_the_newly_approved_role_network() {
+    let plane = direct_plane();
+    network_team(&plane, "['keep.example.com','drop.example.com']");
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
+    let worker = plane
+        .records()
+        .into_iter()
+        .find(|r| r["tab_membership"]["role_name"] == "worker")
+        .expect("the configured worker is listed");
+    let pane = worker["pane_id_env"].as_str().unwrap().to_string();
+    let first = plane.ready(&pane);
+    let pointer = plane.root.path().join(format!("state/sd/{pane}.current"));
+    let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap());
+    let before = substrate::wait_status(
+        &host,
+        "the first generation is handed the role's hosts",
+        |s| {
+            let allow = host_allow(s);
+            allow.contains(&"keep.example.com".to_string())
+                && allow.contains(&"drop.example.com".to_string())
+        },
+    );
+
+    network_team(&plane, "['keep.example.com','add.example.com']");
+    assert_eq!(plane.probe(&pane, json!({"idle":true}))["idle"], true);
+    std::fs::remove_file(plane.root.path().join(format!("ready-{pane}.json"))).unwrap();
+    ok_cli(&plane.cli(
+        "orchestrator",
+        &["delegate", "--to", "worker", "--task", "NET-NARROW-2662"],
+        false,
+        false,
+    ));
+    let fresh = plane.ready(&pane);
+    assert_ne!(
+        fresh["agent"], first["agent"],
+        "clear=true replaced the agent"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&pointer).unwrap(),
+        host.to_str().unwrap(),
+        "the restart reused the same host"
+    );
+    let after = substrate::wait_status(
+        &host,
+        "the restart is handed the newly approved role network",
+        |s| {
+            s["generation"].as_u64() > before["generation"].as_u64()
+                && host_allow(s).contains(&"add.example.com".to_string())
+        },
+    );
+    let allow = host_allow(&after);
+    assert!(allow.contains(&"keep.example.com".to_string()), "{allow:?}");
+    assert!(
+        !allow.contains(&"drop.example.com".to_string()),
+        "a host the approved role network no longer names is withdrawn: {allow:?}"
+    );
+}
+
+/// Scenario: The project's committed config gives a Substrate worker `network = ['base.example.com']`, while the caller's checkout has an uncommitted, approved edit giving it `['approved.example.com']`. A pane dispatches the orchestration, whose worktree is cut from the commit: the worker's host is handed the approved host and not the committed one, because the role network comes from the configuration the dispatch approved, never from a second read in the worktree (PRD #2662 M5a, audit A10-1).
+#[spec("substrate/net/009")]
+#[test]
+fn net_009_a_dispatched_worker_gets_the_network_approved_in_the_callers_checkout() {
+    let plane = direct_plane();
+    let config = |network: &str| {
+        format!(
+            "[[orchestrations]]\nname='net-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nruns_in='substrate'\nnetwork=['{network}']\ncommand={}\n",
+            toml::Value::String(plane.command.clone()),
+            toml::Value::String(plane.command.clone())
+        )
+    };
+    std::fs::write(plane.repo.join(".git/info/exclude"), "/.dot-agent-deck/\n").unwrap();
+    std::fs::write(
+        plane.repo.join(".dot-agent-deck.toml"),
+        config("base.example.com"),
+    )
+    .unwrap();
+    for args in [&["add", "-A"][..], &["commit", "-qm", "base network"][..]] {
+        let out = common::fixture_git(&plane.repo, &plane.repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?} failed: {out:?}");
+    }
+    std::fs::write(
+        plane.repo.join(".dot-agent-deck.toml"),
+        config("approved.example.com"),
+    )
+    .unwrap();
+    plane.daemon.approve_project_trust(&plane.repo);
+    plane.start("net-dispatcher", false);
+    ok_cli(&plane.cli(
+        "net-dispatcher",
+        &[
+            "dispatch",
+            // One letter: the stand-in host's socket path, under the harness's
+            // scratch root and this pane's id, must fit `SUN_LEN`.
+            "n",
+            "--orchestration",
+            "net-team",
+            "--task",
+            "NET-DISPATCH-2662",
+        ],
+        false,
+        false,
+    ));
+    let worker = || {
+        plane
+            .records()
+            .into_iter()
+            .find(|r| r["tab_membership"]["role_name"] == "worker" && r["cwd"] != json!(plane.repo))
+    };
+    let host_logs = || {
+        std::fs::read_dir(plane.root.path().join("state/sd"))
+            .map(|dirs| {
+                dirs.flatten()
+                    .filter_map(|d| std::fs::read_to_string(d.path().join("host.log")).ok())
+                    .collect::<Vec<_>>()
+                    .join("\n---\n")
+            })
+            .unwrap_or_default()
+    };
+    assert!(
+        common::wait_until(common::child_boot_budget(), || worker().is_some()),
+        "the dispatch starts its worker in the unit's worktree: {:?}\nhost logs:\n{}",
+        plane.records(),
+        host_logs()
+    );
+    let worker = worker().unwrap();
+    let worktree = PathBuf::from(worker["cwd"].as_str().unwrap());
+    assert!(
+        std::fs::read_to_string(worktree.join(".dot-agent-deck.toml"))
+            .unwrap()
+            .contains("base.example.com"),
+        "the premise: the worktree holds the committed, broader config"
+    );
+    let pane = worker["pane_id_env"].as_str().unwrap();
+    let pointer = plane.root.path().join(format!("state/sd/{pane}.current"));
+    assert!(
+        common::wait_for_path(&pointer, substrate::LIMIT),
+        "host pointer: {}",
+        pointer.display()
+    );
+    let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap());
+    let status =
+        substrate::wait_status(&host, "the worker's host is handed its role network", |s| {
+            !host_allow(s).is_empty()
+        });
+    assert_eq!(
+        host_allow(&status),
+        ["approved.example.com"],
+        "the approved role network, not the worktree's committed one"
+    );
+}
+
 fn mail_team(plane: &Plane, placement: &str, clear: bool) {
     std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
         "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear={clear}\nruns_in='{placement}'\ncommand={}\n",

@@ -7112,6 +7112,9 @@ async fn dispatch_one_owned(
                 pane_id.clone(),
             )],
             runs_in: role.runs_in,
+            // PRD #2662 M5a (audit A10-1, A10-2): from the read the trust
+            // check above passed.
+            network: role.network.clone(),
         };
         // Issue #962: hold the title across the respawn, as before.
         let title_reservation = match (
@@ -14412,6 +14415,7 @@ pub async fn handle_restart_role_with_state(
             resolved.pane_id.clone(),
         )],
         runs_in: resolved.role_config.runs_in,
+        network: resolved.role_config.network.clone(),
     };
 
     // PRD #1666 S5: a restart is how an orchestrator cancels in-flight work
@@ -21443,6 +21447,7 @@ mod tests {
                 // the orchestration with no registered orchestrator at all.
                 is_start_role: false,
                 runs_in: Default::default(),
+                network: Vec::new(),
             })
             .collect();
         let orch_idx = crate::spawn::orchestrator_role_index(&roles);

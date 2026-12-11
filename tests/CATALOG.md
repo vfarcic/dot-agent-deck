@@ -21887,6 +21887,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the trust prompt's rendering of the line in either client, or the daemon reading the role's hosts at a role start (`substrate/kind/004` covers a start's policy).
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/net/007 — A refused allow changes nothing: the host stays blocked and the grants stay as they were.
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, `src/substrate/actors.rs`).
+- **Agent:** none.
+- **Asserts:** an allow whose policy writer refuses (a list past the 256-rule limit, a control API that said no) answers the writer's reason and leaves the host on the card, out of the agent's own hosts and out of the list its host is told, for an agent-scoped and a deck-scoped allow alike; the deck's preflight asks the writer and hears the same refusal; an accepted allow then records only what was written. The Substrate transport refuses a change past the rule limit naming its count before the control API is reached, and keeps the deck and role networks it had both then and when the control API refuses the connection.
+- **Does not assert:** the deck-wide allow's preflight against running agents through the daemon (only its building block is unit-tested), or a client's rendering of the refusal (each client shows the daemon's sentence, `substrate/net/004` and `substrate/net/005`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/008 — A restart on the same actor applies the role network its newly approved config gives.
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
+- **Agent:** none in the unit half; synthetic Python roles on a direct host in the e2e half.
+- **Asserts:** the unit half rewrites the policy from the new role list and the agent's own hosts, so a host the role no longer names is withdrawn, a new one added and an agent-scoped grant kept, a refused write leaves the old list in force, and an agent with no policy writer keeps its role's hosts apart so a narrowing withdraws them too. The e2e half starts a `clear = true` Substrate worker with two role hosts, changes and approves the config to drop one and add another, delegates, and the new generation on the same host is handed the kept and added host and not the dropped one.
+- **Does not assert:** Substrate applying the rewritten policy to a real actor (`substrate/kind/004` covers an allow's rewrite), or a deck network edited between starts through `substrate set`.
+- **Platform coverage:** mac+linux (the e2e half), mac+linux+windows (the unit half).
+
+##### substrate/net/009 — A role's network comes from the configuration its start was approved with, never from a second read.
+- **Layer:** fast unit (`src/spawn.rs`, `tests/prepared_start_dir_handle.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
+- **Agent:** none in the unit half; synthetic Python roles on a direct host in the e2e half.
+- **Asserts:** each role a dispatch spawns carries its approved `network`; a prepared start's verified role carries the network the staleness and trust checks passed, and an edit of the file after the check does not reach it; a dispatch whose caller has an approved, uncommitted role network differing from the committed one starts the worker in the unit's worktree with the approved host and not the worktree's.
+- **Does not assert:** a start through the desktop's prepared verb against a live daemon (the daemon arm takes the network from the verified role, which the unit half pins), or the TUI's own role start, which reads the role's place and network in one read of the config.
+- **Platform coverage:** mac+linux (the e2e half and the prepared start), mac+linux+windows (the spawn unit).
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

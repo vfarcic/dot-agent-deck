@@ -696,9 +696,12 @@ pub struct SubstrateTransport {
     /// How long the cleanup's delete may take: [`DELETE_LIMIT`], shortened
     /// by the unit tests.
     delete_limit: Duration,
-    /// PRD #2662 M5a: the deck's network settings the policy is written
-    /// from: the start's, then each deck-wide allow's.
+    /// PRD #2662 M5a: the deck's network settings the policy in force was
+    /// written from: the start's, then each written change's.
     network: Mutex<super::settings::NetworkSettings>,
+    /// PRD #2662 M5a (audit A10-2): the role's `network` the policy in
+    /// force was written from: the start's, then a restart's.
+    role: Mutex<Vec<String>>,
 }
 
 struct Ready {
@@ -735,6 +738,7 @@ impl SubstrateTransport {
             fresh_identity: AtomicBool::new(false),
             delete_limit: DELETE_LIMIT,
             network: Mutex::new(plan.settings.network.clone()),
+            role: Mutex::new(plan.role_network.clone()),
             plan,
         })
     }
@@ -841,42 +845,64 @@ impl SubstrateTransport {
     }
 }
 
-/// PRD #2662 M4: an agent in Substrate sleeps as its suspended actor. The
-/// suspend is synchronous ([`Control::suspend_actor`]); a resume waits up to
-/// [`WAKE_LIMIT`] for the actor to run, and one the cluster has no room for
-/// fails with "the cluster has no room for the agent".
-/// PRD #2662 M5a: an allow rewrites the actor's egress policy; Substrate
-/// applies it to the running actor.
+/// PRD #2662 M5a: an allow, or a restart under a new role network, rewrites
+/// the actor's egress policy; Substrate applies it to the running actor. The
+/// candidate is checked before the control API is reached, and the deck and
+/// role networks kept here change only once the write succeeded (audit
+/// A10-3).
+impl SubstrateTransport {
+    /// The plan `change` makes from what is in force.
+    fn candidate(&self, change: &crate::agent_link::remote_pty::PolicyChange) -> Plan {
+        let mut settings = self.plan.settings.clone();
+        settings.network = change.deck.clone().unwrap_or_else(|| {
+            self.network
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        });
+        let role_network = change
+            .role
+            .clone()
+            .unwrap_or_else(|| self.role.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        Plan {
+            settings,
+            role_network,
+            ..self.plan.clone()
+        }
+    }
+}
+
 impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
+    fn check(&self, change: &crate::agent_link::remote_pty::PolicyChange) -> Result<(), String> {
+        self.candidate(change)
+            .egress(&self.atespace, &change.agent)
+            .map(|_| ())
+    }
+
     fn apply(
         &self,
-        agent: Vec<String>,
-        deck: Option<super::settings::NetworkSettings>,
-    ) -> BoxFuture<'_, Result<(), String>> {
+        change: crate::agent_link::remote_pty::PolicyChange,
+    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
         Box::pin(async move {
-            let policy = {
-                let mut network = self.network.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(deck) = deck {
-                    *network = deck;
-                }
-                let mut plan_settings = self.plan.settings.clone();
-                plan_settings.network = network.clone();
-                let plan = Plan {
-                    settings: plan_settings,
-                    ..self.plan.clone()
-                };
-                plan.egress(&self.atespace, &agent)?
-            };
+            let plan = self.candidate(&change);
+            let policy = plan.egress(&self.atespace, &change.agent)?;
             let ready = self.ready().await?;
             let mut control = ready.conn.control().await?;
             control
                 .update_actor_egress_policy(&ready.conn.resolved.atespace, &self.actor, policy)
                 .await
-                .map_err(|e| format!("the agent's network was not updated: {e}"))
+                .map_err(|e| format!("the agent's network was not updated: {e}"))?;
+            *self.network.lock().unwrap_or_else(|e| e.into_inner()) = plan.settings.network.clone();
+            *self.role.lock().unwrap_or_else(|e| e.into_inner()) = plan.role_network.clone();
+            Ok(plan.allow_list(&change.agent))
         })
     }
 }
 
+/// PRD #2662 M4: an agent in Substrate sleeps as its suspended actor. The
+/// suspend is synchronous ([`Control::suspend_actor`]); a resume waits up to
+/// [`WAKE_LIMIT`] for the actor to run, and one the cluster has no room for
+/// fails with "the cluster has no room for the agent".
 impl crate::agent_link::transport::Sleeper for SubstrateTransport {
     fn suspend(
         &self,
@@ -1667,5 +1693,104 @@ mod tests {
         );
         assert_eq!(credential_uri("only/two"), None);
         assert_eq!(credential_uri("a/b/c?x"), None);
+    }
+
+    /// The deck's network for a policy at Substrate's rule limit: no curated
+    /// registries, and 255 hosts beside the default git host.
+    fn full_network() -> super::super::settings::NetworkSettings {
+        super::super::settings::NetworkSettings {
+            allow: Some(
+                (0..255)
+                    .map(|i| format!("h{i}.example.com"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            defaults: Some("off".into()),
+        }
+    }
+
+    /// Scenario: an agent's policy already holds Substrate's 256 rules, and a person allows one more host for it, or the deck (PRD #2662 M5a, audit A10-3). The write is refused naming the count before the control API is reached, the transport keeps the deck network and the role network it had, and a check of the same change answers the same refusal; a role network that fits is accepted by the check.
+    #[spec::spec("substrate/net/007")]
+    #[tokio::test]
+    async fn net_007_a_write_past_the_rule_limit_is_refused_before_anything_changes() {
+        use crate::agent_link::remote_pty::{NetworkPolicy, PolicyChange};
+        let transport = SubstrateTransport::new(Plan {
+            settings: SubstrateSettings {
+                image: Some(IMAGE.into()),
+                network: full_network(),
+                ..SubstrateSettings::default()
+            },
+            deck_id: "deck".into(),
+            env: CheckEnv {
+                home: None,
+                kubeconfig_env: None,
+            },
+            pane: "1".into(),
+            credentials: Vec::new(),
+            role_network: Vec::new(),
+        })
+        .unwrap();
+        let one_more = PolicyChange {
+            agent: vec!["pypi.org".into()],
+            deck: None,
+            role: None,
+        };
+        let why = transport.check(&one_more).unwrap_err();
+        assert!(why.contains("257"), "{why}");
+        let why = transport.apply(one_more).await.unwrap_err();
+        assert!(why.contains("257 hosts"), "{why}");
+        let mut deck = full_network();
+        deck.allow = Some(format!("{},pypi.org", deck.allow.unwrap()));
+        let why = transport
+            .apply(PolicyChange {
+                agent: Vec::new(),
+                deck: Some(deck),
+                role: Some(vec!["docs.example.com".into()]),
+            })
+            .await
+            .unwrap_err();
+        assert!(why.contains("258 hosts"), "{why}");
+        assert_eq!(*transport.network.lock().unwrap(), full_network());
+        assert!(transport.role.lock().unwrap().is_empty());
+        assert!(
+            transport
+                .check(&PolicyChange {
+                    agent: Vec::new(),
+                    deck: None,
+                    role: Some(Vec::new()),
+                })
+                .is_ok(),
+            "the policy as it stands fits"
+        );
+    }
+
+    /// Scenario: a person allows a host while Substrate's control API refuses the connection (PRD #2662 M5a, audit A10-3). The write answers why the agent's network was not updated, and the transport keeps the deck network and role network it had, so the next write is built from what is actually in force.
+    #[spec::spec("substrate/net/007")]
+    #[tokio::test]
+    async fn net_007_a_refused_control_api_update_keeps_the_grants_in_force() {
+        use crate::agent_link::remote_pty::{NetworkPolicy, PolicyChange};
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap().to_string();
+        drop(closed);
+        let token = TokenRead::reading_with(
+            "/token".into(),
+            Arc::new(|_: &std::path::Path| Ok(b"token".to_vec())),
+        );
+        let transport = transport_reading(token, &address).await;
+        let before = transport.network.lock().unwrap().clone();
+        let why = transport
+            .apply(PolicyChange {
+                agent: vec!["pypi.org".into()],
+                deck: Some(super::super::settings::NetworkSettings {
+                    allow: Some("docs.example.com".into()),
+                    defaults: None,
+                }),
+                role: Some(vec!["role.example.com".into()]),
+            })
+            .await
+            .unwrap_err();
+        assert!(!why.is_empty());
+        assert_eq!(*transport.network.lock().unwrap(), before);
+        assert!(transport.role.lock().unwrap().is_empty());
     }
 }

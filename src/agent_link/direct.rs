@@ -52,6 +52,29 @@ pub const DIRECT_ENV: &str = "DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT";
 /// [`DIRECT_ENV`] is `1`.
 pub const RUNS_IN_ENV: &str = "DOT_AGENT_DECK_E2E_RUNS_IN";
 
+/// In an agent's environment, PRD #2662 M5a: the role `network` its
+/// placement was given, comma-separated. A direct host's agent has no egress
+/// policy, so this is how the stand-in learns the role's hosts and hands them
+/// to its host as a real actor's allow list would be (the host's e2e status
+/// file shows them). The last one in the environment counts, as a respawn's
+/// placement appends its own after the predecessor's.
+pub const ROLE_NETWORK_ENV: &str = "DOT_AGENT_DECK_E2E_ROLE_NETWORK";
+
+/// The role `network` [`ROLE_NETWORK_ENV`] names in `env`.
+pub fn role_network(env: &[(String, String)]) -> Vec<String> {
+    env.iter()
+        .rev()
+        .find(|(k, _)| k == ROLE_NETWORK_ENV)
+        .map(|(_, v)| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// In the daemon's environment: any value holds every direct host's first
 /// attach (see the module docs).
 pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_ATTACH";

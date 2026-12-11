@@ -821,37 +821,51 @@ fn apply_edit(text: &str, edit: &SubstrateSettingEdit) -> Result<String, EditRef
 /// the lock the daemon's other config writers take, written atomically.
 /// Nothing is written when the edit is refused.
 pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSettings, String> {
-    edit_at_with(path, |_| Ok(edit.clone()))
+    edit_at_with(path, |_| Ok(edit.clone()), |_| Ok(()))
 }
 
 /// PRD #2662 M5a: add `host` (a host pattern) to `network.allow` in the
 /// settings file at `path`, read and written under one lock so two allows at
 /// once both land. A host the list already names changes nothing.
-pub fn allow_at(path: &Path, host: &str) -> Result<SubstrateSettings, String> {
+///
+/// Audit A10-3: `check` is handed the settings as they would be saved, still
+/// under the lock, and its refusal saves nothing: the deck-wide allow asks
+/// there whether every running agent's policy would still fit.
+pub fn allow_at(
+    path: &Path,
+    host: &str,
+    check: impl FnOnce(&SubstrateSettings) -> Result<(), String>,
+) -> Result<SubstrateSettings, String> {
     let host = super::egress::validate_pattern(host)?;
-    edit_at_with(path, |text| {
-        let current = parse(text).map_err(|why| {
-            format!(
-                "{} was not saved: {why}; fix it by hand first",
-                path.display()
-            )
-        })?;
-        let mut hosts =
-            super::egress::parse_patterns(current.network.allow.as_deref().unwrap_or(""))?;
-        if !hosts.contains(&host) {
-            hosts.push(host.clone());
-        }
-        Ok(SubstrateSettingEdit {
-            key: "network.allow".to_string(),
-            value: hosts.join(","),
-        })
-    })
+    edit_at_with(
+        path,
+        |text| {
+            let current = parse(text).map_err(|why| {
+                format!(
+                    "{} was not saved: {why}; fix it by hand first",
+                    path.display()
+                )
+            })?;
+            let mut hosts =
+                super::egress::parse_patterns(current.network.allow.as_deref().unwrap_or(""))?;
+            if !hosts.contains(&host) {
+                hosts.push(host.clone());
+            }
+            Ok(SubstrateSettingEdit {
+                key: "network.allow".to_string(),
+                value: hosts.join(","),
+            })
+        },
+        check,
+    )
 }
 
-/// [`edit_at`] with the edit made from the file's text, read under the lock.
+/// [`edit_at`] with the edit made from the file's text, read under the lock,
+/// and `check` asked about the settings it makes before they are written.
 fn edit_at_with(
     path: &Path,
     make: impl FnOnce(&str) -> Result<SubstrateSettingEdit, String>,
+    check: impl FnOnce(&SubstrateSettings) -> Result<(), String>,
 ) -> Result<SubstrateSettings, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -878,9 +892,11 @@ fn edit_at_with(
             path.display()
         ),
     })?;
+    let settings = parse(&updated)?;
+    check(&settings)?;
     crate::config::write_config_atomically(path, updated.as_bytes())
         .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
-    parse(&updated)
+    Ok(settings)
 }
 
 /// PRD #2662 M4: the delay before an idle agent in Substrate sleeps, as the

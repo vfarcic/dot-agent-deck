@@ -713,6 +713,7 @@ async fn pane_restart_010_recheck_under_dispatch_lock_prevents_killing_a_concurr
         agent_type: None,
         env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), WORKER_PANE.to_string())],
         runs_in: Default::default(),
+        network: Vec::new(),
     };
     let replacement = fx
         .daemon
@@ -845,6 +846,7 @@ async fn pane_restart_011_force_bypasses_the_post_dispatch_lock_recheck_too() {
         agent_type: None,
         env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), WORKER_PANE.to_string())],
         runs_in: Default::default(),
+        network: Vec::new(),
     };
     let replacement = fx
         .daemon

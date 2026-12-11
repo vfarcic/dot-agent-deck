@@ -7335,8 +7335,10 @@ async fn substrate_settings_refusal() -> Option<String> {
 }
 
 /// PRD #2662 M3: the `runs_in` of the role `membership` names, read from the
-/// `.dot-agent-deck.toml` of its orchestration's directory. Blocking: it reads
-/// the file.
+/// `.dot-agent-deck.toml` of its orchestration's directory, with its
+/// `network` (PRD #2662 M5a) from the same read, so a start places the role
+/// and builds its network from one text (audit A10-1). Blocking: it reads the
+/// file.
 ///
 /// Fails closed (audit H3): a config that exists but cannot be read or parsed
 /// is an `Err`, and so (re-audit H3 remainder) is a config that declares no
@@ -7355,24 +7357,7 @@ async fn substrate_settings_refusal() -> Option<String> {
 /// without a project are made (lane-1 e2e tests among them); refusing those
 /// would protect no placement. A start that is not an orchestration role at
 /// all is the New agent form's, placed by its own `runs_in`.
-fn configured_role_runs_in(membership: &TabMembership) -> Result<RunsIn, String> {
-    configured_role(membership).map(|(runs_in, _)| runs_in)
-}
-
-/// PRD #2662 M5a: the `network` of the role `membership` names, read as
-/// [`configured_role_runs_in`] reads its place; empty for a start that is not
-/// a role, or whose config cannot be read (the place's own read refuses
-/// those starts). Blocking: it reads the file.
-pub(crate) fn configured_role_network(membership: Option<&TabMembership>) -> Vec<String> {
-    membership
-        .and_then(|m| configured_role(m).ok())
-        .map(|(_, network)| network)
-        .unwrap_or_default()
-}
-
-/// [`configured_role_runs_in`]'s read, answering the role's place and its
-/// `network` (PRD #2662 M5a) from one read of the config.
-fn configured_role(membership: &TabMembership) -> Result<(RunsIn, Vec<String>), String> {
+fn configured_role_config(membership: &TabMembership) -> Result<(RunsIn, Vec<String>), String> {
     let TabMembership::Orchestration {
         name,
         role_name,
@@ -7534,6 +7519,10 @@ fn substrate_placement_blocking(
             crate::agent_link::direct::RUNS_IN_ENV.to_string(),
             "substrate".to_string(),
         ));
+        env.push((
+            crate::agent_link::direct::ROLE_NETWORK_ENV.to_string(),
+            role_network.join(","),
+        ));
         return Ok(crate::agent_pty::Placement::Local);
     }
     #[cfg(unix)]
@@ -7606,7 +7595,7 @@ fn substrate_placement_blocking(
         .with_session_key(session_key)
         .in_actor(atespace, actor)
         .with_sleeper(sleeper)
-        .with_network(allow, Some(policy));
+        .with_network(allow, role_network.to_vec(), Some(policy));
         Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
     }
     #[cfg(not(unix))]
@@ -7651,10 +7640,43 @@ async fn allow_substrate_host(
                 }
             }
             AllowScope::Deck => {
+                // Audit A10-3: every running agent in Substrate is asked,
+                // before the setting is saved, whether its policy would still
+                // fit with the host added; one that would not refuses the
+                // allow, and nothing is saved.
+                let running: Vec<(String, Arc<crate::agent_link::remote_pty::RemoteLaunch>)> =
+                    registry
+                        .agent_ids()
+                        .into_iter()
+                        .filter_map(|agent| {
+                            let launch = registry.remote_launch_of(&agent)?;
+                            Some((agent, launch))
+                        })
+                        .collect();
+                let preflight = running.clone();
                 let edit_host = host.clone();
                 let written = tokio::task::spawn_blocking(move || {
                     let path = crate::substrate::settings::settings_path();
-                    crate::substrate::settings::allow_at(&path, &edit_host)
+                    crate::substrate::settings::allow_at(&path, &edit_host, |candidate| {
+                        let refused: Vec<String> = preflight
+                            .iter()
+                            .filter_map(|(agent, launch)| {
+                                launch
+                                    .check_network(&candidate.network)
+                                    .err()
+                                    .map(|why| format!("{agent}: {why}"))
+                            })
+                            .collect();
+                        if refused.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "{edit_host} was not added to the deck's network, because these \
+                                 running agents' network could not take it: {}",
+                                refused.join("; ")
+                            ))
+                        }
+                    })
                 })
                 .await;
                 let settings = match written {
@@ -7665,11 +7687,10 @@ async fn allow_substrate_host(
                 // Every running agent in Substrate gets the host now; a later
                 // start reads it from the settings.
                 let mut failed = Vec::new();
-                for agent in registry.agent_ids() {
-                    if let Some(launch) = registry.remote_launch_of(&agent)
-                        && let Err(why) = launch
-                            .allow_host(&host, Some(settings.network.clone()))
-                            .await
+                for (agent, launch) in running {
+                    if let Err(why) = launch
+                        .allow_host(&host, Some(settings.network.clone()))
+                        .await
                     {
                         failed.push(format!("{agent}: {why}"));
                     }
@@ -9511,6 +9532,9 @@ async fn handle_connection(
             // PRD #2662 M3 (audit H3): a prepared role's placement, from the
             // config read the preparation check just passed.
             let mut prepared_runs_in: Option<RunsIn> = None;
+            // PRD #2662 M5a (audit A10-1): and its `network`, from the same
+            // verified read, never from a second read of the file.
+            let mut prepared_network: Vec<String> = Vec::new();
             if let Some(token) = prepared_token.as_deref() {
                 let Some(binding) = crate::prep_token::binding(token) else {
                     write_resp(
@@ -9563,6 +9587,7 @@ async fn handle_connection(
                             prepared_dir = Some(verified.project_dir);
                         }
                         prepared_runs_in = Some(verified.role.runs_in);
+                        prepared_network = verified.role.network.clone();
                         configured_role = Some((verified.role, coordinator_prompt));
                         prepared_context_path = Some(bound_context_path);
                         None
@@ -9773,15 +9798,25 @@ async fn handle_connection(
             // role at all (review B4). Without a role, `runs_in` is the New
             // agent form's.
             let is_role = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
+            // PRD #2662 M5a (audit A10-1): the role's `network`, from the
+            // same read that gave its place.
+            let mut role_network: Vec<String> = Vec::new();
             let role_runs_in = if is_role {
                 let resolved = match prepared_runs_in {
-                    Some(verified) => Ok(verified),
+                    Some(verified) => {
+                        role_network = std::mem::take(&mut prepared_network);
+                        Ok(verified)
+                    }
                     None => {
                         let membership = tab_membership.clone().expect("is_role");
-                        tokio::task::spawn_blocking(move || configured_role_runs_in(&membership))
+                        tokio::task::spawn_blocking(move || configured_role_config(&membership))
                             .await
                             .unwrap_or_else(|_| {
                                 Err("reading the project config did not finish".to_string())
+                            })
+                            .map(|(runs_in, network)| {
+                                role_network = network;
+                                runs_in
                             })
                     }
                 };
@@ -9947,17 +9982,7 @@ async fn handle_connection(
             // refusal above, so a refused start provisions nothing.
             let mut env = env;
             let placement = if in_substrate {
-                // PRD #2662 M5a: a role's own hosts, from its config.
-                let role_network = if is_role {
-                    let membership = tab_membership.clone();
-                    tokio::task::spawn_blocking(move || {
-                        configured_role_network(membership.as_ref())
-                    })
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                // PRD #2662 M5a: a role's own hosts, read with its place.
                 match substrate_placement(
                     &mut env,
                     &registry,
@@ -14298,11 +14323,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            configured_role_runs_in(&membership("worker")),
+            configured_role_config(&membership("worker")).map(|(r, _)| r),
             Ok(RunsIn::Substrate)
         );
         assert_eq!(
-            configured_role_runs_in(&membership("orchestrator")),
+            configured_role_config(&membership("orchestrator")).map(|(r, _)| r),
             Ok(RunsIn::Local)
         );
         std::fs::write(
@@ -14310,7 +14335,7 @@ mod tests {
             "[[orchestrations]\nname='team'\n",
         )
         .unwrap();
-        let unread = configured_role_runs_in(&membership("worker"));
+        let unread = configured_role_config(&membership("worker")).map(|(r, _)| r);
         assert!(
             unread.is_err(),
             "an unparsable config is not local: {unread:?}"
