@@ -2819,3 +2819,91 @@ fn sleep_023_the_end_of_the_decks_own_waiter_is_not_activity() {
         "the waiter's end restarted the quiet time: {before:?} then {after:?}"
     );
 }
+
+/// A transport whose dial never finishes: the session it serves never
+/// pumps, so nothing but the test drives its sleep.
+#[derive(Debug)]
+struct NeverDials;
+
+impl crate::agent_link::transport::LinkTransport for NeverDials {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(std::future::pending())
+    }
+
+    fn describe(&self) -> String {
+        "never".into()
+    }
+}
+
+/// Scenario: Ask an agent's link to sleep while a frame the host sent just before the ask (a hook event, a line of output, or a `dot-agent-deck` command opening) has been taken off the connection but not yet handled. The link does not suspend the host: it stays awake, because something happened since the sleep was decided.
+#[spec("substrate/sleep/024")]
+#[test]
+fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
+    use super::{Inlet, LinkSession, LinkState, Slept};
+    use crate::agent_link::frame::{ConnKind, Event, Sequenced};
+    use crate::agent_link::session::{self, Inbound};
+    let admitted = [
+        Inbound::Seq(Sequenced::Event(Event::hook(
+            1,
+            b"{\"status\":\"working\"}\n",
+        ))),
+        Inbound::Seq(Sequenced::Out {
+            generation: 1,
+            bytes: b"working\r\n".to_vec(),
+        }),
+        Inbound::Seq(Sequenced::ConnOpen {
+            conn: 7,
+            kind: ConnKind::Hook,
+            generation: 1,
+        }),
+    ];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for frame in admitted {
+        let sleeper = FakeSleeper::new();
+        let session = LinkSession::open(
+            Arc::new(NeverDials),
+            None,
+            None,
+            Box::new(|| {}),
+            (24, 80),
+            Arc::new(std::sync::Mutex::new(None)),
+            None,
+            false,
+            Some(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>),
+        )
+        .expect("a session");
+        let core = Arc::clone(&session.core);
+        core.set_link(LinkState::Connected);
+        assert!(
+            core.ask_sleep(core.activity_mark()),
+            "nothing happened since the decision"
+        );
+        // The pump admitted `frame` and stopped for the sleep; the consumer
+        // has not run yet.
+        let (tx, rx) = session::deliver_queue();
+        tx.try_send(frame.clone()).unwrap();
+        let inlet = Inlet::new(rx);
+        // Asleep, it would wait for a wake: bounded, so a sleep fails here.
+        let slept = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), core.sleep_and_wake(&inlet)).await
+        });
+        assert_eq!(
+            sleeper.calls(),
+            Vec::<&str>::new(),
+            "{frame:?} was admitted before the sleep was taken: nothing is suspended"
+        );
+        assert!(
+            matches!(slept, Ok(Slept::Awake)),
+            "{frame:?}: the link stays awake"
+        );
+        session.end();
+    }
+}

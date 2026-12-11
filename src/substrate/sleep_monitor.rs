@@ -339,7 +339,8 @@ pub fn describe(why: &Awake) -> String {
     if line.len() <= MAX_REASON_BYTES {
         return line;
     }
-    let mut cut = MAX_REASON_BYTES;
+    // Review R6-2: room for the ellipsis inside the bound.
+    let mut cut = MAX_REASON_BYTES - '…'.len_utf8();
     while !line.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -480,12 +481,16 @@ mod tests {
         let procs: Vec<ProcInfo> = (0..500).map(|i| named(100 + i, &hostile)).collect();
         let line = describe(&Awake::Processes(procs));
         assert!(!line.chars().any(char::is_control), "{line:?}");
-        assert!(
-            line.len() <= MAX_REASON_BYTES + '…'.len_utf8(),
-            "{}",
-            line.len()
-        );
+        assert!(line.len() <= MAX_REASON_BYTES, "{}", line.len());
         assert!(line.contains("and 492 more"), "{line}");
+        // Review R6-2: names that escape long are cut, the ellipsis within
+        // the bound.
+        let escaped: Vec<ProcInfo> = (0..500)
+            .map(|i| named(100 + i, &"\u{1}".repeat(64)))
+            .collect();
+        let cut = describe(&Awake::Processes(escaped));
+        assert!(cut.ends_with('…'), "{cut}");
+        assert!(cut.len() <= MAX_REASON_BYTES, "{}", cut.len());
         assert!(
             line.contains("evil\\n2099"),
             "the newline is escaped: {line}"

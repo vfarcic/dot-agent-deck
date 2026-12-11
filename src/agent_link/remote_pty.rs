@@ -812,6 +812,39 @@ enum Pumped<E> {
     Stop,
 }
 
+/// Review R6-1: the end of the pump's delivery queue that [`Core::consume`]
+/// reads, behind a lock that [`Core::sleep_and_wake`] takes too. Taking a
+/// frame and counting it as activity happen under the lock with no wait
+/// between them, so while the lock is held, every frame the pump admitted is
+/// either still queued or already counted.
+struct Inlet(Mutex<mpsc::Receiver<Inbound>>);
+
+impl Inlet {
+    fn new(rx: mpsc::Receiver<Inbound>) -> Self {
+        Self(Mutex::new(rx))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, mpsc::Receiver<Inbound>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The next frame, counted by `count` before the lock is let go; `None`
+    /// once the pump's side is gone.
+    async fn next(&self, count: impl Fn(&Inbound)) -> Option<Inbound> {
+        std::future::poll_fn(|cx| {
+            let mut rx = self.lock();
+            match rx.poll_recv(cx) {
+                std::task::Poll::Ready(Some(item)) => {
+                    count(&item);
+                    std::task::Poll::Ready(Some(item))
+                }
+                other => other,
+            }
+        })
+        .await
+    }
+}
+
 /// How a sleep ended.
 enum Slept {
     /// The host is awake (it never slept, or it woke): dial it.
@@ -1356,11 +1389,20 @@ impl Core {
     /// The pump ended for a sleep: suspend the host unless anything
     /// happened since the ask, then wait for a wake and resume it. Returns
     /// once the host is awake (dial it) or the session is ending.
-    async fn sleep_and_wake(&self) -> Slept {
-        let asked_epoch = self.lock_sleep().asked_epoch;
-        let quiet = self.link_quiet() && asked_epoch == Some(self.activity_mark());
+    async fn sleep_and_wake(&self, inlet: &Inlet) -> Slept {
         let sleeper = {
+            // Review R6-1: decided with the pump stopped and the inlet held,
+            // so every frame the host's connection delivered is either still
+            // queued (something happened: stay awake) or already counted in
+            // the activity mark, and a command it opened is already open;
+            // and the mark is read under the sleep lock, which a wake takes
+            // after it counts, so a wake either counted first (refused here)
+            // or finds the suspend started (and wakes it after).
+            let held = inlet.lock();
+            let queued = !held.is_empty();
             let mut sleep = self.lock_sleep();
+            let quiet =
+                !queued && self.link_quiet() && sleep.asked_epoch == Some(self.activity_mark());
             match self.sleeper.clone() {
                 Some(sleeper) if quiet && sleep.phase == SleepPhase::Asked => {
                     sleep.phase = SleepPhase::Suspending;
@@ -1600,7 +1642,8 @@ impl Core {
 
     async fn run_link(self: &Arc<Self>) {
         let (deliver_tx, deliver_rx) = session::deliver_queue();
-        tokio::spawn(Arc::clone(self).consume(deliver_rx));
+        let inlet = Arc::new(Inlet::new(deliver_rx));
+        tokio::spawn(Arc::clone(self).consume(Arc::clone(&inlet)));
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
@@ -1657,7 +1700,7 @@ impl Core {
                         // PRD #2662 M4: the connection was closed for a
                         // sleep. The host keeps its log; the next attach
                         // replays from it, as after any cut.
-                        Pumped::Sleep => match self.sleep_and_wake().await {
+                        Pumped::Sleep => match self.sleep_and_wake(&inlet).await {
                             Slept::Stop => break,
                             Slept::Awake => {
                                 backoff = BACKOFF_FIRST;
@@ -1926,24 +1969,32 @@ impl Core {
             .and_then(|g| g.out.clone())
     }
 
-    async fn consume(self: Arc<Self>, mut deliver: mpsc::Receiver<Inbound>) {
-        while let Some(item) = deliver.recv().await {
-            // Review R5-4: the end of the deck's own waiter is not the agent
-            // doing anything (its connection's lifetime ends it every few
-            // minutes), nor is a frame for a connection no longer open.
-            let activity = match &item {
-                Inbound::Seq(Sequenced::ConnEof { conn } | Sequenced::ConnClose { conn }) => {
-                    self.conn_frame_is_activity(*conn, true)
-                }
-                Inbound::Seq(Sequenced::ConnData { conn, .. }) => {
-                    self.conn_frame_is_activity(*conn, false)
-                }
-                Inbound::Seq(_) => true,
-                Inbound::Control(_) => false,
-            };
-            if activity {
+    /// Review R5-4: whether a frame from the host is the agent doing
+    /// something. The end of the deck's own waiter is not (its connection's
+    /// lifetime ends it every few minutes), nor is a frame for a connection
+    /// no longer open, nor an unsequenced frame.
+    fn frame_is_activity(&self, item: &Inbound) -> bool {
+        match item {
+            Inbound::Seq(Sequenced::ConnEof { conn } | Sequenced::ConnClose { conn }) => {
+                self.conn_frame_is_activity(*conn, true)
+            }
+            Inbound::Seq(Sequenced::ConnData { conn, .. }) => {
+                self.conn_frame_is_activity(*conn, false)
+            }
+            Inbound::Seq(_) => true,
+            Inbound::Control(_) => false,
+        }
+    }
+
+    async fn consume(self: Arc<Self>, inlet: Arc<Inlet>) {
+        // Review R6-1: each frame is counted as it is taken, under the
+        // inlet's lock, so a sleep decided under that lock sees it.
+        let count = |item: &Inbound| {
+            if self.frame_is_activity(item) {
                 self.bump_activity();
             }
+        };
+        while let Some(item) = inlet.next(count).await {
             match item {
                 Inbound::Seq(Sequenced::Out { generation, bytes }) => {
                     // Waits while the reader is behind, which holds the pump.
