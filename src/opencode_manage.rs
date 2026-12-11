@@ -6692,6 +6692,48 @@ pub(crate) mod tests {
         );
     }
 
+    /// The shell a stand-in `dot-agent-deck hook` runs to record the payload
+    /// the plugin hands it on stdin as one line of `out` (issue #2772).
+    ///
+    /// The plugin runs `hook` through `execFileSync` with a 5 s timeout, and
+    /// on a loaded machine a stub can outlive it. Node then SIGTERMs the shell
+    /// and waits for it to exit. A stub written as `cat >> out; echo >> out`
+    /// that is killed while its `cat` runs leaves that `cat` to finish
+    /// orphaned and never writes the newline, so the next payload lands on
+    /// the same line ("trailing characters"). This snippet ignores SIGTERM,
+    /// so a stub that has got this far finishes its line and Node waits for
+    /// it, and it appends the payload and its newline in one `printf`. Put it
+    /// in the `hook` branch only: an `await-answer` stand-in must still die
+    /// when the plugin stops it.
+    #[cfg(unix)]
+    fn record_hook_payload_sh(out: &Path) -> String {
+        format!(
+            "trap '' TERM; payload=$(cat); printf '%s\\n' \"$payload\" >> '{}'",
+            out.display()
+        )
+    }
+
+    /// Run a freshly written stand-in once, with no input, before the plugin
+    /// does (issue #2772). macOS assesses a new executable on its first run,
+    /// which took 1.2-2.4 s for a `#!/bin/sh` stub (#2741), and the plugin's
+    /// 5 s `hook` timeout would count that cost against the first event. A
+    /// recorder warmed this way writes one empty line, which every reader of
+    /// these files skips.
+    #[cfg(unix)]
+    fn warm_stub(stub: &Path) {
+        let status = std::process::Command::new(stub)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run the stand-in once");
+        assert!(
+            status.success(),
+            "the stand-in {} failed its warm-up run: {status}",
+            stub.display()
+        );
+    }
+
     /// PRD #1497: the plugin reports through the binary `DOT_AGENT_DECK_BIN`
     /// names when that is an absolute path, and through its pinned
     /// `BINARY_PATH` otherwise — unset, empty, whitespace, a bare name the
@@ -6717,15 +6759,12 @@ pub(crate) mod tests {
             let out = dir.path().join(format!("{name}.jsonl"));
             crate::test_isolation::write_script(
                 &script,
-                format!(
-                    "#!/bin/sh\ncat >> '{}'\necho >> '{}'\n",
-                    out.display(),
-                    out.display()
-                ),
+                format!("#!/bin/sh\n{}\n", record_hook_payload_sh(&out)),
             )
             .unwrap();
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            warm_stub(&script);
             (script, out)
         };
         let (pinned, pinned_out) = recorder("pinned");
@@ -7081,7 +7120,10 @@ process.exit(0);
                 r#"{FAKE_TUI_API_JS}
 const {{ default: mod }} = await import("{}");
 await mod.tui(api);
-for (let n = 0; n < 100 && !releaseCreate; n++) await sleep(20);
+// Wait on the delivery reaching session.create, not on the clock (issue
+// #2772): it runs the recorder first, which on a loaded machine took longer
+// than the two seconds this once allowed.
+for (const end = Date.now() + 30000; Date.now() < end && !releaseCreate; ) await sleep(20);
 const held = !!releaseCreate;
 disposeCb();
 releaseCreate?.({{ data: {{ id: "fresh" }} }});
@@ -8681,16 +8723,13 @@ process.exit(0);
         let recorder = dir.path().join("recorder.sh");
         crate::test_isolation::write_script(
             &recorder,
-            format!(
-                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\n",
-                out.display(),
-                out.display()
-            ),
+            format!("#!/bin/sh\n{}\n", record_hook_payload_sh(&out)),
         )
         .unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            warm_stub(&recorder);
         }
         let plugin = dir.path().join("dot-agent-deck.mjs");
         std::fs::write(&plugin, plugin_template(&recorder.to_string_lossy())).unwrap();
@@ -8821,16 +8860,13 @@ await hooks.event({{ event: {{ type: "session.error", properties: {{ sessionID: 
         let recorder = dir.path().join("recorder.sh");
         crate::test_isolation::write_script(
             &recorder,
-            format!(
-                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\n",
-                out.display(),
-                out.display()
-            ),
+            format!("#!/bin/sh\n{}\n", record_hook_payload_sh(&out)),
         )
         .unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            warm_stub(&recorder);
         }
         let plugin = dir.path().join("dot-agent-deck.mjs");
         std::fs::write(&plugin, plugin_template(&recorder.to_string_lossy())).unwrap();
@@ -9339,15 +9375,16 @@ for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.role({ id: "y" + i, role: 
         crate::test_isolation::write_script(
             &recorder,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = \"await-answer\" ]; then\n  IFS= read -r input\n  printf '%s\\n' \"$input\" >> '{awaits}'\n  exit 0\nfi\ncat >> '{out}'\necho >> '{out}'\n",
+                "#!/bin/sh\nif [ \"$1\" = \"await-answer\" ]; then\n  IFS= read -r input\n  printf '%s\\n' \"$input\" >> '{awaits}'\n  exit 0\nfi\n{record}\n",
                 awaits = awaits.display(),
-                out = out.display(),
+                record = record_hook_payload_sh(&out),
             ),
         )
         .unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            warm_stub(&recorder);
         }
         let plugin = dir.path().join("dot-agent-deck.mjs");
         std::fs::write(&plugin, plugin_template(&recorder.to_string_lossy())).unwrap();
@@ -10557,13 +10594,12 @@ if [ "$1" = "await-answer" ]; then
   esac
   IFS= read -r ack && printf '%s\n' "$ack" >> '{acks}'
 else
-  cat >> '{payloads}'
-  echo >> '{payloads}'
+  {record}
 fi
 "#,
                 awaits = awaits.display(),
                 acks = acks.display(),
-                payloads = payloads.display(),
+                record = record_hook_payload_sh(&payloads),
                 release = release.display(),
             ),
         )
@@ -10571,6 +10607,7 @@ fi
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            warm_stub(&recorder);
         }
         let plugin = dir.path().join("dot-agent-deck.mjs");
         std::fs::write(&plugin, plugin_template(&recorder.to_string_lossy())).unwrap();
@@ -10881,17 +10918,17 @@ if [ "$1" = "await-answer" ]; then
     *) exit 0 ;;
   esac
 else
-  cat >> '{payloads}'
-  echo >> '{payloads}'
+  {record}
 fi
 "#,
-                payloads = payloads.display(),
+                record = record_hook_payload_sh(&payloads),
             ),
         )
         .unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            warm_stub(&recorder);
         }
         let plugin = dir.path().join("dot-agent-deck.mjs");
         std::fs::write(&plugin, plugin_template(&recorder.to_string_lossy())).unwrap();
@@ -12877,14 +12914,27 @@ const api = {{
 }};
 const {{ default: mod }} = await import("{plugin}");
 const cleanup = await mod.setup(api);
-for (let n = 0; n < 150 && !prompts.length; n++) await sleep(20);
-await sleep(200);
+// Wait on what the plugin does, not on the clock (issue #2772): the prompt
+// (which follows the stash and its pop), then the recorder writing that the
+// message was handed, which it does in a process of its own.
+const {{ existsSync, readFileSync }} = await import("node:fs");
+const recorded = (word) => existsSync({controls}) && readFileSync({controls}, "utf8").includes(word);
+const until = async (done, what) => {{
+  for (const end = Date.now() + 30000; Date.now() < end; ) {{
+    if (done()) return;
+    await sleep(20);
+  }}
+  throw new Error("timed out waiting for " + what);
+}};
+await until(() => prompts.length > 0, "the delivery to start the message");
+await until(() => recorded('"handed"'), "the recorder to write handed");
 cleanup?.();
 console.log(JSON.stringify({{ prompts, navigations, dispatched, composer, stash }}));
 process.exit(0);
 "#,
                     draft = serde_json::to_string(draft).unwrap(),
-                    plugin = plugin.display()
+                    plugin = plugin.display(),
+                    controls = serde_json::to_string(&controls.display().to_string()).unwrap(),
                 ),
             )
             .unwrap();
@@ -12934,8 +12984,8 @@ process.exit(0);
                 crate::test_isolation::write_script(
                     &recorder,
                     format!(
-                        "#!/bin/sh\ncase \"$1\" in\n  hook) cat >> '{h}'; echo >> '{h}' ;;\n  *) cat > /dev/null ;;\nesac\n",
-                        h = hooks.display()
+                        "#!/bin/sh\ncase \"$1\" in\n  hook) {record} ;;\n  *) cat > /dev/null ;;\nesac\n",
+                        record = record_hook_payload_sh(&hooks)
                     ),
                 )
                 .unwrap();
@@ -12943,6 +12993,7 @@ process.exit(0);
                     use std::os::unix::fs::PermissionsExt as _;
                     std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755))
                         .unwrap();
+                    warm_stub(&recorder);
                 }
                 let plugin = dir.path().join("tui.mjs");
                 let template = if v2 {
@@ -13041,6 +13092,7 @@ const prompts = [];
 const navigations = [];
 const handlers = new Map();
 let mode = "dialog";
+let dialogReads = 0;
 let route = {{ type: "session", sessionID: "child" }};
 const sessions = {{ child: {{ id: "child", parentID: "rootA" }}, rootA: {{ id: "rootA" }} }};
 const api = {{
@@ -13048,7 +13100,9 @@ const api = {{
     session: {{ get: (id) => sessions[id] }},
     on: (type, fn) => {{ handlers.set(type, fn); return () => handlers.delete(type); }},
   }},
-  keymap: {{ mode: {{ current: () => mode }} }},
+  // Counts the plugin's looks at the mode while the dialog is open: only a
+  // delivery waiting for the dialog to close reads it.
+  keymap: {{ mode: {{ current: () => {{ if (mode === "dialog") dialogReads += 1; return mode; }} }} }},
   ui: {{ router: {{
     current: () => route,
     navigate: (to) => {{ navigations.push(to.sessionID); route = to; }},
@@ -13058,20 +13112,37 @@ const api = {{
     prompt: async (input) => {{ prompts.push(input); return {{ id: "inbox-1", sessionID: input.sessionID, type: "user" }}; }},
   }} }},
 }};
+// Wait on what the plugin does, not on the clock (issue #2772): how long it
+// takes to reach the dialog wait, to deliver after it and for the recorder
+// (a process of its own) to write each report depends on the machine's load.
+const {{ existsSync, readFileSync }} = await import("node:fs");
+const recorded = (word) => existsSync({controls}) && readFileSync({controls}, "utf8").includes(word);
+// A milestone that never comes fails the driver at once, naming it, rather
+// than leaving the next wait to run out its own bound.
+const until = async (done, what) => {{
+  for (const end = Date.now() + 30000; Date.now() < end; ) {{
+    if (done()) return;
+    await sleep(20);
+  }}
+  throw new Error("timed out waiting for " + what);
+}};
 const {{ default: mod }} = await import("{plugin}");
 if (mod.id !== "dot-agent-deck-tui" || typeof mod.setup !== "function") process.exit(5);
 const cleanup = await mod.setup(api);
-await sleep(500);
+// Looked twice: the delivery is waiting on the dialog, past its first look.
+await until(() => dialogReads >= 2, "the delivery to wait on the dialog");
 const heldByDialog = prompts.length === 0;
 mode = "base";
-for (let n = 0; n < 150 && !prompts.length; n++) await sleep(20);
+await until(() => prompts.length > 0, "the delivery to start the message");
+await until(() => recorded('"handed"'), "the recorder to write handed");
 handlers.get("session.inbox.delivered")?.({{ type: "session.inbox.delivered", data: {{ sessionID: "rootA", inboxID: "inbox-1" }} }});
-await sleep(300);
+await until(() => recorded('"committed"'), "the recorder to write committed");
 cleanup?.();
 console.log(JSON.stringify({{ heldByDialog, prompts, navigations }}));
 process.exit(0);
 "#,
-                plugin = plugin.display()
+                plugin = plugin.display(),
+                controls = serde_json::to_string(&controls.display().to_string()).unwrap(),
             ),
         )
         .unwrap();
