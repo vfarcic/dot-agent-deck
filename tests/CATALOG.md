@@ -21597,7 +21597,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** shell worker in a mixed team with a local shell orchestrator.
 - **Asserts:** an undrawn idle worker's card says Substrate · asleep and its host is suspended; showing its pane wakes it and keeps it awake; input sent through a hidden viewer wakes it and appears in its rendered pane; a failed wake shows its badge and reason in the pane; typing through the TUI retries successfully; a receipt file and FIFO barrier confirm each input line arrives once.
 - **Does not assert:** real Substrate suspension, a guaranteed render of the brief waking transition, or real-agent behavior.
-- **Platform coverage:** Unix, through a real attached TUI and the direct host.
+- **Platform coverage:** linux, through a real attached TUI and the direct host; not run on macOS (no `/proc`).
 
 ##### substrate/sleep/010 — A command in its own session keeps the agent awake.
 - **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`.
@@ -21646,7 +21646,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none (`/bin/sh` relaying two hook connections from inside the generation).
 - **Asserts:** a hook connection whose first request is `inbox_receipt_wait` (Claude Code's native waiter), held open by the daemon's socket, keeps `link_busy` true and names nothing until the daemon's socket answers with a registration (review A5-2); once admitted it leaves `link_busy` false, and the link names its opener's host pid (as the host attested it) as the deck's waiter; a second connection carrying an ordinary command and held open makes the link busy, its opener is never named, and its end frees the link; when the daemon's side of the waiter ends, nothing is named any more.
 - **Does not assert:** the process check that uses the names (`substrate/sleep/016`), the wake of a sleeping agent for its waiter's batch (`substrate/sleep/017`), or a real Claude Code (`substrate/live/003`).
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** linux; not run on macOS (no `/proc`).
 
 ##### substrate/sleep/016 — The process check does not count the deck's own waiter, but still counts a command.
 - **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built `ProcsReply` tables, as `substrate/sleep/002`.
@@ -21702,7 +21702,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none (`/bin/sh` relaying a hook connection from inside the generation).
 - **Asserts:** after an admitted waiter's connection ends, as `CONN_LIFETIME` ends it, the agent's quiet time has kept counting rather than restarting (review R5-4).
 - **Does not assert:** the five-minute lifetime itself.
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** linux; not run on macOS (no `/proc`).
 
 ##### substrate/sleep/024 — A frame already admitted when the sleep is taken keeps the agent awake.
 - **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a session whose transport never dials, with a fake sleeper, driving `Core::sleep_and_wake` directly.
@@ -21834,4 +21834,4 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** interactive Claude Code on claude-haiku-4-5-20251001 using the developer's scratch OAuth login; local shell orchestrator.
 - **Asserts:** Claude completes an initial turn through its real hooks; the unviewed worker's card says Substrate · asleep and its host remains suspended for four seconds; a delegate wakes it before a client shows it; a directive writes a unique sentinel, visibly passes through Thinking, Working/Bash and Idle, and produces a correlated work-done report read in the orchestrator's terminal; exactly one report for the task arrives, and the worker's inbox has nothing queued, fetched or claimed afterwards (review R5-10).
 - **Does not assert:** real cluster suspension, Substrate's credential gateway, or an in-cluster real agent.
-- **Platform coverage:** mac+linux with an authenticated Claude Code.
+- **Platform coverage:** linux with an authenticated Claude Code; not run on macOS (no `/proc`).

@@ -87,7 +87,7 @@ fn load_sleep_after(path: &std::path::Path) -> Option<Duration> {
 /// set sleep_after` takes effect without a restart.
 ///
 /// Qodo finding 14: the file is read on the blocking pool, not on the
-/// daemon's async workers, and a look waits at most
+/// daemon's async workers, and each read waits at most
 /// [`SETTINGS_READ_LIMIT`] for it. A read that has not answered by then is
 /// kept, and the next look waits on it rather than starting another, so a
 /// stalled mount holds one blocking thread at most. Until it answers, the
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(
             rx.recv_timeout(bound).ok(),
             Some(("again", stalled)),
-            "a look while the read is stuck does not wait on it again"
+            "a look while the read is stuck returns within its bound without starting another read"
         );
         drop(release);
         assert_eq!(

@@ -4841,6 +4841,8 @@ fn docs_screenshot_substrate_team_link_lost() {
 
 /// Report `role` idle at its prompt, as its agent's hooks do once its turn
 /// ends: a session in the docs project that worked on its prompt and stopped.
+/// Its one caller, the asleep screenshot, runs on Linux only (review R8-1).
+#[cfg(target_os = "linux")]
 fn substrate_team_idle(deck: &TuiDeck, role: &str) {
     let (_, agent_type, prompt, _) = SUBSTRATE_TEAM_ROLES
         .iter()
