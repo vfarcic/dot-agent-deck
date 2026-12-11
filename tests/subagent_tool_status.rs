@@ -217,11 +217,33 @@ const BACKGROUND_LS: &str = "ls .dot-agent-deck/worker-task-*.md 2>/dev/null";
 /// Feed `payloads` in order through `hook --agent <agent>` and return the
 /// resulting card, asserting each payload became the event type the sequence
 /// expects.
+/// [`invoke_hook`], run once per `agent` and payload in this test process
+/// (issue #2772). A sequence-driven test replays the same few payloads in
+/// every case, and each exec of the hook CLI cost about 1.7 s on a macOS dev
+/// box (#2741), which put one such test past nextest's timeout. A repeat is
+/// the CLI's answer again, stamped now, so the events of one sequence keep the
+/// order they would have had straight from the CLI.
+fn invoke_hook_once(agent: &str, payload: &Value) -> AgentEvent {
+    static SEEN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), AgentEvent>>,
+    > = std::sync::OnceLock::new();
+    let key = (agent.to_string(), payload.to_string());
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(event) = seen.lock().unwrap().get(&key) {
+        let mut event = event.clone();
+        event.timestamp = chrono::Utc::now();
+        return event;
+    }
+    let event = invoke_hook(agent, payload);
+    seen.lock().unwrap().insert(key, event.clone());
+    event
+}
+
 fn apply_all(agent: &str, payloads: &[(Value, EventType)]) -> AppState {
     let mut state = AppState::default();
     state.register_pane(PANE.to_string());
     for (payload, want) in payloads {
-        let event = invoke_hook(agent, payload);
+        let event = invoke_hook_once(agent, payload);
         assert_eq!(
             &event.event_type, want,
             "`hook --agent {agent}` mapped {payload} to the wrong event type"
