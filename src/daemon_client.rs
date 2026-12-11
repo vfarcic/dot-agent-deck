@@ -5902,10 +5902,19 @@ impl DaemonClient {
         req: &AttachRequest,
         what: &str,
     ) -> Result<GatedQuery<AttachResponse>, ClientError> {
-        let Some((mut rd, mut wr, _)) = self
-            .follow_on_connection(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS)
-            .await?
-        else {
+        self.substrate_request_gated(req, what, crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS)
+            .await
+    }
+
+    /// [`Self::substrate_request`], withheld unless the daemon advertises
+    /// `capability`.
+    async fn substrate_request_gated(
+        &self,
+        req: &AttachRequest,
+        what: &str,
+        capability: &str,
+    ) -> Result<GatedQuery<AttachResponse>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self.follow_on_connection(capability).await? else {
             return Ok(GatedQuery::Unsupported);
         };
         let resp = issue_command(&mut rd, &mut wr, req)
@@ -5986,6 +5995,35 @@ impl DaemonClient {
             .follow_on_connection(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS)
             .await?
             .map(|(rd, wr, _)| SubstrateSetConnection { rd, wr }))
+    }
+
+    /// PRD #2662 M5a: allow `host` through agent `id`'s network (`scope`
+    /// agent) or every agent's on the deck (`scope` deck). Answers the
+    /// settings after a deck-wide allow. **Withheld unless the daemon
+    /// advertises [`crate::daemon_protocol::CAP_SUBSTRATE_NETWORK`].**
+    pub async fn allow_substrate_host(
+        &self,
+        id: Option<&str>,
+        host: &str,
+        scope: crate::daemon_protocol::AllowScope,
+    ) -> Result<GatedQuery<Option<crate::substrate::settings::SubstrateSettingsView>>, ClientError>
+    {
+        let req = AttachRequest::AllowSubstrateHost {
+            id: id.map(str::to_string),
+            host: host.to_string(),
+            scope,
+        };
+        match self
+            .substrate_request_gated(
+                &req,
+                "allow-substrate-host",
+                crate::daemon_protocol::CAP_SUBSTRATE_NETWORK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => Ok(GatedQuery::Answered(resp.substrate_settings)),
+        }
     }
 
     /// PRD #2662: run the Substrate connection check on the daemon's

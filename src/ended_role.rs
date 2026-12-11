@@ -86,6 +86,7 @@ pub fn placement_at_end(
             LinkView::Connected
         },
         wake_error: None,
+        blocked: None,
     })
 }
 
@@ -288,6 +289,7 @@ mod tests {
             actor: Some("coder-actor".into()),
             link,
             wake_error: None,
+            blocked: None,
         };
         let badge = |link| placement_at_end(Some(substrate(link))).map(|p| p.badge());
         assert_eq!(

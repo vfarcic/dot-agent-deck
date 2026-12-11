@@ -373,8 +373,11 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         // hold paths and addresses, not secrets, so this is the model's
         // default, not a secrecy claim. These three arms are the one check:
         // their handlers do not judge the caller again.
+        // PRD #2662 M5a: allowing a host widens what agents may reach; a
+        // person decides it (design MD-O3), never an agent.
         AttachRequest::GetSubstrateSettings
         | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
         | AttachRequest::TestSubstrateConnection => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,

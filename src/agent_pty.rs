@@ -5214,9 +5214,34 @@ pub struct PlacementView {
     /// [`LinkView::WakeFailed`]. Additive: a client predating it ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_error: Option<String>,
+    /// PRD #2662 M5a: the hosts the agent's network refused, the most
+    /// recent first; `None` when there are none. Additive: a client predating
+    /// it ignores it, and a daemon predating it never sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Vec<BlockedView>>,
+}
+
+/// PRD #2662 M5a: one host an agent's network refused: how many lookups,
+/// and when last (Unix seconds, the agent host's clock).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockedView {
+    pub host: String,
+    pub count: u32,
+    pub last: u64,
 }
 
 impl PlacementView {
+    /// PRD #2662 M5a: the line both clients show on the agent's card while
+    /// its network refused something: `Blocked: pypi.org` or
+    /// `Blocked: pypi.org (+2 more)`. `None` when nothing was refused.
+    pub fn blocked_line(&self) -> Option<String> {
+        let blocked = self.blocked.as_ref().filter(|b| !b.is_empty())?;
+        Some(match blocked.len() {
+            1 => format!("Blocked: {}", blocked[0].host),
+            n => format!("Blocked: {} (+{} more)", blocked[0].host, n - 1),
+        })
+    }
+
     /// A Substrate agent the deck has not reached yet — what a client shows
     /// between its start and the daemon's first placement notice.
     pub fn starting_in_substrate() -> Self {
@@ -5226,6 +5251,7 @@ impl PlacementView {
             actor: None,
             link: LinkView::Starting,
             wake_error: None,
+            blocked: None,
         }
     }
 
@@ -5236,6 +5262,10 @@ impl PlacementView {
     pub fn badge(&self) -> String {
         match self.link.word() {
             Some(word) => format!("{} · {word}", self.runs_in.label()),
+            // PRD #2662 M5a: a connected agent whose network refused a host.
+            None if self.blocked.as_ref().is_some_and(|b| !b.is_empty()) => {
+                format!("{} · blocked", self.runs_in.label())
+            }
             None => self.runs_in.label().to_string(),
         }
     }
@@ -21793,12 +21823,15 @@ impl AgentPtyRegistry {
             let wake_error = (link == crate::agent_link::remote_pty::LinkState::WakeFailed)
                 .then(|| weak.upgrade().and_then(|launch| launch.wake_error()))
                 .flatten();
+            // PRD #2662 M5a: the blocked hosts as they stand now.
+            let blocked = weak.upgrade().and_then(|launch| launch.blocked());
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
                 placement: PlacementView {
                     link: link.view(),
                     wake_error,
+                    blocked,
                     ..base.clone()
                 },
             }));

@@ -25,6 +25,7 @@
 
 pub mod agent;
 pub mod conns;
+pub mod dns;
 pub mod home;
 pub mod hooks;
 #[cfg(test)]
@@ -76,6 +77,11 @@ pub const E2E_STATUS_FILE: &str = "e2e-host-status.json";
 /// In an `e2e` build, in the host's state directory: hold each answer to the
 /// daemon's mode question for the milliseconds this file holds.
 pub const E2E_MODE_DELAY_FILE: &str = "e2e-mode-delay-ms";
+
+/// PRD #2662 M5a, e2e builds: names, one per line, the host counts as refused
+/// by its network, as its DNS stub would (the direct host runs no stub). The
+/// host reads and removes the file.
+pub const E2E_NET_BLOCKED_FILE: &str = "e2e-net-blocked";
 
 /// In an `e2e` build, in the host's state directory: while this file exists
 /// the host still writes the agent's keystrokes to its terminal, but counts
@@ -185,6 +191,11 @@ pub struct Host {
     /// The agent's connections served at once, across the hook and attach
     /// sockets ([`conns::CONNECTIONS`]).
     pub(crate) conn_slots: Arc<tokio::sync::Semaphore>,
+    /// PRD #2662 M5a: the agent's allow list and the names its network
+    /// refused ([`dns`]).
+    pub(crate) net: Arc<dns::NetWatch>,
+    /// PRD #2662 M5a: where the DNS stub forwards, when this host runs one.
+    dns_upstream: Option<dns::Upstream>,
 }
 
 impl Host {
@@ -222,8 +233,28 @@ impl Host {
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
             mail,
             conn_slots: Arc::new(tokio::sync::Semaphore::new(conns::CONNECTIONS)),
+            net: Arc::new(dns::NetWatch::default()),
+            dns_upstream: None,
         });
         (host, inbound_rx)
+    }
+
+    /// PRD #2662 M5a: point the resolver file at the DNS stub, when this host
+    /// runs one, and forward to the nameserver it named until now.
+    fn repoint_dns(&self) {
+        let Some(upstream) = &self.dns_upstream else {
+            return;
+        };
+        match dns::point_resolv_conf(std::path::Path::new(dns::RESOLV_CONF)) {
+            Ok(Some(found)) => {
+                *upstream.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(std::net::SocketAddr::new(found, 53));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "agent host: cannot point the resolver at the DNS stub")
+            }
+        }
     }
 
     /// Whether a daemon is attached right now.
@@ -367,6 +398,13 @@ impl Host {
             self.attached.store(true, Ordering::SeqCst);
         }
         self.attaches.fetch_add(1, Ordering::SeqCst);
+        // PRD #2662 M5a: a restore rewrote the resolver file; point it at
+        // the stub again, and tell this daemon what was refused so far.
+        self.repoint_dns();
+        let table = self.net.snapshot();
+        if !table.hosts.is_empty() {
+            self.link.control(Frame::NetBlocked(table));
+        }
         tracing::info!("agent host: a daemon attached");
         let ended = tokio::select! {
             ended = session::pump(ws, &self.link, attach.out_acked, &self.inbound, PumpOptions { ping_every: None }) => Some(ended),
@@ -497,6 +535,8 @@ impl Host {
                     }
                 }
                 Inbound::Seq(Sequenced::Start(mut spec)) => {
+                    // PRD #2662 M5a: what the agent's network allows.
+                    self.net.set_allow(std::mem::take(&mut spec.allow));
                     // A spool for the generation's receivers, when the daemon
                     // takes their receipts from here.
                     if self.carries_mail() {
@@ -584,6 +624,7 @@ impl Host {
                         });
                     }
                 }
+                Inbound::Control(Frame::NetAllow(allow)) => self.net.allow(&allow.hosts),
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent host: the daemon reported an error");
                 }
@@ -710,7 +751,26 @@ pub async fn serve(options: HostOptions) -> std::io::Result<()> {
 pub async fn serve_bound(options: HostOptions, listeners: Listeners) -> std::io::Result<()> {
     std::fs::create_dir_all(&options.state)?;
     let exit_with_parent = options.exit_with_parent;
-    let (host, inbound) = Host::new(options);
+    // PRD #2662 M5a: the DNS stub, as root in an actor (not on the e2e
+    // direct host, which exits with its daemon).
+    let in_actor = options.claim_file.is_some() && !exit_with_parent;
+    let (mut host, inbound) = Host::new(options);
+    if dns::stub_wanted(in_actor) {
+        let upstream: dns::Upstream = Arc::new(Mutex::new(None));
+        match dns::serve(dns::STUB_ADDR, Arc::clone(&host.net), Arc::clone(&upstream)).await {
+            Ok(()) => {
+                if let Some(h) = Arc::get_mut(&mut host) {
+                    h.dns_upstream = Some(upstream);
+                }
+                host.repoint_dns();
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "agent host: the DNS stub could not start; blocked hosts will not be reported")
+            }
+        }
+    }
+    let host = host;
+    tokio::spawn(send_blocked(Arc::clone(&host)));
     hooks::listen(&host, listeners.hook)?;
     conns::listen_attach(&host, listeners.attach)?;
     tokio::spawn(Arc::clone(&host).run_inbound(inbound));
@@ -719,6 +779,16 @@ pub async fn serve_bound(options: HostOptions, listeners: Listeners) -> std::io:
     #[cfg(feature = "e2e")]
     tokio::spawn(watch_drop_link(Arc::clone(&host)));
     server::serve_http(host).await
+}
+
+/// PRD #2662 M5a: send the daemon the table of refused names each time it
+/// changes, at most once a second.
+async fn send_blocked(host: Arc<Host>) {
+    loop {
+        host.net.changed.notified().await;
+        host.link.control(Frame::NetBlocked(host.net.snapshot()));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// Send the daemon the agent's receipt records every
@@ -773,10 +843,18 @@ async fn watch_drop_link(host: Arc<Host>) {
     let flag = host.options.state.join(E2E_DROP_LINK_FILE);
     let status_path = host.options.state.join(E2E_STATUS_FILE);
     let mut written = String::new();
+    let blocked_file = host.options.state.join(E2E_NET_BLOCKED_FILE);
     loop {
         if flag.exists() && host.attached() {
             tracing::info!("agent host: e2e link cut");
             host.drop_link();
+        }
+        // PRD #2662 M5a: refusals the stub would have counted.
+        if let Ok(names) = std::fs::read_to_string(&blocked_file) {
+            let _ = std::fs::remove_file(&blocked_file);
+            for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+                host.net.refused(name, dns::now());
+            }
         }
         let (state, generation) = host.agent.state();
         let status = serde_json::json!({
@@ -786,6 +864,7 @@ async fn watch_drop_link(host: Arc<Host>) {
             "generation": generation,
             "out_tail": host.link.out_range().1,
             "in_applied": host.link.applied(),
+            "allow": host.net.allow_list(),
         })
         .to_string();
         if status != written {

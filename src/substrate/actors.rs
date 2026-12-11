@@ -696,6 +696,9 @@ pub struct SubstrateTransport {
     /// How long the cleanup's delete may take: [`DELETE_LIMIT`], shortened
     /// by the unit tests.
     delete_limit: Duration,
+    /// PRD #2662 M5a: the deck's network settings the policy is written
+    /// from: the start's, then each deck-wide allow's.
+    network: Mutex<super::settings::NetworkSettings>,
 }
 
 struct Ready {
@@ -723,7 +726,6 @@ impl SubstrateTransport {
             super::settings::resolve(&plan.settings, &plan.deck_id, plan.env.home.as_deref())
                 .atespace;
         Ok(Self {
-            plan,
             atespace,
             actor,
             ready: tokio::sync::OnceCell::new(),
@@ -732,6 +734,8 @@ impl SubstrateTransport {
             session_key,
             fresh_identity: AtomicBool::new(false),
             delete_limit: DELETE_LIMIT,
+            network: Mutex::new(plan.settings.network.clone()),
+            plan,
         })
     }
 
@@ -841,6 +845,38 @@ impl SubstrateTransport {
 /// suspend is synchronous ([`Control::suspend_actor`]); a resume waits up to
 /// [`WAKE_LIMIT`] for the actor to run, and one the cluster has no room for
 /// fails with "the cluster has no room for the agent".
+/// PRD #2662 M5a: an allow rewrites the actor's egress policy; Substrate
+/// applies it to the running actor.
+impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
+    fn apply(
+        &self,
+        agent: Vec<String>,
+        deck: Option<super::settings::NetworkSettings>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let policy = {
+                let mut network = self.network.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(deck) = deck {
+                    *network = deck;
+                }
+                let mut plan_settings = self.plan.settings.clone();
+                plan_settings.network = network.clone();
+                let plan = Plan {
+                    settings: plan_settings,
+                    ..self.plan.clone()
+                };
+                plan.egress(&self.atespace, &agent)?
+            };
+            let ready = self.ready().await?;
+            let mut control = ready.conn.control().await?;
+            control
+                .update_actor_egress_policy(&ready.conn.resolved.atespace, &self.actor, policy)
+                .await
+                .map_err(|e| format!("the agent's network was not updated: {e}"))
+        })
+    }
+}
+
 impl crate::agent_link::transport::Sleeper for SubstrateTransport {
     fn suspend(
         &self,

@@ -1971,6 +1971,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         None,
         false,
         None,
+        Arc::new(super::NetState::default()),
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -2118,6 +2119,7 @@ fn identity_spec(generation: u32, pane: &str, agent: &str, token: &str) -> super
         rows: 24,
         cols: 80,
         role: None,
+        allow: Vec::new(),
     }
 }
 
@@ -2143,6 +2145,7 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
         None,
         false,
         None,
+        Arc::new(super::NetState::default()),
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2204,6 +2207,7 @@ fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
         None,
         false,
         None,
+        Arc::new(super::NetState::default()),
     )
     .expect("the session opens");
     session.core.link_version.store(3, Ordering::SeqCst);
@@ -3308,6 +3312,7 @@ fn a_mailbox_adopted_as_the_link_comes_up_is_told_it_is_up() {
         None,
         false,
         None,
+        Arc::new(super::NetState::default()),
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3829,6 +3834,7 @@ fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
             None,
             false,
             Some(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>),
+            Arc::new(super::NetState::default()),
         )
         .expect("a session");
         let core = Arc::clone(&session.core);

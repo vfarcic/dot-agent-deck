@@ -518,6 +518,7 @@ mod tests {
             rows: 24,
             cols: 80,
             role: None,
+            allow: Vec::new(),
         }
     }
 

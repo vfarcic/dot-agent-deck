@@ -1464,6 +1464,25 @@ pub const CAP_SUBSTRATE_ROLE_PLACEMENT: &str = "substrate-role-placement";
 /// lists: deck-wide, not Substrate-only.
 pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
 
+/// Capability string for PRD #2662 M5a's network: the daemon fills
+/// [`crate::agent_pty::PlacementView::blocked`] and answers
+/// [`AttachRequest::AllowSubstrateHost`]. A client sends the request only to
+/// a daemon whose `Hello` named this, so no [`PROTOCOL_VERSION`] bump: an
+/// older daemon is sent nothing, and the client offers no allow. Unix only,
+/// beside [`CAP_SUBSTRATE_AGENTS`].
+pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
+
+/// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
+/// for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AllowScope {
+    /// The one agent, until it ends.
+    Agent,
+    /// Every agent on the deck, now and later (`network.allow`).
+    Deck,
+}
+
 /// The sentence both clients refuse a Substrate role's start with when the
 /// daemon does not advertise [`CAP_SUBSTRATE_ROLE_PLACEMENT`].
 pub const ROLE_PLACEMENT_DAEMON_TOO_OLD: &str = "this deck's daemon is too old to run roles in \
@@ -1782,6 +1801,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_SUBSTRATE_AGENTS,
     CAP_SUBSTRATE_ROLE_PLACEMENT,
     CAP_VIEWER_SHOWN,
+    CAP_SUBSTRATE_NETWORK,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -4186,6 +4206,20 @@ pub enum AttachRequest {
     SetSubstrateSetting {
         key: String,
         value: String,
+    },
+    /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) through the
+    /// network of agent `id` (`scope` agent), or of every agent on the deck
+    /// (`scope` deck: added to `network.allow`, and each running agent's
+    /// network rewritten). The host leaves the agents' blocked lists at
+    /// once. The reply carries the settings after a deck-wide allow, on
+    /// [`AttachResponse::substrate_settings`]. A person's act: an agent
+    /// caller is refused by PRD #1886's gate. **Withheld unless the daemon
+    /// advertises [`CAP_SUBSTRATE_NETWORK`].**
+    AllowSubstrateHost {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        host: String,
+        scope: AllowScope,
     },
     /// PRD #2662: run the Substrate connection check from the daemon's
     /// machine with its stored settings, answering each piece's state on
@@ -7538,6 +7572,7 @@ fn substrate_placement_blocking(
         // PRD #2662 M5a: a network too long for one policy is refused here,
         // before anything is created.
         plan.egress("", &[])?;
+        let allow = plan.allow_list(&[]);
         let transport = Arc::new(
             actors::SubstrateTransport::new(plan)
                 .map_err(|e| format!("cannot make a session key for the agent: {e}"))?,
@@ -7560,6 +7595,8 @@ fn substrate_placement_blocking(
         let session_key = transport.session_key().to_string();
         // PRD #2662 M4: the agent sleeps as its suspended actor.
         let sleeper = Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::Sleeper>;
+        let policy =
+            Arc::clone(&transport) as Arc<dyn crate::agent_link::remote_pty::NetworkPolicy>;
         let launch = crate::agent_link::remote_pty::RemoteLaunch::new(
             transport,
             false,
@@ -7568,13 +7605,93 @@ fn substrate_placement_blocking(
         )
         .with_session_key(session_key)
         .in_actor(atespace, actor)
-        .with_sleeper(sleeper);
+        .with_sleeper(sleeper)
+        .with_network(allow, Some(policy));
         Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
     }
     #[cfg(not(unix))]
     {
         let _ = (env, registry, agent_type, command, role_network);
         Err(crate::substrate::placement::NOT_ON_THIS_PLATFORM.to_string())
+    }
+}
+
+/// PRD #2662 M5a: [`AttachRequest::AllowSubstrateHost`]'s handling.
+async fn allow_substrate_host(
+    registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
+    id: Option<String>,
+    host: String,
+    scope: AllowScope,
+) -> AttachResponse {
+    let host = match crate::substrate::egress::validate_pattern(&host) {
+        Ok(host) => host,
+        Err(why) => return AttachResponse::err(why),
+    };
+    #[cfg(unix)]
+    {
+        match scope {
+            AllowScope::Agent => {
+                let Some(id) = id else {
+                    return AttachResponse::err("name the agent to allow the host for");
+                };
+                let Some(launch) = registry.remote_launch_of(&id) else {
+                    return AttachResponse::err(format!("agent {id} does not run in Substrate"));
+                };
+                match launch.allow_host(&host, None).await {
+                    Ok(()) => AttachResponse::ok(),
+                    Err(why) => AttachResponse::err(why),
+                }
+            }
+            AllowScope::Deck => {
+                let edit_host = host.clone();
+                let written = tokio::task::spawn_blocking(move || {
+                    let path = crate::substrate::settings::settings_path();
+                    crate::substrate::settings::allow_at(&path, &edit_host)
+                })
+                .await;
+                let settings = match written {
+                    Ok(Ok(settings)) => settings,
+                    Ok(Err(why)) => return AttachResponse::err(why),
+                    Err(_) => return AttachResponse::err("the deck's network was not saved"),
+                };
+                // Every running agent in Substrate gets the host now; a later
+                // start reads it from the settings.
+                let mut failed = Vec::new();
+                for agent in registry.agent_ids() {
+                    if let Some(launch) = registry.remote_launch_of(&agent)
+                        && let Err(why) = launch
+                            .allow_host(&host, Some(settings.network.clone()))
+                            .await
+                    {
+                        failed.push(format!("{agent}: {why}"));
+                    }
+                }
+                let deck = registry.inbox().deck().to_string();
+                let view = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
+                    .await
+                    .ok();
+                if failed.is_empty() {
+                    AttachResponse {
+                        substrate_settings: view,
+                        ..AttachResponse::ok()
+                    }
+                } else {
+                    AttachResponse {
+                        substrate_settings: view,
+                        ..AttachResponse::err(format!(
+                            "{host} was added to the deck's network, but these running agents \
+                             were not updated: {}",
+                            failed.join("; ")
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (registry, id, host, scope);
+        AttachResponse::err(crate::substrate::placement::NOT_ON_THIS_PLATFORM)
     }
 }
 
@@ -10847,6 +10964,11 @@ async fn handle_connection(
             if resp.ok && crate::substrate::test_hooks::set_unanswered().await {
                 return Ok(());
             }
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::AllowSubstrateHost { id, host, scope } => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let resp = allow_substrate_host(&registry, id, host, scope).await;
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection => {

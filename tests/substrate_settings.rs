@@ -56,6 +56,12 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         ("size.disk", "40Gi"),
         // PRD #2662 M4: a top-level key set after the `[size]` table.
         ("sleep_after", "10m"),
+        // PRD #2662 M5a: the other credentials and the network.
+        ("openai_key_secret", "dad-secrets/openai/api-key"),
+        ("git_token_secret", "dad-secrets/git"),
+        ("git_hosts", "github.com,gitlab.example.com"),
+        ("network.allow", "pypi.org,*.example.com"),
+        ("network.defaults", "off"),
     ] {
         text = edit(&text, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
     }

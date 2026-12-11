@@ -108,6 +108,8 @@ const T_MAIL: u8 = 19;
 const T_MODE: u8 = 20;
 const T_MODE_REPLY: u8 = 21;
 const T_INPUT_DISCARDED: u8 = 22;
+const T_NET_BLOCKED: u8 = 23;
+const T_NET_ALLOW: u8 = 24;
 
 /// The most of a logical connection's bytes one [`Sequenced::ConnData`]
 /// carries.
@@ -177,6 +179,37 @@ pub enum Frame {
     Mode(ModeAsk),
     /// Host→daemon, optional: the answer to [`Frame::Mode`].
     ModeReply(ModeReply),
+    /// Host→daemon, optional (PRD #2662 M5a): the names the agent looked up
+    /// that its network refused, as the host's DNS stub counted them since
+    /// it started — the whole table each time, so a lost frame is made good
+    /// by the next. A daemon that does not know it drops it, and shows no
+    /// blocked hosts.
+    NetBlocked(NetBlocked),
+    /// Daemon→host, optional (PRD #2662 M5a): hosts a person allowed since
+    /// the start. The host stops counting them; a host that does not know
+    /// it drops it.
+    NetAllow(NetAllow),
+}
+
+/// PRD #2662 M5a: the host's table of refused names ([`Frame::NetBlocked`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetBlocked {
+    pub hosts: Vec<BlockedHost>,
+}
+
+/// One refused name: how many times, and when last (Unix seconds, the
+/// host's clock).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedHost {
+    pub name: String,
+    pub count: u32,
+    pub last: u64,
+}
+
+/// PRD #2662 M5a: hosts allowed since the start ([`Frame::NetAllow`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetAllow {
+    pub hosts: Vec<String>,
 }
 
 /// PRD #2662 M3: the daemon's question for the doorbell's input-mode
@@ -481,6 +514,12 @@ pub struct StartSpec {
     /// host's own records, not acted on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<serde_json::Value>,
+    /// PRD #2662 M5a: the host patterns the agent's network allows, for the
+    /// host's DNS stub to tell a refused name from one the network merely
+    /// does not know. Optional and additive within link version 4: an older
+    /// host ignores it and reports no blocked names; empty off a cluster.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
 }
 
 /// The host's reports, in the outbound log beside the output.
@@ -727,6 +766,10 @@ impl Frame {
             // and the daemon then has no evidence and does not type.
             Frame::Mode(ask) => optional_json_frame(&mut out, T_MODE, ask),
             Frame::ModeReply(reply) => optional_json_frame(&mut out, T_MODE_REPLY, reply),
+            // Optional both ways (PRD #2662 M5a): a peer that does not know
+            // them drops them, and the deck shows no blocked hosts.
+            Frame::NetBlocked(table) => optional_json_frame(&mut out, T_NET_BLOCKED, table),
+            Frame::NetAllow(allow) => optional_json_frame(&mut out, T_NET_ALLOW, allow),
         }
         out
     }
@@ -869,6 +912,8 @@ impl Frame {
             T_ERROR => Frame::Error(json_body(ty, body)?),
             T_MODE => Frame::Mode(json_body(ty, body)?),
             T_MODE_REPLY => Frame::ModeReply(json_body(ty, body)?),
+            T_NET_BLOCKED => Frame::NetBlocked(json_body(ty, body)?),
+            T_NET_ALLOW => Frame::NetAllow(json_body(ty, body)?),
             unknown if flags & FLAG_OPTIONAL != 0 => {
                 tracing::debug!(
                     ty = unknown,
@@ -946,6 +991,7 @@ mod tests {
                     rows: 24,
                     cols: 80,
                     role: None,
+                    allow: Vec::new(),
                 }),
             ),
             Frame::Seq(2, Sequenced::In(b"ls\r".to_vec())),
@@ -1172,6 +1218,90 @@ mod tests {
         assert_eq!(
             (reply[0], reply[1] & FLAG_OPTIONAL),
             (T_MODE_REPLY, FLAG_OPTIONAL)
+        );
+    }
+
+    /// Scenario: Encode the blocked-names frame and the allow frame, decode them back, and decode them again as a reader that knows neither type would see them; decode a start that carries an allow list as an older host's start, and the agent's placement with and without blocked hosts as an older client reads it. The frames round-trip, an older reader drops them instead of failing the link, an older host's start ignores the allow list, and an older client reads a placement with no blocked hosts as before.
+    #[spec("substrate/net/003")]
+    #[test]
+    fn net_003_network_frames_are_optional_and_fields_additive() {
+        let table = Frame::NetBlocked(NetBlocked {
+            hosts: vec![BlockedHost {
+                name: "pypi.org".into(),
+                count: 3,
+                last: 1_800_000_000,
+            }],
+        });
+        let allow = Frame::NetAllow(NetAllow {
+            hosts: vec!["pypi.org".into()],
+        });
+        for (frame, ty) in [(table, T_NET_BLOCKED), (allow, T_NET_ALLOW)] {
+            let bytes = frame.encode();
+            assert_eq!((bytes[0], bytes[1] & FLAG_OPTIONAL), (ty, FLAG_OPTIONAL));
+            assert_eq!(Frame::decode(&bytes), Ok(Some(frame.clone())));
+            // A reader that does not know the type: the same bytes under a
+            // type number nothing uses are dropped, not an error.
+            let mut unknown = bytes.clone();
+            unknown[0] = 250;
+            assert_eq!(Frame::decode(&unknown), Ok(None), "{frame:?}");
+        }
+        assert_eq!((T_NET_BLOCKED, T_NET_ALLOW), (23, 24));
+        assert_eq!(LINK_VERSION, 4, "additive within link version 4");
+
+        // START's allow list: omitted when empty, ignored by an older host
+        // (its StartSpec has no such field; serde skips it), absent from an
+        // older daemon's start.
+        let spec = StartSpec {
+            generation: 1,
+            agent_type: None,
+            command: Some("claude".into()),
+            shell: None,
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+            allow: vec!["registry.npmjs.org".into()],
+        };
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(json["allow"][0], "registry.npmjs.org");
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OlderStart {
+            generation: u32,
+            command: Option<String>,
+            rows: u16,
+            cols: u16,
+        }
+        let older: OlderStart = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(older.command.as_deref(), Some("claude"));
+        let mut without = json;
+        without.as_object_mut().unwrap().remove("allow");
+        let read: StartSpec = serde_json::from_value(without).unwrap();
+        assert!(read.allow.is_empty());
+        let empty = StartSpec {
+            allow: Vec::new(),
+            ..spec
+        };
+        assert!(serde_json::to_value(&empty).unwrap().get("allow").is_none());
+
+        // The placement: no blocked hosts is no field, as an older daemon
+        // sends it; blocked hosts are a field an older client skips.
+        let mut placement = crate::agent_pty::PlacementView::starting_in_substrate();
+        let plain = serde_json::to_value(&placement).unwrap();
+        assert!(plain.get("blocked").is_none());
+        placement.blocked = Some(vec![crate::agent_pty::BlockedView {
+            host: "pypi.org".into(),
+            count: 1,
+            last: 7,
+        }]);
+        let with = serde_json::to_value(&placement).unwrap();
+        assert_eq!(with["blocked"][0]["host"], "pypi.org");
+        let back: crate::agent_pty::PlacementView = serde_json::from_value(plain).unwrap();
+        assert_eq!(back.blocked, None);
+        assert_eq!(
+            placement.blocked_line().as_deref(),
+            Some("Blocked: pypi.org")
         );
     }
 

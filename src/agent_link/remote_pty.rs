@@ -72,8 +72,11 @@ use crate::agent_pty::{AgentPty, AgentPtyError};
 
 mod conns;
 mod mode;
+mod net;
 mod procs;
+
 pub use conns::AgentAttachService;
+pub use net::{NetState, NetworkPolicy};
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
 /// generation is ended without it.
@@ -275,6 +278,9 @@ pub struct RemoteLaunch {
     /// PRD #2662 M4: how this host is put to sleep and woken
     /// ([`Self::with_sleeper`]); `None` for a host that never sleeps.
     sleeper: Option<Arc<dyn Sleeper>>,
+    /// PRD #2662 M5a: what the agent may reach, and what its host reported
+    /// its network refused ([`Self::with_network`]).
+    net: Arc<NetState>,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -348,6 +354,54 @@ impl RemoteLaunch {
             attach_service: Mutex::new(None),
             terminal: Mutex::new(None),
             sleeper: None,
+            net: Arc::new(NetState::default()),
+        }
+    }
+
+    /// PRD #2662 M5a: the agent may reach `allow` (its actor's policy as
+    /// written at the start), and `policy` rewrites that policy when a person
+    /// allows a host for it. Set before [`Self::start`].
+    pub fn with_network(self, allow: Vec<String>, policy: Option<Arc<dyn NetworkPolicy>>) -> Self {
+        self.net.set(allow, policy);
+        self
+    }
+
+    /// PRD #2662 M5a: the hosts the agent's network refused, as its host
+    /// last reported them, the most recent first; `None` when there are none.
+    pub fn blocked(&self) -> Option<Vec<crate::agent_pty::BlockedView>> {
+        self.net.blocked()
+    }
+
+    /// PRD #2662 M5a: the list a start hands the host.
+    pub fn allow_list(&self) -> Vec<String> {
+        self.net.allow_list()
+    }
+
+    /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) for this
+    /// agent: the host stops counting it, the card clears it, and the actor's
+    /// egress policy is rewritten with it (Substrate applies that without a
+    /// restart). With `deck`, the host was added to the deck's own list,
+    /// whose settings are now `deck`, and the policy is written from those.
+    /// Answers why the policy could not be written.
+    pub async fn allow_host(
+        &self,
+        host: &str,
+        deck: Option<crate::substrate::settings::NetworkSettings>,
+    ) -> Result<(), String> {
+        let host = crate::substrate::egress::validate_pattern(host)?;
+        let agent = self.net.allow(&host, deck.is_none());
+        if let Some(session) = self.live_session() {
+            session
+                .core
+                .end
+                .control(Frame::NetAllow(super::frame::NetAllow {
+                    hosts: vec![host.clone()],
+                }));
+            session.core.poke_watcher();
+        }
+        match self.net.policy() {
+            Some(policy) => policy.apply(agent, deck).await,
+            None => Ok(()),
         }
     }
 
@@ -547,6 +601,7 @@ impl RemoteLaunch {
             actor: self.actor.as_ref().map(|(_, n)| n.clone()),
             link: self.link_state().view(),
             wake_error: self.wake_error(),
+            blocked: self.blocked(),
         }
     }
 
@@ -619,6 +674,7 @@ impl RemoteLaunch {
             // host too old for a role is refused at its first `Hello`.
             start.role.is_some(),
             self.sleeper.clone(),
+            Arc::clone(&self.net),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
@@ -645,6 +701,7 @@ impl RemoteLaunch {
             rows: start.rows,
             cols: start.cols,
             role: start.role,
+            allow: self.net.allow_list(),
         };
         let reader = session.start_generation(spec, start.receipt_spool)?;
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
@@ -745,6 +802,9 @@ struct Core {
     failed: Mutex<Option<String>>,
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
+    /// PRD #2662 M5a: the agent's network, which the host's reports of
+    /// refused names update.
+    net: Arc<NetState>,
     /// Whether the host reports the keystrokes it is done with, so the
     /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
     /// otherwise (a link-version-1 host), it does.
@@ -1043,6 +1103,7 @@ impl LinkSession {
         session_key: Option<String>,
         needs_commands: bool,
         sleeper: Option<Arc<dyn Sleeper>>,
+        net: Arc<NetState>,
     ) -> std::io::Result<Arc<Self>> {
         let session_key = match session_key {
             Some(key) => key,
@@ -1093,6 +1154,7 @@ impl LinkSession {
             last_activity: Mutex::new(std::time::Instant::now()),
             activity_epoch: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU32::new(0),
+            net,
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1865,6 +1927,19 @@ impl Core {
         }
     }
 
+    /// PRD #2662 M5a: tell the watcher the link's state again, unchanged,
+    /// so the clients are sent the placement (its blocked hosts) anew.
+    fn poke_watcher(&self) {
+        if let Some(watcher) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            watcher(self.link_state());
+        }
+    }
+
     fn set_link(&self, state: LinkState) {
         let before = self.link.swap(state as u8, Ordering::SeqCst);
         if before != state as u8
@@ -2437,6 +2512,11 @@ impl Core {
                     );
                 }
                 Inbound::Control(Frame::ModeReply(reply)) => self.mode.reply(reply),
+                Inbound::Control(Frame::NetBlocked(table)) => {
+                    if self.net.set_blocked(table) {
+                        self.poke_watcher();
+                    }
+                }
                 Inbound::Control(Frame::ProcsReply(reply)) => self.procs.reply(reply),
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent link: the host reported an error");

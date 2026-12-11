@@ -118,6 +118,7 @@ fn start(generation: u32, command: &str) -> Sequenced {
         rows: 24,
         cols: 80,
         role: None,
+        allow: Vec::new(),
     })
 }
 

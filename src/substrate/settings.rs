@@ -821,6 +821,38 @@ fn apply_edit(text: &str, edit: &SubstrateSettingEdit) -> Result<String, EditRef
 /// the lock the daemon's other config writers take, written atomically.
 /// Nothing is written when the edit is refused.
 pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSettings, String> {
+    edit_at_with(path, |_| Ok(edit.clone()))
+}
+
+/// PRD #2662 M5a: add `host` (a host pattern) to `network.allow` in the
+/// settings file at `path`, read and written under one lock so two allows at
+/// once both land. A host the list already names changes nothing.
+pub fn allow_at(path: &Path, host: &str) -> Result<SubstrateSettings, String> {
+    let host = super::egress::validate_pattern(host)?;
+    edit_at_with(path, |text| {
+        let current = parse(text).map_err(|why| {
+            format!(
+                "{} was not saved: {why}; fix it by hand first",
+                path.display()
+            )
+        })?;
+        let mut hosts =
+            super::egress::parse_patterns(current.network.allow.as_deref().unwrap_or(""))?;
+        if !hosts.contains(&host) {
+            hosts.push(host.clone());
+        }
+        Ok(SubstrateSettingEdit {
+            key: "network.allow".to_string(),
+            value: hosts.join(","),
+        })
+    })
+}
+
+/// [`edit_at`] with the edit made from the file's text, read under the lock.
+fn edit_at_with(
+    path: &Path,
+    make: impl FnOnce(&str) -> Result<SubstrateSettingEdit, String>,
+) -> Result<SubstrateSettings, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("{} could not be created: {e}", parent.display()))?;
@@ -838,7 +870,8 @@ pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSett
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let updated = apply_edit(&text, edit).map_err(|refusal| match refusal {
+    let edit = make(&text)?;
+    let updated = apply_edit(&text, &edit).map_err(|refusal| match refusal {
         EditRefusal::Value(why) => why,
         EditRefusal::File(why) => format!(
             "{} was not saved: {why}; fix it by hand first",

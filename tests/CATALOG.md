@@ -21845,6 +21845,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** Substrate applying the policy (`substrate/kind/004`), or the daemon writing it after an allow (`substrate/net/004`).
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/net/002 — The host's DNS stub forwards answers unchanged and counts a refusal only for a name outside the allow list.
+- **Layer:** fast unit (`src/agent_host/dns.rs`).
+- **Agent:** none.
+- **Asserts:** against a stand-in upstream on loopback, an answer reaches the asker byte for byte, a refusal still reaches it, an `NXDOMAIN` for a name outside the allow list is counted with its count and last time, one inside it is not; allowing a host clears its names and stops counting them; a response's question name and code are read, a query or a short message is not; pointing a resolver file at the stub keeps its other lines, answers the upstream it named, does nothing when it already names the stub, and finds the upstream again after a rewrite.
+- **Does not assert:** the stub on port 53 as root in a real actor, or Substrate's own `NXDOMAIN` (`substrate/kind/004`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/003 — The network frames are optional and the new fields additive, so older peers keep working.
+- **Layer:** fast unit (`src/agent_link/frame.rs`).
+- **Agent:** none.
+- **Asserts:** `NET_BLOCKED` (23) and `NET_ALLOW` (24) round-trip and are flagged optional, and the same bytes under a type a reader does not know are dropped rather than failing the link; link version stays 4; `START`'s `allow` is omitted when empty, ignored by a start type without it and empty when absent; `PlacementView.blocked` is omitted when there are none, read as none when absent, and gives the card line `Blocked: pypi.org`.
+- **Does not assert:** a released host or client (the cross-version job covers the TUI and daemon pairing).
+- **Platform coverage:** mac+linux+windows.
+
 ##### substrate/net/006 — A role's `network` parses, inherits through `extends`, and changing it asks for approval again.
 - **Layer:** fast unit (`src/project_trust.rs`).
 - **Agent:** none.
