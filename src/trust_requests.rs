@@ -820,6 +820,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 runs_in: None,
+                network: Vec::new(),
             }],
             verdict: TrustVerdict::NeverApproved,
         }

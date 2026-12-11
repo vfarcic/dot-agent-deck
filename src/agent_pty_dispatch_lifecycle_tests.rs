@@ -192,6 +192,7 @@ pub(super) async fn dispatch_orchestration(
                     prompt_template: None,
                     clear: false,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 }],
             }),
         }),

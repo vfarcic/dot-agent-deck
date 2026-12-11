@@ -1799,8 +1799,15 @@ fn spawn_one(
     let agent_type = agent_type.or_else(|| AgentType::from_command(command));
     // PRD #2662 M3: a role in Substrate the deck cannot start there is a
     // failed spawn, never a pane started on this machine instead.
+    // PRD #2662 M5a: the role's own hosts, from the config that names it.
+    let role_network = if runs_in == crate::daemon_protocol::RunsIn::Substrate {
+        crate::daemon_protocol::configured_role_network(membership.as_ref())
+    } else {
+        Vec::new()
+    };
     let placement = crate::daemon_protocol::role_placement(
         runs_in,
+        &role_network,
         &mut env,
         registry,
         agent_type.clone(),
@@ -3366,6 +3373,7 @@ mod tests {
                         prompt_template: None,
                         clear: true,
                         runs_in: Default::default(),
+                        network: Vec::new(),
                     }],
                 }),
             }),
@@ -3453,6 +3461,7 @@ mod tests {
                         prompt_template: None,
                         clear: false,
                         runs_in: Default::default(),
+                        network: Vec::new(),
                     }],
                 }),
             }),
@@ -3669,6 +3678,7 @@ mod tests {
                             prompt_template: None,
                             clear: false,
                             runs_in: Default::default(),
+                            network: Vec::new(),
                         }],
                     }),
                 }),
@@ -3979,6 +3989,7 @@ mod tests {
             prompt_template: tpl,
             clear: false,
             runs_in: Default::default(),
+            network: Vec::new(),
         };
         SpawnRequest {
             work_id: None,

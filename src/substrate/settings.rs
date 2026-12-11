@@ -57,6 +57,8 @@ pub const KEYS: &[&str] = &[
     "openai_key_secret",
     "git_token_secret",
     "git_hosts",
+    "network.allow",
+    "network.defaults",
     "size.cpu",
     "size.memory",
     "size.disk",
@@ -102,6 +104,12 @@ pub fn describe(key: &str) -> &'static str {
         "git_hosts" => {
             "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."
         }
+        "network.allow" => {
+            "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label). A role adds its own with network = [...] in .dot-agent-deck.toml."
+        }
+        "network.defaults" => {
+            "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."
+        }
         "size.cpu" => "The CPU of each agent by default, in cores (2) or millicores (500m).",
         "size.memory" => "The memory of each agent by default (4Gi).",
         "size.disk" => {
@@ -146,6 +154,9 @@ pub struct SubstrateSettings {
     pub git_hosts: Option<String>,
     #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
     pub size: SizeSettings,
+    /// PRD #2662 M5a: the `[network]` table.
+    #[serde(default, skip_serializing_if = "NetworkSettings::is_empty")]
+    pub network: NetworkSettings,
     /// PRD #2662 M4: how long an idle agent waits before it sleeps, or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after: Option<String>,
@@ -160,6 +171,21 @@ pub struct SizeSettings {
     pub memory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<String>,
+}
+
+/// PRD #2662 M5a: the `[network]` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<String>,
+}
+
+impl NetworkSettings {
+    fn is_empty(&self) -> bool {
+        self.allow.is_none() && self.defaults.is_none()
+    }
 }
 
 impl SizeSettings {
@@ -183,6 +209,8 @@ impl SubstrateSettings {
             "openai_key_secret" => self.openai_key_secret.as_deref(),
             "git_token_secret" => self.git_token_secret.as_deref(),
             "git_hosts" => self.git_hosts.as_deref(),
+            "network.allow" => self.network.allow.as_deref(),
+            "network.defaults" => self.network.defaults.as_deref(),
             "size.cpu" => self.size.cpu.as_deref(),
             "size.memory" => self.size.memory.as_deref(),
             "size.disk" => self.size.disk.as_deref(),
@@ -204,6 +232,8 @@ impl SubstrateSettings {
             "openai_key_secret" => &mut self.openai_key_secret,
             "git_token_secret" => &mut self.git_token_secret,
             "git_hosts" => &mut self.git_hosts,
+            "network.allow" => &mut self.network.allow,
+            "network.defaults" => &mut self.network.defaults,
             "size.cpu" => &mut self.size.cpu,
             "size.memory" => &mut self.size.memory,
             "size.disk" => &mut self.size.disk,
@@ -279,6 +309,11 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         }
         "git_token_secret" => validate_secret_name(value).map(|()| value.to_string()),
         "git_hosts" => validate_hosts(value),
+        "network.allow" => super::egress::parse_patterns(value).map(|p| p.join(",")),
+        "network.defaults" => match value.to_ascii_lowercase().as_str() {
+            v @ ("on" | "off") => Ok(v.to_string()),
+            _ => Err(format!("{value:?} is not on or off")),
+        },
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
         "size.memory" | "size.disk" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
@@ -591,6 +626,7 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
         "size.disk" => Some(DEFAULT_DISK.into()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
+        "network.defaults" => Some("on".into()),
         _ => None,
     }
 }
@@ -610,6 +646,7 @@ fn has_default(key: &str) -> bool {
             | "size.disk"
             | "sleep_after"
             | "git_hosts"
+            | "network.defaults"
     )
 }
 

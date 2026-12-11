@@ -7322,6 +7322,23 @@ async fn substrate_settings_refusal() -> Option<String> {
 /// would protect no placement. A start that is not an orchestration role at
 /// all is the New agent form's, placed by its own `runs_in`.
 fn configured_role_runs_in(membership: &TabMembership) -> Result<RunsIn, String> {
+    configured_role(membership).map(|(runs_in, _)| runs_in)
+}
+
+/// PRD #2662 M5a: the `network` of the role `membership` names, read as
+/// [`configured_role_runs_in`] reads its place; empty for a start that is not
+/// a role, or whose config cannot be read (the place's own read refuses
+/// those starts). Blocking: it reads the file.
+pub(crate) fn configured_role_network(membership: Option<&TabMembership>) -> Vec<String> {
+    membership
+        .and_then(|m| configured_role(m).ok())
+        .map(|(_, network)| network)
+        .unwrap_or_default()
+}
+
+/// [`configured_role_runs_in`]'s read, answering the role's place and its
+/// `network` (PRD #2662 M5a) from one read of the config.
+fn configured_role(membership: &TabMembership) -> Result<(RunsIn, Vec<String>), String> {
     let TabMembership::Orchestration {
         name,
         role_name,
@@ -7329,12 +7346,12 @@ fn configured_role_runs_in(membership: &TabMembership) -> Result<RunsIn, String>
         ..
     } = membership
     else {
-        return Ok(RunsIn::Local);
+        return Ok((RunsIn::Local, Vec::new()));
     };
     let dir = std::path::Path::new(dir);
     let config = match crate::project_config::load_project_config(dir) {
         Ok(Some(config)) => config,
-        Ok(None) => return Ok(RunsIn::Local),
+        Ok(None) => return Ok((RunsIn::Local, Vec::new())),
         Err(e) => return Err(format!("the project config could not be read ({e})")),
     };
     let mut declared = config
@@ -7350,7 +7367,7 @@ fn configured_role_runs_in(membership: &TabMembership) -> Result<RunsIn, String>
     declared
         .flat_map(|o| o.roles.iter())
         .find(|r| r.name == *role_name)
-        .map(|r| r.runs_in)
+        .map(|r| (r.runs_in, r.network.clone()))
         .ok_or_else(|| {
             format!("the project config's orchestration {name:?} declares no role {role_name:?}")
         })
@@ -7388,13 +7405,19 @@ async fn substrate_placement(
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
     command: Option<&str>,
+    role_network: Vec<String>,
 ) -> Result<crate::agent_pty::Placement, String> {
     let mut moved = std::mem::take(env);
     let registry = Arc::clone(registry);
     let command = command.map(str::to_string);
     let (back, placed) = tokio::task::spawn_blocking(move || {
-        let placed =
-            substrate_placement_blocking(&mut moved, &registry, agent_type, command.as_deref());
+        let placed = substrate_placement_blocking(
+            &mut moved,
+            &registry,
+            agent_type,
+            command.as_deref(),
+            &role_network,
+        );
         (moved, placed)
     })
     .await
@@ -7410,6 +7433,7 @@ async fn substrate_placement(
 /// machine instead. Blocking: it reads the Substrate settings.
 pub(crate) fn role_placement(
     runs_in: RunsIn,
+    role_network: &[String],
     env: &mut Vec<(String, String)>,
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
@@ -7417,10 +7441,11 @@ pub(crate) fn role_placement(
 ) -> Result<crate::agent_pty::Placement, String> {
     match runs_in {
         RunsIn::Local => Ok(crate::agent_pty::Placement::Local),
-        RunsIn::Substrate => substrate_placement_blocking(env, registry, agent_type, command)
-            .map_err(|why| {
-                format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}")
-            }),
+        RunsIn::Substrate => {
+            substrate_placement_blocking(env, registry, agent_type, command, role_network).map_err(
+                |why| format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}"),
+            )
+        }
     }
 }
 
@@ -7467,6 +7492,7 @@ fn substrate_placement_blocking(
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
     command: Option<&str>,
+    role_network: &[String],
 ) -> Result<crate::agent_pty::Placement, String> {
     #[cfg(all(unix, feature = "e2e"))]
     if crate::agent_link::direct::enabled() {
@@ -7507,7 +7533,11 @@ fn substrate_placement_blocking(
             env: crate::substrate::check::CheckEnv::from_process(),
             pane,
             credentials,
+            role_network: role_network.to_vec(),
         };
+        // PRD #2662 M5a: a network too long for one policy is refused here,
+        // before anything is created.
+        plan.egress("", &[])?;
         let transport = Arc::new(
             actors::SubstrateTransport::new(plan)
                 .map_err(|e| format!("cannot make a session key for the agent: {e}"))?,
@@ -7543,7 +7573,7 @@ fn substrate_placement_blocking(
     }
     #[cfg(not(unix))]
     {
-        let _ = (env, registry, agent_type, command);
+        let _ = (env, registry, agent_type, command, role_network);
         Err(crate::substrate::placement::NOT_ON_THIS_PLATFORM.to_string())
     }
 }
@@ -9792,11 +9822,23 @@ async fn handle_connection(
             // refusal above, so a refused start provisions nothing.
             let mut env = env;
             let placement = if in_substrate {
+                // PRD #2662 M5a: a role's own hosts, from its config.
+                let role_network = if is_role {
+                    let membership = tab_membership.clone();
+                    tokio::task::spawn_blocking(move || {
+                        configured_role_network(membership.as_ref())
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 match substrate_placement(
                     &mut env,
                     &registry,
                     agent_type.clone(),
                     command.as_deref(),
+                    role_network,
                 )
                 .await
                 {
@@ -14383,6 +14425,7 @@ mod tests {
                 prompt_template: None,
                 clear: false,
                 runs_in: Default::default(),
+                network: Vec::new(),
             }],
         };
         let startup =

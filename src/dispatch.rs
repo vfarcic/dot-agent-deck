@@ -3175,6 +3175,7 @@ mod tests {
                     prompt_template: None,
                     clear: true,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 }],
             }),
         };
@@ -4250,6 +4251,7 @@ mod tests {
                             prompt_template: None,
                             clear: false,
                             runs_in: Default::default(),
+                            network: Vec::new(),
                         }],
                     }),
                 }),
@@ -4498,6 +4500,7 @@ mod tests {
                             prompt_template: None,
                             clear: false,
                             runs_in: Default::default(),
+                            network: Vec::new(),
                         }],
                     }),
                 }

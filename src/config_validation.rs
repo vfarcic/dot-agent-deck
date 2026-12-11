@@ -591,6 +591,7 @@ mod tests {
             prompt_template: None,
             clear: true,
             runs_in: Default::default(),
+            network: Vec::new(),
         }
     }
 
@@ -776,6 +777,7 @@ description = "Does worker tasks"
                     prompt_template: None,
                     clear: true,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
             ],
         )]);
@@ -802,6 +804,7 @@ description = "Does worker tasks"
                     prompt_template: None,
                     clear: true,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
             ],
         )]);
@@ -828,6 +831,7 @@ description = "Does worker tasks"
                     prompt_template: None,
                     clear: true,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
             ],
         )]);
@@ -854,6 +858,7 @@ description = "Does worker tasks"
                     prompt_template: None,
                     clear: true,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
             ],
         )]);

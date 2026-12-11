@@ -411,6 +411,7 @@ impl OrchestrationConfig {
                 prompt_template: None,
                 clear: true,
                 runs_in: Default::default(),
+                network: Vec::new(),
             })
             .collect();
         // PRD #111 reviewer S2: first-wins on duplicate `role_index`,
@@ -482,6 +483,31 @@ pub struct OrchestrationRoleConfig {
     /// explicit `"local"` resolve to the same role. Inherited and overridden
     /// through `extends` like every other role field.
     pub runs_in: crate::daemon_protocol::RunsIn,
+    /// PRD #2662 M5a: hosts the role's agent may reach in Substrate beside
+    /// the deck's list, from `network = ["docs.example.com", "*.example.com"]`.
+    /// Normalized by [`crate::substrate::egress::validate_pattern`]; empty
+    /// when the key is left out. Inherited and overridden through `extends`
+    /// as a whole.
+    pub network: Vec<String>,
+}
+
+/// PRD #2662 M5a: a role's `network` as written, each pattern checked, or a
+/// config error naming the role and the pattern.
+fn parse_role_network(
+    orchestration: &str,
+    role: &str,
+    patterns: &[String],
+) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for pattern in patterns {
+        let normalized = crate::substrate::egress::validate_pattern(pattern).map_err(|why| {
+            format!("orchestration '{orchestration}' role '{role}' has network entry {why}")
+        })?;
+        if !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    Ok(out)
 }
 
 /// The words `runs_in` accepts, for its error.
@@ -617,6 +643,9 @@ struct RawRole {
     /// resolved, so an unknown word is an error that names the role.
     #[serde(default)]
     runs_in: Option<String>,
+    /// PRD #2662 M5a: hosts the role's agent may reach in Substrate.
+    #[serde(default)]
+    network: Option<Vec<String>>,
 }
 
 impl TryFrom<RawProjectConfig> for ProjectConfig {
@@ -823,6 +852,9 @@ fn apply_role_patches(
                 if let Some(runs_in) = &patch.runs_in {
                     role.runs_in = parse_runs_in(orchestration, &patch.name, runs_in)?;
                 }
+                if let Some(network) = &patch.network {
+                    role.network = parse_role_network(orchestration, &patch.name, network)?;
+                }
             }
             None => {
                 // Nothing to inherit, so `command` is not optional here. Caught
@@ -849,6 +881,10 @@ fn apply_role_patches(
                     runs_in: match &patch.runs_in {
                         Some(runs_in) => parse_runs_in(orchestration, &patch.name, runs_in)?,
                         None => crate::daemon_protocol::RunsIn::Local,
+                    },
+                    network: match &patch.network {
+                        Some(network) => parse_role_network(orchestration, &patch.name, network)?,
+                        None => Vec::new(),
                     },
                 });
             }
@@ -1179,6 +1215,7 @@ mod tests {
             prompt_template: None,
             clear: true,
             runs_in: Default::default(),
+            network: Vec::new(),
         };
         let config = OrchestrationConfig {
             name: "team".to_string(),

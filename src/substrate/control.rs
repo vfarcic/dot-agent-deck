@@ -309,6 +309,46 @@ impl Control {
             .map_err(|s| status_error(&s))
     }
 
+    /// PRD #2662 M5a: replace the actor `actor`'s egress policy with
+    /// `policy`, creating it when the actor has none. Substrate applies a
+    /// change to the actor's DNS within seconds, without a restart.
+    pub async fn update_actor_egress_policy(
+        &mut self,
+        atespace: &str,
+        actor: &str,
+        mut policy: api::EgressPolicy,
+    ) -> Result<(), ControlError> {
+        let current = match self
+            .client
+            .get_actor_egress_policy(api::GetActorEgressPolicyRequest {
+                actor: Some(object_ref(atespace, actor)),
+                name: super::egress::EGRESS_POLICY.to_string(),
+            })
+            .await
+        {
+            Ok(found) => found.into_inner(),
+            Err(s) if s.code() == tonic::Code::NotFound => {
+                return self
+                    .create_actor_egress_policy(atespace, actor, policy)
+                    .await;
+            }
+            Err(s) => return Err(status_error(&s)),
+        };
+        // The update's preconditions: the current policy's UID and version.
+        if let (Some(meta), Some(found)) = (policy.metadata.as_mut(), current.metadata) {
+            meta.uid = found.uid;
+            meta.version = found.version;
+        }
+        self.client
+            .update_actor_egress_policy(api::UpdateActorEgressPolicyRequest {
+                actor: Some(object_ref(atespace, actor)),
+                egress_policy: Some(policy),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|s| status_error(&s))
+    }
+
     /// PRD #2662 M4: suspend the actor `actor`, returning once its snapshot
     /// is in durable storage (`DURABILITY_MODE_SYNCHRONOUS`), so the deck
     /// never shows an agent asleep on a snapshot that could still be lost.

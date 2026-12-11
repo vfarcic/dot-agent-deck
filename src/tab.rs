@@ -1865,6 +1865,7 @@ mod tests {
                     prompt_template: None,
                     clear: false,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -1875,6 +1876,7 @@ mod tests {
                     prompt_template: None,
                     clear: false,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
             ],
         }
@@ -1897,6 +1899,7 @@ mod tests {
             prompt_template: None,
             clear: false,
             runs_in: Default::default(),
+            network: Vec::new(),
         };
         let cases = [
             // The goal's config: named `orchestrator`, no `start` anywhere.
@@ -1983,6 +1986,7 @@ mod tests {
             prompt_template: None,
             clear: false,
             runs_in: Default::default(),
+            network: Vec::new(),
         };
         let config = OrchestrationConfig {
             default: false,
@@ -2035,6 +2039,7 @@ mod tests {
             prompt_template: None,
             clear: false,
             runs_in: Default::default(),
+            network: Vec::new(),
         };
         let pc = Arc::new(MockPaneController::new());
         let mut tm = TabManager::new(pc.clone());
@@ -2715,6 +2720,7 @@ mod tests {
                     prompt_template: None,
                     clear: false,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2725,6 +2731,7 @@ mod tests {
                     prompt_template: None,
                     clear: false,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2735,6 +2742,7 @@ mod tests {
                     prompt_template: None,
                     clear: false,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2745,6 +2753,7 @@ mod tests {
                     prompt_template: None,
                     clear: false,
                     runs_in: Default::default(),
+                    network: Vec::new(),
                 },
             ],
         }

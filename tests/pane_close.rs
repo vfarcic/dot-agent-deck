@@ -992,6 +992,7 @@ fn six_role_orchestration() -> OrchestrationConfig {
                 prompt_template: None,
                 clear: false,
                 runs_in: Default::default(),
+                network: Vec::new(),
             })
             .collect(),
     }

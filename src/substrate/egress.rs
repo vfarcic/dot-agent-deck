@@ -1,0 +1,497 @@
+//! PRD #2662 M5a: what an agent in Substrate may reach on the network.
+//!
+//! Substrate refuses every name an actor's egress policy does not allow
+//! (its DNS answers `NXDOMAIN`), and an actor with no policy reaches
+//! nothing. So every actor gets a policy ([`policy`]), the union of:
+//!
+//! - the hosts of the credentials it was given, each rule carrying the
+//!   headers the gateway injects there ([`super::credentials`]);
+//! - the git hosts (`git_hosts`, default `github.com`), so a clone works
+//!   with or without a token;
+//! - the deck's curated package registries ([`DEFAULT_REGISTRIES`]), unless
+//!   `network.defaults = off`;
+//! - the deck's `network.allow`;
+//! - its role's `network` in `.dot-agent-deck.toml`;
+//! - the hosts a person allowed for this agent alone.
+//!
+//! One `https` rule per host pattern; Substrate ranks an exact name above a
+//! wildcard, so a credential's exact host keeps its headers even when a
+//! wildcard covering it is also allowed. Pure: nothing here talks to the
+//! cluster.
+
+use super::ateapi_v1 as api;
+use super::credentials::Credential;
+use super::settings::SubstrateSettings;
+
+/// The name of the actor's egress policy (Substrate requires `default`).
+pub const EGRESS_POLICY: &str = "default";
+
+/// The most rules Substrate takes in one policy.
+pub const MAX_RULES: usize = 256;
+
+/// The package registries and code hosts every agent may reach unless the
+/// deck turns them off (`network.defaults = off`): agents need them for
+/// ordinary work, and a blocked registry makes npm retry silently for over a
+/// minute.
+pub const DEFAULT_REGISTRIES: &[&str] = &[
+    "registry.npmjs.org",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+    "proxy.golang.org",
+    "sum.golang.org",
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "ghcr.io",
+    "deb.debian.org",
+];
+
+/// What one agent's network is built from.
+#[derive(Debug, Clone, Copy)]
+pub struct Inputs<'a> {
+    pub settings: &'a SubstrateSettings,
+    pub credentials: &'a [Credential],
+    /// Its role's `network`, from the project config.
+    pub role: &'a [String],
+    /// Hosts a person allowed for this agent alone.
+    pub agent: &'a [String],
+}
+
+/// `value` as a host pattern Substrate accepts: a lowercase DNS name, or one
+/// with `*` as its whole leftmost label. Answers the normalized pattern.
+pub fn validate_pattern(value: &str) -> Result<String, String> {
+    let pattern = value.trim().to_ascii_lowercase();
+    let refuse = || {
+        format!(
+            "{value:?} is not a host name: give a name such as docs.example.com, or *.example.com for every name one label under it (no scheme, port, path or address)"
+        )
+    };
+    let name = pattern.strip_prefix("*.").unwrap_or(&pattern);
+    if !super::settings::is_host_name(name) || !name.contains('.') {
+        return Err(refuse());
+    }
+    // An address is not a name Substrate matches.
+    if name
+        .split('.')
+        .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(refuse());
+    }
+    Ok(pattern)
+}
+
+/// A comma-separated list of patterns, each validated, normalized and
+/// deduplicated, in the order given.
+pub fn parse_patterns(value: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in value.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        let pattern = validate_pattern(item)?;
+        if !out.contains(&pattern) {
+            out.push(pattern);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `pattern` matches the DNS name `name`, as Substrate matches: a
+/// wildcard replaces exactly one leftmost label.
+pub fn matches(pattern: &str, name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    match pattern.strip_prefix("*.") {
+        Some(rest) => name
+            .split_once('.')
+            .is_some_and(|(first, tail)| !first.is_empty() && tail == rest),
+        None => name == pattern,
+    }
+}
+
+/// Whether any pattern in `list` matches `name`.
+pub fn allowed_by(list: &[String], name: &str) -> bool {
+    list.iter().any(|p| matches(p, name))
+}
+
+/// Whether the curated registries are on (`network.defaults`, default on).
+pub fn defaults_on(settings: &SubstrateSettings) -> bool {
+    !settings
+        .network
+        .defaults
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("off"))
+}
+
+/// The deck's own allow list: `network.allow`, plus [`DEFAULT_REGISTRIES`]
+/// unless they are off. What `substrate show` lists as the resolved set.
+pub fn deck_list(settings: &SubstrateSettings) -> Vec<String> {
+    let mut list: Vec<String> = if defaults_on(settings) {
+        DEFAULT_REGISTRIES.iter().map(|h| h.to_string()).collect()
+    } else {
+        Vec::new()
+    };
+    // A hand edit that does not parse is treated as unset, as every key is.
+    list.extend(
+        settings
+            .network
+            .allow
+            .as_deref()
+            .and_then(|v| parse_patterns(v).ok())
+            .unwrap_or_default(),
+    );
+    list.sort();
+    list.dedup();
+    list
+}
+
+/// The host patterns the agent may reach, sorted and deduplicated.
+pub fn allow_list(inputs: Inputs<'_>) -> Vec<String> {
+    let mut list: Vec<String> = inputs
+        .credentials
+        .iter()
+        .flat_map(|c| c.hosts(inputs.settings))
+        .collect();
+    list.extend(super::credentials::git_hosts(inputs.settings));
+    list.extend(deck_list(inputs.settings));
+    list.extend(
+        inputs
+            .role
+            .iter()
+            .chain(inputs.agent)
+            .filter_map(|p| validate_pattern(p).ok()),
+    );
+    list.sort();
+    list.dedup();
+    list
+}
+
+/// The Secret a setting names (`<namespace>/<secret>/<key>`), as the
+/// `ate-secret://` URI the reference Kubernetes provider resolves.
+pub fn credential_uri(secret: &str) -> Option<String> {
+    let parts: Vec<&str> = secret.split('/').collect();
+    let [namespace, name, key] = parts.as_slice() else {
+        return None;
+    };
+    let label = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 253
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    };
+    (label(namespace) && label(name) && label(key))
+        .then(|| format!("ate-secret://k8s.io/default/{namespace}/{name}/{key}"))
+}
+
+/// The agent's egress policy in `atespace`: one `https` rule per pattern of
+/// [`allow_list`], each credential host's carrying the headers the gateway
+/// injects there. Refused when it would hold more rules than Substrate takes.
+pub fn policy(atespace: &str, inputs: Inputs<'_>) -> Result<api::EgressPolicy, String> {
+    let list = allow_list(inputs);
+    if list.len() > MAX_RULES {
+        return Err(format!(
+            "the agent's network names {} hosts, more than the {MAX_RULES} Substrate takes in one policy; shorten network.allow or the role's network",
+            list.len()
+        ));
+    }
+    let rules = list
+        .into_iter()
+        .map(|host| {
+            let mut replace_headers: Vec<api::CredentialHeader> = Vec::new();
+            for credential in inputs.credentials {
+                if !credential.hosts(inputs.settings).contains(&host) {
+                    continue;
+                }
+                let Some(uri) = credential
+                    .secret(inputs.settings)
+                    .as_deref()
+                    .and_then(credential_uri)
+                else {
+                    continue;
+                };
+                // One value per header on a host: the first credential wins.
+                if !replace_headers
+                    .iter()
+                    .any(|h| h.header == credential.header())
+                {
+                    replace_headers.push(api::CredentialHeader {
+                        header: credential.header().to_string(),
+                        prefix: credential.prefix().to_string(),
+                        credential_uri: uri,
+                        actor_jwt: None,
+                    });
+                }
+            }
+            api::EgressRule {
+                https: Some(api::HttpsRule {
+                    hostnames: vec![host],
+                    ports: None,
+                    effects: (!replace_headers.is_empty())
+                        .then_some(api::HttpRuleEffects { replace_headers }),
+                }),
+                ..Default::default()
+            }
+        })
+        .collect();
+    Ok(api::EgressPolicy {
+        metadata: Some(api::ResourceMetadata {
+            atespace: atespace.to_string(),
+            name: EGRESS_POLICY.to_string(),
+            ..Default::default()
+        }),
+        rules,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spec::spec;
+
+    fn settings(pairs: &[(&str, &str)]) -> SubstrateSettings {
+        let mut s = SubstrateSettings::default();
+        for (k, v) in pairs {
+            s.apply(k, v).unwrap_or_else(|e| panic!("{k}={v}: {e}"));
+        }
+        s
+    }
+
+    fn rule<'a>(policy: &'a api::EgressPolicy, host: &str) -> Option<&'a api::HttpsRule> {
+        policy
+            .rules
+            .iter()
+            .filter_map(|r| r.https.as_ref())
+            .find(|r| r.hostnames.iter().any(|h| h == host))
+    }
+
+    fn headers(rule: &api::HttpsRule) -> Vec<(String, String, String)> {
+        rule.effects
+            .as_ref()
+            .map(|e| {
+                e.replace_headers
+                    .iter()
+                    .map(|h| (h.header.clone(), h.prefix.clone(), h.credential_uri.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Scenario: Build an agent's egress policy from the deck's settings, its credentials, its role's `network` and a host allowed for it alone. The policy is the union, one rule per host, the credential hosts carry the gateway's headers (an exact host keeps them beside a wildcard that also covers it), `network.defaults = off` drops the curated registries, patterns are checked as Substrate checks them, and a list over Substrate's 256 rules is refused with the count.
+    #[spec("substrate/net/001")]
+    #[test]
+    fn net_001_the_policy_is_the_union_one_rule_per_host() {
+        let s = settings(&[
+            ("anthropic_key_secret", "s/anthropic/api-key"),
+            ("git_token_secret", "s/github"),
+            ("git_hosts", "github.com,gitlab.example.com"),
+            ("network.allow", "docs.example.com, *.anthropic.com"),
+        ]);
+        let credentials = [
+            Credential::AnthropicKey,
+            Credential::GitToken,
+            Credential::GitBasic,
+        ];
+        let role = vec!["*.internal.example.com".to_string()];
+        let agent = vec!["pypi.example.net".to_string()];
+        let inputs = Inputs {
+            settings: &s,
+            credentials: &credentials,
+            role: &role,
+            agent: &agent,
+        };
+        let list = allow_list(inputs);
+        for host in [
+            "api.anthropic.com",
+            "api.github.com",
+            "github.com",
+            "gitlab.example.com",
+            "docs.example.com",
+            "*.anthropic.com",
+            "*.internal.example.com",
+            "pypi.example.net",
+            "registry.npmjs.org",
+            "pypi.org",
+            "deb.debian.org",
+        ] {
+            assert!(list.iter().any(|h| h == host), "{host} in {list:?}");
+        }
+        let mut sorted = list.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(
+            list, sorted,
+            "sorted, no duplicates (github.com is a default and a git host)"
+        );
+
+        let p = policy("space", inputs).expect("fits");
+        let meta = p.metadata.as_ref().unwrap();
+        assert_eq!(
+            (meta.atespace.as_str(), meta.name.as_str()),
+            ("space", "default")
+        );
+        assert_eq!(p.rules.len(), list.len(), "one rule per host");
+        for r in &p.rules {
+            let https = r.https.as_ref().expect("every rule is https");
+            assert_eq!(https.hostnames.len(), 1);
+        }
+        assert_eq!(
+            headers(rule(&p, "api.anthropic.com").unwrap()),
+            vec![(
+                "x-api-key".into(),
+                String::new(),
+                "ate-secret://k8s.io/default/s/anthropic/api-key".into()
+            )]
+        );
+        assert!(
+            headers(rule(&p, "*.anthropic.com").unwrap()).is_empty(),
+            "the wildcard carries no key"
+        );
+        assert_eq!(
+            headers(rule(&p, "api.github.com").unwrap()),
+            vec![(
+                "authorization".into(),
+                "token ".into(),
+                "ate-secret://k8s.io/default/s/github/token".into()
+            )]
+        );
+        for git in ["github.com", "gitlab.example.com"] {
+            assert_eq!(
+                headers(rule(&p, git).unwrap()),
+                vec![(
+                    "authorization".into(),
+                    "Basic ".into(),
+                    "ate-secret://k8s.io/default/s/github/basic".into()
+                )],
+                "{git}"
+            );
+        }
+        assert!(headers(rule(&p, "pypi.org").unwrap()).is_empty());
+
+        // Two credentials on one host: both headers on its one rule.
+        let both = settings(&[
+            ("anthropic_key_secret", "s/a/k"),
+            ("openai_key_secret", "s/o/k"),
+        ]);
+        let creds = [Credential::AnthropicKey, Credential::OpenAiKey];
+        let p = policy(
+            "space",
+            Inputs {
+                settings: &both,
+                credentials: &creds,
+                role: &[],
+                agent: &[],
+            },
+        )
+        .unwrap();
+        assert_eq!(headers(rule(&p, "api.openai.com").unwrap()).len(), 1);
+        assert_eq!(headers(rule(&p, "api.anthropic.com").unwrap()).len(), 1);
+
+        // Defaults off: the registries go, the git host stays.
+        let off = settings(&[("network.defaults", "off")]);
+        assert!(!defaults_on(&off));
+        assert!(defaults_on(&SubstrateSettings::default()));
+        let list = allow_list(Inputs {
+            settings: &off,
+            credentials: &[],
+            role: &[],
+            agent: &[],
+        });
+        assert_eq!(list, vec!["github.com".to_string()]);
+        assert_eq!(deck_list(&off), Vec::<String>::new());
+        assert!(
+            deck_list(&SubstrateSettings::default())
+                .iter()
+                .any(|h| h == "registry.npmjs.org")
+        );
+        // No credentials and nothing allowed still writes a policy.
+        let p = policy(
+            "space",
+            Inputs {
+                settings: &off,
+                credentials: &[],
+                role: &[],
+                agent: &[],
+            },
+        )
+        .unwrap();
+        assert_eq!(p.rules.len(), 1);
+
+        // Patterns.
+        assert_eq!(
+            validate_pattern("Docs.Example.COM").as_deref(),
+            Ok("docs.example.com")
+        );
+        assert_eq!(
+            validate_pattern("*.example.com").as_deref(),
+            Ok("*.example.com")
+        );
+        for bad in [
+            "",
+            "https://x.com",
+            "x.com:443",
+            "x.com/a",
+            "a.*.com",
+            "*",
+            "**.x.com",
+            "foo..x.com",
+            "x.com.",
+            "-x.com",
+            "1.2.3.4",
+        ] {
+            assert!(validate_pattern(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            parse_patterns("a.com, *.b.com,a.com").unwrap(),
+            vec!["a.com".to_string(), "*.b.com".to_string()]
+        );
+        assert!(parse_patterns("a.com, bad host").is_err());
+        assert!(matches("*.example.com", "api.example.com"));
+        assert!(!matches("*.example.com", "example.com"));
+        assert!(!matches("*.example.com", "a.b.example.com"));
+        assert!(matches("pypi.org", "PyPI.org."));
+        assert!(!matches("pypi.org", "files.pypi.org"));
+        assert!(allowed_by(
+            &["*.a.com".to_string(), "b.com".to_string()],
+            "b.com"
+        ));
+
+        // `substrate show` lists the deck's list as it resolves.
+        let file = std::path::Path::new("/cfg/substrate.toml");
+        let shown = super::super::cli::render_settings(&super::super::settings::view(
+            &s,
+            file,
+            "deck",
+            Vec::new(),
+        ));
+        assert!(
+            shown.contains("every agent may reach: ")
+                && shown.contains("docs.example.com")
+                && shown.contains("registry.npmjs.org"),
+            "{shown}"
+        );
+        let shown_off = super::super::cli::render_settings(&super::super::settings::view(
+            &off,
+            file,
+            "deck",
+            Vec::new(),
+        ));
+        assert!(
+            shown_off.contains("every agent may reach: only its credential and git hosts"),
+            "{shown_off}"
+        );
+
+        // Over Substrate's limit: refused with the count.
+        let many: Vec<String> = (0..300).map(|i| format!("h{i}.example.com")).collect();
+        let why = policy(
+            "space",
+            Inputs {
+                settings: &off,
+                credentials: &[],
+                role: &many,
+                agent: &[],
+            },
+        )
+        .unwrap_err();
+        assert!(why.contains("301") && why.contains("256"), "{why}");
+    }
+}

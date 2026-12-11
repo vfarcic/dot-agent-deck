@@ -555,6 +555,10 @@ pub fn body_lines_asked(
             },
             width,
         );
+        // PRD #2662 M5a: what the role's agent may reach in Substrate.
+        if !role.text.network.is_empty() {
+            push_field(&mut out, 2, "network", &role.text.network.join(", "), width);
+        }
         push_text(
             &mut out,
             2,
@@ -771,6 +775,7 @@ mod tests {
             prompt_template: Some(format!("{name} prompt")),
             clear: false,
             runs_in: Default::default(),
+            network: Vec::new(),
         }
     }
 

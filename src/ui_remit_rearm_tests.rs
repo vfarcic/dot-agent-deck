@@ -130,6 +130,7 @@ fn remit_config() -> OrchestrationConfig {
         prompt_template: Some(format!("You are the {name}.")),
         clear: false,
         runs_in: Default::default(),
+        network: Vec::new(),
     };
     OrchestrationConfig {
         default: false,

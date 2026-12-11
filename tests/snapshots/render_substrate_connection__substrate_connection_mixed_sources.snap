@@ -9,7 +9,6 @@ expression: mixed
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
@@ -25,6 +24,8 @@ expression: mixed
     │   openai_key_secret     —                                                                   unset            │    
     │   git_token_secret      —                                                                   unset            │    
     │   git_hosts             github.com                                                          default          │    
+    │   network.allow         —                                                                   unset            │    
+    │   network.defaults      on                                                                  default          │    
     │   size.cpu              2                                                                   default          │    
     │   size.memory           4Gi                                                                 default          │    
     │   size.disk             20Gi                                                                default          │    

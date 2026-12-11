@@ -68,7 +68,7 @@ pub const ACTOR_NAME_FILE: &str = "/run/ate/actor/name";
 pub const TRUST_BUNDLES: &[&str] = &["egress-mitm.ate.dev", "system-roots.ate.dev"];
 
 /// The name of the actor's egress policy.
-pub const EGRESS_POLICY: &str = "default";
+pub const EGRESS_POLICY: &str = super::egress::EGRESS_POLICY;
 
 /// How long the actor has to reach `RUNNING` after it is resumed. Its first
 /// use builds the template's golden snapshot, which took 16–25 s in the
@@ -291,74 +291,7 @@ pub fn template(
     }
 }
 
-/// The Secret a setting names (`<namespace>/<secret>/<key>`), as the
-/// `ate-secret://` URI the reference Kubernetes provider resolves.
-pub fn credential_uri(secret: &str) -> Option<String> {
-    let parts: Vec<&str> = secret.split('/').collect();
-    let [namespace, name, key] = parts.as_slice() else {
-        return None;
-    };
-    let label = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 253
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
-    };
-    (label(namespace) && label(name) && label(key))
-        .then(|| format!("ate-secret://k8s.io/default/{namespace}/{name}/{key}"))
-}
-
-/// The egress policy that lets the agent reach each host of `credentials`,
-/// each credential's header replaced by its Secret's value: one `https` rule
-/// per host, carrying every header injected there. A credential whose Secret
-/// is not a usable `ate-secret://` URI is left out.
-pub fn credential_egress(
-    atespace: &str,
-    settings: &SubstrateSettings,
-    credentials: &[Credential],
-) -> api::EgressPolicy {
-    let mut by_host: std::collections::BTreeMap<String, Vec<api::CredentialHeader>> =
-        std::collections::BTreeMap::new();
-    for credential in credentials {
-        let Some(uri) = credential
-            .secret(settings)
-            .as_deref()
-            .and_then(credential_uri)
-        else {
-            continue;
-        };
-        for host in credential.hosts(settings) {
-            let headers = by_host.entry(host).or_default();
-            // One header per host: the first credential to claim it wins.
-            if !headers.iter().any(|h| h.header == credential.header()) {
-                headers.push(api::CredentialHeader {
-                    header: credential.header().to_string(),
-                    prefix: credential.prefix().to_string(),
-                    credential_uri: uri.clone(),
-                    actor_jwt: None,
-                });
-            }
-        }
-    }
-    api::EgressPolicy {
-        metadata: Some(api::ResourceMetadata {
-            atespace: atespace.to_string(),
-            name: EGRESS_POLICY.to_string(),
-            ..Default::default()
-        }),
-        rules: by_host
-            .into_iter()
-            .map(|(host, replace_headers)| api::EgressRule {
-                https: Some(api::HttpsRule {
-                    hostnames: vec![host],
-                    ports: None,
-                    effects: Some(api::HttpRuleEffects { replace_headers }),
-                }),
-                ..Default::default()
-            })
-            .collect(),
-    }
-}
+pub use super::egress::credential_uri;
 
 /// What a Substrate start needs from the daemon, read before anything is
 /// created.
@@ -371,6 +304,31 @@ pub struct Plan {
     pub pane: String,
     /// The credentials the agent gets through the gateway (PRD #2662 M5a).
     pub credentials: Vec<Credential>,
+    /// Its role's `network` from the project config (PRD #2662 M5a).
+    pub role_network: Vec<String>,
+}
+
+impl Plan {
+    /// What the agent may reach: its credentials' hosts, the git hosts, the
+    /// deck's list, its role's and `agent` (hosts a person allowed for it).
+    pub fn egress_inputs<'a>(&'a self, agent: &'a [String]) -> super::egress::Inputs<'a> {
+        super::egress::Inputs {
+            settings: &self.settings,
+            credentials: &self.credentials,
+            role: &self.role_network,
+            agent,
+        }
+    }
+
+    /// The agent's egress policy in `atespace`.
+    pub fn egress(&self, atespace: &str, agent: &[String]) -> Result<api::EgressPolicy, String> {
+        super::egress::policy(atespace, self.egress_inputs(agent))
+    }
+
+    /// The host patterns the agent may reach.
+    pub fn allow_list(&self, agent: &[String]) -> Vec<String> {
+        super::egress::allow_list(self.egress_inputs(agent))
+    }
 }
 
 /// A connection to the cluster and its control API, with the settings
@@ -597,13 +555,12 @@ pub async fn provision(
         .create_actor(&r.atespace, actor, &name)
         .await
         .map_err(|e| e.to_string())?;
-    let policy = credential_egress(&r.atespace, &plan.settings, &plan.credentials);
-    if !policy.rules.is_empty() {
-        control
-            .create_actor_egress_policy(&r.atespace, actor, policy)
-            .await
-            .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
-    }
+    // PRD #2662 M5a: every actor gets a policy; one with none reaches
+    // nothing at all.
+    control
+        .create_actor_egress_policy(&r.atespace, actor, plan.egress(&r.atespace, &[])?)
+        .await
+        .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
     control
         .resume_actor(&r.atespace, actor)
         .await
@@ -1219,6 +1176,7 @@ mod tests {
             },
             pane: "1".into(),
             credentials: Vec::new(),
+            role_network: Vec::new(),
         })
         .unwrap();
         *transport.conn.lock().unwrap() = Some(Arc::clone(&conn));
@@ -1540,6 +1498,7 @@ mod tests {
             },
             pane: "1".into(),
             credentials: Vec::new(),
+            role_network: Vec::new(),
         })
         .unwrap();
         let started = Instant::now();
@@ -1594,6 +1553,7 @@ mod tests {
                 },
                 pane: pane.into(),
                 credentials: Vec::new(),
+                role_network: Vec::new(),
             })
             .unwrap()
         };
@@ -1671,15 +1631,5 @@ mod tests {
         );
         assert_eq!(credential_uri("only/two"), None);
         assert_eq!(credential_uri("a/b/c?x"), None);
-        let settings = SubstrateSettings {
-            anthropic_key_secret: Some("n/s/k".into()),
-            ..SubstrateSettings::default()
-        };
-        let policy = credential_egress("space", &settings, &[Credential::AnthropicKey]);
-        let rule = policy.rules[0].https.as_ref().unwrap();
-        assert_eq!(rule.hostnames, ["api.anthropic.com"]);
-        let header = &rule.effects.as_ref().unwrap().replace_headers[0];
-        assert_eq!(header.header, "x-api-key");
-        assert_eq!(header.credential_uri, "ate-secret://k8s.io/default/n/s/k");
     }
 }

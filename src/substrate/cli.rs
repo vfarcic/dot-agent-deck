@@ -86,10 +86,36 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
         };
         text.push_str(&format!("  {:width$}  {value}{note}\n", entry.key));
     }
+    // PRD #2662 M5a: the deck's allow list as it resolves, from a daemon
+    // that has the network keys.
+    if view.entry("network.defaults").is_some() {
+        let list = network_resolved(view);
+        text.push_str(&format!(
+            "  every agent may reach: {}\n",
+            if list.is_empty() {
+                "only its credential and git hosts".to_string()
+            } else {
+                list.join(", ")
+            }
+        ));
+    }
     for problem in &view.problems {
         text.push_str(&format!("problem: {problem}\n"));
     }
     text
+}
+
+/// PRD #2662 M5a: the deck's own allow list (`network.allow` plus the
+/// curated registries unless `network.defaults` is off), from the values in
+/// effect `view` lists.
+pub fn network_resolved(view: &SubstrateSettingsView) -> Vec<String> {
+    let mut settings = super::settings::SubstrateSettings::default();
+    for key in ["network.allow", "network.defaults"] {
+        if let Some(value) = view.entry(key).and_then(|e| e.value.as_deref()) {
+            let _ = settings.apply(key, value);
+        }
+    }
+    super::egress::deck_list(&settings)
 }
 
 /// The report as `substrate test` prints it.

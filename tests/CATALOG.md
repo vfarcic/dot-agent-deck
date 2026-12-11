@@ -21836,6 +21836,22 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** either client's form (they render the daemon's entries; `substrate/tui/002`'s snapshots show the rows).
 - **Platform coverage:** mac+linux+windows.
 
+#### substrate/net
+
+##### substrate/net/001 — An agent's egress policy is the union of its credentials, the git hosts, the deck's list and its role's, one rule per host.
+- **Layer:** fast unit (`src/substrate/egress.rs`).
+- **Agent:** none.
+- **Asserts:** the allow list holds the credential hosts, the git hosts, the curated registries, `network.allow`, the role's `network` and a host allowed for the agent alone, sorted without duplicates; the policy has one `https` rule per host, the Anthropic key's `x-api-key` on `api.anthropic.com` (a wildcard over it carries none), `gh`'s `token` on `api.github.com`, git's `Basic` on each git host, and two credentials on one rule each keep their header; `network.defaults = off` leaves only the git host; a deck with nothing allowed still gets a policy; host patterns are checked as Substrate checks them (a scheme, port, path, address, inner wildcard or trailing dot is refused); wildcard matching covers exactly one label; a list over 256 rules is refused naming its count; `substrate show` prints the deck's resolved list.
+- **Does not assert:** Substrate applying the policy (`substrate/kind/004`), or the daemon writing it after an allow (`substrate/net/004`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/006 — A role's `network` parses, inherits through `extends`, and changing it asks for approval again.
+- **Layer:** fast unit (`src/project_trust.rs`).
+- **Agent:** none.
+- **Asserts:** a role's `network` is normalized and deduplicated; a patch without it inherits the parent's, one with it replaces it; a URL is a config error naming the role and the entry; the approved text changes with the hosts, and a role without the key records nothing, so an approval given before the key existed still matches.
+- **Does not assert:** the trust prompt's rendering of the line in either client, or the daemon reading the role's hosts at a role start (`substrate/kind/004` covers a start's policy).
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

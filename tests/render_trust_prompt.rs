@@ -29,6 +29,7 @@ fn role(name: &str, command: &str, prompt: &str) -> OrchestrationRoleConfig {
         prompt_template: Some(prompt.to_string()),
         clear: false,
         runs_in: Default::default(),
+        network: Vec::new(),
     }
 }
 

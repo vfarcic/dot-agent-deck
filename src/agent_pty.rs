@@ -18770,10 +18770,14 @@ impl AgentPtyRegistry {
         let registry = Arc::clone(self);
         let pane = pane_id_env.to_string();
         let command = command.to_string();
+        let membership = self.pane_membership(pane_id_env);
         tokio::task::spawn_blocking(move || {
+            // PRD #2662 M5a: the role's own hosts, from its config.
+            let network = crate::daemon_protocol::configured_role_network(membership.as_ref());
             let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane)];
             let placement = crate::daemon_protocol::role_placement(
                 crate::daemon_protocol::RunsIn::Substrate,
+                &network,
                 &mut env,
                 &registry,
                 agent_type,
@@ -19942,8 +19946,15 @@ impl AgentPtyRegistry {
             .and_then(|instance| self.origin_of_instance(instance));
         // PRD #2662 M3: a role that runs in Substrate is re-created there, or
         // refused, never started on this machine instead.
+        // PRD #2662 M5a: the role's own hosts, from its config.
+        let network = if identity.runs_in == crate::daemon_protocol::RunsIn::Substrate {
+            crate::daemon_protocol::configured_role_network(identity.tab_membership.as_ref())
+        } else {
+            Vec::new()
+        };
         let placement = crate::daemon_protocol::role_placement(
             identity.runs_in,
+            &network,
             &mut env,
             self,
             agent_type.clone(),
@@ -19974,6 +19985,17 @@ impl AgentPtyRegistry {
     }
 
     /// PRD #2662 M3: whether the agent in `pane` runs on an agent host.
+    /// PRD #2662 M5a: the tab membership of the pane `pane`'s newest
+    /// record, for reading its role's config.
+    fn pane_membership(&self, pane: &str) -> Option<TabMembership> {
+        self.inner
+            .lock()
+            .agents
+            .values()
+            .filter(|a| a.pane_id_env.as_deref() == Some(pane))
+            .find_map(|a| a.tab_membership.clone())
+    }
+
     fn pane_runs_in_substrate(&self, pane: &str) -> bool {
         self.inner
             .lock()
