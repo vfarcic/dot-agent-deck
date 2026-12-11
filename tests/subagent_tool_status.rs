@@ -214,9 +214,6 @@ fn subagent_stop() -> Value {
 const WORK_DONE: &str = "git status --short; dot-agent-deck work-done --task-file report.md";
 const BACKGROUND_LS: &str = "ls .dot-agent-deck/worker-task-*.md 2>/dev/null";
 
-/// Feed `payloads` in order through `hook --agent <agent>` and return the
-/// resulting card, asserting each payload became the event type the sequence
-/// expects.
 /// [`invoke_hook`], run once per `agent` and payload in this test process
 /// (issue #2772). A sequence-driven test replays the same few payloads in
 /// every case, and each exec of the hook CLI cost about 1.7 s on a macOS dev
@@ -239,6 +236,9 @@ fn invoke_hook_once(agent: &str, payload: &Value) -> AgentEvent {
     event
 }
 
+/// Feed `payloads` in order through `hook --agent <agent>` and return the
+/// resulting card, asserting each payload became the event type the sequence
+/// expects.
 fn apply_all(agent: &str, payloads: &[(Value, EventType)]) -> AppState {
     let mut state = AppState::default();
     state.register_pane(PANE.to_string());
