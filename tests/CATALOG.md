@@ -7634,8 +7634,8 @@ without depending on the config struct API.
 - **Layer:** L1 TestBackend + insta (`tests/render_on_demand_instances.rs`), L2 synthetic lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), and desktop vitest (`desktop/src/components/AgentOverviewStop.test.tsx`).
 - **Agent:** shell orchestrator and reviewer instances for L2; no agent credential.
 - **Asserts:** each supplied instance renders a named Idle card; flag-off widget rendering retains declared roles. A reported reviewer-1 is visibly Idle in the real tab; focus its card, press Ctrl+W and confirm to remove only that instance from the tab and instance list. The ordinary person's `close --pane` does the same without forcing a whole-orchestration close. Desktop lists two instances sharing one declared role index, removes a closed row on refresh, and its existing close control and registered stop-agent voice action open a confirmation and stop only the named instance on its own daemon. The voice action has an agent_ref command-table row.
-- **Tests:** `on_demand_010_render_named_idle_instance_cards_and_flag_off_roles`, `on_demand_010_user_closes_an_idle_instance_from_its_tab`, `on_demand_010_user_close_cli_removes_only_the_selected_instance`; desktop describe `orchestration/on-demand/010: open instances in the orchestration view`.
-- **Does not assert:** the L1 seam accepts already selected names and does not assemble the live instance set; L2 covers that assembly. Desktop vitest supplies daemon snapshots and resolved voice targets, so it does not assert daemon-to-desktop conversion or natural-language recognition. No real agents or restart restoration.
+- **Tests:** `on_demand_010_render_named_idle_instance_cards_and_flag_off_roles`, `on_demand_010_user_closes_an_idle_instance_from_its_tab`, `on_demand_010_user_close_cli_removes_only_the_selected_instance`; desktop describe `orchestration/on-demand/010: open instances in the orchestration view`; bridge test `stopping_an_instance_does_not_list_it_as_an_unexpectedly_ended_role` in `desktop/src-tauri/src/daemon_bridge.rs` verifies that the desktop stop action removes one instance without listing it as unexpectedly ended, with a natural-exit control.
+- **Does not assert:** the L1 seam accepts already selected names and does not assemble the live instance set; L2 covers that assembly. Desktop vitest supplies daemon snapshots and resolved voice targets; the bridge test seeds instance membership on real PTY children and checks snapshot conversion, without exercising delegate-based spawning or natural-language recognition. No real agents or restart restoration.
 - **Platform coverage:** mac+linux (L2 uses a Unix shell stand-in).
 
 ##### orchestration/on-demand/011 — A restart brings back every open instance, including an idle one.
@@ -7646,6 +7646,15 @@ without depending on the config struct API.
 - **Test:** `on_demand_011_restart_restores_open_idle_instances_and_their_names`.
 - **Does not assert:** real-agent conversation resumption, a crash during save, desktop rendering or restoration while a task is outstanding.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/012 — A real interactive worker completes an on-demand task and remains idle until closed.
+
+- **Layer:** L2 real-agent, lane 2, PTY-attached (`tests/e2e_on_demand_workers_live.rs`).
+- **Agent:** interactive Claude Code on Haiku (`claude-haiku-4-5-20251001`); a shell orchestrator invokes the real delegate, inbox and instance CLIs with its own pane identity.
+- **Asserts:** opening the on-demand orchestration starts only its orchestrator; one delegate starts worker-1, whose visible card works and whose focused pane shows interactive Claude. The worker creates a unique sentinel, reports with work-done to the orchestrator naming worker-1, appears idle in instance list and on its card, then instance close removes its agent and card and leaves an empty list and the live orchestrator.
+- **Test:** `on_demand_012_a_real_interactive_worker_reports_and_closes`.
+- **Does not assert:** real orchestrator reasoning, multiple concurrent workers, conversation restoration or another agent family.
+- **Platform coverage:** mac+linux (Claude Code and a working developer credential required).
 
 ##### orchestration/on-demand/013 — Disabling on-demand workers preserves eager startup and ordinary role delegation.
 
