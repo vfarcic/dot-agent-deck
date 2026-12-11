@@ -9137,6 +9137,78 @@ start = true
         assert!(!ran, "no role ran");
     }
 
+    /// Scenario: A real daemon lists an orchestrator and two open worker instances sharing a declared role index. Stop worker-1 through the desktop action and refresh: only its row disappears, and it never appears among unexpectedly ended roles; a third instance that exits on its own does appear there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_an_instance_does_not_list_it_as_an_unexpectedly_ended_role() {
+        use dot_agent_deck::agent_pty::{DOT_AGENT_DECK_PANE_ID, SpawnOptions, TabMembership};
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("929-stop-instance");
+        let (settings, _) = all_decks_with_one_remote_row("unused-929.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let state = crate::terminal::DesktopState::default();
+        let spawn = |name: &str, role_index: usize, command: &str| {
+            local
+                .registry
+                .spawn_agent(SpawnOptions {
+                    command: Some(command),
+                    cwd: Some(local.dir.to_str().unwrap()),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), name.into())],
+                    display_name: Some(name),
+                    tab_membership: Some(TabMembership::Orchestration {
+                        name: "on-demand".into(),
+                        role_index,
+                        role_name: name.into(),
+                        is_start_role: role_index == 0,
+                        orchestration_cwd: Some(local.dir.to_string_lossy().into_owned()),
+                        display_title: None,
+                        orchestration_id: Some("929-stop-instance".into()),
+                    }),
+                    ..Default::default()
+                })
+                .expect("spawn an instance in the real registry")
+        };
+        let orchestrator = spawn("orchestrator", 0, "cat");
+        let first = spawn("worker-1", 1, "cat");
+        let second = spawn("worker-2", 1, "cat");
+        let before = snapshot_of(&local.endpoint, &state.daemon).await;
+        assert_eq!(before.agents.len(), 3);
+        assert!(before.ended_roles.is_empty());
+        let wire = deck_wire_id(&local.endpoint);
+        crate::stop_agent_action(&state, &wire, &first, &local.incarnation(), false)
+            .await
+            .expect("desktop stop succeeds for the selected instance");
+        let after = snapshot_of(&local.endpoint, &state.daemon).await;
+        assert_eq!(after.connection.status, ConnectionStatus::Connected);
+        let ids: Vec<_> = after.agents.iter().map(|agent| agent.id.as_str()).collect();
+        assert!(!ids.contains(&first.as_str()), "the stopped row is gone");
+        assert!(ids.contains(&orchestrator.as_str()) && ids.contains(&second.as_str()));
+        assert!(
+            after.ended_roles.is_empty(),
+            "a user stop must not be reported as unexpected: {:?}",
+            after.ended_roles
+        );
+
+        // Control: the bridge must still surface a genuine unexpected exit.
+        let failed = spawn("worker-3", 1, "sh -c 'exit 1'");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            let snapshot = snapshot_of(&local.endpoint, &state.daemon).await;
+            if !snapshot.ended_roles.is_empty() || tokio::time::Instant::now() >= deadline {
+                break snapshot.ended_roles;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        local.shutdown();
+        assert_eq!(
+            ended.len(),
+            1,
+            "only the natural exit is unexpected: {ended:?}"
+        );
+        assert_eq!(ended[0].agent_id, failed);
+        assert_eq!(ended[0].role_name, "worker-3");
+    }
+
     /// The project [`configured_orchestration_project`] writes, with
     /// `on_demand = <on_demand>` set on its orchestration (issue #929).
     #[cfg(unix)]
