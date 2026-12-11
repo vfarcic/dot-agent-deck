@@ -146,16 +146,31 @@ pub trait Sleeper: Send + Sync + std::fmt::Debug {
     /// Bring the host back, ready to be dialled; `Err` with the reason it
     /// could not be woken, which the pane shows.
     fn resume(&self) -> BoxFuture<'_, Result<(), String>>;
-    /// Asked only after [`Self::suspend`] returned an error (Qodo finding
-    /// 9): whether the host is asleep anyway. An error that is not a
+    /// Asked after [`Self::suspend`] returned an error (Qodo finding 9), and
+    /// again while the answer is [`AfterFailedSuspend::Unknown`] (audit
+    /// A7-1): whether the host is asleep anyway. An error that is not a
     /// definitive refusal, such as a reply lost to the call's deadline, can
     /// hide a suspend that committed; the link then treats the host as
     /// asleep, keeping a wake asked meanwhile, and wakes it with
-    /// [`Self::resume`] rather than dialling it. `false` by default, for a
-    /// sleeper whose errors all leave the host awake.
-    fn asleep_after_failed_suspend(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async { false })
+    /// [`Self::resume`] rather than dialling it.
+    /// [`AfterFailedSuspend::Awake`] by default, for a sleeper whose errors
+    /// all leave the host awake.
+    fn asleep_after_failed_suspend(&self) -> BoxFuture<'_, AfterFailedSuspend> {
+        Box::pin(async { AfterFailedSuspend::Awake })
     }
+}
+
+/// PRD #2662 M4: what [`Sleeper::asleep_after_failed_suspend`] learned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterFailedSuspend {
+    /// The host is asleep or falling asleep: the suspend committed.
+    Asleep,
+    /// The host is awake: the suspend did not happen.
+    Awake,
+    /// The host's state could not be read (audit A7-1). The link does not
+    /// dial a host that may be asleep, as a dial can wake it with nobody
+    /// asking: it treats it as asleep and asks again later.
+    Unknown,
 }
 
 /// A plain connection: a loopback TCP port, or a Unix socket.

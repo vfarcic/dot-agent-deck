@@ -5151,7 +5151,7 @@ fn install_delivery_notice_sink(
             if let Some(registry) = wake_registry.upgrade()
                 && registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
             {
-                registry.wake_agent(agent_id, crate::agent_pty::WakeReason::Delivery);
+                registry.wake_agent_for_delivery(pane_id, agent_id);
             }
         }));
     let weak_registry = Arc::downgrade(registry);

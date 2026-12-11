@@ -20345,6 +20345,40 @@ impl AgentPtyRegistry {
         let _ = (id, reason);
     }
 
+    /// PRD #2662 M4 (audit A7-3): whether any work for agent `agent_id` in
+    /// pane `pane_id` still needs its host: mail for it
+    /// ([`crate::inbox_hub::InboxHub::needs_host`]) or an open typed
+    /// delivery. An agent that no longer holds its pane needs nothing.
+    pub fn delivery_needs_host(&self, pane_id: &str, agent_id: &str) -> bool {
+        self.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
+            && (self.inbox().needs_host(pane_id, agent_id)
+                || self
+                    .typed_deliveries()
+                    .open_generations()
+                    .iter()
+                    .any(|(pane, agent)| pane == pane_id && agent == agent_id))
+    }
+
+    /// PRD #2662 M4: work for agent `agent_id` in pane `pane_id` waits for
+    /// it ([`WakeReason::Delivery`]): a sleeping agent wakes, and its link
+    /// retries a failed wake by itself once the backoff ends only while that
+    /// work, or other work for the agent, still needs the host (audit A7-3,
+    /// [`Self::delivery_needs_host`]).
+    pub fn wake_agent_for_delivery(self: &Arc<Self>, pane_id: &str, agent_id: &str) {
+        #[cfg(unix)]
+        if let Some(launch) = self.remote_launch_of(agent_id) {
+            let registry = Arc::downgrade(self);
+            let (pane, agent) = (pane_id.to_string(), agent_id.to_string());
+            launch.wake_for_delivery(Arc::new(move || {
+                registry
+                    .upgrade()
+                    .is_some_and(|registry| registry.delivery_needs_host(&pane, &agent))
+            }));
+        }
+        #[cfg(not(unix))]
+        let _ = (pane_id, agent_id);
+    }
+
     /// PRD #2662 M4: the agent host agent `id` runs on, if it runs on one.
     #[cfg(unix)]
     pub fn remote_launch_of(

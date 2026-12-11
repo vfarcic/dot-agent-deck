@@ -1311,6 +1311,28 @@ impl InboxHub {
             .unwrap_or_else(|e| e.into_inner()) = Some(waker);
     }
 
+    /// PRD #2662 M4 (audit A7-3): whether any mail for agent `agent_id` in
+    /// pane `pane_id` still needs the agent's host: a message a hand-out to
+    /// it may carry now (queued mail, a scheduled repeat), or one handed to
+    /// it in an attempt still open. A message retired (cancelled, settled,
+    /// undeliverable) needs it no longer.
+    pub fn needs_host(&self, pane_id: &str, agent_id: &str) -> bool {
+        let st = self.lock();
+        let key = (pane_id.to_string(), agent_id.to_string());
+        if !engine::candidates(&st, &key).is_empty() {
+            return true;
+        }
+        st.receipts.gens.get(&key).is_some_and(|generation| {
+            generation.model.ids().iter().any(|id| {
+                generation.model.state(id) == Some(crate::inbox_attempts::MessageState::Attempting)
+                    && st
+                        .inbox
+                        .get(id, pane_id)
+                        .is_some_and(|m| !m.state.is_terminal())
+            })
+        })
+    }
+
     /// PRD #2662 M4: tell the daemon a batch is going to `key`'s waiter.
     /// Called with no lock of this hub held.
     fn delivering(&self, key: &AgentKey) {
@@ -8466,6 +8488,43 @@ mod tests {
             *woken.lock().unwrap(),
             vec![("p".to_string(), "a".to_string())],
             "the batch on its way wakes its agent"
+        );
+        waiter.close().await;
+    }
+
+    /// Scenario: Post an agent a message that is handed to its once-waiter as a batch, then cancel it from its card. While the batch's attempt is open the agent's mail needs its host, so a failed wake of a sleeping agent is retried for it; once the message is cancelled, and nothing else is queued for the agent, its mail needs the host no longer (audit A7-3).
+    #[tokio::test]
+    async fn a_batch_needs_its_host_until_it_is_retired() {
+        let hub = Arc::new(hub());
+        assert!(!hub.needs_host("p", "a"), "no mail: nothing needs the host");
+        let (mut waiter, armed) = OnceWaiter::open(&hub, "p", "a", None).await;
+        assert!(armed.registered.is_some());
+        let id = hub
+            .post_direct(Recipient::bound("p", "a"), content("hello"))
+            .unwrap()
+            .to_string();
+        let batch = waiter.next().await.and_then(|reply| reply.messages);
+        assert_eq!(batch.expect("the waiter gets the batch").len(), 1);
+        assert!(
+            hub.needs_host("p", "a"),
+            "the batch's attempt is open: it needs the host"
+        );
+        assert!(
+            !hub.needs_host("p", "other"),
+            "another agent's mail is its own"
+        );
+        let revision = hub
+            .lock()
+            .receipts
+            .gens
+            .get(&("p".to_string(), "a".to_string()))
+            .and_then(|generation| generation.model.delivery(&id))
+            .map(|d| d.revision)
+            .expect("the message has a delivery");
+        let reply = hub.inbox_action("p", "a", &id, revision, false, "cancel-a7-3");
+        assert!(
+            !hub.needs_host("p", "a"),
+            "the cancelled batch needs the host no longer: {reply:?}"
         );
         waiter.close().await;
     }

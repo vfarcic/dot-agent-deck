@@ -67,7 +67,7 @@ use super::frame::{
 };
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
-use super::transport::{LinkTransport, Sleeper, open_link};
+use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
 
 mod conns;
@@ -107,6 +107,20 @@ pub const WAKE_RETRY_MAX: Duration = Duration::from_secs(300);
 /// Shortened for the unit tests, which wait it out.
 #[cfg(test)]
 pub const WAKE_RETRY_MAX: Duration = Duration::from_secs(6);
+/// Audit A7-1: the first wait before a host whose state could not be read
+/// after a failed suspend is asked again; each unreadable answer doubles it,
+/// up to [`RECONCILE_RETRY_MAX`].
+#[cfg(not(test))]
+const RECONCILE_RETRY_FIRST: Duration = Duration::from_secs(5);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const RECONCILE_RETRY_FIRST: Duration = Duration::from_millis(500);
+/// The longest wait before an unreadable host's state is asked again.
+#[cfg(not(test))]
+const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(60);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(2);
 /// How long a transport's [`LinkTransport::before_dial`] may take: room for
 /// a router identity's issuance (30 s) and its request's delete (10 s).
 const BEFORE_DIAL_LIMIT: Duration = Duration::from_secs(60);
@@ -253,6 +267,12 @@ pub struct RemoteLaunch {
     sleeper: Option<Arc<dyn Sleeper>>,
 }
 
+/// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
+/// a batch handed to its inbox waiter, an open typed delivery) still needs
+/// its host ([`RemoteLaunch::wake_for_delivery`]). Asked with no lock of the
+/// link held.
+pub type DeliveryNeed = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// PRD #2662 M4: what asks a sleeping agent to wake ([`RemoteLaunch::wake`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeTrigger {
@@ -368,6 +388,18 @@ impl RemoteLaunch {
     pub fn wake(&self, trigger: WakeTrigger) {
         if let Some(session) = self.live_session() {
             session.core.wake(trigger);
+        }
+    }
+
+    /// PRD #2662 M4: [`Self::wake`] for work for the agent
+    /// ([`WakeTrigger::Delivery`]), with `need`: whether any work for the
+    /// agent still needs its host. Audit A7-3: once a failed wake's backoff
+    /// ends, the link retries it by itself only while `need` says so, so
+    /// work retired meanwhile (a cancelled message) no longer wakes it.
+    pub fn wake_for_delivery(&self, need: DeliveryNeed) {
+        if let Some(session) = self.live_session() {
+            session.core.set_delivery_need(need);
+            session.core.wake(WakeTrigger::Delivery);
         }
     }
 
@@ -734,6 +766,13 @@ struct Core {
     /// PRD #2662 M3: each running generation's receipts
     /// ([`super::mail::MailLink`]), by generation.
     mails: Mutex<HashMap<u32, Arc<super::mail::MailLink>>>,
+    /// Review R8-3, R8-4: a pump runs on a connection to the host, so the
+    /// link carries frames to it. Written and read under [`Self::mails`]'s
+    /// lock, so each mailbox is told every change, in order.
+    pump_up: AtomicBool,
+    /// Test seam: see [`Core::run_adopt_hook`].
+    #[cfg(test)]
+    adopt_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// PRD #2662 M3: the host's answers about its terminal, for the
     /// doorbell ([`mode::ModeEvidence`]).
     mode: Arc<mode::ModeEvidence>,
@@ -750,6 +789,10 @@ struct Core {
     sleep_asked: Notify,
     /// Told when a sleeping host is asked to wake ([`Core::wake`]).
     wake: Notify,
+    /// Audit A7-3: whether work for the agent still needs its host, as the
+    /// latest [`RemoteLaunch::wake_for_delivery`] said; `None` until one
+    /// does, when a delivery's need lasts until the host wakes.
+    delivery_need: Mutex<Option<DeliveryNeed>>,
     /// When the link last carried anything for the agent.
     last_activity: Mutex<std::time::Instant>,
     /// PRD #2662 M4 (review R5-2, A5-3): counts every [`Core::bump_activity`],
@@ -792,12 +835,18 @@ struct SleepState {
     /// The wait the next failed wake sets.
     retry_wait: Duration,
     /// Qodo finding 2: a [`WakeTrigger::Delivery`] arrived while the host
-    /// was falling asleep, asleep or failing to wake, and it has not woken
-    /// since. Mail handed to the agent's inbox waiter asks for its wake
-    /// once and is no longer queued, so nothing else would ask again: while
-    /// this is set, a failed wake is retried by the link itself once its
-    /// backoff ends.
+    /// was falling asleep, asleep, waking (review R8-2, audit A7-2) or
+    /// failing to wake, and it has not woken since. Mail handed to the
+    /// agent's inbox waiter asks for its wake once and is no longer queued,
+    /// so nothing else would ask again: while this is set, a failed wake is
+    /// retried by the link itself once its backoff ends, if work for the
+    /// agent still needs its host then ([`Core::delivery_need`], audit A7-3).
     delivery_pending: bool,
+    /// Audit A7-1: when a host whose state could not be read after a failed
+    /// suspend is asked again; `None` once its state is known.
+    reconcile_at: Option<std::time::Instant>,
+    /// The wait the next unreadable answer sets.
+    reconcile_wait: Duration,
 }
 
 impl Default for SleepState {
@@ -809,6 +858,8 @@ impl Default for SleepState {
             retry_at: None,
             retry_wait: WAKE_RETRY_FIRST,
             delivery_pending: false,
+            reconcile_at: None,
+            reconcile_wait: RECONCILE_RETRY_FIRST,
         }
     }
 }
@@ -850,6 +901,14 @@ impl Inlet {
             }
         })
         .await
+    }
+}
+
+/// Returns at `at`, or never when there is none.
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -986,12 +1045,16 @@ impl LinkSession {
             keepers: Mutex::new(0),
             link_version,
             mails: Mutex::new(HashMap::new()),
+            pump_up: AtomicBool::new(false),
+            #[cfg(test)]
+            adopt_hook: Mutex::new(None),
             mode,
             procs,
             sleeper,
             sleep: Mutex::new(SleepState::default()),
             sleep_asked: Notify::new(),
             wake: Notify::new(),
+            delivery_need: Mutex::new(None),
             last_activity: Mutex::new(std::time::Instant::now()),
             activity_epoch: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU32::new(0),
@@ -1101,17 +1164,7 @@ impl LinkSession {
                 agent_id,
                 receipt_spool,
             );
-            self.core
-                .mails
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(spec.generation, Arc::clone(&mail));
-            // Read after the insert: a change since is told to it by
-            // [`Core::set_link`] (Qodo finding 13).
-            mail.set_link_up(
-                self.core.link_state() == LinkState::Connected,
-                std::time::Instant::now(),
-            );
+            self.core.adopt_mail(spec.generation, mail);
         }
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
         // The generation's identity is published with it, in one insert:
@@ -1352,7 +1405,10 @@ impl Core {
         if trigger == WakeTrigger::Delivery
             && matches!(
                 sleep.phase,
-                SleepPhase::Suspending | SleepPhase::Asleep | SleepPhase::WakeFailed(_)
+                SleepPhase::Suspending
+                    | SleepPhase::Asleep
+                    | SleepPhase::Waking
+                    | SleepPhase::WakeFailed(_)
             )
         {
             sleep.delivery_pending = true;
@@ -1375,6 +1431,11 @@ impl Core {
                         .retry_at
                         .is_some_and(|at| std::time::Instant::now() < at)
                 {
+                    // Held back until the backoff ends. Review R8-2: the
+                    // link is told, so it retries then for this delivery,
+                    // whatever wake failed before it.
+                    drop(sleep);
+                    self.wake.notify_one();
                     return;
                 }
                 sleep.wake_asked = true;
@@ -1382,6 +1443,24 @@ impl Core {
                 self.wake.notify_one();
             }
         }
+    }
+
+    /// Audit A7-3: whether work for the agent still needs its host, as the
+    /// latest [`RemoteLaunch::wake_for_delivery`] said; with no such word, a
+    /// delivery's need lasts until the host wakes. Asked with no lock held.
+    fn delivery_needed(&self) -> bool {
+        let need = self
+            .delivery_need
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        need.is_none_or(|need| need())
+    }
+
+    /// [`RemoteLaunch::wake_for_delivery`]'s `need`, kept for the link's own
+    /// retries of a failed wake.
+    fn set_delivery_need(&self, need: DeliveryNeed) {
+        *self.delivery_need.lock().unwrap_or_else(|e| e.into_inner()) = Some(need);
     }
 
     /// Returns once a sleep is asked for. A stale notification (the ask was
@@ -1451,20 +1530,33 @@ impl Core {
             // answer lost to the call's deadline). Dialling such a host would
             // wake it with nobody asking, and a wake asked meanwhile would be
             // dropped, so the sleeper is asked first.
-            let asleep_anyway = tokio::select! {
-                asleep = sleeper.asleep_after_failed_suspend() => asleep,
+            let after = tokio::select! {
+                after = sleeper.asleep_after_failed_suspend() => after,
                 () = self.stop.notified() => return Slept::Stop,
             };
-            if asleep_anyway {
-                tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost, but the agent host is asleep");
-            } else {
-                tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
-                let mut sleep = self.lock_sleep();
-                sleep.phase = SleepPhase::Awake;
-                sleep.asked_epoch = None;
-                sleep.wake_asked = false;
-                sleep.delivery_pending = false;
-                return Slept::Awake;
+            match after {
+                AfterFailedSuspend::Asleep => {
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost, but the agent host is asleep");
+                }
+                AfterFailedSuspend::Unknown => {
+                    // Audit A7-1: a host that may be asleep is not dialled
+                    // (a dial can wake it with nobody asking). It is taken
+                    // for asleep, a wake resumes it (which leaves a running
+                    // host as it is), and its state is asked again.
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost and the agent host's state could not be read; it is taken for asleep");
+                    let mut sleep = self.lock_sleep();
+                    sleep.reconcile_at = Some(std::time::Instant::now() + sleep.reconcile_wait);
+                    sleep.reconcile_wait = (sleep.reconcile_wait * 2).min(RECONCILE_RETRY_MAX);
+                }
+                AfterFailedSuspend::Awake => {
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
+                    let mut sleep = self.lock_sleep();
+                    sleep.phase = SleepPhase::Awake;
+                    sleep.asked_epoch = None;
+                    sleep.wake_asked = false;
+                    sleep.delivery_pending = false;
+                    return Slept::Awake;
+                }
             }
         }
         let asleep = {
@@ -1480,7 +1572,7 @@ impl Core {
             // Wait for a wake: no dial meanwhile.
             loop {
                 let notified = self.wake.notified();
-                let retry_at = {
+                let (retry_at, reconcile_at) = {
                     let mut sleep = self.lock_sleep();
                     if sleep.wake_asked {
                         sleep.wake_asked = false;
@@ -1490,22 +1582,54 @@ impl Core {
                     // Qodo finding 2: mail that asked for a wake which
                     // failed is retried once the backoff ends, as its
                     // doorbell would retry it were it still queued.
-                    match (&sleep.phase, sleep.delivery_pending, sleep.retry_at) {
+                    let retry_at = match (&sleep.phase, sleep.delivery_pending, sleep.retry_at) {
                         (SleepPhase::WakeFailed(_), true, Some(at)) => {
                             Some(tokio::time::Instant::from_std(at))
                         }
                         _ => None,
-                    }
-                };
-                let retry = async {
-                    match retry_at {
-                        Some(at) => tokio::time::sleep_until(at).await,
-                        None => std::future::pending().await,
-                    }
+                    };
+                    (
+                        retry_at,
+                        sleep.reconcile_at.map(tokio::time::Instant::from_std),
+                    )
                 };
                 tokio::select! {
                     () = notified => {}
-                    () = retry => self.lock_sleep().wake_asked = true,
+                    () = until(retry_at) => {
+                        // Audit A7-3: only while work still needs the host;
+                        // a delivery retired meanwhile wakes nothing.
+                        let needed = self.delivery_needed();
+                        let mut sleep = self.lock_sleep();
+                        if needed {
+                            sleep.wake_asked = true;
+                        } else {
+                            sleep.delivery_pending = false;
+                        }
+                    }
+                    () = until(reconcile_at) => {
+                        let after = tokio::select! {
+                            after = sleeper.asleep_after_failed_suspend() => after,
+                            () = self.stop.notified() => return Slept::Stop,
+                        };
+                        let mut sleep = self.lock_sleep();
+                        match after {
+                            AfterFailedSuspend::Awake => {
+                                // The suspend never happened: dial it.
+                                *sleep = SleepState::default();
+                                drop(sleep);
+                                self.bump_activity();
+                                tracing::info!(host = %self.transport.describe(), "agent link: the agent host is awake after all");
+                                return Slept::Awake;
+                            }
+                            AfterFailedSuspend::Asleep => sleep.reconcile_at = None,
+                            AfterFailedSuspend::Unknown => {
+                                sleep.reconcile_at =
+                                    Some(std::time::Instant::now() + sleep.reconcile_wait);
+                                sleep.reconcile_wait =
+                                    (sleep.reconcile_wait * 2).min(RECONCILE_RETRY_MAX);
+                            }
+                        }
+                    }
                     () = self.stop.notified() => return Slept::Stop,
                 }
             }
@@ -1574,22 +1698,52 @@ impl Core {
         LinkState::from_u8(self.link.load(Ordering::SeqCst))
     }
 
+    /// Generation `generation`'s receipts, from now on told whether the link
+    /// carries frames to the host.
+    fn adopt_mail(&self, generation: u32, mail: Arc<super::mail::MailLink>) {
+        // Review R8-3: inserted, read and told under one lock of the
+        // mailboxes, which [`Self::set_pump_up`] takes to change and tell,
+        // so a change either comes before (and is read here) or after (and
+        // tells this mailbox).
+        let mut mails = self.mails.lock().unwrap_or_else(|e| e.into_inner());
+        mails.insert(generation, Arc::clone(&mail));
+        let up = self.pump_up.load(Ordering::SeqCst);
+        #[cfg(test)]
+        self.run_adopt_hook();
+        mail.set_link_up(up, std::time::Instant::now());
+    }
+
+    /// Qodo finding 13, review R8-4: a long message's copy waits for its
+    /// host's answer only while a pump runs on a connection to it, which is
+    /// closed while the host is put to sleep, asleep, woken or reconnected
+    /// to, whatever the link's state reads meanwhile.
+    fn set_pump_up(&self, up: bool) {
+        let mails = self.mails.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pump_up.swap(up, Ordering::SeqCst) == up {
+            return;
+        }
+        let now = std::time::Instant::now();
+        for mail in mails.values() {
+            mail.set_link_up(up, now);
+        }
+    }
+
+    /// Test seam: runs between [`Self::adopt_mail`] deciding whether the link
+    /// is up and telling the mail.
+    #[cfg(test)]
+    fn run_adopt_hook(&self) {
+        let hook = self
+            .adopt_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
     fn set_link(&self, state: LinkState) {
         let before = self.link.swap(state as u8, Ordering::SeqCst);
-        if before != state as u8 {
-            // Qodo finding 13: a long message's copy waits for its host's
-            // answer only while the link can carry it.
-            let now = std::time::Instant::now();
-            let up = state == LinkState::Connected;
-            for mail in self
-                .mails
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .values()
-            {
-                mail.set_link_up(up, now);
-            }
-        }
         if before != state as u8
             && let Some(watcher) = self
                 .watcher
@@ -1749,6 +1903,7 @@ impl Core {
                     attached_once = true;
                     self.mode.connected();
                     self.procs.connected();
+                    self.set_pump_up(true);
                     self.set_link(LinkState::Connected);
                     backoff = BACKOFF_FIRST;
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -1759,6 +1914,7 @@ impl Core {
                         () = self.sleep_wanted() => Pumped::Sleep,
                         () = self.stop.notified() => Pumped::Stop,
                     };
+                    self.set_pump_up(false);
                     self.mode.disconnected();
                     self.procs.disconnected();
                     match pumped {

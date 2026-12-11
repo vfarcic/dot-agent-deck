@@ -73,8 +73,9 @@ struct Copies {
     /// [`COPY_WAIT`] started: when it was sent, or when the link came up
     /// again after it was (Qodo finding 13).
     sent: std::collections::VecDeque<(String, Instant)>,
-    /// The link cannot carry the copies now: the host is asleep, waking or
-    /// being reconnected to. No [`COPY_WAIT`] runs meanwhile.
+    /// The link cannot carry the copies now: no pump runs on a connection to
+    /// the host (it is being put to sleep, asleep, waking or being
+    /// reconnected to). No [`COPY_WAIT`] runs meanwhile.
     link_down: bool,
     /// Those of [`Self::sent`] the host said it wrote ([`Mail::Copied`]):
     /// only these are named to the agent (review Q9).
@@ -196,8 +197,9 @@ impl MailLink {
         self.generation
     }
 
-    /// The link carries frames to the host (`up`), or it does not: the host
-    /// is asleep, waking or being reconnected to.
+    /// The link carries frames to the host (`up`: a pump runs on a
+    /// connection to it), or it does not: the host is being put to sleep,
+    /// asleep, waking or being reconnected to (review R8-4).
     /// Qodo finding 13: a copy's [`COPY_WAIT`] counts only while the link
     /// is up, so a host that sleeps or takes a while to wake is not taken
     /// for one that failed to answer: when the link comes up again, every
@@ -213,6 +215,15 @@ impl MailLink {
             }
         }
         copies.link_down = !up;
+    }
+
+    /// Whether the link cannot carry the copies now ([`Self::set_link_up`]).
+    #[cfg(test)]
+    pub fn link_down(&self) -> bool {
+        self.copies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .link_down
     }
 
     /// The host said, at this generation's start, where it keeps long

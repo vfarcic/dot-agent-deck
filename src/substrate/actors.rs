@@ -779,10 +779,13 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
 
     /// Qodo finding 9: the actor's state decides, once a suspend erred. One
     /// that is suspended or still suspending is asleep, and a resume (which
-    /// leaves a running actor as it is) wakes it; any other state, or one
-    /// that cannot be read in time, is awake, as before, and the link dials
-    /// it.
-    fn asleep_after_failed_suspend(&self) -> BoxFuture<'_, bool> {
+    /// leaves a running actor as it is) wakes it; any other state read is
+    /// awake, and the link dials it. A state that cannot be read in time is
+    /// unknown (audit A7-1): the link does not dial it, and asks again.
+    fn asleep_after_failed_suspend(
+        &self,
+    ) -> BoxFuture<'_, crate::agent_link::transport::AfterFailedSuspend> {
+        use crate::agent_link::transport::AfterFailedSuspend;
         Box::pin(async move {
             let read = async {
                 let ready = self.ready().await?;
@@ -793,15 +796,21 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
                     .map_err(|e| e.to_string())
             };
             match tokio::time::timeout(super::control::CALL_TIMEOUT, read).await {
-                Ok(Ok((state, _))) => {
-                    state == api::ActorState::Suspended as i32
-                        || state == api::ActorState::Suspending as i32
+                Ok(Ok((state, _)))
+                    if state == api::ActorState::Suspended as i32
+                        || state == api::ActorState::Suspending as i32 =>
+                {
+                    AfterFailedSuspend::Asleep
                 }
+                Ok(Ok(_)) => AfterFailedSuspend::Awake,
                 Ok(Err(why)) => {
                     tracing::debug!(why, actor = %self.actor, "substrate: the actor's state after a failed suspend could not be read");
-                    false
+                    AfterFailedSuspend::Unknown
                 }
-                Err(_) => false,
+                Err(_) => {
+                    tracing::debug!(actor = %self.actor, "substrate: the actor's state after a failed suspend was not read in time");
+                    AfterFailedSuspend::Unknown
+                }
             }
         })
     }
