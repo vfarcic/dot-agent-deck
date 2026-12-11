@@ -5141,6 +5141,11 @@ export const CARD_CATALOG_DAEMON_UNNAMED = "the app did not say which of the dec
  */
 export const CARD_CATALOG_DAEMON_REPLACED = "the deck's daemon was restarted since its cards were read";
 
+/** PRD #2662 M4 (Qodo finding 11): the first wait before a failed shown update is sent again. */
+export const SHOWN_RETRY_FIRST_MS = 250;
+/** The longest wait between retries of a failed shown update. */
+export const SHOWN_RETRY_MAX_MS = 5_000;
+
 export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
   /** PRD #2662: the deck's daemon verbs, over `substrate_settings`, `substrate_set` and `substrate_test`. */
@@ -5170,6 +5175,15 @@ export class TauriDeckBridge implements DeckBridge {
    */
   private attached = new Set<string>();
   private sessions = new Map<string, InstalledTerminalSession>();
+  /**
+   * PRD #2662 M4 (Qodo findings 11 and 12) — per desktop terminal session,
+   * the on-screen state last asked for and whether a worker is sending it.
+   * One worker per session sends one update at a time, so a hide and a show
+   * reach the daemon in the order they were asked, the latest last, and it
+   * sends a failed update again until it lands, the session is replaced or a
+   * newer one replaces it.
+   */
+  private readonly shownUpdates = new Map<string, { wanted: boolean; running: boolean; waiters: Array<() => void> }>();
   /** PRD #1487 M5 — decks with an upgrade this bridge started still running. */
   private upgradingDecks = new Set<string>();
   /**
@@ -5579,18 +5593,59 @@ export class TauriDeckBridge implements DeckBridge {
 
   /**
    * PRD #2662 M4 — tell the daemon whether an attached terminal is on screen.
-   * Best effort: a failure only means an agent stays awake (or sleeps) a
-   * little longer, and the next change sends again.
+   * Resolves once the daemon has been sent this value, or a newer one, at
+   * least once; a send that failed is sent again in the background (Qodo
+   * finding 11), after {@link SHOWN_RETRY_FIRST_MS} and then less often, up to
+   * {@link SHOWN_RETRY_MAX_MS} apart. An older daemon is withheld the call in
+   * Rust, which answers it as done.
    */
-  private async setTerminalShown(key: string, shown: boolean): Promise<void> {
+  private setTerminalShown(key: string, shown: boolean): Promise<void> {
     const session = this.sessions.get(key);
-    if (!session) return;
+    if (!session) return Promise.resolve();
+    const sessionId = session.result.sessionId;
+    let update = this.shownUpdates.get(sessionId);
+    if (!update) {
+      update = { wanted: shown, running: false, waiters: [] };
+      this.shownUpdates.set(sessionId, update);
+    }
+    update.wanted = shown;
+    const attempted = new Promise<void>((resolve) => update.waiters.push(resolve));
+    if (!update.running) {
+      update.running = true;
+      void this.sendShownUpdates(key, sessionId, update);
+    }
+    return attempted;
+  }
+
+  /** {@link setTerminalShown}'s worker for one session (Qodo finding 12). */
+  private async sendShownUpdates(key: string, sessionId: string, update: { wanted: boolean; running: boolean; waiters: Array<() => void> }): Promise<void> {
+    let wait = SHOWN_RETRY_FIRST_MS;
     try {
-      const invoke = await this.getInvoke();
-      await invoke("desktop_terminal_set_shown", { sessionId: session.result.sessionId, shown });
-    } catch {
-      // Logged nowhere on purpose: an older daemon withholds the call in Rust,
-      // and anything else is retried by the next shown-set change.
+      // Only while the session is still this terminal's: a replaced or
+      // detached one is told nothing more.
+      while (this.sessions.get(key)?.result.sessionId === sessionId) {
+        const shown = update.wanted;
+        const waiters = update.waiters.splice(0);
+        let landed = true;
+        try {
+          const invoke = await this.getInvoke();
+          await invoke("desktop_terminal_set_shown", { sessionId, shown });
+        } catch {
+          landed = false;
+        }
+        for (const resolve of waiters) resolve();
+        if (landed) {
+          if (update.wanted === shown && update.waiters.length === 0) return;
+          wait = SHOWN_RETRY_FIRST_MS;
+          continue;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, wait));
+        wait = Math.min(wait * 2, SHOWN_RETRY_MAX_MS);
+      }
+    } finally {
+      update.running = false;
+      for (const resolve of update.waiters.splice(0)) resolve();
+      if (this.shownUpdates.get(sessionId) === update) this.shownUpdates.delete(sessionId);
     }
   }
 

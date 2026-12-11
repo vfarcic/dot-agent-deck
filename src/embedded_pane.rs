@@ -5066,37 +5066,102 @@ async fn resize_worker(
 /// `shown_tx` drops. A daemon that does not read the signal is sent nothing
 /// ([`DaemonClient::set_viewer_shown`] withholds).
 async fn shown_worker(
-    mut rx: tokio::sync::watch::Receiver<Option<bool>>,
+    rx: tokio::sync::watch::Receiver<Option<bool>>,
     client: DaemonClient,
     attached: Arc<Mutex<PaneAttachment>>,
 ) {
-    while rx.changed().await.is_ok() {
-        let Some(shown) = *rx.borrow_and_update() else {
-            continue;
+    send_shown_until_current(rx, |shown| {
+        let client = client.clone();
+        let attached = Arc::clone(&attached);
+        async move {
+            let held = attached.lock().unwrap().clone();
+            let Some(token) = held.viewer.clone() else {
+                return ShownSend::Done;
+            };
+            let bound = held.client(&client);
+            match tokio::time::timeout(
+                RESIZE_DAEMON_TIMEOUT,
+                bound.set_viewer_shown(&held.agent_id, &token, shown),
+            )
+            .await
+            {
+                Ok(Ok(_)) => ShownSend::Done,
+                Ok(Err(e)) => {
+                    tracing::debug!(
+                        agent_id = %held.agent_id,
+                        shown,
+                        error = %e,
+                        "set-viewer-shown failed"
+                    );
+                    ShownSend::Failed
+                }
+                Err(_) => {
+                    tracing::debug!(agent_id = %held.agent_id, shown, "set-viewer-shown timed out");
+                    ShownSend::Failed
+                }
+            }
+        }
+    })
+    .await;
+}
+
+/// Qodo finding 11: the first wait before a failed shown update is sent
+/// again, doubling up to [`SHOWN_RETRY_MAX`].
+const SHOWN_RETRY_FIRST: Duration = Duration::from_millis(250);
+/// The longest wait between retries of a failed shown update.
+const SHOWN_RETRY_MAX: Duration = Duration::from_secs(5);
+
+/// How one [`shown_worker`] send ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShownSend {
+    /// Recorded, withheld from a daemon that does not read it, or there is
+    /// no viewer to send it for: nothing to retry.
+    Done,
+    /// It did not reach the daemon.
+    Failed,
+}
+
+/// [`shown_worker`]'s loop: send each value `rx` holds with `send`. Qodo
+/// finding 11: [`EmbeddedPaneController::set_shown_panes`] hands a value
+/// over once, so one that fails to reach the daemon is sent again here,
+/// after [`SHOWN_RETRY_FIRST`] and then less often, up to
+/// [`SHOWN_RETRY_MAX`] apart, until it lands or a newer value replaces it;
+/// otherwise a visible pane would stay registered hidden until the layout
+/// changed.
+async fn send_shown_until_current<F, Fut>(
+    mut rx: tokio::sync::watch::Receiver<Option<bool>>,
+    mut send: F,
+) where
+    F: FnMut(bool) -> Fut,
+    Fut: std::future::Future<Output = ShownSend>,
+{
+    let mut pending = None;
+    loop {
+        let shown = match pending.take() {
+            Some(shown) => shown,
+            None => {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+                match *rx.borrow_and_update() {
+                    Some(shown) => shown,
+                    None => continue,
+                }
+            }
         };
-        let held = attached.lock().unwrap().clone();
-        let Some(token) = held.viewer.clone() else {
-            continue;
-        };
-        let bound = held.client(&client);
-        match tokio::time::timeout(
-            RESIZE_DAEMON_TIMEOUT,
-            bound.set_viewer_shown(&held.agent_id, &token, shown),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => tracing::debug!(
-                agent_id = %held.agent_id,
-                shown,
-                error = %e,
-                "set-viewer-shown failed (the next layout change sends it again)"
-            ),
-            Err(_) => tracing::debug!(
-                agent_id = %held.agent_id,
-                shown,
-                "set-viewer-shown timed out (the next layout change sends it again)"
-            ),
+        let mut wait = SHOWN_RETRY_FIRST;
+        while send(shown).await == ShownSend::Failed {
+            tokio::select! {
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    // A newer value replaces the one being retried.
+                    pending = *rx.borrow_and_update();
+                    break;
+                }
+                () = tokio::time::sleep(wait) => wait = (wait * 2).min(SHOWN_RETRY_MAX),
+            }
         }
     }
 }
@@ -9512,6 +9577,74 @@ mod resize_worker_tests {
         }
         worker.abort();
         drop(resize_tx);
+    }
+}
+
+#[cfg(test)]
+mod shown_worker_tests {
+    use super::*;
+
+    /// Scenario: The TUI draws a pane and tells the daemon it is shown, but that message fails to reach the daemon. With nothing changing on screen, the TUI sends it again after a short wait and stops once it is recorded; a newer value that arrives while it waits replaces the one being retried (Qodo finding 11).
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_shown_update_is_retried_until_it_lands_or_is_replaced() {
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let sends = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let failures = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let worker = tokio::spawn({
+            let sends = Arc::clone(&sends);
+            let failures = Arc::clone(&failures);
+            send_shown_until_current(rx, move |shown| {
+                sends.lock().unwrap().push(shown);
+                let fail = failures
+                    .fetch_update(
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                        |n| n.checked_sub(1),
+                    )
+                    .is_ok();
+                async move {
+                    if fail {
+                        ShownSend::Failed
+                    } else {
+                        ShownSend::Done
+                    }
+                }
+            })
+        });
+        let settle = || async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        };
+
+        // Shown fails once, and lands on the retry with no new frame.
+        tx.send_replace(Some(true));
+        settle().await;
+        assert_eq!(*sends.lock().unwrap(), [true]);
+        tokio::time::sleep(SHOWN_RETRY_MAX).await;
+        settle().await;
+        assert_eq!(*sends.lock().unwrap(), [true, true], "retried, once");
+        tokio::time::sleep(SHOWN_RETRY_MAX * 4).await;
+        settle().await;
+        assert_eq!(
+            sends.lock().unwrap().len(),
+            2,
+            "nothing more once it landed"
+        );
+
+        // A failed hide is replaced by a show before its retry: only the show
+        // is sent next.
+        failures.store(1, std::sync::atomic::Ordering::SeqCst);
+        tx.send_replace(Some(false));
+        settle().await;
+        tx.send_replace(Some(true));
+        settle().await;
+        tokio::time::sleep(SHOWN_RETRY_MAX).await;
+        settle().await;
+        assert_eq!(*sends.lock().unwrap(), [true, true, false, true]);
+
+        drop(tx);
+        worker.await.unwrap();
     }
 }
 

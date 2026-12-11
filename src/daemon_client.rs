@@ -6651,14 +6651,20 @@ impl DaemonClient {
     ///
     /// **Withholds unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_VIEWER_SHOWN`]**, answering
-    /// [`ShownReport::Withheld`] with nothing sent.
+    /// [`ShownReport::Withheld`] with nothing sent. A daemon whose
+    /// capabilities cannot be read is an error, not a withheld update, so a
+    /// caller retries it (Qodo finding 11).
     pub async fn set_viewer_shown(
         &self,
         id: &str,
         viewer: &str,
         shown: bool,
     ) -> Result<ShownReport, ClientError> {
-        if !self.viewer_shown_supported().await {
+        if !self
+            .capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_VIEWER_SHOWN)
+        {
             return Ok(ShownReport::Withheld);
         }
         // Review R5-5: viewer tokens are per-process counters, so a caller
@@ -8161,6 +8167,18 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    /// Scenario: A client tells a daemon it cannot reach that a viewer is shown. It is told the update failed, not that the daemon does not read it, so the TUI and the desktop app send it again rather than taking "an older daemon" for an answer (Qodo finding 11).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_shown_update_whose_capabilities_cannot_be_read_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = DaemonClient::new(dir.path().join("no-daemon.sock"));
+        assert!(
+            client.set_viewer_shown("1", "v1", true).await.is_err(),
+            "an unreachable daemon is a failure, not a withheld update"
+        );
     }
 
     /// Scenario: Start a shell agent under a real daemon and attach to it as a viewer that says its pane is hidden, show and hide it, attach as an older client that says nothing, and attach with no viewport; then point the same client at an older daemon. The daemon advertises `viewer-shown`, counts a hidden viewer as not viewing, a shown one, a silent one and a plain attach as viewing, and stops counting each as it closes; the older daemon is sent no `set-viewer-shown` and no `shown` field.
