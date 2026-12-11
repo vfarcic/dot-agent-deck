@@ -405,8 +405,11 @@ export function SubstratePanel(_props: SettingsPanelProps) {
           {check.state === "done" && (
             <div className="substrate-report" data-testid="substrate-report" role="status">
               <ul>
-                {check.report.pieces.map((piece) => (
-                  <li key={piece.id} className={`is-${piece.state}`} data-testid={`substrate-piece-${piece.id}`}>
+                {/* Review R13-3: a daemon newer than this app can send several
+                    pieces it reads as `unknown`, so the key carries the
+                    position too. */}
+                {check.report.pieces.map((piece, index) => (
+                  <li key={`${piece.id}-${index}`} className={`is-${piece.state}`} data-testid={`substrate-piece-${piece.id}`}>
                     <code className="substrate-mark">{`[${piece.mark}]`}</code> <strong>{`${piece.label}:`}</strong> {piece.message}
                     {piece.remedy && <span className="substrate-remedy">{`→ ${piece.remedy}`}</span>}
                   </li>

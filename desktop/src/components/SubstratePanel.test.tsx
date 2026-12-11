@@ -88,6 +88,25 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(report).toHaveTextContent("The deck cannot use Substrate yet: fix what failed above, then test again.");
   });
 
+  /** Scenario: a daemon newer than the app sends two connection-check pieces the app reads as `unknown` (PRD #2662 M5a, review R13-3); both rows show, in order, and React reports no duplicate key. */
+  it("shows two pieces it does not know without a key clash", async () => {
+    const api = fixtureSubstrateApi();
+    const unknown = (message: string) => ({ id: "unknown", label: "Other", mark: "note", state: "info" as const, message });
+    vi.spyOn(api, "test").mockResolvedValue({
+      state: "answered",
+      answer: { ok: true, atespace: "dad-deck", pieces: [unknown("First later piece."), unknown("Second later piece.")], verdict: "The deck can reach Substrate." },
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    await renderPanel(bridge(api));
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Test connection" })); });
+
+    const rows = within(screen.getByTestId("substrate-report")).getAllByTestId("substrate-piece-unknown");
+    expect(rows.map((row) => row.textContent)).toEqual(["[note] Other: First later piece.", "[note] Other: Second later piece."]);
+    expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
+    errors.mockRestore();
+  });
+
   /** Scenario: "test the Substrate connection" is said before the section shows; the check runs once the deck's settings are in. */
   it("runs a check asked for before it was on screen", async () => {
     const api = fixtureSubstrateApi();
