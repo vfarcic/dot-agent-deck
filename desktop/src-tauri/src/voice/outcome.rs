@@ -3569,6 +3569,10 @@ fn resolve_param(
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
         ParamKind::NeedsYouFilter => choice_param(resolve_fixed(spoken, &NEEDS_YOU_FILTER))
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
+        // PRD #2662 M4 — a sleep delay: the app's own closed set, held to the
+        // transcript by its names, so a delay nobody said is refused.
+        ParamKind::SleepDelay => choice_param(resolve_fixed(spoken, &SLEEP_DELAYS))
+            .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
         // PRD #2374 — a card action's label, held to the user's words as the
         // directory filter is; the webview matches it against the card's own
         // actions and refuses in words when none or several match.
@@ -4939,6 +4943,9 @@ impl ParamKind {
             ParamKind::NeedsYouFilter => {
                 "I could not tell whether to show only the cards that need you or every card"
             }
+            ParamKind::SleepDelay => {
+                "I could not tell how long agents should wait before they sleep, so nothing was saved"
+            }
             ParamKind::CardAction => {
                 "I could not tell which of the card's actions you meant, so nothing was sent"
             }
@@ -5012,6 +5019,11 @@ impl ParamKind {
             ParamKind::NeedsYouFilter => {
                 format!("\u{201c}{spoken}\u{201d} is not on or off for the Needs you filter")
             }
+            ParamKind::SleepDelay => {
+                format!(
+                    "\u{201c}{spoken}\u{201d} is not a delay agents can sleep after: say one minute, five, ten, fifteen or thirty minutes, an hour, or keep them awake"
+                )
+            }
             // The model's words, quoted beside what was heard, as for the
             // filter box: nothing was sent to the agent.
             ParamKind::CardAction | ParamKind::ReplyText => {
@@ -5080,6 +5092,9 @@ impl ParamKind {
             ParamKind::NeedsYouFilter => {
                 format!("\u{201c}{spoken}\u{201d} could be on or off: {listed}")
             }
+            ParamKind::SleepDelay => {
+                format!("\u{201c}{spoken}\u{201d} could be more than one delay: {listed}")
+            }
             // Unreachable: words held to the transcript are accepted or
             // refused, never chosen between.
             ParamKind::CardAction => {
@@ -5108,6 +5123,7 @@ impl ParamKind {
             ParamKind::AgentStatus => "status",
             ParamKind::OverviewMode => "view",
             ParamKind::NeedsYouFilter => "filter",
+            ParamKind::SleepDelay => "delay",
             ParamKind::CardAction => "action",
             ParamKind::ReplyText => "reply",
         }
@@ -7024,6 +7040,69 @@ const NEEDS_YOU_FILTER: [(&str, &str, &[&str]); 2] = [
     ),
 ];
 
+/// PRD #2662 M4 — how long an idle agent in Substrate waits before it
+/// sleeps: the `sleep_after` value the Substrate section saves, the label a
+/// report names it by, and the names a user calls each by. `off` keeps agents
+/// awake. A fixed set, so a delay is never transcribed character by character
+/// into a setting; any other delay is typed into the section or set with
+/// `dot-agent-deck substrate set sleep_after`.
+const SLEEP_DELAYS: [(&str, &str, &[&str]); 7] = [
+    (
+        "off",
+        "kept awake",
+        &[
+            "off",
+            "awake",
+            "never",
+            "don't sleep",
+            "do not sleep",
+            "no sleep",
+            "stop sleeping",
+        ],
+    ),
+    (
+        "1m",
+        "one minute",
+        &["1 minute", "one minute", "a minute", "1m"],
+    ),
+    ("5m", "five minutes", &["5 minutes", "five minutes", "5m"]),
+    ("10m", "ten minutes", &["10 minutes", "ten minutes", "10m"]),
+    (
+        "15m",
+        "fifteen minutes",
+        &[
+            "15 minutes",
+            "fifteen minutes",
+            "quarter of an hour",
+            "quarter hour",
+            "15m",
+        ],
+    ),
+    (
+        "30m",
+        "thirty minutes",
+        &[
+            "30 minutes",
+            "thirty minutes",
+            "half an hour",
+            "half hour",
+            "30m",
+        ],
+    ),
+    (
+        "1h",
+        "one hour",
+        &[
+            "1 hour",
+            "one hour",
+            "an hour",
+            "60 minutes",
+            "sixty minutes",
+            "1h",
+        ],
+    ),
+];
+
 /// The agent dashboard filter's kinds (issue #1496): the id the frontend's
 /// `DashboardFilter.kinds` holds, the label its filter line shows, and the
 /// names a user calls each by. A mode is its mode tab's name.
@@ -7148,6 +7227,7 @@ fn facet_heard(kind: ParamKind, value: &str, transcript: &str, decks: &[VoiceDec
         ParamKind::AgentKind => of_set(&DASHBOARD_KINDS),
         ParamKind::OverviewMode => of_set(&OVERVIEW_MODES),
         ParamKind::NeedsYouFilter => of_set(&NEEDS_YOU_FILTER),
+        ParamKind::SleepDelay => of_set(&SLEEP_DELAYS),
         // Issue #1757: a status is heard in the transcript's STATE words, where
         // "waiting for input" is the one word for Needs input
         // ([`state_word_sequence`]). Read word by word, its first word would
@@ -7816,6 +7896,7 @@ fn word_subset(reference_words: &BTreeSet<String>, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     /// The labels of an ambiguous resolver answer, or `None` for any other —
     /// what the assertions written before PRD #1261 carried candidates as.
@@ -9047,6 +9128,61 @@ mod tests {
             matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "2"),
             "{outcome:?}"
         );
+    }
+
+    /// Scenario: the user says "let agents sleep after ten minutes", "keep
+    /// agents awake" and "sleep agents after half an hour"; each dispatches
+    /// `set_agent_sleep` with the delay the Substrate section saves (`10m`,
+    /// `off`, `30m`). A delay the model supplies that the user did not say,
+    /// or one outside the set, is refused rather than saved.
+    #[spec("substrate/sleep/012")]
+    #[tokio::test]
+    async fn sleep_012_set_agent_sleep_saves_a_delay_the_user_said() {
+        for (said, model, value) in [
+            ("let agents sleep after ten minutes", "10m", "10m"),
+            ("keep agents awake", "off", "off"),
+            ("sleep agents after half an hour", "half an hour", "30m"),
+            ("put idle agents to sleep after an hour", "1 hour", "1h"),
+        ] {
+            let resolver = StubResolver::new().answering(
+                said,
+                IntentAnswer::new("set_agent_sleep").with_param("delay", model),
+            );
+            let outcome = run(&resolver, Screen::Overview, &fleet(), said).await;
+            let VoiceOutcome::Dispatch { action, params, .. } = &outcome else {
+                panic!("{said}: {outcome:?}");
+            };
+            assert_eq!(action, "set_agent_sleep", "{said}");
+            assert_eq!(params.len(), 1, "{said}: {params:?}");
+            assert_eq!(params[0].kind, ParamKind::SleepDelay, "{said}");
+            assert_eq!(params[0].value, value, "{said}");
+        }
+        for (said, model) in [
+            // A delay nobody said.
+            ("let agents sleep", "10m"),
+            // One outside the set.
+            ("let agents sleep after seven minutes", "7m"),
+        ] {
+            let resolver = StubResolver::new().answering(
+                said,
+                IntentAnswer::new("set_agent_sleep").with_param("delay", model),
+            );
+            let outcome = run(&resolver, Screen::Overview, &fleet(), said).await;
+            assert!(
+                !matches!(&outcome, VoiceOutcome::Dispatch { .. }),
+                "{said}: {outcome:?}"
+            );
+        }
+        // The set the Substrate section saves: each one a `sleep_after` the
+        // deck accepts (the root crate's `sleep_012` pins the same list).
+        let ids: Vec<&str> = SLEEP_DELAYS.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids, ["off", "1m", "5m", "10m", "15m", "30m", "1h"]);
+        for id in ids {
+            assert!(
+                dot_agent_deck::substrate::settings::parse_sleep_after(id).is_ok(),
+                "{id}"
+            );
+        }
     }
 
     /// Scenario: the user asks for Codex agents and the model also supplies a

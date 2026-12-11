@@ -54,6 +54,8 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         ("size.cpu", "500m"),
         ("size.memory", "8Gi"),
         ("size.disk", "40Gi"),
+        // PRD #2662 M4: a top-level key set after the `[size]` table.
+        ("sleep_after", "10m"),
     ] {
         text = edit(&text, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
     }
@@ -61,6 +63,7 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
     assert_eq!(parsed.control_api.as_deref(), Some("172.18.0.2:30443"));
     assert_eq!(parsed.router.as_deref(), Some("[fd00::2]:30844"));
     assert_eq!(parsed.size.memory.as_deref(), Some("8Gi"));
+    assert_eq!(parsed.sleep_after.as_deref(), Some("10m"));
     assert!(
         text.contains("# mine") && text.contains("future_key = \"kept\""),
         "{text}"

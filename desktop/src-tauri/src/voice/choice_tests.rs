@@ -27,6 +27,9 @@ fn candidate(kind: ParamKind, value: &str, label: &str) -> ResolvedParam {
             ParamKind::CardAction | ParamKind::ReplyText => {
                 panic!("words held to the transcript are never offered as a choice")
             }
+            ParamKind::SleepDelay => {
+                panic!("a closed set of the app's own words is never offered as a choice")
+            }
         }
         .to_string(),
         kind,

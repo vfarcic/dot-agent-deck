@@ -218,6 +218,15 @@ struct StreamBackend {
     /// can move without this client asking at all, so the client tracks what it
     /// last REQUESTED here and reconciles against what the daemon answers.
     requested: Arc<Mutex<Option<(u16, u16)>>>,
+    /// PRD #2662 M4: whether this pane is drawn, for the daemon's sleep
+    /// check. Coalesced like `resize_tx`, and sent by `shown_task`.
+    shown_tx: tokio::sync::watch::Sender<Option<bool>>,
+    /// PRD #2662 M4: the worker sending `shown_tx`; aborted on `Drop`.
+    shown_task: Option<tokio::task::JoinHandle<()>>,
+    /// PRD #2662 M4: the viewer token and value last handed to `shown_task`,
+    /// so a steady frame sends nothing and a reattach (a new token) sends
+    /// again.
+    shown_sent: Mutex<Option<(Option<String>, bool)>>,
 }
 
 /// What a pane is attached to, read and replaced as ONE value (PRD #1666 part
@@ -497,6 +506,9 @@ impl Drop for StreamBackend {
         // the cleanup window so a slow daemon can't keep the worker (and
         // its open socket FD) alive past pane removal.
         if let Some(h) = self.resize_task.take() {
+            h.abort();
+        }
+        if let Some(h) = self.shown_task.take() {
             h.abort();
         }
     }
@@ -1803,6 +1815,7 @@ impl EmbeddedPaneController {
         // Dropped immediately: an inert backend must not be able to resize an
         // agent that does not exist.
         let (resize_tx, _resize_rx) = tokio::sync::watch::channel::<Option<(u16, u16)>>(None);
+        let (shown_tx, _shown_rx) = tokio::sync::watch::channel::<Option<bool>>(None);
 
         let pane = Pane {
             backend: StreamBackend {
@@ -1818,6 +1831,9 @@ impl EmbeddedPaneController {
                 lost: Arc::new(Mutex::new(None)),
                 // Render-only seam: nothing requested, for the pane's life.
                 requested: Arc::new(Mutex::new(None)),
+                shown_tx,
+                shown_task: None,
+                shown_sent: Mutex::new(None),
             },
             screen: Arc::new(Mutex::new(parser)),
             name: pane_id.to_string(),
@@ -1992,6 +2008,42 @@ impl EmbeddedPaneController {
         // holding an optimistic value cannot suppress a needed request.
         set_parser_size_if_changed(&pane.screen, rows, cols);
         Ok(())
+    }
+
+    /// PRD #2662 M4: tell the daemon which panes are drawn this frame:
+    /// each pane in `drawn` is shown, every other is not. Sends only what
+    /// changed since the last call (or since the pane's viewer token did), so
+    /// a steady frame costs nothing.
+    pub fn set_shown_panes(&self, drawn: &[&str]) {
+        let panes = self.panes.lock().unwrap();
+        for (pane_id, pane) in panes.iter() {
+            let backend = &pane.backend;
+            if backend.shown_task.is_none() {
+                continue;
+            }
+            let shown = drawn.contains(&pane_id.as_str());
+            let token = backend.attached.lock().unwrap().viewer.clone();
+            let mut sent = backend.shown_sent.lock().unwrap();
+            let now = Some((token, shown));
+            if *sent != now {
+                *sent = now;
+                backend.shown_tx.send_replace(Some(shown));
+            }
+        }
+    }
+
+    /// PRD #2662 M4: what [`Self::set_shown_panes`] last sent for `pane_id`,
+    /// for tests.
+    pub fn shown_sent(&self, pane_id: &str) -> Option<bool> {
+        let panes = self.panes.lock().unwrap();
+        let sent = panes
+            .get(pane_id)?
+            .backend
+            .shown_sent
+            .lock()
+            .unwrap()
+            .clone();
+        sent.map(|(_, shown)| shown)
     }
 
     /// PRD #882 — this pane's viewer token, or `None` if the pane never attached
@@ -2352,7 +2404,7 @@ impl EmbeddedPaneController {
                     // waiting for the first layout sweep means a second client
                     // attaching in between cannot size the agent as if this pane
                     // were not there.
-                    client_for_calls.attach_as_viewer(&id, Some((rows, cols))),
+                    client_for_calls.attach_as_viewer_hidden(&id, Some((rows, cols))),
                 )
                 .await
                 {
@@ -2517,6 +2569,19 @@ impl EmbeddedPaneController {
             Arc::clone(&shared_attached),
             Arc::clone(&parser),
         ));
+        // PRD #2662 M4: every attach here says its pane is hidden, so the
+        // daemon has heard `false` for this token; the frame that draws the
+        // pane sends `true`.
+        let (shown_tx, shown_rx) = tokio::sync::watch::channel::<Option<bool>>(None);
+        let shown_sent = Mutex::new(Some((
+            shared_attached.lock().unwrap().viewer.clone(),
+            false,
+        )));
+        let shown_task = runtime.spawn(shown_worker(
+            shown_rx,
+            self.client.clone(),
+            Arc::clone(&shared_attached),
+        ));
 
         let parser_for_task = Arc::clone(&parser);
         let mouse_mode_for_task = Arc::clone(&mouse_mode);
@@ -2583,6 +2648,9 @@ impl EmbeddedPaneController {
                 resize_task: Some(resize_task),
                 lost,
                 requested,
+                shown_tx,
+                shown_task: Some(shown_task),
+                shown_sent,
             },
             screen: parser,
             name,
@@ -2708,7 +2776,7 @@ impl EmbeddedPaneController {
                     // thing that can move the size afterwards is another client.
                     // The pane's real target arrives one frame later from
                     // `resize_panes_to_layout` and reconciles it.
-                    client_for_attach.attach_as_viewer(&id_for_attach, viewport_for_attach),
+                    client_for_attach.attach_as_viewer_hidden(&id_for_attach, viewport_for_attach),
                 )
                 .await
             });
@@ -3081,7 +3149,7 @@ impl EmbeddedPaneController {
                 HYDRATE_ATTACH_TIMEOUT,
                 // PRD #882: see the sibling hydration attach — the daemon's own
                 // geometry, so this viewer joins the policy without changing it.
-                client_for_attach.attach_as_viewer(&id_for_attach, viewport_for_attach),
+                client_for_attach.attach_as_viewer_hidden(&id_for_attach, viewport_for_attach),
             )
             .await
         }) {
@@ -4853,7 +4921,7 @@ async fn resolve_and_reattach(
                     // attach below), and the next round lists again — which,
                     // on the pane's bound lookup, refuses the successor.
                     Some(new_id) => match bound_to_known(client, incarnation.as_ref())
-                        .attach_as_viewer(&new_id, viewport)
+                        .attach_as_viewer_hidden(&new_id, viewport)
                         .await
                     {
                         Ok(conn) => return Ok((new_id, conn)),
@@ -4988,6 +5056,47 @@ async fn resize_worker(
                     "resize-agent timed out (transient — next resize will reconcile)"
                 );
             }
+        }
+    }
+}
+
+/// PRD #2662 M4: per-pane worker telling the daemon whether the pane is
+/// drawn, so an agent in Substrate whose pane nobody sees may sleep and one
+/// that is shown wakes. Coalesced like [`resize_worker`]; exits when
+/// `shown_tx` drops. A daemon that does not read the signal is sent nothing
+/// ([`DaemonClient::set_viewer_shown`] withholds).
+async fn shown_worker(
+    mut rx: tokio::sync::watch::Receiver<Option<bool>>,
+    client: DaemonClient,
+    attached: Arc<Mutex<PaneAttachment>>,
+) {
+    while rx.changed().await.is_ok() {
+        let Some(shown) = *rx.borrow_and_update() else {
+            continue;
+        };
+        let held = attached.lock().unwrap().clone();
+        let Some(token) = held.viewer.clone() else {
+            continue;
+        };
+        let bound = held.client(&client);
+        match tokio::time::timeout(
+            RESIZE_DAEMON_TIMEOUT,
+            bound.set_viewer_shown(&held.agent_id, &token, shown),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::debug!(
+                agent_id = %held.agent_id,
+                shown,
+                error = %e,
+                "set-viewer-shown failed (the next layout change sends it again)"
+            ),
+            Err(_) => tracing::debug!(
+                agent_id = %held.agent_id,
+                shown,
+                "set-viewer-shown timed out (the next layout change sends it again)"
+            ),
         }
     }
 }
@@ -8261,6 +8370,83 @@ mod tests {
             );
 
             drop((controller, other));
+            registry.shutdown_all();
+        }
+
+        /// The viewer `agent`'s one viewer says it is: `Some(true)` shown,
+        /// `Some(false)` hidden.
+        fn viewer_shown(registry: &AgentPtyRegistry, agent: &str) -> Option<Option<bool>> {
+            let viewers = registry.viewers_of(agent);
+            assert!(viewers.len() <= 1, "{viewers:?}");
+            viewers.values().next().map(|viewer| viewer.shown)
+        }
+
+        /// Scenario: Two agents run under a real daemon and the TUI hydrates both panes, then draws one pane, then the other, then none, and an agent is replaced under a drawn pane. Every attach says its pane is hidden, so no agent counts as viewed until a frame draws it; each frame shows exactly the panes it draws; and the re-attach to the replacement is shown again on the next frame.
+        #[spec("substrate/sleep/013")]
+        #[test]
+        fn sleep_013_the_tui_shows_the_panes_it_draws_and_hides_the_rest() {
+            let runtime = runtime();
+            let (_dir, path, registry) = real_daemon(&runtime);
+            let spawn = |pane: &str| {
+                registry
+                    .spawn_agent(SpawnOptions {
+                        command: Some("/bin/cat"),
+                        env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
+                        ..SpawnOptions::default()
+                    })
+                    .expect("spawn a PTY agent")
+            };
+            let a = spawn("shown-a");
+            let b = spawn("shown-b");
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+            assert_eq!(controller.hydrate_from_daemon().expect("listed").len(), 2);
+            assert_eq!(
+                viewer_shown(&registry, &a),
+                Some(Some(false)),
+                "hidden at attach"
+            );
+            assert_eq!(
+                viewer_shown(&registry, &b),
+                Some(Some(false)),
+                "hidden at attach"
+            );
+            assert!(!registry.shown_by_anyone(&a) && !registry.shown_by_anyone(&b));
+
+            controller.set_shown_panes(&["shown-a"]);
+            wait_until("a is shown", || {
+                viewer_shown(&registry, &a) == Some(Some(true))
+            });
+            assert_eq!(viewer_shown(&registry, &b), Some(Some(false)));
+
+            controller.set_shown_panes(&["shown-b"]);
+            wait_until("b is shown and a hidden", || {
+                viewer_shown(&registry, &b) == Some(Some(true))
+                    && viewer_shown(&registry, &a) == Some(Some(false))
+            });
+
+            controller.set_shown_panes(&[]);
+            wait_until("neither is shown", || {
+                viewer_shown(&registry, &a) == Some(Some(false))
+                    && viewer_shown(&registry, &b) == Some(Some(false))
+            });
+
+            controller.set_shown_panes(&["shown-a"]);
+            wait_until("a is shown again", || {
+                viewer_shown(&registry, &a) == Some(Some(true))
+            });
+            registry.close_agent(&a).expect("close a");
+            let replacement = spawn("shown-a");
+            wait_until("the pane re-attached hidden", || {
+                viewer_shown(&registry, &replacement) == Some(Some(false))
+            });
+            controller.set_shown_panes(&["shown-a"]);
+            wait_until("the drawn pane's new viewer is shown", || {
+                viewer_shown(&registry, &replacement) == Some(Some(true))
+            });
+            assert_eq!(controller.shown_sent("shown-a"), Some(true));
+            assert_eq!(controller.shown_sent("shown-b"), Some(false));
+
+            drop(controller);
             registry.shutdown_all();
         }
     }

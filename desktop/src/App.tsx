@@ -1411,6 +1411,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     /* PRD #2374 — the cards' two closed sets, resolved Rust-side: the view
        (`table` or `cards`) and the Needs you filter (`on` or `off`). */
     const namedOverviewMode = outcome.params.find((param) => param.kind === "overview_mode");
+    const namedSleepDelay = outcome.params.find((param) => param.kind === "sleep_delay");
     const namedNeedsYouFilter = outcome.params.find((param) => param.kind === "needs_you_filter");
     /* PRD #2374 — a card action's label and a reply's words. The crate sends
        them as their own kinds (`card_action`, held to the transcript like the
@@ -1467,6 +1468,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       ...(outcome.invoke === FILTER_DASHBOARD_INVOKE ? { dashboardFilter: dashboardFilterFromParams(outcome.params) } : {}),
       ...(namedOverviewMode && (namedOverviewMode.value === "table" || namedOverviewMode.value === "cards" || namedOverviewMode.value === "fleet") ? { overviewMode: namedOverviewMode.value } : {}),
       ...(namedNeedsYouFilter && (namedNeedsYouFilter.value === "on" || namedNeedsYouFilter.value === "off") ? { needsYouOnly: namedNeedsYouFilter.value === "on" } : {}),
+      ...(namedSleepDelay ? { sleepAfter: namedSleepDelay.value } : {}),
       /* The action's label as the user said it (a `card_action`, held to the
          transcript), and a reply's words (a `reply_text`: the transcript's
          own slice), each for its own row only. */

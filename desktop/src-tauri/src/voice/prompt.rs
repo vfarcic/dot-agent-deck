@@ -756,6 +756,7 @@ pub(crate) mod tests {
                 "open_settings".to_string(),
                 "open_substrate_settings".to_string(),
                 "test_substrate_connection".to_string(),
+                "set_agent_sleep".to_string(),
                 "add_daemon".to_string(),
                 "add_deck_with_agent".to_string(),
                 "show_host_metrics".to_string(),
@@ -891,6 +892,9 @@ pub(crate) mod tests {
                 "agent_type".to_string(),
                 "daemon".to_string(),
                 "text".to_string(),
+                // PRD #2662 M4: `set_agent_sleep`'s `delay`, below the
+                // Substrate settings rows.
+                "delay".to_string(),
                 "deck".to_string(),
                 // PRD #1790 stage 2: the interrupted work rows' `item`, below
                 // the Host and counters rows.

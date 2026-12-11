@@ -1276,6 +1276,14 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         })
     };
 
+    // PRD #2662 M4: puts an idle, unviewed agent in Substrate to sleep. Does
+    // nothing for an agent whose host cannot sleep (every local agent).
+    #[cfg(unix)]
+    let sleep_monitor_handle = tokio::spawn(crate::substrate::sleep_monitor::run(
+        pty_registry.clone(),
+        state.clone(),
+    ));
+
     // Issue #714: unconditional for the same reason — a Codex turn that its
     // provider's usage limit ended says so only in its rollout, which no hook
     // reports. Idle unless a Codex turn is armed.
@@ -1420,6 +1428,8 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         h.abort();
     }
     shell_activity_handle.abort();
+    #[cfg(unix)]
+    sleep_monitor_handle.abort();
     codex_rollout_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();
@@ -5131,6 +5141,18 @@ fn install_delivery_notice_sink(
             live_registry.upgrade().is_some_and(|registry| {
                 registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
             })
+        }));
+    // PRD #2662 M4: a batch handed to an agent's waiter reaches it only once
+    // its host is awake, so a batch on its way wakes a sleeping agent.
+    let wake_registry = Arc::downgrade(registry);
+    registry
+        .inbox()
+        .set_delivery_waker(std::sync::Arc::new(move |pane_id, agent_id| {
+            if let Some(registry) = wake_registry.upgrade()
+                && registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
+            {
+                registry.wake_agent(agent_id, crate::agent_pty::WakeReason::Delivery);
+            }
         }));
     let weak_registry = Arc::downgrade(registry);
     // Issue #2246: a notice saying how a pane ended is published from that
@@ -11054,16 +11076,19 @@ mod remote_admission_tests {
                     pid: daemon,
                     ppid: hook_shell,
                     exe: Some("/usr/local/bin/dot-agent-deck".into()),
+                    start_ticks: None,
                 },
                 PeerProc {
                     pid: hook_shell,
                     ppid: root,
                     exe: Some("/bin/sh".into()),
+                    start_ticks: None,
                 },
                 PeerProc {
                     pid: root,
                     ppid: 1,
                     exe: Some("/usr/local/bin/claude".into()),
+                    start_ticks: None,
                 },
             ],
         };

@@ -21,16 +21,33 @@ const TURN: Duration = Duration::from_secs(180);
 #[spec("substrate/live/002")]
 #[test]
 fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
+    haiku_delegate(false);
+}
+
+/// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. A local orchestrator delegates a directive that wakes Haiku to write a unique sentinel and report correlated work-done. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
+#[spec("substrate/live/003")]
+#[test]
+fn live_003_sleeping_haiku_wakes_for_a_delegate_and_reports_work_done() {
+    haiku_delegate(true);
+}
+
+fn haiku_delegate(sleepy: bool) {
     assert!(
         std::env::var_os("ANTHROPIC_API_KEY").is_none(),
         "run this OAuth-only scenario with ANTHROPIC_API_KEY unset"
     );
     skip_unless!(common::check_claude_available());
-    let deck = common::TuiDeck::builder()
+    let mut builder = common::TuiDeck::builder()
         .with_pty_size(220, 60)
         .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
-        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540")
-        .launch_with_fixture("minimal");
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540");
+    if sleepy {
+        builder = builder
+            .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1")
+            .with_env("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "2500")
+            .with_env("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200");
+    }
+    let deck = builder.launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     // Pause before exec so the fixture can seed the newly provisioned host's
     // private HOME before Claude reads it. There is no model process yet.
@@ -60,14 +77,61 @@ fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);
     team::badge(&deck, "worker", true, "Claude Code");
+    if sleepy {
+        // A genuine first turn establishes Idle through Claude's own hook.
+        // The visible status order distinguishes the answer from its prompt.
+        let boundary = deck.stream_text().len();
+        deck.send_keys(b"\x04");
+        deck.wait_for_string("[Command Mode");
+        deck.send_keys(b"Reply exactly SLEEP-003-READY and end your turn.\r");
+        assert!(
+            common::wait_until(TURN, || {
+                let stream = deck.stream_text();
+                common::match_needles_in_order(
+                    stream.get(boundary..).unwrap_or_default().as_bytes(),
+                    &["Thinking", "Idle"],
+                ) == 2
+            }),
+            "Haiku's first turn must finish visibly:\n{}",
+            deck.snapshot_grid()
+        );
+        deck.send_keys(b"\x04");
+        deck.wait_for_string("[Back to Pane");
+    }
     team::badge(
         &deck,
         "orchestrator",
         false,
         &format!("TEAM-READY:{orchestrator}"),
     );
+    if sleepy {
+        let sleep_state =
+            || std::fs::read_to_string(host.join("e2e-sleep-state")).unwrap_or_default();
+        assert!(
+            deck.wait_for_grid_predicate_within(team::LIMIT, |grid| {
+                grid.contains("Substrate · asleep") && sleep_state().trim() == "suspended"
+            }),
+            "unviewed idle Haiku must sleep:\n{}\nrecord: {}\nhost log: {}",
+            deck.snapshot_grid(),
+            team::role(&deck, "worker"),
+            std::fs::read_to_string(host.join("host.log")).unwrap_or_default()
+        );
+        assert!(
+            !common::wait_until(Duration::from_secs(4), || sleep_state().trim()
+                != "suspended"),
+            "Haiku must stay asleep until delegated work arrives"
+        );
+    }
+    let (sentinel, nonce) = if sleepy {
+        (
+            "substrate-sleep-haiku-2662-cf718d.txt",
+            "SUBSTRATE_SLEEP_HAIKU_CF718D",
+        )
+    } else {
+        (SENTINEL, NONCE)
+    };
     let directive = format!(
-        "Use Bash to write exactly {NONCE} followed by a newline to {}/{SENTINEL}. Then run the dot-agent-deck work-done command with --task-id set to this deck message id and --task {NONCE}. Do not edit any other file. End your turn after reporting completion.",
+        "Use Bash to write exactly {nonce} followed by a newline to {}/{sentinel}. Then run the dot-agent-deck work-done command with --task-id set to this deck message id and --task {nonce}. Do not edit any other file. End your turn after reporting completion.",
         deck.workdir().display()
     );
     let boundary = deck.stream_text().len();
@@ -82,9 +146,23 @@ fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
     team::wait_output(&deck, &orchestrator, "HAIKU-DELEGATED", team::LIMIT);
     let task = team::messages(&deck, "worker")
         .into_iter()
-        .find(|m| m.to_string().contains(SENTINEL))
+        .find(|m| m.to_string().contains(sentinel))
         .expect("the delegate is queued");
     let task_id = task["id"].as_str().unwrap();
+    if sleepy {
+        assert!(
+            common::wait_until(team::LIMIT, || {
+                std::fs::read_to_string(host.join("e2e-sleep-state"))
+                    .unwrap_or_default()
+                    .trim()
+                    == "running"
+                    && team::role(&deck, "worker")["placement"]["link"] == "connected"
+            }),
+            "the delegate must wake Haiku before focusing its pane: {}",
+            team::role(&deck, "worker")
+        );
+        team::badge(&deck, "worker", true, "Claude Code");
+    }
     assert!(
         common::wait_until(TURN, || {
             let stream = deck.stream_text();
@@ -95,15 +173,38 @@ fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
             ) == 4
                 && team::messages(&deck, "orchestrator")
                     .iter()
-                    .any(|m| m["provenance"]["task_id"] == task_id && m.to_string().contains(NONCE))
+                    .any(|m| m["provenance"]["task_id"] == task_id && m.to_string().contains(nonce))
         }),
         "real Claude must visibly work, return to Idle and report work-done:\n{}",
         deck.snapshot_grid()
     );
-    common::wait_for_file_trimmed_eq(&deck.workdir().join(SENTINEL), NONCE, team::LIMIT)
+    common::wait_for_file_trimmed_eq(&deck.workdir().join(sentinel), nonce, team::LIMIT)
         .expect("real Haiku must write the uniquely named sentinel");
+    // Review R5-10: exactly one report for the task, and nothing of it left
+    // waiting for the worker (a batch delivered twice across the sleep would
+    // show as a second report or a copy still queued).
+    let reports = || {
+        team::messages(&deck, "orchestrator")
+            .into_iter()
+            .filter(|m| m["provenance"]["task_id"] == task_id)
+            .count()
+    };
+    assert!(
+        !common::wait_until(Duration::from_secs(5), || reports() > 1),
+        "exactly one work-done for the task: {:?}",
+        team::messages(&deck, "orchestrator")
+    );
+    assert_eq!(reports(), 1, "the report for the task arrived once");
+    assert!(
+        common::wait_until(team::LIMIT, || {
+            let inbox = &team::role(&deck, "worker")["inbox"];
+            inbox["queued"] == 0 && inbox["fetched"] == 0 && inbox["claimed"] == 0
+        }),
+        "the worker's queue is empty once the task is done: {}",
+        team::role(&deck, "worker")
+    );
     team::type_line(&deck, &orchestrator, "\"$DOT_AGENT_DECK_EXE\" inbox fetch");
-    team::wait_output(&deck, &orchestrator, NONCE, team::LIMIT);
+    team::wait_output(&deck, &orchestrator, nonce, team::LIMIT);
     assert_eq!(
         team::role(&deck, "worker")["id"],
         worker,

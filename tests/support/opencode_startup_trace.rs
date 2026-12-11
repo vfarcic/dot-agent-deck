@@ -320,7 +320,7 @@ impl StartupTrace {
             let result = runtime.block_on(async {
                 let mut stream = tokio::time::timeout(Duration::from_secs(5), async {
                     let mut stream = tokio::net::UnixStream::connect(socket).await?;
-                    let request = AttachRequest::AttachStream { id, rows: None, cols: None, geometry_updates: false, client_id: None };
+                    let request = AttachRequest::AttachStream { id, rows: None, cols: None, geometry_updates: false, client_id: None, shown: None };
                     write_frame(&mut stream, KIND_REQ, &serde_json::to_vec(&request)?).await?;
                     Ok::<_, std::io::Error>(stream)
                 }).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "passive attach deadline"))??;

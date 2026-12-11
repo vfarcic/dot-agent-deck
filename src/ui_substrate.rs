@@ -1558,11 +1558,11 @@ mod tests {
                 .join("\n")
         };
         let rows = view.entries.len();
-        assert_eq!(view.entries[rows - 1].key, "size.disk");
+        assert_eq!(view.entries[rows - 1].key, "sleep_after");
         let grid = draw(&ui);
         assert!(grid.contains("Settings file:"), "{grid}");
         assert!(
-            !grid.contains("size.disk"),
+            !grid.contains("sleep_after"),
             "the row starts below the body:\n{grid}"
         );
         for _ in 1..rows {
@@ -1571,7 +1571,7 @@ mod tests {
         }
         let grid = draw(&ui);
         assert!(
-            grid.contains("› size.disk"),
+            grid.contains("› sleep_after"),
             "the chosen row is shown:\n{grid}"
         );
         // A finished check scrolled to its verdict; Enter still shows the edit.
@@ -1580,7 +1580,7 @@ mod tests {
         let grid = draw(&ui);
         assert!(
             grid.lines()
-                .any(|line| line.contains("› size.disk") && line.contains('▏')),
+                .any(|line| line.contains("› sleep_after") && line.contains('▏')),
             "the editor is shown on its row:\n{grid}"
         );
     }

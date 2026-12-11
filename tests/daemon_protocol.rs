@@ -248,6 +248,7 @@ async fn connect_attach(server: &Server, id: &str) -> UnixStream {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         },
     )
     .await;
@@ -3447,6 +3448,7 @@ async fn attach_unknown_agent_returns_err() {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         },
     )
     .await;
@@ -3683,6 +3685,7 @@ async fn slow_client_dropped_within_bounded_time() {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         },
     )
     .await;

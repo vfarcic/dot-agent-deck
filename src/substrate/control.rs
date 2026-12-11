@@ -309,6 +309,22 @@ impl Control {
             .map_err(|s| status_error(&s))
     }
 
+    /// PRD #2662 M4: suspend the actor `actor`, returning once its snapshot
+    /// is in durable storage (`DURABILITY_MODE_SYNCHRONOUS`), so the deck
+    /// never shows an agent asleep on a snapshot that could still be lost.
+    pub async fn suspend_actor(&mut self, atespace: &str, actor: &str) -> Result<(), ControlError> {
+        self.client
+            .suspend_actor(api::SuspendActorRequest {
+                actor: Some(object_ref(atespace, actor)),
+                options: Some(api::SuspendOptions {
+                    mode: api::DurabilityMode::Synchronous as i32,
+                }),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|s| status_error(&s))
+    }
+
     /// Resume the actor `actor`.
     pub async fn resume_actor(&mut self, atespace: &str, actor: &str) -> Result<(), ControlError> {
         self.client

@@ -52,6 +52,7 @@ impl CprAnswerer {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         let payload = serde_json::to_vec(&request).unwrap();
         let mut header = [0u8; 5];

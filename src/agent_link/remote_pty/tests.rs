@@ -1894,6 +1894,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         Arc::new(std::sync::Mutex::new(None)),
         None,
         false,
+        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -2065,6 +2066,7 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
         Arc::new(std::sync::Mutex::new(None)),
         None,
         false,
+        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2125,6 +2127,7 @@ fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
         Arc::new(std::sync::Mutex::new(None)),
         None,
         false,
+        None,
     )
     .expect("the session opens");
     session.core.link_version.store(3, Ordering::SeqCst);
@@ -2136,4 +2139,771 @@ fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
         "the refused role raised the session's need"
     );
     session.end();
+}
+
+/// PRD #2662 M4: a [`crate::agent_link::transport::Sleeper`] that records its
+/// calls in order, can hold a suspend until the test lets it go, and fails a
+/// suspend or a resume with the reason the test sets.
+#[derive(Debug)]
+struct FakeSleeper {
+    calls: std::sync::Mutex<Vec<&'static str>>,
+    /// Permits a suspend waits for; [`FakeSleeper::new`] gives it plenty.
+    gate: tokio::sync::Semaphore,
+    fail_suspend: std::sync::Mutex<Option<String>>,
+    fail_resume: std::sync::Mutex<Option<String>>,
+    hints: std::sync::Mutex<Vec<crate::agent_link::transport::SuspendHint>>,
+}
+
+impl FakeSleeper {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+            gate: tokio::sync::Semaphore::new(1 << 20),
+            fail_suspend: std::sync::Mutex::new(None),
+            fail_resume: std::sync::Mutex::new(None),
+            hints: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls().iter().filter(|c| **c == call).count()
+    }
+
+    /// Hold every later suspend until [`Self::release`].
+    fn close_gate(&self) {
+        let open = self.gate.available_permits();
+        self.gate.forget_permits(open);
+    }
+
+    fn release(&self) {
+        self.gate.add_permits(1 << 20);
+    }
+}
+
+impl crate::agent_link::transport::Sleeper for FakeSleeper {
+    fn suspend(
+        &self,
+        hint: crate::agent_link::transport::SuspendHint,
+    ) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("suspend-start");
+            self.hints.lock().unwrap().push(hint);
+            let _permit = self.gate.acquire().await.expect("the gate stays open");
+            self.calls.lock().unwrap().push("suspend-end");
+            match self.fail_suspend.lock().unwrap().clone() {
+                Some(why) => Err(why),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn resume(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("resume");
+            match self.fail_resume.lock().unwrap().clone() {
+                Some(why) => Err(why),
+                None => Ok(()),
+            }
+        })
+    }
+}
+
+/// A direct host's transport that counts its dials.
+#[derive(Debug)]
+struct CountingDials {
+    inner: DirectTransport,
+    dials: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::agent_link::transport::LinkTransport for CountingDials {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        "counting".into()
+    }
+}
+
+/// A launch on `served`'s host that sleeps by `sleeper`, counting its dials.
+fn sleeping_launch(
+    served: &Served,
+    sleeper: &Arc<FakeSleeper>,
+    cleaned: &Arc<AtomicBool>,
+) -> (RemoteLaunch, Arc<CountingDials>) {
+    let transport = Arc::new(CountingDials {
+        inner: DirectTransport::Unix(served.socket.clone()),
+        dials: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let cleaned = Arc::clone(cleaned);
+    let launch = RemoteLaunch::new(
+        Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::LinkTransport>,
+        false,
+        None,
+        Box::new(move || cleaned.store(true, Ordering::SeqCst)),
+    )
+    .with_sleeper(Arc::clone(sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>);
+    (launch, transport)
+}
+
+/// Wait until `launch`'s link reads `state`.
+fn wait_link(launch: &RemoteLaunch, state: super::LinkState) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while launch.link_state() != state {
+        assert!(
+            Instant::now() < deadline,
+            "the link never read {state:?}: {:?}",
+            launch.link_state()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Wait until `sleeper` has made `n` calls of `call`.
+fn wait_calls(sleeper: &FakeSleeper, call: &str, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sleeper.count(call) < n {
+        assert!(
+            Instant::now() < deadline,
+            "no {n} {call}: {:?}",
+            sleeper.calls()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep through a fake sleeper, ask it to sleep, then wake it by mail, by typing, while its suspend is still running, after a failed suspend, and after a failed resume. The link reads asleep and dials nothing while it sleeps, a wake resumes only after the suspend returned and then reconnects, a failed suspend leaves it awake, a failed resume shows `wake failed` with its reason and a line in the pane, and a person's retry goes at once while mail's waits out the backoff.
+#[spec("substrate/sleep/003")]
+#[test]
+fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    assert!(!launch.try_sleep(), "a launch not started cannot sleep");
+    let crate::agent_pty::AgentPty {
+        child,
+        mut writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+
+    // Asleep: no dial for as long as it sleeps.
+    assert!(launch.try_sleep(), "a connected, idle link may sleep");
+    wait_link(&launch, LinkState::Asleep);
+    assert_eq!(launch.view().badge(), "Substrate · asleep");
+    assert!(!launch.try_sleep(), "a sleeping link is not asked again");
+    let dials = transport.dials.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        transport.dials.load(Ordering::SeqCst),
+        dials,
+        "no dial while asleep"
+    );
+    assert_eq!(sleeper.calls(), ["suspend-start", "suspend-end"]);
+
+    // Mail wakes it: resume, then a dial.
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(
+        sleeper.calls(),
+        ["suspend-start", "suspend-end", "resume"],
+        "one resume, after the suspend"
+    );
+    assert!(
+        transport.dials.load(Ordering::SeqCst) > dials,
+        "it dials again"
+    );
+
+    // Typing wakes it, and the keystrokes arrive after the wake.
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    writer.write_all(b"typed-while-asleep\n").unwrap();
+    wait_link(&launch, LinkState::Connected);
+    read_until(&mut *reader, &mut seen, "typed-while-asleep");
+    assert_eq!(sleeper.count("resume"), 2);
+
+    // A wake during the suspend resumes only once the suspend returned.
+    sleeper.close_gate();
+    assert!(launch.try_sleep());
+    wait_calls(&sleeper, "suspend-start", 3);
+    launch.wake(WakeTrigger::Delivery);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        sleeper.count("resume"),
+        2,
+        "no resume before the suspend returned"
+    );
+    sleeper.release();
+    wait_calls(&sleeper, "resume", 3);
+    wait_link(&launch, LinkState::Connected);
+    let calls = sleeper.calls();
+    assert_eq!(
+        &calls[calls.len() - 3..],
+        ["suspend-start", "suspend-end", "resume"]
+    );
+
+    // A failed suspend leaves it awake, with no resume.
+    *sleeper.fail_suspend.lock().unwrap() = Some("the snapshot failed".into());
+    assert!(launch.try_sleep());
+    wait_calls(&sleeper, "suspend-end", 4);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(sleeper.count("resume"), 3, "nothing to resume");
+    assert_eq!(launch.view().wake_error, None);
+    *sleeper.fail_suspend.lock().unwrap() = None;
+
+    // A failed resume: `wake failed`, its reason, and a line in the pane.
+    *sleeper.fail_resume.lock().unwrap() = Some("the cluster has no room for the agent".into());
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::WakeFailed);
+    let view = launch.view();
+    assert_eq!(view.badge(), "Substrate · wake failed");
+    assert_eq!(
+        view.wake_error.as_deref(),
+        Some("the cluster has no room for the agent")
+    );
+    read_until(
+        &mut *reader,
+        &mut seen,
+        "the agent could not be woken: the cluster has no room for the agent",
+    );
+    let resumes = sleeper.count("resume");
+
+    // Mail inside the backoff does not retry; a person does, at once.
+    launch.wake(WakeTrigger::Delivery);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        sleeper.count("resume"),
+        resumes,
+        "mail waits out the backoff"
+    );
+    launch.wake(WakeTrigger::Person);
+    wait_calls(&sleeper, "resume", resumes + 1);
+    wait_link(&launch, LinkState::WakeFailed);
+
+    // Past the backoff, mail retries, and a resume that works reconnects.
+    *sleeper.fail_resume.lock().unwrap() = None;
+    std::thread::sleep(super::WAKE_RETRY_MAX + Duration::from_millis(100));
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(launch.view().wake_error, None);
+    drop((child, writer, reader));
+}
+
+/// Scenario: Put an agent on an in-process host to sleep through a fake sleeper, then stop it, and separately restart a sleeping agent while a restart holds its session. The stop ends the agent at once without waking the host and the session's cleanup runs; the restart wakes the host, and the next generation runs on it.
+#[spec("substrate/sleep/004")]
+#[test]
+fn sleep_004_a_stop_while_asleep_does_not_wake_and_a_restart_does() {
+    use super::LinkState;
+    // A stop: the generation ends now, with no resume, and the cleanup runs.
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    let session = launch.session.lock().unwrap().upgrade().unwrap();
+    let asked = Instant::now();
+    assert!(session.signal(1, libc::SIGTERM));
+    let status = child.try_wait().unwrap().expect("ended at once");
+    assert!(
+        asked.elapsed() < super::KILL_CONFIRM_LIMIT,
+        "no wait for a confirmation"
+    );
+    assert!(!status.success(), "{status:?}");
+    drop(session);
+    drop((child, reader));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert_eq!(super::wait_for_cleanups(deadline), 0);
+    assert!(cleaned.load(Ordering::SeqCst), "the cleanup ran");
+    assert_eq!(sleeper.count("resume"), 0, "a stop does not wake the agent");
+
+    // A restart: the hold makes the signal a wake, and the next generation
+    // runs on the woken host.
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        process_group,
+        ..
+    } = launch
+        .start(start_command("echo first-generation; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "first-generation");
+    wait_link(&launch, LinkState::Connected);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    let hold = launch.hold().expect("a sleeping session can be held");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    wait_calls(&sleeper, "resume", 1);
+    drop((child, reader));
+    let crate::agent_pty::AgentPty {
+        child, mut reader, ..
+    } = launch
+        .start(start_command("echo second-generation; exec cat"))
+        .expect("the next generation starts on the woken host");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "second-generation");
+    wait_link(&launch, LinkState::Connected);
+    assert!(!cleaned.load(Ordering::SeqCst));
+    drop(hold);
+    drop((child, reader));
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep, let it be quiet, and then wake it while it is awake, as showing its pane or mail does; separately, end its generation while a restart holds the session, put the session to sleep, and start the next generation. The wake restarts its quiet time, so a sleep due before it is not taken; the new generation wakes the sleeping host and runs on it.
+#[spec("substrate/sleep/018")]
+#[test]
+fn sleep_018_a_wake_or_a_restart_counts_as_activity() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        mut child,
+        mut reader,
+        process_group,
+        ..
+    } = launch
+        .start(start_command("echo first-generation; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "first-generation");
+    wait_link(&launch, LinkState::Connected);
+
+    // Review R5-1: a wake of an awake agent is activity.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(launch.quiet_for().unwrap() >= Duration::from_millis(500));
+    launch.wake(WakeTrigger::Person);
+    assert!(
+        launch.quiet_for().unwrap() < Duration::from_millis(300),
+        "a shown pane restarts the quiet time: {:?}",
+        launch.quiet_for()
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    launch.wake(WakeTrigger::Delivery);
+    assert!(
+        launch.quiet_for().unwrap() < Duration::from_millis(300),
+        "mail on its way restarts it too: {:?}",
+        launch.quiet_for()
+    );
+
+    // Review R5-1: a woken host's quiet time starts when it is awake.
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    std::thread::sleep(Duration::from_millis(500));
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Connected);
+    assert!(
+        launch.quiet_for().unwrap() < Duration::from_millis(400),
+        "{:?}",
+        launch.quiet_for()
+    );
+
+    // Review R5-7: the old generation is gone, the session sleeps, and the
+    // restart's next generation wakes it.
+    let hold = launch.hold().expect("held for the restart");
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    drop((child, reader));
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    let resumes = sleeper.count("resume");
+    let crate::agent_pty::AgentPty {
+        child, mut reader, ..
+    } = launch
+        .start(start_command("echo second-generation; exec cat"))
+        .expect("the next generation starts");
+    wait_calls(&sleeper, "resume", resumes + 1);
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "second-generation");
+    wait_link(&launch, LinkState::Connected);
+    drop(hold);
+    drop((child, reader));
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep, and have the deck decide it may sleep, then, before the deck asks, show its pane, hand it mail, hide its pane, or type into it. Each of those refuses the sleep decided before it, and nothing is suspended; a decision with nothing happening since is taken, and the agent sleeps.
+#[spec("substrate/sleep/021")]
+#[test]
+fn sleep_021_a_sleep_decided_before_activity_is_refused() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        mut writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+
+    let mark = launch.activity_mark().expect("running");
+    launch.wake(WakeTrigger::Person);
+    assert!(!launch.try_sleep_since(mark), "a pane shown since");
+    let mark = launch.activity_mark().unwrap();
+    launch.wake(WakeTrigger::Delivery);
+    assert!(!launch.try_sleep_since(mark), "mail since");
+    let mark = launch.activity_mark().unwrap();
+    launch.note_activity();
+    assert!(!launch.try_sleep_since(mark), "a pane hidden since");
+    let mark = launch.activity_mark().unwrap();
+    writer.write_all(b"typed\n").unwrap();
+    read_until(&mut *reader, &mut seen, "typed");
+    assert!(!launch.try_sleep_since(mark), "keystrokes since");
+    assert_eq!(sleeper.count("suspend-start"), 0, "nothing was suspended");
+    assert_eq!(launch.link_state(), LinkState::Connected);
+
+    let mark = launch.activity_mark().unwrap();
+    assert!(launch.try_sleep_since(mark), "nothing since");
+    wait_link(&launch, LinkState::Asleep);
+    assert_eq!(sleeper.count("suspend-end"), 1);
+    drop((child, writer, reader));
+}
+
+/// Wait until `cond` holds, or fail with `what`.
+fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !cond() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An agent on an in-process host whose launch can sleep, with a daemon hook
+/// socket that holds every connection it is given and never answers on its
+/// own, and two relays inside the generation: one for a waiter, one for a
+/// command, each with its own opener.
+struct WaiterRig {
+    // Dropped in this order: the agent, its launch, then the host's dir.
+    _pty: (
+        Box<dyn portable_pty::Child + Send + Sync>,
+        Box<dyn std::io::Write + Send>,
+        Box<dyn std::io::Read + Send>,
+    ),
+    launch: RemoteLaunch,
+    held: Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    waiter_relay: std::path::PathBuf,
+    command_relay: std::path::PathBuf,
+    waiter_pid: u32,
+    command_pid: u32,
+    _served: Served,
+}
+
+const WAIT_LINE: &[u8] =
+    b"{\"message_type\":\"inbox_receipt_wait\",\"mode\":\"once\",\"component\":\"claude_waiter\"}\n";
+const REGISTERED_LINE: &[u8] =
+    b"{\"registered\":{\"rx\":1,\"slot\":\"claude_waiter\",\"keepalive_ms\":30000}}\n";
+
+fn waiter_rig() -> WaiterRig {
+    use super::LinkState;
+    let served = serve_host();
+    let daemon_hooks = served.dir.path().join("daemon-hook.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&daemon_hooks).unwrap();
+    let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let held_by = Arc::clone(&held);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            held_by.lock().unwrap().push(stream);
+        }
+    });
+    let sleeper = FakeSleeper::new();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        Some(daemon_hooks),
+        Box::new(|| {}),
+    )
+    .with_sleeper(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>);
+    let waiter_relay = served.dir.path().join("waiter-hook.sock");
+    let command_relay = served.dir.path().join("command-hook.sock");
+    let hook = served.dir.path().join("run").join("h.sock");
+    let command = format!(
+        "{}w=$!; {}c=$!; echo \"waiter=$w command=$c\"; echo ready; exec cat",
+        crate::agent_host::test_support::relays(&[(&waiter_relay, &hook)]),
+        crate::agent_host::test_support::relays(&[(&command_relay, &hook)]),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: Some("claude_code".into()),
+            command: Some(command),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: vec![
+                ("DOT_AGENT_DECK_PANE_ID".into(), "remote-1".into()),
+                ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), "t".into()),
+            ],
+            rows: 24,
+            cols: 80,
+            role: None,
+            receipt_spool: None,
+        })
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        child,
+        mut reader,
+        writer,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    let pid_of = |name: &str| -> u32 {
+        let at = seen.find(&format!("{name}=")).expect("the relay pids") + name.len() + 1;
+        seen[at..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (waiter_pid, command_pid) = (pid_of("waiter"), pid_of("command"));
+    WaiterRig {
+        _pty: (child, writer, reader),
+        launch,
+        held,
+        waiter_relay,
+        command_relay,
+        waiter_pid,
+        command_pid,
+        _served: served,
+    }
+}
+
+impl WaiterRig {
+    /// Open a waiter's connection as Claude Code's native waiter does, and
+    /// wait until it reaches the daemon's socket.
+    fn park_waiter(&self) -> std::os::unix::net::UnixStream {
+        let mut waiter = crate::agent_host::test_support::connect_blocking(&self.waiter_relay);
+        waiter.write_all(WAIT_LINE).unwrap();
+        let n = self.held.lock().unwrap().len() + 1;
+        wait_for("the waiter reaches the daemon's socket", || {
+            self.held.lock().unwrap().len() >= n
+        });
+        waiter
+    }
+
+    /// The daemon's inbox answers the waiter it holds first: admitted.
+    fn admit_waiter(&self) {
+        self.held.lock().unwrap()[0]
+            .write_all(REGISTERED_LINE)
+            .unwrap();
+    }
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep, and from inside it open a hook connection that asks the deck for an inbox waiter (`inbox_receipt_wait`), as Claude Code's native waiter does after every turn, and leave it parked. Until the deck's inbox answers with a registration the connection counts as a command in flight; once it is admitted, the link does not read busy and names the waiter's process (as the host attested it) as the deck's own; a second connection carrying an ordinary command and held open does make the link busy, and its process is not named.
+#[spec("substrate/sleep/015")]
+#[test]
+fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
+    let rig = waiter_rig();
+    let launch = &rig.launch;
+    assert!(!launch.link_busy(), "nothing open yet");
+
+    // The waiter parks. Review A5-2: asking is not being admitted.
+    let waiter = rig.park_waiter();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        launch.link_busy(),
+        "a waiter the deck has not admitted is a command in flight"
+    );
+    assert!(
+        launch.deck_waiter_pids().is_empty(),
+        "nothing is vouched for before the deck admits the waiter: {:?}",
+        launch.deck_waiter_pids()
+    );
+
+    // Admitted, it is the agent waiting for mail, not its work.
+    rig.admit_waiter();
+    wait_for("an admitted waiter does not keep the link busy", || {
+        !launch.link_busy()
+    });
+    wait_for("the link names the waiter", || {
+        launch.deck_waiter_pids().contains(&rig.waiter_pid)
+    });
+    assert!(
+        !launch.deck_waiter_pids().contains(&rig.command_pid),
+        "only the waiter is named: {:?}",
+        launch.deck_waiter_pids()
+    );
+
+    // A command in flight still does, and is not the deck's waiter.
+    let mut busy = crate::agent_host::test_support::connect_blocking(&rig.command_relay);
+    busy.write_all(b"{\"message_type\":\"list_targets\"}\n")
+        .unwrap();
+    wait_for("the command reaches the daemon's socket", || {
+        rig.held.lock().unwrap().len() == 2
+    });
+    wait_for("a command in flight makes the link busy", || {
+        launch.link_busy()
+    });
+    assert!(
+        !launch.deck_waiter_pids().contains(&rig.command_pid),
+        "a command's opener is never the waiter: {:?}",
+        launch.deck_waiter_pids()
+    );
+    drop(busy);
+    rig.held.lock().unwrap().remove(1);
+    wait_for("the command's end frees the link", || !launch.link_busy());
+
+    // The daemon's side of the waiter ends (superseded, say): it vouches
+    // for nothing any more.
+    rig.held.lock().unwrap().remove(0);
+    wait_for("an ended waiter is not named", || {
+        launch.deck_waiter_pids().is_empty()
+    });
+    drop(waiter);
+}
+
+/// Scenario: Park and admit Claude Code's native inbox waiter on an agent whose launch can sleep, let the pane stay quiet, then let the waiter's connection end, as its five-minute lifetime ends it. The agent's quiet time keeps counting through the waiter's end, so the end does not push its sleep out by another delay.
+#[spec("substrate/sleep/023")]
+#[test]
+fn sleep_023_the_end_of_the_decks_own_waiter_is_not_activity() {
+    let rig = waiter_rig();
+    let launch = &rig.launch;
+    let waiter = rig.park_waiter();
+    rig.admit_waiter();
+    wait_for("the waiter is admitted", || {
+        launch.deck_waiter_pids().contains(&rig.waiter_pid)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let before = launch.quiet_for().expect("running");
+    assert!(before >= Duration::from_millis(600), "{before:?}");
+    // The host ends the waiter's connection, as its lifetime ends it.
+    drop(waiter);
+    std::thread::sleep(Duration::from_millis(300));
+    rig.held.lock().unwrap().clear();
+    wait_for("the waiter's connection is gone", || {
+        launch.deck_waiter_pids().is_empty() && !launch.link_busy()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let after = launch.quiet_for().expect("running");
+    assert!(
+        after >= before,
+        "the waiter's end restarted the quiet time: {before:?} then {after:?}"
+    );
+}
+
+/// A transport whose dial never finishes: the session it serves never
+/// pumps, so nothing but the test drives its sleep.
+#[derive(Debug)]
+struct NeverDials;
+
+impl crate::agent_link::transport::LinkTransport for NeverDials {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(std::future::pending())
+    }
+
+    fn describe(&self) -> String {
+        "never".into()
+    }
+}
+
+/// Scenario: Ask an agent's link to sleep while a frame the host sent just before the ask (a hook event, a line of output, or a `dot-agent-deck` command opening) has been taken off the connection but not yet handled. The link does not suspend the host: it stays awake, because something happened since the sleep was decided.
+#[spec("substrate/sleep/024")]
+#[test]
+fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
+    use super::{Inlet, LinkSession, LinkState, Slept};
+    use crate::agent_link::frame::{ConnKind, Event, Sequenced};
+    use crate::agent_link::session::{self, Inbound};
+    let admitted = [
+        Inbound::Seq(Sequenced::Event(Event::hook(
+            1,
+            b"{\"status\":\"working\"}\n",
+        ))),
+        Inbound::Seq(Sequenced::Out {
+            generation: 1,
+            bytes: b"working\r\n".to_vec(),
+        }),
+        Inbound::Seq(Sequenced::ConnOpen {
+            conn: 7,
+            kind: ConnKind::Hook,
+            generation: 1,
+        }),
+    ];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for frame in admitted {
+        let sleeper = FakeSleeper::new();
+        let session = LinkSession::open(
+            Arc::new(NeverDials),
+            None,
+            None,
+            Box::new(|| {}),
+            (24, 80),
+            Arc::new(std::sync::Mutex::new(None)),
+            None,
+            false,
+            Some(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>),
+        )
+        .expect("a session");
+        let core = Arc::clone(&session.core);
+        core.set_link(LinkState::Connected);
+        assert!(
+            core.ask_sleep(core.activity_mark()),
+            "nothing happened since the decision"
+        );
+        // The pump admitted `frame` and stopped for the sleep; the consumer
+        // has not run yet.
+        let (tx, rx) = session::deliver_queue();
+        tx.try_send(frame.clone()).unwrap();
+        let inlet = Inlet::new(rx);
+        // Asleep, it would wait for a wake: bounded, so a sleep fails here.
+        let slept = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), core.sleep_and_wake(&inlet)).await
+        });
+        assert_eq!(
+            sleeper.calls(),
+            Vec::<&str>::new(),
+            "{frame:?} was admitted before the sleep was taken: nothing is suspended"
+        );
+        assert!(
+            matches!(slept, Ok(Slept::Awake)),
+            "{frame:?}: the link stays awake"
+        );
+        session.end();
+    }
 }

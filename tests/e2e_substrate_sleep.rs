@@ -1,0 +1,466 @@
+#![cfg(all(feature = "e2e", unix))]
+
+//! PRD #2662 M4: an agent on a host that can sleep, through a real daemon on
+//! the direct transport with the stand-in suspend switched on
+//! (`DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP=1`). The stand-in stops the agent's
+//! process group and its host with `SIGSTOP` and records `suspended` in the
+//! host directory's `e2e-sleep-state`; a wake continues them and records
+//! `running`.
+
+dot_agent_deck_test_harness::link!();
+
+// Shared with `e2e_substrate_agent.rs`, which uses the helpers this file
+// does not.
+#[allow(dead_code)]
+#[path = "support/substrate_agent.rs"]
+mod substrate_agent;
+
+#[allow(dead_code)]
+#[path = "support/substrate_team.rs"]
+mod team;
+
+use std::path::Path;
+use std::time::Duration;
+
+use dot_agent_deck::agent_link::direct::{RESUME_FAIL_FILE, SLEEP_STATE_FILE};
+use dot_agent_deck::agent_pty::{AgentRecord, LinkView};
+use dot_agent_deck::daemon_client::{AttachConnection, DaemonClient, StartAgentOptions};
+use dot_agent_deck::event::AgentType;
+use dot_agent_deck::inbox_hub::PostOrigin;
+use spec::spec;
+use substrate_agent::*;
+
+/// The delay before an idle, unviewed agent sleeps, for these tests.
+const SLEEP_AFTER_MS: u64 = 1500;
+
+/// Longer than the delay plus a few monitor ticks: what "it did not sleep"
+/// waits for.
+const PAST_THE_DELAY: Duration = Duration::from_millis(SLEEP_AFTER_MS * 3);
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// A shell agent that reports itself idle at once and then does what it is
+/// typed: `fetch` reads its mail, `background` starts a command in a session
+/// of its own (as Claude Code runs a Bash-tool command) and records its pid.
+const STAND_IN: &str = r#"stty -echo
+printf 'READY\n'
+"$DOT_AGENT_DECK_EXE" agent-event --type finished
+while IFS= read -r line; do
+    printf 'INPUT:%s\n' "$line"
+    case "$line" in
+        fetch)
+            "$DOT_AGENT_DECK_EXE" inbox fetch
+            "$DOT_AGENT_DECK_EXE" agent-event --type finished
+            ;;
+        background)
+            setsid sh -c 'printf "%s\n" "$$" > "$FIXTURE/bg.pid"; exec sleep 300' </dev/null >/dev/null 2>&1 &
+            while [ ! -s "$FIXTURE/bg.pid" ]; do sleep 0.02; done
+            printf 'BACKGROUND:started\n'
+            "$DOT_AGENT_DECK_EXE" agent-event --type finished
+            ;;
+    esac
+done
+"#;
+
+fn spawn_daemon() -> common::DaemonProc {
+    common::spawn_daemon_serve_with_env(
+        None,
+        "0",
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all"),
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1"),
+            (
+                "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
+                &SLEEP_AFTER_MS.to_string(),
+            ),
+            ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
+        ],
+    )
+}
+
+fn start(daemon: &common::DaemonProc, fixture: &Path, pane: &str) -> String {
+    let script = fixture.join("stand-in.sh");
+    std::fs::write(&script, STAND_IN).unwrap();
+    runtime()
+        .block_on(
+            DaemonClient::new(daemon.attach_socket.clone()).start_agent(StartAgentOptions {
+                command: Some(format!(
+                    "sh {}",
+                    shlex::try_quote(&script.to_string_lossy()).unwrap()
+                )),
+                cwd: Some(fixture.to_string_lossy().into()),
+                agent_type: Some(AgentType::Pi),
+                env: vec![
+                    ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
+                    ("FIXTURE".into(), fixture.to_string_lossy().into()),
+                ],
+                ..Default::default()
+            }),
+        )
+        .expect("start the direct-host pane")
+}
+
+fn sleep_state(host: &Path) -> String {
+    std::fs::read_to_string(host.join(SLEEP_STATE_FILE))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn wait_sleep_state(host: &Path, want: &str, limit: Duration, what: &str) {
+    assert!(
+        common::wait_until(limit, || sleep_state(host) == want),
+        "{what}: e2e-sleep-state is {:?}, not {want:?}; status: {}; host log: {}",
+        sleep_state(host),
+        status(host),
+        std::fs::read_to_string(host.join("host.log")).unwrap_or_default()
+    );
+}
+
+fn record(rt: &tokio::runtime::Runtime, client: &DaemonClient, id: &str) -> AgentRecord {
+    rt.block_on(client.list_agents())
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == id)
+        .expect("the agent is listed")
+}
+
+fn link_of(record: &AgentRecord) -> Option<LinkView> {
+    record.placement.as_ref().map(|p| p.link)
+}
+
+/// Read the pane's output until `marker`, through an attach that does not
+/// show the pane.
+fn read_until(
+    rt: &tokio::runtime::Runtime,
+    attached: &mut AttachConnection,
+    seen: &mut String,
+    marker: &str,
+) {
+    rt.block_on(output_until(attached, seen, marker));
+}
+
+/// Kills the stand-in's background command, which outlives the pane, when
+/// the test ends however it ends.
+struct KillBackground(std::path::PathBuf);
+
+impl Drop for KillBackground {
+    fn drop(&mut self) {
+        if let Some(pid) = std::fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            // SAFETY: a plain signal to a pid this test's agent recorded.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Scenario: Start a shell agent in Substrate (the direct host with the stand-in suspend) that reports itself idle, with only a hidden viewer on its pane. Once it has been quiet past the delay it sleeps: its host is suspended, the deck lists its link as asleep, and the host sees no new attach. Mail posted to the pane wakes it, and typing `fetch` reads the mail. Left alone it sleeps again, and showing the pane wakes it and keeps it awake.
+#[spec("substrate/sleep/008")]
+#[test]
+fn sleep_008_an_idle_unviewed_agent_sleeps_and_mail_or_showing_it_wakes_it() {
+    let fixture = common::harness_tempdir().unwrap();
+    let daemon = spawn_daemon();
+    let pane = "substrate-sleep-008";
+    let id = start(&daemon, fixture.path(), pane);
+    let host = host_dir(&daemon.home, pane);
+    let _host_log = HostLogOnPanic(host.clone());
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    let mut hidden = rt
+        .block_on(client.attach_as_viewer_shown(&id, (24, 100), false))
+        .expect("attach without showing the pane");
+    let token = hidden.viewer().expect("a viewer").to_string();
+    let mut output = String::new();
+    read_until(&rt, &mut hidden, &mut output, "READY");
+
+    wait_sleep_state(&host, "suspended", LIMIT, "an idle, unviewed agent sleeps");
+    let asleep = status(&host);
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::Asleep)),
+        "the deck lists the link as asleep: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    assert!(
+        !common::wait_until(PAST_THE_DELAY, || sleep_state(&host) != "suspended"
+            || status(&host)["attaches"] != asleep["attaches"]),
+        "it stays asleep, and nothing dials a sleeping host: e2e-sleep-state {:?}, status {}",
+        sleep_state(&host),
+        status(&host)
+    );
+
+    let sentinel = "sleep-008-mail-body";
+    rt.block_on(client.post_message(pane, None, "wake up", sentinel, None, PostOrigin::Seed))
+        .expect("post mail");
+    wait_sleep_state(&host, "running", LIMIT, "mail wakes it");
+    wait_status(&host, "the daemon attaches to the woken host", |s| {
+        s["attached"] == true && s["attaches"].as_u64() > asleep["attaches"].as_u64()
+    });
+    rt.block_on(hidden.write_input(b"fetch\n")).unwrap();
+    read_until(&rt, &mut hidden, &mut output, sentinel);
+
+    wait_sleep_state(
+        &host,
+        "suspended",
+        LIMIT,
+        "with its mail read, it sleeps again",
+    );
+    assert_eq!(
+        rt.block_on(client.set_viewer_shown(&id, &token, true))
+            .unwrap(),
+        dot_agent_deck::daemon_client::ShownReport::Recorded
+    );
+    wait_sleep_state(&host, "running", LIMIT, "showing the pane wakes it");
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::Connected)),
+        "the badge clears: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    assert!(
+        !common::wait_until(PAST_THE_DELAY, || sleep_state(&host) != "running"),
+        "a shown pane keeps its agent awake: e2e-sleep-state {:?}",
+        sleep_state(&host)
+    );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// Scenario: Start a shell agent in Substrate that reports itself idle, then type `background` so it starts `sleep 300` in a session of its own and reports idle again, with no client showing its pane. It stays awake well past the delay while that command runs; once the command is killed, it sleeps.
+#[spec("substrate/sleep/010")]
+#[test]
+fn sleep_010_a_command_in_its_own_session_keeps_the_agent_awake() {
+    let fixture = common::harness_tempdir().unwrap();
+    let _background = KillBackground(fixture.path().join("bg.pid"));
+    let daemon = spawn_daemon();
+    let pane = "substrate-sleep-010";
+    let id = start(&daemon, fixture.path(), pane);
+    let host = host_dir(&daemon.home, pane);
+    let _host_log = HostLogOnPanic(host.clone());
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    let mut hidden = rt
+        .block_on(client.attach_as_viewer_shown(&id, (24, 100), false))
+        .expect("attach without showing the pane");
+    let mut output = String::new();
+    read_until(&rt, &mut hidden, &mut output, "READY");
+    // The first idle is the baseline; typing wakes it if it already slept.
+    rt.block_on(hidden.write_input(b"background\n")).unwrap();
+    read_until(&rt, &mut hidden, &mut output, "BACKGROUND:started");
+    let pid: i32 = std::fs::read_to_string(fixture.path().join("bg.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    assert!(
+        !common::wait_until(PAST_THE_DELAY, || sleep_state(&host) == "suspended"),
+        "a command the agent started in its own session keeps it awake"
+    );
+
+    // SAFETY: a plain signal to the pid the agent recorded.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    wait_sleep_state(
+        &host,
+        "suspended",
+        LIMIT,
+        "with the command gone, the agent sleeps",
+    );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// Scenario: Start a shell agent in Substrate that reports itself idle, with only a hidden viewer, and make the stand-in cluster refuse to resume it ("the cluster has no room for the agent"). Once it sleeps, mail asks it to wake and the wake fails: the deck lists it as `wake failed` with that reason, and the pane says the agent could not be woken and that typing tries again. With the cluster able to take it back, typing a line wakes it, the badge clears, and the line reaches the agent.
+#[spec("substrate/sleep/011")]
+#[test]
+fn sleep_011_a_failed_wake_says_why_and_typing_tries_again() {
+    let fixture = common::harness_tempdir().unwrap();
+    let daemon = spawn_daemon();
+    let pane = "substrate-sleep-011";
+    let id = start(&daemon, fixture.path(), pane);
+    let host = host_dir(&daemon.home, pane);
+    let _host_log = HostLogOnPanic(host.clone());
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    let mut hidden = rt
+        .block_on(client.attach_as_viewer_shown(&id, (24, 100), false))
+        .expect("attach without showing the pane");
+    let mut output = String::new();
+    read_until(&rt, &mut hidden, &mut output, "READY");
+
+    let why = "the cluster has no room for the agent";
+    std::fs::write(host.join(RESUME_FAIL_FILE), why).unwrap();
+    wait_sleep_state(&host, "suspended", LIMIT, "an idle, unviewed agent sleeps");
+
+    rt.block_on(client.post_message(
+        pane,
+        None,
+        "wake up",
+        "sleep-011-mail-body",
+        None,
+        PostOrigin::Seed,
+    ))
+    .expect("post mail");
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::WakeFailed)),
+        "a wake the cluster refuses reads wake failed: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    let placement = record(&rt, &client, &id).placement.expect("a placement");
+    assert_eq!(placement.badge(), "Substrate · wake failed");
+    assert_eq!(placement.wake_error.as_deref(), Some(why));
+    read_until(
+        &rt,
+        &mut hidden,
+        &mut output,
+        &format!("the agent could not be woken: {why}. Type in the pane to try again."),
+    );
+    assert_eq!(sleep_state(&host), "suspended", "the agent is still asleep");
+
+    std::fs::remove_file(host.join(RESUME_FAIL_FILE)).unwrap();
+    rt.block_on(hidden.write_input(b"retry-011\n")).unwrap();
+    wait_sleep_state(&host, "running", LIMIT, "typing tries again and wakes it");
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::Connected)),
+        "the badge clears: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    read_until(&rt, &mut hidden, &mut output, "INPUT:retry-011");
+    assert_eq!(
+        record(&rt, &client, &id)
+            .placement
+            .and_then(|p| p.wake_error),
+        None,
+        "the reason goes with the failure"
+    );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// Scenario: Open a mixed team in the attached TUI and leave its idle Substrate worker undrawn until its card says asleep and its host is suspended. Showing it wakes it and keeps it awake; input sent while it sleeps arrives once, and a refused wake displays its reason in the card and pane. Remove the refusal and type through the TUI to retry, checking the worker received each line exactly once.
+#[spec("substrate/sleep/009")]
+#[test]
+fn sleep_009_the_tui_shows_sleep_wake_failure_and_lossless_input() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(220, 60)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1")
+        .with_env(
+            "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
+            SLEEP_AFTER_MS.to_string(),
+        )
+        .with_env("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let receipts = deck.workdir().join("sleep-009-inputs.txt");
+    let idle = r#"printf '{"hook_event_name":"Stop","session_id":"sleep-009-%s","cwd":"%s","last_assistant_message":"idle"}' "$DOT_AGENT_DECK_AGENT_ID" "$PWD" | "$DOT_AGENT_DECK_EXE" hook --agent claude-code"#;
+    let script = format!(
+        "stty -echo; printf 'SLEEP-009-READY\\n'; {idle}; \
+         while IFS= read -r line; do printf '%s\\n' \"$line\" >> {}; printf 'RECEIVED:%s\\n' \"$line\"; \
+         {idle}; done",
+        shlex::try_quote(&receipts.to_string_lossy()).unwrap()
+    );
+    let command = format!("exec sh -c {}", shlex::try_quote(&script).unwrap());
+    team::configure(&deck, &command, false);
+    let orchestrator = team::start(&deck, "orchestrator", &team::shell_command());
+    team::wait_output(&deck, &orchestrator, "TEAM-READY:", LIMIT);
+    let worker = team::start(&deck, "worker", &command);
+    team::wait_output(&deck, &worker, "SLEEP-009-READY", LIMIT);
+    let host = std::path::PathBuf::from(
+        std::fs::read_to_string(deck.workdir().join("state/sd/worker.current"))
+            .unwrap()
+            .trim(),
+    );
+    let _host_log = HostLogOnPanic(host.clone());
+    let (col, row) = deck.wait_for_in_grid("substrate-team");
+    deck.click(col, row);
+    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    let asleep = || {
+        deck.wait_until_grid("the undrawn worker's card says asleep", |grid| {
+            grid.contains("Substrate · asleep")
+        });
+        wait_sleep_state(&host, "suspended", LIMIT, "the worker's host is suspended");
+    };
+    asleep();
+
+    team::badge(&deck, "worker", true, "SLEEP-009-READY");
+    wait_sleep_state(&host, "running", LIMIT, "showing the pane wakes it");
+    deck.wait_until_grid("the awake worker's badge clears", |grid| {
+        !grid.contains("Substrate · asleep") && !grid.contains("Substrate · waking")
+    });
+    assert!(
+        !common::wait_until(PAST_THE_DELAY, || sleep_state(&host) != "running"),
+        "the drawn idle worker must stay awake:\n{}",
+        deck.snapshot_grid()
+    );
+
+    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    asleep();
+    // Keep this viewer hidden: opening the worker in the TUI would itself
+    // wake it before the input could exercise the sleeping writer.
+    let rt = runtime();
+    let client = DaemonClient::new(deck.attach_socket_path().into())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    let mut hidden = rt
+        .block_on(client.attach_as_viewer_shown(&worker, (50, 220), false))
+        .unwrap();
+    rt.block_on(hidden.write_input(b"sleep-009-once\n"))
+        .unwrap();
+    wait_sleep_state(
+        &host,
+        "running",
+        LIMIT,
+        "input into a sleeping pane wakes it",
+    );
+    team::badge(&deck, "worker", true, "RECEIVED:sleep-009-once");
+
+    team::badge(&deck, "orchestrator", false, "TEAM-READY:");
+    asleep();
+    let why = "the cluster has no room for the agent";
+    std::fs::write(host.join(RESUME_FAIL_FILE), why).unwrap();
+    let (col, row) = deck.wait_for_in_grid("· worker");
+    deck.click(col, row);
+    deck.wait_until_grid(
+        "the card and pane show the failed wake and its reason",
+        |grid| {
+            grid.contains("Substrate · wake failed")
+                && common::role_pane_column(grid, "worker")
+                    .is_some_and(|pane| pane.contains("could not be woken") && pane.contains(why))
+        },
+    );
+    assert_eq!(sleep_state(&host), "suspended");
+    std::fs::remove_file(host.join(RESUME_FAIL_FILE)).unwrap();
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("[Command Mode");
+    deck.send_keys(b"sleep-009-retry\r");
+    deck.wait_until_grid(
+        "typing retries the wake and reaches the live terminal",
+        |grid| {
+            common::role_pane_column(grid, "worker")
+                .is_some_and(|pane| pane.contains("RECEIVED:sleep-009-retry"))
+                && common::role_pane_border_title(grid, "worker")
+                    .is_some_and(|title| title.contains("Substrate") && !title.contains("failed"))
+                && !grid.contains("Substrate · wake failed")
+        },
+    );
+    wait_sleep_state(&host, "running", LIMIT, "typing successfully retries");
+    // A FIFO barrier makes a duplicated earlier line observable before
+    // checking the file, rather than counting a transient terminal snapshot.
+    deck.send_keys(b"sleep-009-barrier\r");
+    deck.wait_for_string("RECEIVED:sleep-009-barrier");
+    assert_eq!(
+        std::fs::read_to_string(&receipts).unwrap(),
+        "sleep-009-once\nsleep-009-retry\nsleep-009-barrier\n",
+        "sleep/wake must preserve each typed line exactly once"
+    );
+    rt.block_on(client.stop_agent(&worker)).unwrap();
+}

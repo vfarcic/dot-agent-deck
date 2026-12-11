@@ -205,6 +205,193 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     wait_deleted(&cluster, &actor, remaining(DELETED));
 }
 
+/// Scenario: Start an idle shell worker in a real KinD actor with a hidden viewer, then leave it asleep for twenty seconds while checking the Control API and the deck's asleep badge. Post mail to wake it, fetch that mail once through its terminal and round-trip a typed line. After it sleeps again, stop it and check that deletion finishes without an observed return to Running; prints SKIP without the cluster or image.
+#[spec("substrate/kind/003")]
+#[test]
+fn kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes() {
+    use dot_agent_deck::daemon_client::AttachConnection;
+    use dot_agent_deck::event::AgentType;
+    use dot_agent_deck::inbox_hub::PostOrigin;
+    use dot_agent_deck::substrate::ateapi_v1::ActorState;
+
+    let Some(cluster) = kind_cluster() else {
+        eprintln!("SKIP: [e2e] no KinD Substrate cluster is configured");
+        return;
+    };
+    let Some(image) = cluster.image.clone() else {
+        eprintln!("SKIP: [e2e] no KinD agent image is configured");
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(420);
+    let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
+    let log = DaemonLog::new("kind-003");
+    let log_env = log.env();
+    let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    env.extend([
+        ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "540"),
+        ("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "2500"),
+        ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
+    ]);
+    let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
+    for (key, value) in settings(&cluster, &image) {
+        let set = daemon.run_deck_cli(&daemon.home, &["substrate", "set", key, &value]);
+        assert!(set.status.success(), "set {key}: {}", text(&set));
+    }
+    let script = r#"stty -echo
+printf 'KIND-003-READY\n'
+"$DOT_AGENT_DECK_EXE" agent-event --type finished
+while IFS= read -r line; do
+    case "$line" in
+        fetch) "$DOT_AGENT_DECK_EXE" inbox fetch ;;
+        *) printf 'ROUNDTRIP:%s\n' "$line" ;;
+    esac
+    "$DOT_AGENT_DECK_EXE" agent-event --type finished
+done"#;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let client = DaemonClient::new(daemon.attach_socket.clone())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    let GatedQuery::Answered(started) = rt
+        .block_on(client.start_placed_form_agent(
+            StartAgentOptions {
+                command: Some(format!("exec sh -c {}", shlex::try_quote(script).unwrap())),
+                cwd: Some(daemon.home.to_string_lossy().into()),
+                agent_type: Some(AgentType::Pi),
+                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "kind-003".into())],
+                rows: 24,
+                cols: 120,
+                ..Default::default()
+            },
+            RunsIn::Substrate,
+        ))
+        .unwrap()
+    else {
+        panic!("the daemon supports Substrate")
+    };
+    let id = started.agent_id;
+    let mut hidden = rt
+        .block_on(client.attach_as_viewer_shown(&id, (24, 120), false))
+        .unwrap();
+    let mut seen = String::new();
+    let read = |attached: &mut AttachConnection, seen: &mut String, marker: &str, limit| {
+        rt.block_on(async {
+            tokio::time::timeout(limit, async {
+                while !seen.contains(marker) {
+                    let bytes = attached
+                        .next_output()
+                        .await
+                        .unwrap()
+                        .unwrap_or_else(|| panic!("pane ended before {marker:?}: {seen}"));
+                    seen.push_str(&String::from_utf8_lossy(&bytes));
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no {marker:?} in terminal: {seen}"));
+        });
+    };
+    read(
+        &mut hidden,
+        &mut seen,
+        "KIND-003-READY",
+        remaining(FIRST_START),
+    );
+    let record = || {
+        rt.block_on(client.list_agents())
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap()
+    };
+    let actor = record().placement.unwrap().actor.unwrap();
+    let wait_asleep = || {
+        assert!(
+            common::wait_until(remaining(Duration::from_secs(60)), || {
+                record()
+                    .placement
+                    .is_some_and(|p| p.link == LinkView::Asleep)
+                    && rt.block_on(actor_state(&cluster, &actor))
+                        == Some(ActorState::Suspended as i32)
+            }),
+            "the idle worker must suspend: {:?}, actor state {:?}",
+            record().placement,
+            rt.block_on(actor_state(&cluster, &actor))
+        );
+        assert_eq!(record().placement.unwrap().badge(), "Substrate · asleep");
+    };
+    wait_asleep();
+    let next_sample = std::cell::Cell::new(Instant::now());
+    assert!(
+        !common::wait_until(Duration::from_secs(20), || {
+            let now = Instant::now();
+            if now < next_sample.get() {
+                return false;
+            }
+            next_sample.set(now + Duration::from_millis(500));
+            rt.block_on(actor_state(&cluster, &actor)) != Some(ActorState::Suspended as i32)
+                || record().placement.unwrap().badge() != "Substrate · asleep"
+        }),
+        "the router must not wake an actor the deck holds asleep: {:?}, actor state {:?}",
+        record().placement,
+        rt.block_on(actor_state(&cluster, &actor))
+    );
+
+    let mail = "KIND-003-MAIL-8D4A";
+    rt.block_on(client.post_message("kind-003", None, "wake", mail, None, PostOrigin::Seed))
+        .unwrap();
+    assert!(
+        common::wait_until(remaining(Duration::from_secs(60)), || {
+            rt.block_on(actor_state(&cluster, &actor)) == Some(ActorState::Running as i32)
+                && record()
+                    .placement
+                    .is_some_and(|p| p.link == LinkView::Connected)
+        }),
+        "mail must resume the actor and reconnect the link: {:?}",
+        record().placement
+    );
+    rt.block_on(hidden.write_input(b"fetch\n")).unwrap();
+    read(&mut hidden, &mut seen, mail, remaining(team::LIMIT));
+    rt.block_on(hidden.write_input(b"kind-003-after-wake\nfetch\nkind-003-barrier\n"))
+        .unwrap();
+    read(
+        &mut hidden,
+        &mut seen,
+        "ROUNDTRIP:kind-003-barrier",
+        remaining(team::LIMIT),
+    );
+    assert_eq!(
+        seen.matches(mail).count(),
+        1,
+        "mail must appear once: {seen}"
+    );
+    assert_eq!(
+        seen.matches("ROUNDTRIP:kind-003-after-wake").count(),
+        1,
+        "input must arrive once: {seen}"
+    );
+    wait_asleep();
+    let stopping = Instant::now();
+    rt.block_on(client.stop_agent(&id)).unwrap();
+    assert!(
+        stopping.elapsed() < Duration::from_secs(10),
+        "stop while asleep must not wait for a wake"
+    );
+    assert!(
+        common::wait_until(remaining(DELETED), || {
+            match rt.block_on(actor_state(&cluster, &actor)) {
+                None => true,
+                Some(state) => {
+                    assert_ne!(
+                        state,
+                        ActorState::Running as i32,
+                        "stop must not resume the actor before deletion"
+                    );
+                    false
+                }
+            }
+        }),
+        "stop must delete the sleeping actor {actor}"
+    );
+}
+
 /// Scenario: Attach the TUI to a local orchestrator and a configured Substrate shell worker on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, its fresh pane and card still say Substrate and use the same actor; stopping the worker deletes that actor. Prints SKIP without the cluster or image.
 #[spec("substrate/kind/002")]
 #[test]

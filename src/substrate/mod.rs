@@ -28,6 +28,9 @@ pub mod kube;
 pub mod placement;
 pub mod router;
 pub mod settings;
+pub mod sleep;
+#[cfg(unix)]
+pub mod sleep_monitor;
 #[cfg(feature = "e2e")]
 pub mod test_hooks;
 

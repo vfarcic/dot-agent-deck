@@ -1179,9 +1179,10 @@ enum SubstrateAction {
         json: bool,
     },
     /// Set one setting; an empty value clears it. Keys: control_api, router,
-    /// kubeconfig, context, token_file, atespace, image, size.cpu,
-    /// size.memory, size.disk. Paths are on the daemon's machine; no key
-    /// holds a secret.
+    /// kubeconfig, context, token_file, atespace, image,
+    /// anthropic_key_secret, size.cpu, size.memory, size.disk, sleep_after
+    /// (90s, 5m, 1h or off). Paths are on the daemon's machine; no key holds
+    /// a secret (anthropic_key_secret names one).
     Set {
         /// The setting to change.
         key: String,

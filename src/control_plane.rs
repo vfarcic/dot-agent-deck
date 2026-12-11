@@ -317,6 +317,7 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::AttachStream { .. }
         | AttachRequest::Snapshot { .. }
         | AttachRequest::Resize { .. }
+        | AttachRequest::SetViewerShown { .. }
         | AttachRequest::SetAgentLabel { .. }
         | AttachRequest::SubscribeEvents { .. }
         | AttachRequest::SubscribeEventsWithSnapshot { .. }

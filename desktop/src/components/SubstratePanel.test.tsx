@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { SettingsBridgeProvider, type SettingsBridge } from "../lib/settingsBridge";
-import { requestSubstrateTest } from "../lib/settingsRequests";
+import { requestSubstrateSleep, requestSubstrateTest } from "../lib/settingsRequests";
 import { fixtureSubstrateApi, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
 import { SubstratePanel } from "./SubstratePanel";
 
@@ -98,6 +98,27 @@ describe("Settings → Substrate (PRD #2662)", () => {
 
     expect(test).toHaveBeenCalledWith("deck-local");
     expect(screen.getByTestId("substrate-report")).toBeVisible();
+  });
+
+  /** Scenario: "let agents sleep after ten minutes" is said before the section shows (PRD #2662 M4, substrate/sleep/012); once the deck's settings are in, sleep_after is saved as 10m and the row says set. "Keep agents awake" saves off, and a value the deck refuses shows its reason on the row. */
+  it("saves a sleep delay asked for by voice", async () => {
+    const api = fixtureSubstrateApi();
+    const set = vi.spyOn(api, "set");
+    requestSubstrateSleep("10m");
+    await renderPanel(bridge(api));
+    await act(async () => {});
+
+    expect(set).toHaveBeenCalledWith("deck-local", "sleep_after", "10m");
+    expect(row("sleep_after")).toHaveTextContent("10m");
+    expect(within(row("sleep_after")).getByText("set", { exact: true })).toBeVisible();
+    expect(screen.getByText("Saved sleep_after.")).toBeVisible();
+
+    await act(async () => { requestSubstrateSleep("off"); });
+    expect(set).toHaveBeenLastCalledWith("deck-local", "sleep_after", "off");
+    expect(row("sleep_after")).toHaveTextContent("off");
+
+    await act(async () => { requestSubstrateSleep("10s"); });
+    expect(within(row("sleep_after")).getByRole("alert")).toHaveTextContent('sleep_after was not saved: "10s" is shorter than a minute');
   });
 
   /** Scenario: the deck's daemon predates the settings; the section says so instead of showing an empty form. */

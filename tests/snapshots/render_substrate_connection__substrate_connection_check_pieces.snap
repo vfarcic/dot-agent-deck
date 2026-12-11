@@ -10,7 +10,6 @@ expression: checked
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
@@ -26,6 +25,7 @@ expression: checked
     │   size.cpu              2                                                                   default          │    
     │   size.memory           4Gi                                                                 default          │    
     │   size.disk             20Gi                                                                default          │    
+    │   sleep_after           5m                                                                  default          │    
     │                                                                                                              │    
     │  The address (host:port) of Substrate's control API, as this deck's daemon reaches it.                       │    
     │                                                                                                              │    

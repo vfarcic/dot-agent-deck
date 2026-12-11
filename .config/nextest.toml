@@ -1053,8 +1053,10 @@ slow-timeout = { period = "60s", terminate-after = 14 }
 # The sequential waits share 420s; the daemon's explicit lifetime is 540s,
 # beyond this 480s nextest window and within the reaper's 900s ceiling.
 # M3's mixed-team kind/002 uses the same shared budget and lifetime.
+# kind/003 shares that budget across startup, a twenty-second suspension,
+# mail-triggered resume and deletion while asleep.
 [[profile.default.overrides]]
-filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_mixed_team_mail_badges_clear_and_actor_cleanup)'
+filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_mixed_team_mail_badges_clear_and_actor_cleanup) | test(kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #2662 M2: `substrate/live/001` (lane 2) runs Claude Code on Haiku in a
@@ -1068,8 +1070,10 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 
 # The direct-host Haiku mixed team needs no cluster startup. Its model turn
 # has 180s; 480s leaves room for setup, under the daemon's 540s lifetime.
+# live/003 adds an initial short turn and four seconds held asleep before
+# the delegated turn; two 180s turn budgets still fit this window.
 [[profile.default.overrides]]
-filter = 'test(live_002_mixed_team_direct_host_haiku_delegate_and_work_done)'
+filter = 'test(live_002_mixed_team_direct_host_haiku_delegate_and_work_done) | test(live_003_sleeping_haiku_wakes_for_a_delegate_and_reports_work_done)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #1886: `tests/e2e_antigravity_live.rs` drives real interactive `agy` on

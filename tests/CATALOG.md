@@ -21532,6 +21532,211 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a link lost after the first attach (a host restart), which takes the same path from `fail_for_good`; real Substrate; the desktop app driven live.
 - **Platform coverage:** mac+linux.
 
+#### substrate/sleep
+
+##### substrate/sleep/001 — An idle, unseen, quiet agent in Substrate may sleep, and each clause alone keeps it awake.
+- **Layer:** L1/fast unit (`src/substrate/sleep.rs`), the pure predicate `may_sleep`.
+- **Agent:** none.
+- **Asserts:** an `Idle` or `WaitingForInput` agent quiet past `sleep_after` with no viewer, mail, typed delivery, outstanding keystrokes or open command may sleep; sleep off, too little quiet time, a shown pane, queued mail, an open typed delivery, outstanding keystrokes and an open connection each keep it awake with their own reason, and so does every other status (`Thinking`, `Working`, `Compacting`, `Waiting`, `Blocked`, `Error`, `Unknown`, none).
+- **Does not assert:** the process check (`substrate/sleep/002`), or how the daemon collects the inputs (`substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/002 — The process check baselines the agent's own session and blocks on anything else alive under the host.
+- **Layer:** L1/fast unit (`src/substrate/sleep.rs`), `baseline`, `blocking` and `check` over hand-built `ProcsReply` tables.
+- **Agent:** none.
+- **Asserts:** the baseline holds the host's descendants in the agent leader's POSIX session, minus the host, so a setsid'd command already running at the first idle is not baselined; that command, a later process in the agent's session, an orphan reparented to the host and a baselined pid reused with another start time each block; a zombie and an unrelated process on the machine do not; no answer, no baseline, a missing `host_pid` or `agent_pgid`, and a missing group leader keep the agent awake.
+- **Does not assert:** the host's `/proc` reading (`agent_host::procs`'s own tests) or the round trip over the link (`procs_is_answered_with_the_hosts_pid_and_the_agents_group`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/003 — The link sleeps and wakes in order, and never dials a sleeping agent.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), a link session against an in-process agent host with a fake `Sleeper` and a dial-counting transport.
+- **Agent:** none (`cat` on the host).
+- **Asserts:** an asked sleep suspends the host and reads `Substrate · asleep`, and no dial happens while it sleeps; a delivery wake resumes then reconnects; typing wakes it and the keystrokes arrive after the wake; a wake during the suspend resumes only once the suspend returned; a failed suspend leaves it awake with no resume; a failed resume reads `Substrate · wake failed` with its reason and writes the reason into the pane; a delivery inside the backoff does not retry, a person retries at once, and a delivery past the backoff wakes it.
+- **Does not assert:** who asks for the sleep (the daemon's monitor, `substrate/sleep/008`), the real sleepers (`substrate/kind/003`, the stand-in in `substrate/sleep/008`), or a client's view of the badge (`substrate/sleep/009`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/004 — A stop while asleep ends the agent without waking it; a restart while asleep wakes it.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), as `substrate/sleep/003`.
+- **Agent:** none (`cat` on the host).
+- **Asserts:** a signal to a sleeping agent with no restart holding the session ends its generation at once (inside the kill-confirmation limit), the session's cleanup runs, and the sleeper is never asked to resume; with a restart's hold, the signal wakes the host and the next generation runs on it.
+- **Does not assert:** that the cleanup deletes a suspended actor in a real cluster (`substrate/kind/003`), or a daemon stop with many sleeping agents.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/005 — The sleep states are additive on the wire.
+- **Layer:** L1/fast unit (`src/agent_pty.rs`, `sleep_view_tests`), serde round trips of `PlacementView`.
+- **Agent:** none.
+- **Asserts:** `asleep`, `waking` and `wake-failed` travel as those strings and read back as themselves; a reader predating them reads each as an unknown state (a plain `Substrate` badge); the badge says `asleep`, `waking` or `wake failed`; `wake_error` travels only when set and an older reader ignores it; an ended role's mark collapses every sleep state to a plain `Substrate` and drops the wake error.
+- **Does not assert:** a real older client attached to this daemon (the cross-version job).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/006 — Viewers say whether they show the pane, and an older daemon is told nothing.
+- **Layer:** fast unit (`src/daemon_client.rs` tests), a real in-process daemon and a fake older one.
+- **Agent:** none (`/bin/sh`).
+- **Asserts:** the daemon advertises `viewer-shown`; an attach that says its pane is hidden does not count as viewing; `set-viewer-shown` shows and hides it, and an unknown viewer is refused; a viewer that says nothing (an older client) and an attach with no viewer each count as viewing until they close; a daemon that does not advertise the capability is sent no `set-viewer-shown` and no `shown` field.
+- **Does not assert:** that showing a pane wakes a sleeping agent (`substrate/sleep/008`), or what the TUI and desktop send (`substrate/sleep/009`, `substrate/sleep/012`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/007 — The `sleep_after` setting parses, defaults to five minutes and round-trips.
+- **Layer:** fast unit (`src/substrate/settings.rs`, `sleep_tests`).
+- **Agent:** none.
+- **Asserts:** `off`, seconds, minutes and hours parse; anything under a minute or not a duration is refused with a reason; the key is listed and described; an empty file shows `5m` from the default; the edit `substrate set` makes writes it, reads it back and shows it as set; `off` turns sleep off; a hand-edited value that does not parse falls back to the default and is reported.
+- **Does not assert:** the monitor reading the setting (the e2e tests use the millisecond override, since the setting cannot go below a minute).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/008 — An idle, unviewed agent sleeps; mail or showing its pane wakes it.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), the direct host with the stand-in suspend (`DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP=1`) and a 1.5 s delay.
+- **Agent:** none (a shell stand-in that reports itself idle).
+- **Asserts:** with only a hidden viewer, the agent sleeps once quiet past the delay (`e2e-sleep-state` reads `suspended`), the deck lists its link as `asleep`, and the host sees no new attach while it sleeps; mail posted to the pane wakes it, the daemon attaches again and the agent reads the mail; left alone it sleeps again; showing the pane wakes it, the link reads `connected`, and it stays awake while shown.
+- **Does not assert:** a hook from an in-process timer queued across the freeze (the host's log replays it as any offline hook, `substrate/host/003`), the real Substrate suspend (`substrate/kind/003`), or a client's badge (`substrate/sleep/009`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/009 — The attached TUI shows sleep, wake and failure, preserving typed input.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_sleep.rs`), with the direct host and SIGSTOP/SIGCONT stand-in.
+- **Agent:** shell worker in a mixed team with a local shell orchestrator.
+- **Asserts:** an undrawn idle worker's card says Substrate · asleep and its host is suspended; showing its pane wakes it and keeps it awake; input sent through a hidden viewer wakes it and appears in its rendered pane; a failed wake shows its badge and reason in the pane; typing through the TUI retries successfully; a receipt file and FIFO barrier confirm each input line arrives once.
+- **Does not assert:** real Substrate suspension, a guaranteed render of the brief waking transition, or real-agent behavior.
+- **Platform coverage:** Unix, through a real attached TUI and the direct host.
+
+##### substrate/sleep/010 — A command in its own session keeps the agent awake.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`.
+- **Agent:** none (a shell stand-in).
+- **Asserts:** an idle agent that started `sleep 300` in a session of its own (as Claude Code runs a Bash-tool command) stays awake well past the delay; once that command is killed it sleeps.
+- **Does not assert:** a helper in the agent's own session started after its first idle (that keeps it awake by design, and is covered by the unit `substrate/sleep/002`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/013 — The TUI shows the daemon the panes it draws and hides the rest.
+- **Layer:** fast unit (`src/embedded_pane.rs`, `focus_claims`), the TUI's pane controller against a real in-process daemon.
+- **Agent:** none (`/bin/cat`).
+- **Asserts:** every hydrate attach says its pane is hidden, so no agent counts as viewed until a frame draws it; each frame's drawn set shows exactly those panes and hides the others; after an agent is replaced under a drawn pane, the re-attach is hidden and the next frame shows it again.
+- **Does not assert:** which panes a real layout draws (the PTY-attached `substrate/sleep/009`), or the desktop (`substrate/sleep/012`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/011 — A failed wake says why, and typing tries again.
+- **Layer:** L2 headless daemon with a hidden attached viewer, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`, with the stand-in's `e2e-resume-fail` file.
+- **Agent:** none (shell stand-in on the direct host).
+- **Asserts:** with the cluster refusing to resume, mail's wake leaves the agent asleep and the deck lists it as `Substrate · wake failed` with the reason as `wake_error`; the pane says "the agent could not be woken: <why>. Type in the pane to try again."; once the cluster can take it back, typing a line wakes it at once, the badge clears with its reason, and the line reaches the agent.
+- **Does not assert:** the TUI's card and pane for it (the PTY-attached `substrate/sleep/009`), the mail-retry backoff (`substrate/sleep/003`), or a real cluster's refusal (`substrate/kind/003`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/012 — The desktop shows the daemon which terminals are on screen, shows the sleep badges, and sets `sleep_after` by voice.
+- **Layer:** fast unit (`src/substrate/settings.rs`: every spoken delay is a `sleep_after` the deck accepts), desktop Rust voice table and resolver (`desktop/src-tauri/src/voice/outcome.rs`, `set_agent_sleep` row in `commands.toml`) and vitest (`desktop/src/lib/bridge.test.ts` "tells the daemon which attached terminals are on screen" and "tells the daemon a terminal that went warm while attaching is hidden", `desktop/src/components/SubstratePanel.test.tsx` "saves a sleep delay asked for by voice"); the asleep badge in the Playwright docs scene `substrate-team-asleep` (`desktop/screenshots/desktop.shot.ts`).
+- **Agent:** none.
+- **Asserts:** each delay the voice row offers (`off`, `1m`, `5m`, `10m`, `15m`, `30m`, `1h`) is accepted as `sleep_after` and means what its name says; a terminal moved off screen is reported hidden and one brought back is reported shown, each once, and one moved off screen while its attach was in flight is reported hidden once the attach completes (review R5-6); "let agents sleep after ten minutes" resolves to `set_agent_sleep` with `10m`, "keep agents awake" to `off`, and a delay nobody said is refused; the Substrate section saves the spoken value on the deck it shows and shows the deck's refusal for one it rejects.
+- **Does not assert:** the daemon's reading of the signal (`substrate/sleep/006`, `substrate/sleep/008`), or the TUI (`substrate/sleep/013`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/014 — `daemon status` shows where an agent runs and whether it sleeps.
+- **Layer:** fast unit (`src/daemon_status.rs`).
+- **Agent:** none (records built in the test).
+- **Asserts:** the PLACE column reads `-` for a local agent, `Substrate`, `Substrate · asleep`, and `Substrate · wake failed: <why>`; `--json` carries the badge as `placement` and the reason as `wake_error`, and omits both for a local agent.
+- **Does not assert:** that the daemon's records carry the placement (`substrate/sleep/005`, `substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/015 — The deck's own inbox waiter neither holds the link busy nor counts as the agent's work.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper against an agent host served in-process, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` relaying two hook connections from inside the generation).
+- **Asserts:** a hook connection whose first request is `inbox_receipt_wait` (Claude Code's native waiter), held open by the daemon's socket, keeps `link_busy` true and names nothing until the daemon's socket answers with a registration (review A5-2); once admitted it leaves `link_busy` false, and the link names its opener's host pid (as the host attested it) as the deck's waiter; a second connection carrying an ordinary command and held open makes the link busy, its opener is never named, and its end frees the link; when the daemon's side of the waiter ends, nothing is named any more.
+- **Does not assert:** the process check that uses the names (`substrate/sleep/016`), the wake of a sleeping agent for its waiter's batch (`substrate/sleep/017`), or a real Claude Code (`substrate/live/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/016 — The process check does not count the deck's own waiter, but still counts a command.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built `ProcsReply` tables, as `substrate/sleep/002`.
+- **Agent:** none.
+- **Asserts:** a waiter and its `sh -c` wrapper in the agent's session, started after the baseline, keep the agent awake when unnamed and not when named (the host attesting that the waiter runs the deck's binary); a command beside them in its own session still keeps it awake, and a second child of the named wrapper keeps it awake along with the wrapper (review A5-2); naming the waiter does not stand in for a missing answer.
+- **Does not assert:** where the names come from (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/017 — A batch on its way to a waiter wakes its agent.
+- **Layer:** fast unit (`src/inbox_hub.rs`), a once-waiter on an in-memory connection with the hub's delivery waker installed.
+- **Agent:** none.
+- **Asserts:** arming a once-waiter tells the waker nothing; a message posted for its agent goes to the waiter as a batch and the waker is told that pane and agent once.
+- **Does not assert:** the daemon's waker waking the link (`substrate/sleep/003` covers `RemoteLaunch::wake`; `substrate/live/003` the whole path with a real Claude Code).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/018 — A wake, a resume or a restart counts as activity.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper against an agent host served in-process, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` running `cat`).
+- **Asserts:** a `Person` or `Delivery` wake of an awake agent restarts its quiet time (review R5-1); a woken host's quiet time starts at the wake; a generation started on a session that sleeps (a restart whose old generation already ended) resumes the host and runs on it (review R5-7).
+- **Does not assert:** the monitor's use of the quiet time (`substrate/sleep/021`, `substrate/sleep/022`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/019 — A process table the deck does not read keeps the agent awake, and a deep one is walked once.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), hand-built `ProcsReply` tables.
+- **Agent:** none.
+- **Asserts:** a table longer than `MAX_PROCS`, one listing a pid twice, one with a name longer than `MAX_COMM_BYTES`, or one whose `deck_pids` is longer than `MAX_PROCS` (review R7-1) gives no baseline and keeps the agent awake as unknown; a 3,000-deep chain under the agent is checked within 500 ms and its bottom process still blocks; a cycle of parents that never reaches the host is not under it (review A5-1).
+- **Does not assert:** the host's own table size.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/020 — A waiter vouches only for what the process table bears out.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `DeckWaiter` and `check_except` over hand-built tables.
+- **Agent:** none.
+- **Asserts:** a waiter chain ending under the agent exempts its processes; a chain naming no agent, not ending under it, broken, or longer than `MAX_WAITER_CHAIN` is never built; a waiter tied to another root, contradicted by the table's parents, or longer than the bound exempts nothing (review A5-2). The start-time, binary and wrapper clauses are `substrate/sleep/025`–`027`.
+- **Does not assert:** admission of the waiter (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/021 — A sleep decided before activity is refused.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` running `cat`).
+- **Asserts:** `try_sleep_since` with an activity mark taken before a shown pane, mail, a hidden pane or keystrokes is refused and nothing is suspended; a mark with nothing since is taken and the agent sleeps (review R5-2, A5-3).
+- **Does not assert:** the monitor's re-check of its inputs (`substrate/sleep/022`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/022 — The monitor reads its decision again after the round trip, and logs a bounded reason.
+- **Layer:** fast unit (`src/substrate/sleep_monitor.rs`), `recheck` and `describe`.
+- **Agent:** none.
+- **Asserts:** a decision is refused when, by the time the process table arrives, the pane is shown, mail is queued, keystrokes are outstanding, a command is open, the status is busy, the quiet time restarted, or `sleep_after` changed (review R5-2, A5-3); a reason naming 500 processes with control characters and 10,000-character names is one line, with no control characters, at most `MAX_REASON_BYTES`, naming eight and counting the rest (review A5-4); a reason cut short ends in an ellipsis that is inside `MAX_REASON_BYTES` too (review R6-2).
+- **Does not assert:** a tick against a live registry (`substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/023 — The end of the deck's own waiter is not activity.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), the rig of `substrate/sleep/015`.
+- **Agent:** none (`/bin/sh` relaying a hook connection from inside the generation).
+- **Asserts:** after an admitted waiter's connection ends, as `CONN_LIFETIME` ends it, the agent's quiet time has kept counting rather than restarting (review R5-4).
+- **Does not assert:** the five-minute lifetime itself.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/024 — A frame already admitted when the sleep is taken keeps the agent awake.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a session whose transport never dials, with a fake sleeper, driving `Core::sleep_and_wake` directly.
+- **Agent:** none.
+- **Asserts:** with a sleep asked at the current activity mark, a hook event, a line of output or a command's `CONN_OPEN` that the pump admitted but the consumer has not yet taken keeps the link awake, and nothing is suspended (review R6-1).
+- **Does not assert:** a wake that only counts activity between the decision and the suspend (the accepted last-instant window), or the pump's own admission.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/025 — A waiter is bound to when its processes started.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `DeckWaiter::from_chain` and `check_except` over hand-built tables.
+- **Agent:** none.
+- **Asserts:** a waiter whose processes the table shows with the starts the host attested is not counted; a chain whose opener or wrapper has no start (an older host) names no waiter, while the agent's own start is not needed; a later process holding the opener's or the wrapper's pid keeps the agent awake with the rest of that waiter (review A5-2).
+- **Does not assert:** where the starts come from (`substrate/sleep/028`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/026 — The opener counts as a waiter only while it runs the deck.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built tables with `ProcsReply.deck_pids`.
+- **Agent:** none.
+- **Asserts:** an admitted waiter whose opener the host attests runs the deck's binary is not counted; the same process no longer attested (it `exec`ed something else), an attestation naming only its wrapper, or a host that cannot say (`deck_pids` absent) keeps the agent awake, wrapper included (review A5-2).
+- **Does not assert:** the host's reading of `/proc/<pid>/exe` (`substrate/sleep/028`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/027 — A wrapper counts only while it runs nothing but the waiter.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built tables, a waiter under two wrappers.
+- **Agent:** none.
+- **Asserts:** a wrapper whose live descendants are all exempt is not counted; one that also runs a server, or whose waiter has a child, keeps the agent awake, as does every wrapper above it, while a wrapper below a busy one still does not; a zombie child is not alive; a second admitted waiter under the same wrapper keeps it exempt, an unadmitted one does not (review A5-2).
+- **Does not assert:** admission (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/028 — The host names the descendants running the deck's binary now.
+- **Layer:** fast unit (`src/agent_host/procs.rs`), `deck_pids` and `start_ticks_of` against this test's own children, with `/bin/sh` standing in for the deck's binary.
+- **Agent:** none (`sh` and `sleep` children).
+- **Asserts:** a child running the compared binary is named and one running another is not, nor is the host itself; after that child `exec`s `sleep` in place it is no longer named; the start the host reads for a process is the one its table lists; with no binary to compare with, the host says it cannot tell (review A5-2).
+- **Does not assert:** the read as the agent's uid when the host runs as root (that path runs in the actor: `substrate/kind/003` exercises the host there, `substrate/live/003` a real waiter on the direct host).
+- **Platform coverage:** linux (no `/proc` on macOS: the host there names nothing, and no waiter is exempt).
+
+##### substrate/sleep/029 — The waiter's identity is additive on the link.
+- **Layer:** fast unit (`src/agent_link/frame.rs`), JSON of `ProcsReply` and `PeerProc`.
+- **Agent:** none.
+- **Asserts:** an older host's process list and opener ancestry read with `deck_pids` and `start_ticks` absent and write back byte for byte; ones that carry them round-trip (review A5-2).
+- **Does not assert:** the daemon's use of an absent field (`substrate/sleep/025`, `026`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/kind
 
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.
@@ -21546,6 +21751,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** shell stand-ins, with a local orchestrator and a configured runs_in=substrate worker.
 - **Asserts:** the worker's own card and focused pane say Substrate, the local orchestrator's do not, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the actor.
 - **Does not assert:** real-agent execution or credentials in the cluster.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/003 — A real actor stays suspended until mail, reconnects without duplicate delivery, and can be stopped asleep.
+- **Layer:** L2 headless daemon with a hidden attached viewer, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster and image.
+- **Agent:** shell in an actor from the deck's image.
+- **Asserts:** the idle unseen worker becomes SUSPENDED in the Control API and reads asleep in the deck, stays suspended for at least twenty seconds, resumes and reconnects on mail, displays the mail once even after a second fetch and round-trips typed input once; stopping it asleep deletes the actor promptly without an observed Running transition after StopAgent returns.
+- **Does not assert:** transitions between Control API samples, real-agent execution, or credentials in the cluster.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
 #### substrate/secret
@@ -21606,4 +21818,11 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** interactive Claude Code on claude-haiku-4-5-20251001, with the developer's scratch OAuth credentials in its isolated host HOME; local shell orchestrator.
 - **Asserts:** runs_in=substrate provisions the worker through the direct agent host; its own card and pane say Substrate while the local role does not. A delegated directive visibly advances Thinking → Working/Bash → Idle, writes a uniquely named sentinel and delivers a correlated work-done report read back in the orchestrator's pane.
 - **Does not assert:** cluster provisioning, Substrate's credential gateway or an in-cluster real agent.
+- **Platform coverage:** mac+linux with an authenticated Claude Code.
+
+##### substrate/live/003 — A sleeping interactive Haiku worker wakes for a delegate and reports completion.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_team_live.rs`), with the direct host and SIGSTOP/SIGCONT stand-in.
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001 using the developer's scratch OAuth login; local shell orchestrator.
+- **Asserts:** Claude completes an initial turn through its real hooks; the unviewed worker's card says Substrate · asleep and its host remains suspended for four seconds; a delegate wakes it before a client shows it; a directive writes a unique sentinel, visibly passes through Thinking, Working/Bash and Idle, and produces a correlated work-done report read in the orchestrator's terminal; exactly one report for the task arrives, and the worker's inbox has nothing queued, fetched or claimed afterwards (review R5-10).
+- **Does not assert:** real cluster suspension, Substrate's credential gateway, or an in-cluster real agent.
 - **Platform coverage:** mac+linux with an authenticated Claude Code.

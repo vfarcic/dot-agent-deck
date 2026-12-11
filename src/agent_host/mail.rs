@@ -656,8 +656,9 @@ impl Admit for Collect<'_> {
 }
 
 /// Take `agent_uid` for this thread alone, when the host runs as root with
-/// one; nothing otherwise.
-fn become_agent(agent_uid: Option<u32>) -> Result<(), String> {
+/// one; nothing otherwise. The thread keeps it: call it only on a thread of
+/// its own.
+pub(crate) fn become_agent(agent_uid: Option<u32>) -> Result<(), String> {
     let Some(uid) = agent_uid else {
         return Ok(());
     };
@@ -712,6 +713,7 @@ pub fn peer_evidence(fd: std::os::fd::RawFd, root: Option<u32>) -> Option<Mail> 
             ppid,
             exe: crate::platform::proc::executable_of(current)
                 .map(|p| p.to_string_lossy().into_owned()),
+            start_ticks: super::procs::start_ticks_of(current),
         });
         if ppid <= 1 || ppid == current {
             break;
