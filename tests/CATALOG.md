@@ -7669,9 +7669,27 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** bare synthetic `devin` executables run the shell orchestrator and reviewer command loops, as in orchestration/on-demand/011; no genuine agent binary or credential.
-- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and finish reviewer-1's task; after the restart, with no `instance list` run, a follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears.
+- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and finish reviewer-1's task; after automatic restore reports that it has settled, with no `instance list` run, a follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
 - **Test:** `on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it`.
 - **Does not assert:** a delegate sent while the restore is still bringing agents back (the daemon's reservation of those names is unit-tested in `src/state_on_demand.rs`), real-agent conversation resumption or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/015 — Instance commands and numbering stay within the caller's orchestration.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** shell orchestrators and reviewers; no agent credential.
+- **Asserts:** two open orchestrations with the same configured roles each start reviewer-1; JSON lists contain only the caller's panes. A close of a name unique to the other orchestration refuses, and closing reviewer-1 removes only the caller's pane while both sibling instances remain live. The caller's next delegate starts its own reviewer-2.
+- **Test:** `on_demand_015_instances_and_numbers_belong_to_the_calling_orchestration`.
+- **Does not assert:** real-agent reasoning, restart restoration or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/016 — Compaction with an open instance passes the attached TUI's trust gate.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** shell orchestrator and reviewer; synthetic compaction hook, no agent credential.
+- **Asserts:** an approved configuration declares reviewer-1 and opens reviewer-2 as an instance of reviewer. After the old context file is pruned, compaction makes the attached TUI republish through its trust gate; fresh instructions preserve the declared role and list reviewer-2 as reviewer/busy, and that instance stays live.
+- **Test:** `on_demand_016_compaction_with_open_instances_passes_the_tui_trust_gate`.
+- **Does not assert:** automatic retention timing, real-agent compaction, reapproval after config edits or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
 ### Orchestration delegation

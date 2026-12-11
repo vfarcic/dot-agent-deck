@@ -87,6 +87,10 @@ fn enable_worker_status_hooks(deck: &TuiDeck) {
 }
 
 fn open_prepared_orchestration(deck: &TuiDeck) {
+    open_prepared_orchestration_named(deck, "prepared-on-demand");
+}
+
+fn open_prepared_orchestration_named(deck: &TuiDeck, identity: &str) -> AgentRecord {
     use dot_agent_deck::daemon_protocol::AttachRequest;
     let cwd = std::fs::canonicalize(deck.workdir())
         .unwrap()
@@ -122,7 +126,7 @@ fn open_prepared_orchestration(deck: &TuiDeck) {
                 cols: 160,
                 env: vec![(
                     "DOT_AGENT_DECK_PANE_ID".into(),
-                    format!("prepared-on-demand-{role_index}"),
+                    format!("{identity}-{role_index}"),
                 )],
                 display_name: Some(role.name.clone()),
                 tab_membership: Some(TabMembership::Orchestration {
@@ -131,8 +135,8 @@ fn open_prepared_orchestration(deck: &TuiDeck) {
                     role_name: role.name.clone(),
                     is_start_role: role.start,
                     orchestration_cwd: Some(cwd.clone()),
-                    display_title: None,
-                    orchestration_id: Some("prepared-on-demand".into()),
+                    display_title: Some(identity.into()),
+                    orchestration_id: Some(identity.into()),
                 }),
                 agent_type: None,
                 seed: None,
@@ -142,13 +146,20 @@ fn open_prepared_orchestration(deck: &TuiDeck) {
         .expect("start the prepared role through the daemon");
         assert!(started.ok, "prepared start failed: {:?}", started.error);
     }
+    let find_actor = || {
+        roles(deck).into_iter().find_map(|(name, record)| {
+            (name == "orchestrator"
+                && matches!(&record.tab_membership,
+                    Some(TabMembership::Orchestration { orchestration_id: Some(id), .. })
+                        if id == identity))
+            .then_some(record)
+        })
+    };
     assert!(
-        common::wait_until(TIMEOUT, || roles(deck)
-            .iter()
-            .any(|(name, _)| name == "orchestrator")),
+        common::wait_until(TIMEOUT, || find_actor().is_some()),
         "the prepared orchestrator must start"
     );
-    let actor = orchestrator(deck);
+    let actor = find_actor().expect("the prepared orchestrator");
     common::post_message_on(
         deck.attach_socket_path(),
         actor.pane_id_env.as_deref().unwrap(),
@@ -156,6 +167,7 @@ fn open_prepared_orchestration(deck: &TuiDeck) {
         &prepared.prompt,
     )
     .expect("the preparing client delivers the initial instructions");
+    actor
 }
 
 fn roles(deck: &TuiDeck) -> Vec<(String, AgentRecord)> {
@@ -825,6 +837,10 @@ fn context_deliveries(deck: &TuiDeck) -> Vec<(String, String)> {
 }
 
 fn rearm_context(deck: &TuiDeck, clear: bool) -> String {
+    rearm_context_with_pruned_file(deck, clear, false)
+}
+
+fn rearm_context_with_pruned_file(deck: &TuiDeck, clear: bool, prune: bool) -> String {
     use dot_agent_deck::event::{AgentEvent, AgentType, EventType};
     assert!(
         common::wait_until(TIMEOUT, || !context_deliveries(deck).is_empty()),
@@ -834,6 +850,22 @@ fn rearm_context(deck: &TuiDeck, clear: bool) -> String {
         .into_iter()
         .map(|(id, _)| id)
         .collect();
+    if prune {
+        // Retention can remove an old context file. The daemon then leaves
+        // republishing to the attached TUI, exercising its real trust gate.
+        for entry in std::fs::read_dir(deck.workdir().join(".dot-agent-deck")).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("orchestrator-context-")
+                && path.extension().is_some_and(|ext| ext == "md")
+            {
+                std::fs::remove_file(path).expect("prune the old context file");
+            }
+        }
+    }
     let actor = orchestrator(deck);
     let event = AgentEvent {
         session_id: format!("on-demand-rearm-{}-{clear}", actor.id),
@@ -1105,6 +1137,24 @@ fn wait_for_restored(restored: &TuiDeck, instance: &str) {
         roles(restored),
         restored.snapshot_grid()
     );
+    // The registry publishes an agent before restore finishes writing its
+    // successor link and registering its role. Wait for the public restore
+    // status, without running instance list (which would itself adopt it).
+    let phase = RefCell::new(None);
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            *phase.borrow_mut() = common::attach_request_on(
+                restored.attach_socket_path(),
+                &dot_agent_deck::daemon_protocol::AttachRequest::ListInterruptedWork { git: false },
+            )
+            .ok()
+            .and_then(|response| response.interrupted_work)
+            .and_then(|list| list.auto_restore)
+            .map(|status| status.phase);
+            *phase.borrow() == Some(dot_agent_deck::interrupted_work::AutoRestorePhase::Settled)
+        }),
+        "automatic restore must finish registering its roles before a follow-up; phase: {phase:?}"
+    );
 }
 
 /// Scenario: Delegate twice, close reviewer-1 and let reviewer-2 finish its task while remaining open, then detach and restart the private daemon. Reopening the saved session must bring back idle reviewer-2 under its original name, accept a named follow-up, keep closed and never-started workers absent, and allocate reviewer-3 next.
@@ -1191,7 +1241,7 @@ fn on_demand_011_restart_restores_open_idle_instances_and_their_names() {
     wait_for_instance(&restored, "reviewer-3", "ON_DEMAND_TASK_3");
 }
 
-/// Scenario: Delegate twice, then close reviewer-2, the highest-numbered instance, and keep reviewer-1 open and idle. After a daemon restart, and before anything lists instances, a follow-up to reviewer-1 reaches it wrapped in the reviewer role's prompt template, reviewer-1's report tells the orchestrator it stays open until closed, and the next delegate starts reviewer-3 rather than a second reviewer-2.
+/// Scenario: Delegate twice, then close reviewer-2, the highest-numbered instance, and keep reviewer-1 open and idle. After automatic restore reports that it has settled, and before anything lists instances, a follow-up to reviewer-1 reaches it wrapped in the reviewer role's prompt template, reviewer-1's report tells the orchestrator it stays open until closed, and the next delegate starts reviewer-3 rather than a second reviewer-2.
 #[test]
 #[spec("orchestration/on-demand/014")]
 fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
@@ -1278,4 +1328,116 @@ fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
             .any(|(name, _)| name == "reviewer-2"),
         "the closed reviewer-2's number must not be handed out again"
     );
+}
+
+/// Scenario: Open two on-demand orchestrations in one daemon and delegate to reviewer from each orchestrator. Each starts its own reviewer-1, lists only its own instances, and cannot close an instance belonging only to the other orchestration; closing the shared name stops only the caller's instance.
+#[test]
+#[spec("orchestration/on-demand/015")]
+fn on_demand_015_instances_and_numbers_belong_to_the_calling_orchestration() {
+    let deck = launch();
+    let first = open_prepared_orchestration_named(&deck, "isolation-first");
+    let second = open_prepared_orchestration_named(&deck, "isolation-second");
+    let list = |actor: &AgentRecord| -> Vec<serde_json::Value> {
+        let result = cli(&deck, actor, &["instance", "list", "--json"]);
+        result.succeeds("list only the caller's instances");
+        serde_json::from_str(&result.output).expect("JSON instance list")
+    };
+    let instance = |actor: &AgentRecord, name: &str, task: &str| {
+        cli(
+            &deck,
+            actor,
+            &["delegate", "--to", "reviewer", "--task", task],
+        )
+        .succeeds("delegate within one orchestration");
+        let entries = list(actor);
+        let pane = entries
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .and_then(|entry| entry["pane_id"].as_str())
+            .expect("the caller lists its new instance's pane")
+            .to_string();
+        assert!(
+            view::wait_for(deck.attach_socket_path(), &pane, task, TIMEOUT),
+            "the task must reach the instance belonging to its caller"
+        );
+        pane
+    };
+    assert!(list(&first).is_empty());
+    assert!(list(&second).is_empty());
+    let first_pane = instance(&first, "reviewer-1", "ISOLATION_FIRST_TASK");
+    assert!(
+        list(&second).is_empty(),
+        "the other orchestration has no instances yet"
+    );
+    let second_pane = instance(&second, "reviewer-1", "ISOLATION_SECOND_TASK");
+    assert_ne!(first_pane, second_pane);
+    for (actor, pane) in [(&first, &first_pane), (&second, &second_pane)] {
+        let entries = list(actor);
+        assert_eq!(
+            entries.len(),
+            1,
+            "a list must not include a sibling orchestration"
+        );
+        assert_eq!(
+            entries[0]["name"], "reviewer-1",
+            "numbers start at one in each orchestration"
+        );
+        assert_eq!(entries[0]["pane_id"], *pane);
+    }
+    let second_extra = instance(&second, "reviewer-2", "ISOLATION_SECOND_EXTRA");
+    cli(&deck, &first, &["instance", "close", "reviewer-2"])
+        .refuses("an instance belonging only to the other orchestration is unknown");
+    assert_eq!(list(&second).len(), 2);
+    cli(&deck, &first, &["instance", "close", "reviewer-1"])
+        .succeeds("close only the caller's reviewer-1");
+    assert!(list(&first).is_empty());
+    let remaining = list(&second);
+    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining[0]["pane_id"], second_pane);
+    assert_eq!(remaining[1]["pane_id"], second_extra);
+    let live = common::agent_records_on(deck.attach_socket_path());
+    assert!(
+        !live
+            .iter()
+            .any(|record| record.pane_id_env.as_deref() == Some(&first_pane))
+    );
+    for pane in [&second_pane, &second_extra] {
+        assert!(
+            live.iter()
+                .any(|record| record.pane_id_env.as_deref() == Some(pane)),
+            "the other orchestration's instance must remain live"
+        );
+    }
+    instance(&first, "reviewer-2", "ISOLATION_FIRST_NEXT");
+    assert_eq!(list(&second).len(), 2);
+}
+
+/// Scenario: Open an approved on-demand orchestration that declares a reviewer-1 role, then delegate to reviewer to open reviewer-2. Prune the old context file and compact the orchestrator so the attached TUI must republish through its trust gate; fresh instructions list the still-open reviewer-2 and preserve the declared reviewer-1 role.
+#[test]
+#[spec("orchestration/on-demand/016")]
+fn on_demand_016_compaction_with_open_instances_passes_the_tui_trust_gate() {
+    let deck = launch_with(TuiDeck::builder().impersonating_pane_signals());
+    let path = deck.workdir().join(".dot-agent-deck.toml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{config}\n[[orchestrations.roles]]\nname = \"reviewer-1\"\ncommand = \"sh ./worker.sh\"\n")).unwrap();
+    deck.approve_project_trust(deck.workdir());
+    open_orchestration(&deck);
+    delegate(&deck, 1);
+    let worker = wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_1");
+    assert!(
+        deck.wait_for_grid_predicate_within(TIMEOUT, |grid| has_role_card(grid, "reviewer-2")),
+        "the attached tab must have adopted the open instance before compaction"
+    );
+    let context = rearm_context_with_pruned_file(&deck, false, true);
+    assert!(
+        context.lines().any(|line| line.contains("reviewer-2")
+            && line.contains("reviewer")
+            && line.contains("busy")),
+        "the re-arm must list the open instance with its declared role and state:\n{context}"
+    );
+    assert!(
+        context.contains("reviewer-1"),
+        "the declared role must survive the trust check:\n{context}"
+    );
+    assert_live(&deck, "reviewer-2", &worker);
 }
