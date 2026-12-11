@@ -2278,6 +2278,9 @@ impl crate::agent_link::transport::Sleeper for FakeSleeper {
 struct CountingDials {
     inner: DirectTransport,
     dials: std::sync::atomic::AtomicUsize,
+    /// While set, every dial is refused, as a router that cannot reach the
+    /// host would refuse it.
+    refuse: AtomicBool,
 }
 
 impl crate::agent_link::transport::LinkTransport for CountingDials {
@@ -2288,6 +2291,14 @@ impl crate::agent_link::transport::LinkTransport for CountingDials {
         std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
     > {
         self.dials.fetch_add(1, Ordering::SeqCst);
+        if self.refuse.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    "the router cannot reach the host",
+                ))
+            });
+        }
         self.inner.dial()
     }
 
@@ -2305,6 +2316,7 @@ fn sleeping_launch(
     let transport = Arc::new(CountingDials {
         inner: DirectTransport::Unix(served.socket.clone()),
         dials: std::sync::atomic::AtomicUsize::new(0),
+        refuse: AtomicBool::new(false),
     });
     let cleaned = Arc::clone(cleaned);
     let launch = RemoteLaunch::new(
@@ -2894,6 +2906,193 @@ fn a_suspend_whose_outcome_cannot_be_read_is_not_dialled_and_is_asked_again() {
     launch.wake(WakeTrigger::Person);
     wait_link(&launch, LinkState::Connected);
     assert_eq!(sleeper.count("resume"), 1, "woken by a resume");
+    drop((child, writer, reader));
+}
+
+/// Scenario: An agent on an in-process host is put to sleep after the deck lost its control endpoint, so the suspend errs and whether the host is asleep cannot be read, while the router still reaches the running host. The link shows the agent asleep and dials nothing until a wake is asked; then the resume fails too, and one attach through the router restores the link: connected, awake, with no wake error, and typing reaches the agent (Qodo finding 4884343857).
+#[test]
+fn a_wake_reaches_a_running_host_through_the_router_when_the_control_plane_is_gone() {
+    use super::{LinkState, WakeTrigger};
+    use crate::agent_link::transport::AfterFailedSuspend;
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        mut writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    let gone = "Unavailable: the control endpoint cannot be reached".to_string();
+    *sleeper.fail_suspend.lock().unwrap() = Some(gone.clone());
+    *sleeper.fail_resume.lock().unwrap() = Some(gone);
+    sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
+
+    // No connection is attempted before a wake is asked.
+    let dials = transport.dials.load(Ordering::SeqCst);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    wait_calls(&sleeper, "reconcile", 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(launch.link_state(), LinkState::Asleep);
+    assert_eq!(
+        transport.dials.load(Ordering::SeqCst),
+        dials,
+        "a host whose state is unknown is not dialled before a wake is asked"
+    );
+    assert_eq!(sleeper.count("resume"), 0);
+
+    // A wake: the resume fails, and one attach through the router restores
+    // the link.
+    launch.wake(WakeTrigger::Person);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(sleeper.count("resume"), 1, "the resume is tried first");
+    assert_eq!(
+        transport.dials.load(Ordering::SeqCst),
+        dials + 1,
+        "one attach through the router"
+    );
+    assert_eq!(launch.wake_error(), None, "no wake error once attached");
+    assert!(!launch.sleeping(), "the agent reads awake");
+    writer.write_all(b"typed-after-wake\n").unwrap();
+    writer.flush().unwrap();
+    read_until(&mut *reader, &mut seen, "typed-after-wake");
+    let reconciles = sleeper.count("reconcile");
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        sleeper.count("reconcile"),
+        reconciles,
+        "a host reached is no longer asked about"
+    );
+    assert_eq!(launch.link_state(), LinkState::Connected);
+    drop((child, writer, reader));
+}
+
+/// Scenario: An agent on an in-process host is put to sleep after the deck lost its control endpoint, and the router cannot reach the host either. Mail asks for a wake: the resume fails, one attach through the router fails, and the agent reads `wake failed` with the resume's reason. More mail inside the backoff is held back; once the backoff ends the link retries by itself, again with one attach; when the router reaches the host again, a person's wake restores the link (Qodo finding 4884343857).
+#[test]
+fn a_wake_that_neither_the_control_plane_nor_the_router_can_perform_fails_and_is_retried() {
+    use super::{LinkState, WakeTrigger};
+    use crate::agent_link::transport::AfterFailedSuspend;
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    let gone = "Unavailable: the control endpoint cannot be reached".to_string();
+    *sleeper.fail_suspend.lock().unwrap() = Some(gone.clone());
+    *sleeper.fail_resume.lock().unwrap() = Some(gone);
+    sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
+    transport.refuse.store(true, Ordering::SeqCst);
+
+    let dials = transport.dials.load(Ordering::SeqCst);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    wait_calls(&sleeper, "reconcile", 2);
+    assert_eq!(transport.dials.load(Ordering::SeqCst), dials);
+
+    // Mail's wake: the resume fails, one attach fails, `wake failed`.
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::WakeFailed);
+    assert_eq!(sleeper.count("resume"), 1);
+    assert_eq!(
+        transport.dials.load(Ordering::SeqCst),
+        dials + 1,
+        "one bounded attach through the router"
+    );
+    let why = launch.wake_error().expect("the wake failure is kept");
+    assert!(why.contains("control endpoint"), "{why}");
+
+    // More mail inside the backoff is held back: no resume, no dial.
+    launch.wake(WakeTrigger::Delivery);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sleeper.count("resume"), 1, "held back by the backoff");
+    assert_eq!(transport.dials.load(Ordering::SeqCst), dials + 1);
+
+    // The backoff ends: the link retries by itself, again with one attach.
+    wait_calls(&sleeper, "resume", 2);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while transport.dials.load(Ordering::SeqCst) < dials + 2 {
+        assert!(Instant::now() < deadline, "the retry made no attach");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_link(&launch, LinkState::WakeFailed);
+    assert_eq!(transport.dials.load(Ordering::SeqCst), dials + 2);
+
+    // The router reaches the host again: a person's wake restores the link.
+    transport.refuse.store(false, Ordering::SeqCst);
+    launch.wake(WakeTrigger::Person);
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(launch.wake_error(), None);
+    drop((child, writer, reader));
+}
+
+/// Scenario: An agent on an in-process host is put to sleep, its suspend errs, and the question that follows (whether the host is asleep anyway) hangs, as a stalled control plane's would. The link dials nothing while it hangs; a person shows the pane meanwhile, and the wake goes ahead within the bounded wait: the host is resumed and reconnected without the question's answer (Qodo finding 4884343857, review R9-4).
+#[test]
+fn a_wake_during_the_first_question_after_a_failed_suspend_goes_ahead() {
+    use super::{LinkState, WakeTrigger};
+    use crate::agent_link::transport::AfterFailedSuspend;
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    *sleeper.fail_suspend.lock().unwrap() = Some("DeadlineExceeded: the call took too long".into());
+    sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
+
+    // The first question hangs; nothing is dialled meanwhile.
+    sleeper.hold_reconciles();
+    let dials = transport.dials.load(Ordering::SeqCst);
+    assert!(launch.try_sleep());
+    wait_calls(&sleeper, "reconcile", 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(transport.dials.load(Ordering::SeqCst), dials);
+    assert_eq!(sleeper.count("resume"), 0);
+
+    // A person's wake goes ahead of it, within the bounded wait.
+    // (The link reads connected until the host is taken for asleep, so the
+    // resume and the new dial are what show the wake went ahead.)
+    launch.wake(WakeTrigger::Person);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sleeper.count("resume") < 1 || transport.dials.load(Ordering::SeqCst) <= dials {
+        assert!(
+            Instant::now() < deadline,
+            "the wake waited for the hanging question: {:?}, {:?}",
+            launch.link_state(),
+            sleeper.calls()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_link(&launch, LinkState::Connected);
+    assert_eq!(sleeper.count("resume"), 1, "woken by a resume");
+    assert_eq!(launch.wake_error(), None);
+    assert!(!launch.sleeping());
+    sleeper.release_reconciles();
     drop((child, writer, reader));
 }
 

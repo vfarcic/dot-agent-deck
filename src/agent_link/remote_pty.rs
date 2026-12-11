@@ -121,6 +121,16 @@ const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(60);
 /// Shortened for the unit tests, which wait it out.
 #[cfg(test)]
 const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(2);
+/// Qodo finding 4884343857: once a wake is asked while the question after
+/// a failed suspend ([`Sleeper::asleep_after_failed_suspend`]) is still
+/// unanswered, how much longer its answer is waited for before the wake goes
+/// ahead without it. Shorter than a Substrate control call's own limit
+/// (`substrate::control::CALL_TIMEOUT`, 15 s).
+#[cfg(not(test))]
+const WAKE_QUESTION_LIMIT: Duration = Duration::from_secs(5);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const WAKE_QUESTION_LIMIT: Duration = Duration::from_millis(500);
 /// How long a transport's [`LinkTransport::before_dial`] may take: room for
 /// a router identity's issuance (30 s) and its request's delete (10 s).
 const BEFORE_DIAL_LIMIT: Duration = Duration::from_secs(60);
@@ -928,10 +938,19 @@ async fn until(at: Option<tokio::time::Instant>) {
     }
 }
 
+/// A connection attached to the host, and the input it had applied.
+type Attached = (
+    super::transport::LinkSocket<Box<dyn super::transport::LinkIo>>,
+    u64,
+);
+
 /// How a sleep ended.
 enum Slept {
     /// The host is awake (it never slept, or it woke): dial it.
     Awake,
+    /// Qodo finding 4884343857: a wake the sleeper could not perform reached
+    /// the host by an attach: carry on over this connection.
+    Attached(Box<Attached>),
     /// The session is ending.
     Stop,
 }
@@ -1436,7 +1455,13 @@ impl Core {
                 sleep.phase = SleepPhase::Awake;
                 sleep.asked_epoch = None;
             }
-            SleepPhase::Suspending => sleep.wake_asked = true,
+            SleepPhase::Suspending => {
+                // Qodo finding 4884343857: told, so the question that follows
+                // a failed suspend stops waiting long for its answer.
+                sleep.wake_asked = true;
+                drop(sleep);
+                self.wake.notify_one();
+            }
             SleepPhase::Asleep => {
                 sleep.wake_asked = true;
                 drop(sleep);
@@ -1504,24 +1529,32 @@ impl Core {
         }
     }
 
-    /// Ask `sleeper` again whether a sleeping host whose suspend erred and
-    /// whose state could not be read is asleep (audit A7-1). Review R9-4: a
-    /// wake asked meanwhile does not wait for a slow answer; the question is
-    /// dropped and the wake goes ahead, resuming the host (which leaves a
-    /// running host as it is).
-    async fn reconcile(&self, sleeper: &dyn Sleeper) -> Reconciled {
+    /// Ask `sleeper` whether a host whose suspend erred is asleep (Qodo
+    /// finding 9), or again, whether one whose state could not be read is
+    /// (audit A7-1). A wake asked meanwhile waits no more than `grace` for
+    /// the answer; then the question is dropped and the wake goes ahead,
+    /// resuming the host (which leaves a running host as it is). Review R9-4:
+    /// the question asked again does not wait at all (`grace` zero); Qodo
+    /// finding 4884343857: the first one waits [`WAKE_QUESTION_LIMIT`], so an
+    /// answer that comes in time still decides whether a resume is needed.
+    async fn reconcile(&self, sleeper: &dyn Sleeper, grace: Duration) -> Reconciled {
         let asked = sleeper.asleep_after_failed_suspend();
         tokio::pin!(asked);
+        let mut give_up: Option<tokio::time::Instant> = None;
         loop {
             let woken = self.wake.notified();
-            if self.lock_sleep().wake_asked {
-                return Reconciled::Woken;
+            if give_up.is_none() && self.lock_sleep().wake_asked {
+                if grace.is_zero() {
+                    return Reconciled::Woken;
+                }
+                give_up = Some(tokio::time::Instant::now() + grace);
             }
             tokio::select! {
                 after = &mut asked => return Reconciled::Answer(after),
                 // A delivery held back by a backoff notifies too, but asks
                 // for no wake: the question goes on.
-                () = woken => {}
+                () = woken, if give_up.is_none() => {}
+                () = until(give_up) => return Reconciled::Woken,
                 () = self.stop.notified() => return Reconciled::Stop,
             }
         }
@@ -1570,9 +1603,16 @@ impl Core {
             // answer lost to the call's deadline). Dialling such a host would
             // wake it with nobody asking, and a wake asked meanwhile would be
             // dropped, so the sleeper is asked first.
-            let after = tokio::select! {
-                after = sleeper.asleep_after_failed_suspend() => after,
-                () = self.stop.notified() => return Slept::Stop,
+            // Qodo finding 4884343857: a wake asked while the question runs
+            // waits for its answer no longer than [`WAKE_QUESTION_LIMIT`],
+            // and then goes ahead with the host's state unknown.
+            let after = match self.reconcile(sleeper.as_ref(), WAKE_QUESTION_LIMIT).await {
+                Reconciled::Answer(after) => after,
+                Reconciled::Woken => {
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost and a wake was asked before the agent host's state was read");
+                    AfterFailedSuspend::Unknown
+                }
+                Reconciled::Stop => return Slept::Stop,
             };
             match after {
                 AfterFailedSuspend::Asleep => {
@@ -1650,7 +1690,7 @@ impl Core {
                         }
                     }
                     () = until(reconcile_at) => {
-                        let after = match self.reconcile(sleeper.as_ref()).await {
+                        let after = match self.reconcile(sleeper.as_ref(), Duration::ZERO).await {
                             Reconciled::Answer(after) => after,
                             // Still due: asked again if this wake fails.
                             Reconciled::Woken => continue,
@@ -1695,6 +1735,29 @@ impl Core {
                 }
                 Err(why) => {
                     let why = safe_reason(&why);
+                    // Qodo finding 4884343857: a host whose suspend may never
+                    // have happened (its state unknown) can be running and
+                    // reachable through the router while the control plane
+                    // that would resume it is not. A wake was asked, so one
+                    // bounded attach is tried; reaching the host is the wake.
+                    let unknown = self.lock_sleep().reconcile_at.is_some();
+                    if unknown {
+                        let attached = tokio::select! {
+                            attached = self.attempt() => attached,
+                            () = self.stop.notified() => return Slept::Stop,
+                        };
+                        match attached {
+                            Ok(conn) => {
+                                self.bump_activity();
+                                *self.lock_sleep() = SleepState::default();
+                                tracing::info!(why, host = %self.transport.describe(), "agent link: the agent could not be resumed, but its host was reached");
+                                return Slept::Attached(Box::new(conn));
+                            }
+                            Err(ConnectError::Retry(e) | ConnectError::Fatal(e)) => {
+                                tracing::debug!(why = e, host = %self.transport.describe(), "agent link: the agent's host could not be reached either");
+                            }
+                        }
+                    }
                     {
                         let mut sleep = self.lock_sleep();
                         sleep.retry_at = Some(std::time::Instant::now() + sleep.retry_wait);
@@ -1925,23 +1988,32 @@ impl Core {
         let first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
         let mut attached_once = false;
         let mut last_error = String::new();
+        // A connection [`Self::sleep_and_wake`] already attached.
+        let mut handed: Option<Attached> = None;
         loop {
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
-            // Before the first attach, no attempt runs past its limit, so
-            // the session gives up when it says it does.
-            let attempt = async {
-                if attached_once {
-                    return self.attempt().await;
+            let connected = match handed.take() {
+                Some(conn) => Ok(conn),
+                None => {
+                    // Before the first attach, no attempt runs past its
+                    // limit, so the session gives up when it says it does.
+                    let attempt = async {
+                        if attached_once {
+                            return self.attempt().await;
+                        }
+                        tokio::time::timeout_at(first_attach_by, self.attempt())
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(ConnectError::Retry(UNFINISHED_ATTEMPT.to_string()))
+                            })
+                    };
+                    tokio::select! {
+                        connected = attempt => connected,
+                        () = self.stop.notified() => break,
+                    }
                 }
-                tokio::time::timeout_at(first_attach_by, self.attempt())
-                    .await
-                    .unwrap_or_else(|_| Err(ConnectError::Retry(UNFINISHED_ATTEMPT.to_string())))
-            };
-            let connected = tokio::select! {
-                connected = attempt => connected,
-                () = self.stop.notified() => break,
             };
             match connected {
                 Ok((ws, in_applied)) => {
@@ -1970,6 +2042,11 @@ impl Core {
                         Pumped::Sleep => match self.sleep_and_wake(&inlet).await {
                             Slept::Stop => break,
                             Slept::Awake => {
+                                backoff = BACKOFF_FIRST;
+                                continue;
+                            }
+                            Slept::Attached(conn) => {
+                                handed = Some(*conn);
                                 backoff = BACKOFF_FIRST;
                                 continue;
                             }
