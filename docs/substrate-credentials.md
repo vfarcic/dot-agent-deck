@@ -108,7 +108,7 @@ Allow a site in either client, from the CLI or by voice:
 
 **Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included. To allow a site for an orchestration role every time it starts, add it to the role's `network` (above); the list says so too.
 
-When the site cannot be added, it stays blocked and nothing changes: the list, the CLI and voice say why, such as an agent's list being full at 256 hosts or the cluster refusing the change. **Allow on this deck** checks every running agent in Substrate first, and saves nothing when any of them cannot take the site.
+When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list, the CLI and voice say why, such as the agent's list being full at 256 hosts or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not. Once the site is saved, a running agent the cluster then refuses keeps its list and stays blocked, while the site stays saved for the deck: agents started from then on reach it, and so do the running agents that were updated; the message names each running agent that was not.
 
 A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it: a host removed from the list is no longer reachable, a host added is, and sites allowed for that agent or on the deck stay allowed.
 
