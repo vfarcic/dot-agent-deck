@@ -174,9 +174,15 @@ fn haiku_delegate(sleepy: bool) {
                 turn.as_bytes(),
                 &["Thinking", "Working", "Bash", "Idle"],
             ) == 4
+                && deck
+                    .snapshot_grid()
+                    .lines()
+                    .any(|line| line.contains("· worker") && line.contains("Idle"))
                 && team::messages(&deck, "orchestrator")
                     .iter()
-                    .any(|m| m["provenance"]["task_id"] == task_id && m.to_string().contains(nonce))
+                    // A valid human-readable report can paraphrase the task.
+                    // Its provenance correlates it; the file below pins the nonce.
+                    .any(|m| m["provenance"]["task_id"] == task_id)
         }),
         "real Claude must visibly work, return to Idle and report work-done:\n{}",
         deck.snapshot_grid()
@@ -206,8 +212,18 @@ fn haiku_delegate(sleepy: bool) {
         "the worker's queue is empty once the task is done: {}",
         team::role(&deck, "worker")
     );
+    let report_id = team::messages(&deck, "orchestrator")
+        .into_iter()
+        .find(|m| m["provenance"]["task_id"] == task_id)
+        .expect("the correlated report is available")["id"]
+        .as_str()
+        .expect("the report has a message id")
+        .to_owned();
+    // The local shell has no inbox waiter or agent header for a doorbell;
+    // fetch explicitly, then show this report in its rendered terminal.
     team::type_line(&deck, &orchestrator, "\"$DOT_AGENT_DECK_EXE\" inbox fetch");
-    team::wait_output(&deck, &orchestrator, nonce, team::LIMIT);
+    team::wait_output(&deck, &orchestrator, &report_id, team::LIMIT);
+    team::badge(&deck, "orchestrator", false, &report_id);
     assert_eq!(
         team::role(&deck, "worker")["id"],
         worker,
