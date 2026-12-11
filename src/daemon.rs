@@ -11076,16 +11076,19 @@ mod remote_admission_tests {
                     pid: daemon,
                     ppid: hook_shell,
                     exe: Some("/usr/local/bin/dot-agent-deck".into()),
+                    start_ticks: None,
                 },
                 PeerProc {
                     pid: hook_shell,
                     ppid: root,
                     exe: Some("/bin/sh".into()),
+                    start_ticks: None,
                 },
                 PeerProc {
                     pid: root,
                     ppid: 1,
                     exe: Some("/usr/local/bin/claude".into()),
+                    start_ticks: None,
                 },
             ],
         };

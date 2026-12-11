@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::agent_link::frame::{ProcInfo, ProcsReply};
+use crate::agent_link::frame::{PeerProc, ProcInfo, ProcsReply};
 use crate::state::SessionStatus;
 
 /// What [`may_sleep`] decides from, collected by the daemon for one pane.
@@ -100,37 +100,61 @@ pub const MAX_WAITER_CHAIN: usize = 4;
 pub struct DeckWaiter {
     /// The agent's own process, which the chain ends under.
     pub root: u32,
-    /// `(pid, ppid)` of the opener and of each ancestor below `root`,
-    /// nearest first, each one's parent the next (the last one's `root`).
-    pub procs: Vec<(u32, u32)>,
+    /// The opener and each ancestor below `root`, nearest first, each one's
+    /// parent the next (the last one's `root`).
+    pub procs: Vec<WaiterProc>,
+}
+
+/// One process of a [`DeckWaiter`], as the host attested it at the accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaiterProc {
+    pub pid: u32,
+    pub ppid: u32,
+    /// Review A5-2: when it started ([`ProcInfo::start_ticks`]), so a later
+    /// process given the same pid is not it.
+    pub start_ticks: u64,
 }
 
 impl DeckWaiter {
     /// A waiter from the host's word on who opened its connection: the
     /// opener and its ancestors below `root`. `None` when the word ties it
     /// to no agent, the chain does not reach `root`, breaks (a parent that
-    /// is not the next entry), or is longer than [`MAX_WAITER_CHAIN`]: then
-    /// nothing is vouched for, and the connection counts as a command.
-    pub fn from_chain(root: Option<u32>, chain: &[(u32, u32)]) -> Option<Self> {
+    /// is not the next entry), is longer than [`MAX_WAITER_CHAIN`], or
+    /// (review A5-2) does not say when each process started, as an older
+    /// host does not: then nothing is vouched for, and the connection
+    /// counts as a command.
+    pub fn from_chain(root: Option<u32>, chain: &[PeerProc]) -> Option<Self> {
         let root = root?;
         let at = chain
             .iter()
             .take(MAX_WAITER_CHAIN + 1)
-            .position(|&(pid, _)| pid == root)?;
+            .position(|p| p.pid == root)?;
         if at == 0 || at > MAX_WAITER_CHAIN {
             return None;
         }
-        let procs = chain[..at].to_vec();
-        let continuous = procs
+        let continuous = chain[..at]
             .iter()
             .zip(chain[1..=at].iter())
-            .all(|(&(_, ppid), &(up, _))| ppid == up);
-        continuous.then_some(Self { root, procs })
+            .all(|(below, up)| below.ppid == up.pid);
+        if !continuous {
+            return None;
+        }
+        let procs = chain[..at]
+            .iter()
+            .map(|p| {
+                Some(WaiterProc {
+                    pid: p.pid,
+                    ppid: p.ppid,
+                    start_ticks: p.start_ticks?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { root, procs })
     }
 
     /// The pids this waiter vouches for.
     pub fn pids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.procs.iter().map(|&(pid, _)| pid)
+        self.procs.iter().map(|p| p.pid)
     }
 }
 
@@ -282,32 +306,92 @@ fn blocking_except(
 }
 
 /// Review A5-2: the pids `deck_waiters` vouch for that this table bears
-/// out: a waiter counts only when it ends under the running agent's own
+/// out. A waiter counts only when it ends under the running agent's own
 /// process (the group leader `reply` names), is no longer than
 /// [`MAX_WAITER_CHAIN`], and every process it names is in the table with
-/// the parent it was attested with. A waiter the table does not bear out
-/// vouches for nothing.
+/// the parent and the start it was attested with, so a later process given
+/// one of its pids is not it. Of a waiter that counts:
+///
+/// - the opener is not counted only while the host attests that it runs
+///   the deck's own binary ([`ProcsReply::deck_pids`]), so one that `exec`s
+///   something else in place is counted again, and so is every waiter when
+///   the host cannot say (an older host, or no `/proc`);
+/// - an ancestor (a hook's `sh -c` wrapper) is not counted only while every
+///   live process under it is one of those not counted, so a wrapper that
+///   also runs other work, or whose waiter has a child of its own, is.
+///
+/// A waiter the table does not bear out vouches for nothing.
 fn vouched_for(reply: &ProcsReply, deck_waiters: &[DeckWaiter]) -> HashSet<u32> {
+    let mut exempt = HashSet::new();
     let Some(leader) = reply.agent_pgid.and_then(|g| u32::try_from(g).ok()) else {
-        return HashSet::new();
+        return exempt;
     };
-    let parent: HashMap<u32, u32> = reply.procs.iter().map(|p| (p.pid, p.ppid)).collect();
-    deck_waiters
+    let Some(deck) = reply.deck_pids.as_deref() else {
+        return exempt;
+    };
+    let by_pid: HashMap<u32, &ProcInfo> = reply.procs.iter().map(|p| (p.pid, p)).collect();
+    let borne_out: Vec<&DeckWaiter> = deck_waiters
         .iter()
         .filter(|w| w.root == leader && !w.procs.is_empty() && w.procs.len() <= MAX_WAITER_CHAIN)
         .filter(|w| {
             let continuous = w
                 .procs
                 .iter()
-                .zip(w.procs.iter().skip(1).map(|&(pid, _)| pid).chain([w.root]))
-                .all(|(&(_, ppid), up)| ppid == up);
+                .zip(w.procs.iter().skip(1).map(|p| p.pid).chain([w.root]))
+                .all(|(p, up)| p.ppid == up);
             continuous
-                && w.procs
-                    .iter()
-                    .all(|&(pid, ppid)| parent.get(&pid) == Some(&ppid))
+                && w.procs.iter().all(|p| {
+                    by_pid
+                        .get(&p.pid)
+                        .is_some_and(|now| now.ppid == p.ppid && now.start_ticks == p.start_ticks)
+                })
         })
-        .flat_map(DeckWaiter::pids)
-        .collect()
+        .filter(|w| deck.contains(&w.procs[0].pid))
+        .collect();
+    exempt.extend(borne_out.iter().map(|w| w.procs[0].pid));
+    // An ancestor's chain below it is decided before it, nearest first; a
+    // wrapper shared by two waiters may need the other's chain decided
+    // first, so the passes repeat, at most once per chain position.
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for p in reply.procs.iter().filter(|p| p.pid != p.ppid) {
+        children.entry(p.ppid).or_default().push(p.pid);
+    }
+    let live_under_exempt = |pid: u32, exempt: &HashSet<u32>| {
+        let mut seen = HashSet::new();
+        let mut next = vec![pid];
+        while let Some(at) = next.pop() {
+            for &child in children.get(&at).map(Vec::as_slice).unwrap_or_default() {
+                if child == pid || !seen.insert(child) {
+                    continue;
+                }
+                let live = by_pid.get(&child).is_some_and(|p| p.state != "Z");
+                if live && !exempt.contains(&child) {
+                    return false;
+                }
+                next.push(child);
+            }
+        }
+        true
+    };
+    for _ in 0..MAX_WAITER_CHAIN {
+        let mut changed = false;
+        for w in &borne_out {
+            for p in &w.procs[1..] {
+                if exempt.contains(&p.pid) {
+                    continue;
+                }
+                if !live_under_exempt(p.pid, &exempt) {
+                    break;
+                }
+                exempt.insert(p.pid);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    exempt
 }
 
 /// The process check: `reply` (or no answer) against `baseline`.
@@ -402,6 +486,42 @@ mod tests {
             procs,
             agent_pgid: Some(10),
             host_pid: Some(1),
+            deck_pids: Some(vec![]),
+        }
+    }
+
+    /// `reply` with the host attesting that `pids` run the deck's binary.
+    fn attested(mut reply: ProcsReply, pids: &[u32]) -> ProcsReply {
+        reply.deck_pids = Some(pids.to_vec());
+        reply
+    }
+
+    /// The host's word on a connection's opener and its ancestors, each
+    /// started when [`proc`] says.
+    fn chain(pids: &[(u32, u32)]) -> Vec<PeerProc> {
+        pids.iter()
+            .map(|&(pid, ppid)| PeerProc {
+                pid,
+                ppid,
+                exe: None,
+                start_ticks: Some(u64::from(pid) * 10),
+            })
+            .collect()
+    }
+
+    /// A waiter naming `procs` under `root`, each started when [`proc`]
+    /// says, whatever a chain would allow.
+    fn naming(root: u32, procs: &[(u32, u32)]) -> DeckWaiter {
+        DeckWaiter {
+            root,
+            procs: procs
+                .iter()
+                .map(|&(pid, ppid)| WaiterProc {
+                    pid,
+                    ppid,
+                    start_ticks: u64::from(pid) * 10,
+                })
+                .collect(),
         }
     }
 
@@ -576,9 +696,9 @@ mod tests {
         // started after the baseline, in the agent's own session.
         let wrapper = proc(60, 10, 10, 10, "S", "sh");
         let waiter = proc(61, 60, 10, 10, "S", "dot-agent-deck");
-        let idle = table(vec![wrapper.clone(), waiter.clone()]);
+        let idle = attested(table(vec![wrapper.clone(), waiter.clone()]), &[61]);
         let named = [
-            DeckWaiter::from_chain(Some(10), &[(61, 60), (60, 10), (10, 1)])
+            DeckWaiter::from_chain(Some(10), &chain(&[(61, 60), (60, 10), (10, 1)]))
                 .expect("the waiter ends under the agent"),
         ];
         assert!(
@@ -588,18 +708,22 @@ mod tests {
         assert_eq!(check_except(Some(&base), Some(&idle), &named), Ok(()));
         // A command beside it, in its own session.
         let command = proc(70, 10, 70, 70, "S", "npm");
-        let busy = table(vec![wrapper.clone(), waiter.clone(), command]);
+        let busy = attested(table(vec![wrapper.clone(), waiter.clone(), command]), &[61]);
         let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&busy), &named) else {
             panic!("the command keeps it awake");
         };
         assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![70]);
-        // A command the wrapper itself started is not the waiter.
+        // A command the wrapper itself started is not the waiter, and
+        // (review A5-2) a wrapper running other work is not passive.
         let sibling = proc(62, 60, 62, 62, "S", "server");
-        let shared = table(vec![wrapper, waiter, sibling]);
+        let shared = attested(table(vec![wrapper, waiter, sibling]), &[61]);
         let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&shared), &named) else {
             panic!("the wrapper's other child keeps it awake");
         };
-        assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![62]);
+        assert_eq!(
+            found.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            vec![60, 62]
+        );
         // Naming does not stand in for an answer.
         assert!(matches!(
             check_except(Some(&base), None, &named),
@@ -674,8 +798,8 @@ mod tests {
         let base = baseline(&table(vec![])).expect("a baseline");
         let wrapper = proc(60, 10, 10, 10, "S", "sh");
         let waiter = proc(61, 60, 10, 10, "S", "dot-agent-deck");
-        let idle = table(vec![wrapper.clone(), waiter.clone()]);
-        let good = DeckWaiter::from_chain(Some(10), &[(61, 60), (60, 10), (10, 1)])
+        let idle = attested(table(vec![wrapper.clone(), waiter.clone()]), &[61]);
+        let good = DeckWaiter::from_chain(Some(10), &chain(&[(61, 60), (60, 10), (10, 1)]))
             .expect("a waiter under the agent");
         assert_eq!(good.pids().collect::<Vec<_>>(), vec![61, 60]);
         assert_eq!(
@@ -685,17 +809,17 @@ mod tests {
 
         // What the host's word may not claim.
         assert_eq!(
-            DeckWaiter::from_chain(None, &[(61, 60), (60, 10)]),
+            DeckWaiter::from_chain(None, &chain(&[(61, 60), (60, 10)])),
             None,
             "no agent"
         );
         assert_eq!(
-            DeckWaiter::from_chain(Some(10), &[(61, 60), (60, 1)]),
+            DeckWaiter::from_chain(Some(10), &chain(&[(61, 60), (60, 1)])),
             None,
             "not under the agent"
         );
         assert_eq!(
-            DeckWaiter::from_chain(Some(10), &[(61, 59), (60, 10), (10, 1)]),
+            DeckWaiter::from_chain(Some(10), &chain(&[(61, 59), (60, 10), (10, 1)])),
             None,
             "a broken chain"
         );
@@ -703,7 +827,11 @@ mod tests {
             .map(|i| (100 + i, 101 + i))
             .chain([(100 + MAX_WAITER_CHAIN as u32 + 1, 10), (10, 1)])
             .collect();
-        assert_eq!(DeckWaiter::from_chain(Some(10), &long), None, "too long");
+        assert_eq!(
+            DeckWaiter::from_chain(Some(10), &chain(&long)),
+            None,
+            "too long"
+        );
 
         // A waiter the table contradicts vouches for nothing.
         let awake = |named: DeckWaiter, reply: &ProcsReply| {
@@ -712,23 +840,20 @@ mod tests {
                 Err(Awake::Processes(_))
             )
         };
-        let other_agent = DeckWaiter {
-            root: 11,
-            procs: vec![(61, 60), (60, 11)],
-        };
+        let other_agent = naming(11, &[(61, 60), (60, 11)]);
         assert!(
             awake(other_agent, &idle),
             "tied to a process that is not the agent"
         );
-        let reparented = table(vec![proc(60, 1, 60, 60, "S", "sh"), waiter.clone()]);
+        let reparented = attested(
+            table(vec![proc(60, 1, 60, 60, "S", "sh"), waiter.clone()]),
+            &[61],
+        );
         assert!(
             awake(good.clone(), &reparented),
             "a parent the table does not show"
         );
-        let forged = DeckWaiter {
-            root: 10,
-            procs: vec![(61, 60), (60, 10), (62, 61), (63, 62), (64, 63)],
-        };
+        let forged = naming(10, &[(61, 60), (60, 10), (62, 61), (63, 62), (64, 63)]);
         assert!(awake(forged, &idle), "longer than a waiter's chain");
         let mut no_agent = idle.clone();
         no_agent.agent_pgid = Some(-1);
@@ -736,5 +861,165 @@ mod tests {
             check_except(Some(&base), Some(&no_agent), &[good]),
             Err(Awake::Processes(_) | Awake::Unknown(_))
         ));
+    }
+    /// The pids of `reply`'s processes that keep the agent awake, with
+    /// `named` not counted, or `Ok` when none does.
+    fn blocking_pids(reply: &ProcsReply, named: &[DeckWaiter]) -> Result<Vec<u32>, Awake> {
+        let base = baseline(&table(vec![])).expect("a baseline");
+        match check_except(Some(&base), Some(reply), named) {
+            Ok(()) => Ok(Vec::new()),
+            Err(Awake::Processes(found)) => Ok(found.iter().map(|p| p.pid).collect()),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Scenario: The daemon weighs an idle agent whose admitted inbox waiter (`sh -c` wrapper 60, waiter 61) the host named with when each process started. The waiter is not counted only while the table shows the same processes, started when they were named; a host that does not say when they started names no waiter, and a process now holding the waiter's or the wrapper's pid but started later keeps the agent awake, with the rest of that waiter.
+    #[spec("substrate/sleep/025")]
+    #[test]
+    fn sleep_025_a_waiter_is_bound_to_when_its_processes_started() {
+        let wrapper = proc(60, 10, 10, 10, "S", "sh");
+        let opener = proc(61, 60, 10, 10, "S", "dot-agent-deck");
+        let named = [
+            DeckWaiter::from_chain(Some(10), &chain(&[(61, 60), (60, 10), (10, 1)]))
+                .expect("a waiter under the agent"),
+        ];
+        let idle = attested(table(vec![wrapper.clone(), opener.clone()]), &[61]);
+        assert_eq!(blocking_pids(&idle, &named), Ok(vec![]));
+
+        // An older host says nothing of when they started: no waiter.
+        let mut unstamped = chain(&[(61, 60), (60, 10), (10, 1)]);
+        unstamped[1].start_ticks = None;
+        assert_eq!(
+            DeckWaiter::from_chain(Some(10), &unstamped),
+            None,
+            "a wrapper with no start names no waiter"
+        );
+        unstamped = chain(&[(61, 60), (60, 10), (10, 1)]);
+        unstamped[0].start_ticks = None;
+        assert_eq!(DeckWaiter::from_chain(Some(10), &unstamped), None);
+        // The agent's own start is not needed: it is not vouched for.
+        let mut root_unstamped = chain(&[(61, 60), (60, 10), (10, 1)]);
+        root_unstamped[2].start_ticks = None;
+        assert!(DeckWaiter::from_chain(Some(10), &root_unstamped).is_some());
+
+        // A later process given the waiter's pid is not the waiter.
+        let reused = ProcInfo {
+            start_ticks: opener.start_ticks + 1,
+            ..opener.clone()
+        };
+        let later = attested(table(vec![wrapper.clone(), reused]), &[61]);
+        assert_eq!(blocking_pids(&later, &named), Ok(vec![60, 61]));
+        // Nor is a later wrapper given the wrapper's pid, and a waiter the
+        // table no longer bears out whole vouches for nothing.
+        let rewrapped = ProcInfo {
+            start_ticks: wrapper.start_ticks + 7,
+            ..wrapper.clone()
+        };
+        let later = attested(table(vec![rewrapped, opener]), &[61]);
+        assert_eq!(blocking_pids(&later, &named), Ok(vec![60, 61]));
+    }
+
+    /// Scenario: The daemon weighs an idle agent whose admitted inbox waiter is still the same process, against what the host says each process runs now. The waiter is not counted only while the host says it runs the deck's own binary; once it has `exec`ed something else in place, or when the host cannot say (an older host, or a platform with no `/proc`), it keeps the agent awake, and so does its wrapper.
+    #[spec("substrate/sleep/026")]
+    #[test]
+    fn sleep_026_the_opener_counts_as_a_waiter_only_while_it_runs_the_deck() {
+        let wrapper = proc(60, 10, 10, 10, "S", "sh");
+        let opener = proc(61, 60, 10, 10, "S", "dot-agent-deck");
+        let named = [
+            DeckWaiter::from_chain(Some(10), &chain(&[(61, 60), (60, 10), (10, 1)]))
+                .expect("a waiter under the agent"),
+        ];
+        let procs = table(vec![wrapper, opener]);
+        assert_eq!(
+            blocking_pids(&attested(procs.clone(), &[61]), &named),
+            Ok(vec![])
+        );
+        // The same process, now running something else.
+        assert_eq!(
+            blocking_pids(&attested(procs.clone(), &[]), &named),
+            Ok(vec![60, 61]),
+            "a waiter that exec'd in place"
+        );
+        // Attesting the wrapper does not stand in for the opener.
+        assert_eq!(
+            blocking_pids(&attested(procs.clone(), &[60]), &named),
+            Ok(vec![60, 61])
+        );
+        // A host that cannot say.
+        let mut unsaid = procs;
+        unsaid.deck_pids = None;
+        assert_eq!(
+            blocking_pids(&unsaid, &named),
+            Ok(vec![60, 61]),
+            "no word on the binary, no waiter"
+        );
+    }
+
+    /// Scenario: The daemon weighs an idle agent whose admitted inbox waiter runs under wrappers (`bash` 59, then `sh -c` 60, then the waiter 61). A wrapper is not counted only while everything alive under it is the waiter's chain: one that also runs another command, or whose waiter has a child of its own, keeps the agent awake, while an exited child (a zombie) and a second admitted waiter under the same wrapper do not.
+    #[spec("substrate/sleep/027")]
+    #[test]
+    fn sleep_027_a_wrapper_counts_only_while_it_runs_nothing_but_the_waiter() {
+        let outer = proc(59, 10, 10, 10, "S", "bash");
+        let wrapper = proc(60, 59, 10, 10, "S", "sh");
+        let opener = proc(61, 60, 10, 10, "S", "dot-agent-deck");
+        let named =
+            [
+                DeckWaiter::from_chain(Some(10), &chain(&[(61, 60), (60, 59), (59, 10), (10, 1)]))
+                    .expect("a waiter under the agent"),
+            ];
+        let with = |extra: Vec<ProcInfo>, deck: &[u32]| {
+            let mut procs = vec![outer.clone(), wrapper.clone(), opener.clone()];
+            procs.extend(extra);
+            attested(table(procs), deck)
+        };
+        assert_eq!(blocking_pids(&with(vec![], &[61]), &named), Ok(vec![]));
+        // The inner wrapper also runs a server: neither wrapper is passive.
+        assert_eq!(
+            blocking_pids(
+                &with(vec![proc(62, 60, 62, 62, "S", "server")], &[61]),
+                &named
+            ),
+            Ok(vec![59, 60, 62])
+        );
+        // The outer one does: the inner one still is.
+        assert_eq!(
+            blocking_pids(
+                &with(vec![proc(62, 59, 62, 62, "S", "server")], &[61]),
+                &named
+            ),
+            Ok(vec![59, 62])
+        );
+        // The waiter has a child of its own.
+        assert_eq!(
+            blocking_pids(
+                &with(vec![proc(63, 61, 10, 10, "S", "helper")], &[61]),
+                &named
+            ),
+            Ok(vec![59, 60, 63])
+        );
+        // A child that has exited is not alive.
+        assert_eq!(
+            blocking_pids(
+                &with(vec![proc(62, 60, 62, 62, "Z", "done")], &[61]),
+                &named
+            ),
+            Ok(vec![])
+        );
+        // A second admitted waiter under the same wrapper.
+        let second = proc(64, 60, 10, 10, "S", "dot-agent-deck");
+        let both = [
+            named[0].clone(),
+            DeckWaiter::from_chain(Some(10), &chain(&[(64, 60), (60, 59), (59, 10), (10, 1)]))
+                .expect("a second waiter"),
+        ];
+        assert_eq!(
+            blocking_pids(&with(vec![second.clone()], &[61, 64]), &both),
+            Ok(vec![])
+        );
+        // ... but not one the daemon did not admit.
+        assert_eq!(
+            blocking_pids(&with(vec![second], &[61, 64]), &named),
+            Ok(vec![59, 60, 64])
+        );
     }
 }

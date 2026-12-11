@@ -146,18 +146,13 @@ impl ConnHandle {
 /// opener and its ancestors, nearest first, up to and not including the
 /// agent's own process (`root`), at most
 /// [`crate::substrate::sleep::MAX_WAITER_CHAIN`] of them, each the parent of
-/// the one before. `None` when the host named no agent or the chain does
-/// not tie the opener to it: then nothing is vouched for, the connection
-/// counts as a command in flight, and the sleep check counts the processes
-/// as any other.
+/// the one before, each with when it started. `None` when the host named no
+/// agent, the chain does not tie the opener to it, or (review A5-2) the
+/// host did not say when each process started: then nothing is vouched
+/// for, the connection counts as a command in flight, and the sleep check
+/// counts the processes as any other.
 pub(crate) fn deck_waiter(peer: &RemotePeer) -> Option<DeckWaiter> {
-    let chain: Vec<(u32, u32)> = peer
-        .chain
-        .iter()
-        .take(crate::substrate::sleep::MAX_WAITER_CHAIN + 1)
-        .map(|p| (p.pid, p.ppid))
-        .collect();
-    DeckWaiter::from_chain(peer.root, &chain)
+    DeckWaiter::from_chain(peer.root, &peer.chain)
 }
 
 /// Review A5-2: the most bytes of the daemon's answers to a waiter read for
@@ -1195,6 +1190,7 @@ mod tests {
                     pid,
                     ppid,
                     exe: None,
+                    start_ticks: Some(u64::from(pid) * 10),
                 })
                 .collect::<Vec<_>>()
         };

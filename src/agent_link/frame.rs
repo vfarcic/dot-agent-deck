@@ -38,7 +38,10 @@ use serde::{Deserialize, Serialize};
 ///
 /// PRD #2662 M4 added [`ProcsReply::host_pid`] without a bump: an optional
 /// field of a link-version-1 frame's JSON body, which an older host omits
-/// (the daemon then keeps its agent awake) and an older daemon ignores.
+/// (the daemon then keeps its agent awake) and an older daemon ignores. It
+/// added [`ProcsReply::deck_pids`] and [`PeerProc::start_ticks`] the same
+/// way (review A5-2): without them the daemon exempts no inbox waiter from
+/// its sleep check, so the agent stays awake while one is parked.
 pub const LINK_VERSION: u32 = 4;
 
 /// The first link version whose host sends [`Frame::InputDone`].
@@ -332,6 +335,14 @@ pub struct PeerProc {
     /// Its executable, when it could be read.
     #[serde(default)]
     pub exe: Option<String>,
+    /// PRD #2662 M4 (review A5-2): when it started, as the host's process
+    /// table counts it ([`ProcInfo::start_ticks`]), read at the accept, so
+    /// the daemon tells this process from a later one given the same pid.
+    /// Optional and additive within link version 4: an older host, or one
+    /// that cannot say, omits it, and the daemon then takes the connection
+    /// for a command, not the deck's own waiter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ticks: Option<u64>,
 }
 
 /// What a `MAIL` entry other than a peer's evidence or a copy weighs in the
@@ -566,6 +577,14 @@ pub struct ProcsReply {
     /// then keeps its agent awake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_pid: Option<u32>,
+    /// PRD #2662 M4 (review A5-2): the host's descendants in `procs` that
+    /// run the deck's own binary as the host reads it now (the same file
+    /// as the host's own executable or the one the agent's hooks run), so
+    /// a deck waiter that `exec`s something else is no longer one. Optional
+    /// and additive within link version 4: `None` from an older host or one
+    /// that cannot tell (no `/proc`), and the daemon then exempts no waiter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_pids: Option<Vec<u32>>,
 }
 
 /// Why the link ends.
@@ -893,6 +912,7 @@ fn split_u32(ty: u8, body: &[u8]) -> Result<(u32, &[u8]), FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     fn every_frame() -> Vec<Frame> {
         vec![
@@ -985,6 +1005,7 @@ mod tests {
                 }],
                 agent_pgid: Some(10),
                 host_pid: Some(1),
+                deck_pids: Some(vec![10]),
             }),
             Frame::Error(LinkError::new(LinkError::UNAUTHORIZED, "wrong key")),
             Frame::InputDone(1 << 40),
@@ -1052,6 +1073,7 @@ mod tests {
                         pid: 12,
                         ppid: 10,
                         exe: Some("/bin/sh".into()),
+                        start_ticks: Some(4242),
                     }],
                 }),
             ),
@@ -1209,5 +1231,40 @@ mod tests {
     fn hook_bytes_round_trip() {
         let raw = [0u8, 10, 255, b'{'];
         assert_eq!(Event::hook(1, &raw).hook_bytes(), Some(raw.to_vec()));
+    }
+
+    /// Scenario: Read a process list and a connection opener's ancestry from a host that predates the waiter's identity, and write ones that carry it. The older host's words read as "cannot say" (no deck binary named, no start times), and a host that cannot say writes exactly what an older host would, so either side of the link reads the other within link version 4.
+    #[spec("substrate/sleep/029")]
+    #[test]
+    fn sleep_029_the_waiters_identity_is_additive_on_the_link() {
+        let older_reply = r#"{"req":3,"procs":[],"agent_pgid":10,"host_pid":1}"#;
+        let reply: ProcsReply = serde_json::from_str(older_reply).unwrap();
+        assert_eq!(reply.deck_pids, None);
+        assert_eq!(serde_json::to_string(&reply).unwrap(), older_reply);
+        let newer = ProcsReply {
+            deck_pids: Some(vec![61]),
+            ..reply
+        };
+        let encoded = serde_json::to_value(&newer).unwrap();
+        assert_eq!(encoded["deck_pids"], serde_json::json!([61]));
+        assert_eq!(
+            serde_json::from_value::<ProcsReply>(encoded).unwrap(),
+            newer
+        );
+
+        let older_proc = r#"{"pid":61,"ppid":60,"exe":"/usr/local/bin/dot-agent-deck"}"#;
+        let proc: PeerProc = serde_json::from_str(older_proc).unwrap();
+        assert_eq!(proc.start_ticks, None);
+        assert_eq!(serde_json::to_string(&proc).unwrap(), older_proc);
+        let stamped = PeerProc {
+            start_ticks: Some(12345),
+            ..proc
+        };
+        let encoded = serde_json::to_value(&stamped).unwrap();
+        assert_eq!(encoded["start_ticks"], 12345);
+        assert_eq!(
+            serde_json::from_value::<PeerProc>(encoded).unwrap(),
+            stamped
+        );
     }
 }

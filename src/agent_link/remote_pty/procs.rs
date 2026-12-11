@@ -123,6 +123,7 @@ mod tests {
             procs: Vec::new(),
             agent_pgid: Some(10),
             host_pid: Some(1),
+            deck_pids: None,
         }
     }
 

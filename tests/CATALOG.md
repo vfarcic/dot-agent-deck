@@ -21642,7 +21642,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/sleep/016 — The process check does not count the deck's own waiter, but still counts a command.
 - **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built `ProcsReply` tables, as `substrate/sleep/002`.
 - **Agent:** none.
-- **Asserts:** a waiter and its `sh -c` wrapper in the agent's session, started after the baseline, keep the agent awake when unnamed and not when named; a command beside them in its own session, or a second child of the named wrapper, still keeps it awake; naming the waiter does not stand in for a missing answer.
+- **Asserts:** a waiter and its `sh -c` wrapper in the agent's session, started after the baseline, keep the agent awake when unnamed and not when named (the host attesting that the waiter runs the deck's binary); a command beside them in its own session still keeps it awake, and a second child of the named wrapper keeps it awake along with the wrapper (review A5-2); naming the waiter does not stand in for a missing answer.
 - **Does not assert:** where the names come from (`substrate/sleep/015`).
 - **Platform coverage:** mac+linux.
 
@@ -21670,7 +21670,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/sleep/020 — A waiter vouches only for what the process table bears out.
 - **Layer:** fast unit (`src/substrate/sleep.rs`), `DeckWaiter` and `check_except` over hand-built tables.
 - **Agent:** none.
-- **Asserts:** a waiter chain ending under the agent exempts its processes; a chain naming no agent, not ending under it, broken, or longer than `MAX_WAITER_CHAIN` is never built; a waiter tied to another root, contradicted by the table's parents, or longer than the bound exempts nothing (review A5-2).
+- **Asserts:** a waiter chain ending under the agent exempts its processes; a chain naming no agent, not ending under it, broken, or longer than `MAX_WAITER_CHAIN` is never built; a waiter tied to another root, contradicted by the table's parents, or longer than the bound exempts nothing (review A5-2). The start-time, binary and wrapper clauses are `substrate/sleep/025`–`027`.
 - **Does not assert:** admission of the waiter (`substrate/sleep/015`).
 - **Platform coverage:** mac+linux.
 
@@ -21684,7 +21684,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/sleep/022 — The monitor reads its decision again after the round trip, and logs a bounded reason.
 - **Layer:** fast unit (`src/substrate/sleep_monitor.rs`), `recheck` and `describe`.
 - **Agent:** none.
-- **Asserts:** a decision is refused when, by the time the process table arrives, the pane is shown, mail is queued, keystrokes are outstanding, a command is open, the status is busy, the quiet time restarted, or `sleep_after` changed (review R5-2, A5-3); a reason naming 500 processes with control characters and 10,000-character names is one line, with no control characters, at most `MAX_REASON_BYTES`, naming eight and counting the rest (review A5-4).
+- **Asserts:** a decision is refused when, by the time the process table arrives, the pane is shown, mail is queued, keystrokes are outstanding, a command is open, the status is busy, the quiet time restarted, or `sleep_after` changed (review R5-2, A5-3); a reason naming 500 processes with control characters and 10,000-character names is one line, with no control characters, at most `MAX_REASON_BYTES`, naming eight and counting the rest (review A5-4); a reason cut short ends in an ellipsis that is inside `MAX_REASON_BYTES` too (review R6-2).
 - **Does not assert:** a tick against a live registry (`substrate/sleep/008`).
 - **Platform coverage:** mac+linux.
 
@@ -21693,6 +21693,48 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none (`/bin/sh` relaying a hook connection from inside the generation).
 - **Asserts:** after an admitted waiter's connection ends, as `CONN_LIFETIME` ends it, the agent's quiet time has kept counting rather than restarting (review R5-4).
 - **Does not assert:** the five-minute lifetime itself.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/024 — A frame already admitted when the sleep is taken keeps the agent awake.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a session whose transport never dials, with a fake sleeper, driving `Core::sleep_and_wake` directly.
+- **Agent:** none.
+- **Asserts:** with a sleep asked at the current activity mark, a hook event, a line of output or a command's `CONN_OPEN` that the pump admitted but the consumer has not yet taken keeps the link awake, and nothing is suspended (review R6-1).
+- **Does not assert:** a wake that only counts activity between the decision and the suspend (the accepted last-instant window), or the pump's own admission.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/025 — A waiter is bound to when its processes started.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `DeckWaiter::from_chain` and `check_except` over hand-built tables.
+- **Agent:** none.
+- **Asserts:** a waiter whose processes the table shows with the starts the host attested is not counted; a chain whose opener or wrapper has no start (an older host) names no waiter, while the agent's own start is not needed; a later process holding the opener's or the wrapper's pid keeps the agent awake with the rest of that waiter (review A5-2).
+- **Does not assert:** where the starts come from (`substrate/sleep/028`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/026 — The opener counts as a waiter only while it runs the deck.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built tables with `ProcsReply.deck_pids`.
+- **Agent:** none.
+- **Asserts:** an admitted waiter whose opener the host attests runs the deck's binary is not counted; the same process no longer attested (it `exec`ed something else), an attestation naming only its wrapper, or a host that cannot say (`deck_pids` absent) keeps the agent awake, wrapper included (review A5-2).
+- **Does not assert:** the host's reading of `/proc/<pid>/exe` (`substrate/sleep/028`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/027 — A wrapper counts only while it runs nothing but the waiter.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built tables, a waiter under two wrappers.
+- **Agent:** none.
+- **Asserts:** a wrapper whose live descendants are all exempt is not counted; one that also runs a server, or whose waiter has a child, keeps the agent awake, as does every wrapper above it, while a wrapper below a busy one still does not; a zombie child is not alive; a second admitted waiter under the same wrapper keeps it exempt, an unadmitted one does not (review A5-2).
+- **Does not assert:** admission (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/028 — The host names the descendants running the deck's binary now.
+- **Layer:** fast unit (`src/agent_host/procs.rs`), `deck_pids` and `start_ticks_of` against this test's own children, with `/bin/sh` standing in for the deck's binary.
+- **Agent:** none (`sh` and `sleep` children).
+- **Asserts:** a child running the compared binary is named and one running another is not, nor is the host itself; after that child `exec`s `sleep` in place it is no longer named; the start the host reads for a process is the one its table lists; with no binary to compare with, the host says it cannot tell (review A5-2).
+- **Does not assert:** the read as the agent's uid when the host runs as root (that path runs in the actor: `substrate/kind/003` exercises the host there, `substrate/live/003` a real waiter on the direct host).
+- **Platform coverage:** linux (no `/proc` on macOS: the host there names nothing, and no waiter is exempt).
+
+##### substrate/sleep/029 — The waiter's identity is additive on the link.
+- **Layer:** fast unit (`src/agent_link/frame.rs`), JSON of `ProcsReply` and `PeerProc`.
+- **Agent:** none.
+- **Asserts:** an older host's process list and opener ancestry read with `deck_pids` and `start_ticks` absent and write back byte for byte; ones that carry them round-trip (review A5-2).
+- **Does not assert:** the daemon's use of an absent field (`substrate/sleep/025`, `026`).
 - **Platform coverage:** mac+linux.
 
 #### substrate/kind
