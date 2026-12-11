@@ -71,16 +71,64 @@ pub fn tick_period() -> Duration {
     millis_env(E2E_SLEEP_TICK_ENV).unwrap_or(SLEEP_TICK)
 }
 
-/// The delay in effect, read from the settings file each tick so `substrate
-/// set sleep_after` takes effect without a restart. `None` is off.
-fn sleep_after() -> Option<Duration> {
-    if let Some(delay) = millis_env(E2E_SLEEP_AFTER_ENV) {
-        return Some(delay);
-    }
-    match super::settings::load_from(&super::settings::settings_path()) {
+/// Qodo finding 14: the longest a look waits for the settings file.
+const SETTINGS_READ_LIMIT: Duration = Duration::from_secs(2);
+
+/// The delay `path` sets. A file that does not read keeps the default, as
+/// placement does.
+fn load_sleep_after(path: &std::path::Path) -> Option<Duration> {
+    match super::settings::load_from(path) {
         Ok(settings) => super::settings::sleep_after(&settings),
-        // A file that does not read keeps the default, as placement does.
         Err(_) => super::settings::sleep_after(&Default::default()),
+    }
+}
+
+/// The delay in effect, read from the settings file each tick so `substrate
+/// set sleep_after` takes effect without a restart.
+///
+/// Qodo finding 14: the file is read on the blocking pool, not on the
+/// daemon's async workers, and a look waits at most
+/// [`SETTINGS_READ_LIMIT`] for it. A read that has not answered by then is
+/// kept, and the next look waits on it rather than starting another, so a
+/// stalled mount holds one blocking thread at most. Until it answers, the
+/// delay is not known and every agent stays awake.
+#[derive(Debug)]
+struct SettingsRead {
+    path: std::path::PathBuf,
+    /// A read that outlived its look.
+    stuck: Option<tokio::task::JoinHandle<Option<Duration>>>,
+}
+
+impl Default for SettingsRead {
+    fn default() -> Self {
+        Self {
+            path: super::settings::settings_path(),
+            stuck: None,
+        }
+    }
+}
+
+impl SettingsRead {
+    /// The delay in effect; `Ok(None)` is off.
+    async fn sleep_after(&mut self) -> Result<Option<Duration>, Awake> {
+        if let Some(delay) = millis_env(E2E_SLEEP_AFTER_ENV) {
+            return Ok(Some(delay));
+        }
+        let mut read = match self.stuck.take() {
+            Some(read) => read,
+            None => {
+                let path = self.path.clone();
+                tokio::task::spawn_blocking(move || load_sleep_after(&path))
+            }
+        };
+        match tokio::time::timeout(SETTINGS_READ_LIMIT, &mut read).await {
+            Ok(Ok(delay)) => Ok(delay),
+            Ok(Err(_)) => Err(Awake::Unknown("the settings file could not be read")),
+            Err(_) => {
+                self.stuck = Some(read);
+                Err(Awake::Unknown("the settings file did not read in time"))
+            }
+        }
     }
 }
 
@@ -95,6 +143,7 @@ pub struct Monitor {
     /// rather than every tick, and no more than once a
     /// [`REASON_LOG_INTERVAL`] (review A5-4).
     reasons: HashMap<String, (String, Option<std::time::Instant>)>,
+    settings: SettingsRead,
 }
 
 struct Candidate {
@@ -130,13 +179,17 @@ impl Monitor {
         if candidates.is_empty() {
             return Vec::new();
         }
-        let after = sleep_after();
+        let after = self.settings.sleep_after().await;
         let queued = registry.inbox().panes_with_queued();
         let mut decided = Vec::new();
         for candidate in candidates {
-            let outcome = self
-                .consider(registry, state, &candidate, after, &queued)
-                .await;
+            let outcome = match after.clone() {
+                Ok(after) => {
+                    self.consider(registry, state, &candidate, after, &queued)
+                        .await
+                }
+                Err(why) => Err(why),
+            };
             self.log_outcome(&candidate, &outcome);
             decided.push((candidate.agent_id, outcome));
         }
@@ -235,7 +288,8 @@ impl Monitor {
             .inbox()
             .panes_with_queued()
             .contains(&candidate.pane_id);
-        let now = gather(registry, candidate, status, sleep_after(), queued_now)?;
+        let after_now = self.settings.sleep_after().await?;
+        let now = gather(registry, candidate, status, after_now, queued_now)?;
         recheck(&decided, &now)?;
         // Read after the answer: a waiter that connected meanwhile is in the
         // table, and its connection says it is the deck's.
@@ -382,6 +436,72 @@ mod tests {
     use crate::agent_link::frame::ProcInfo;
     use crate::state::SessionStatus;
     use spec::spec;
+
+    /// Scenario: The Substrate settings file sits on a mount that stalls (a FIFO nobody writes stands in for it). The monitor's read of `sleep_after` returns within its bound with "keep awake", without holding the thread that runs the daemon's tasks, and a look while that read is still stuck does the same; once the file answers, the delay it sets is read (Qodo finding 14).
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_settings_file_keeps_agents_awake_and_blocks_no_worker() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("substrate.toml");
+        let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `mkfifo(3)` on a NUL-terminated path in a fresh directory.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        // Whatever happens, the stalled read is let go at the end.
+        struct Release(std::path::PathBuf);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                if let Ok(mut fifo) = std::fs::OpenOptions::new().write(true).open(&self.0) {
+                    let _ = std::io::Write::write_all(&mut fifo, b"sleep_after = \"5m\"\n");
+                }
+            }
+        }
+        let release = Release(path.clone());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader_path = path.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut read = SettingsRead {
+                path: reader_path,
+                ..SettingsRead::default()
+            };
+            let first = runtime.block_on(read.sleep_after());
+            let _ = tx.send(("first", first));
+            let again = runtime.block_on(read.sleep_after());
+            let _ = tx.send(("again", again));
+            // Once the file answers, the delay it sets is read.
+            loop {
+                match runtime.block_on(read.sleep_after()) {
+                    Ok(delay) => {
+                        let _ = tx.send(("answered", Ok(delay)));
+                        return;
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+        });
+        let bound = SETTINGS_READ_LIMIT + Duration::from_secs(3);
+        let stalled = Err(Awake::Unknown("the settings file did not read in time"));
+        let first = rx.recv_timeout(bound);
+        assert_eq!(
+            first.as_ref().ok(),
+            Some(&("first", stalled.clone())),
+            "a stalled read returns within its bound, keeping the agent awake"
+        );
+        assert_eq!(
+            rx.recv_timeout(bound).ok(),
+            Some(("again", stalled)),
+            "a look while the read is stuck does not wait on it again"
+        );
+        drop(release);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).ok(),
+            Some(("answered", Ok(Some(Duration::from_secs(300))))),
+        );
+    }
 
     fn quiet() -> Inputs {
         Inputs {
