@@ -41,7 +41,7 @@ import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPT
 import { agentKey as deckAgentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_COVERED, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
-import { ENDED_ROLE_WORDS, endedRoleOfCard, endedRolesOf } from "../lib/endedRoles";
+import { ENDED_ROLE_WORDS, compareRoleSlots, endedRoleOfCard, endedRolesOf, roleSlotKey } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
 import { useAgentCardsView, type AgentCardsView } from "../hooks/useAgentCardsView";
 import { needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
@@ -272,7 +272,7 @@ function withEndedRoles(groups: OverviewGroup[], endedRoles: readonly EndedRole[
   if (!endedRoles?.length) return groups;
   const withRows = groups.map((group) => {
     if (group.kind !== "orchestration") return group;
-    const ended = endedRolesOf(endedRoles, group.id, new Set(group.agents.map(roleIndexOf)));
+    const ended = endedRolesOf(endedRoles, group.id, new Set(group.agents.map(roleSlotOf)));
     return ended.length ? { ...group, endedRoles: ended } : group;
   });
   // An orchestration every role of which has exited has no live agent to
@@ -352,7 +352,7 @@ export function groupAgents(agents: OverviewAgent[]): OverviewGroup[] {
   }
 
   for (const group of orchestrations.values()) {
-    group.agents.sort((left, right) => roleIndexOf(left) - roleIndexOf(right));
+    group.agents.sort((left, right) => compareRoleSlots(roleSlotFieldsOf(left), roleSlotFieldsOf(right)));
   }
 
   const groups = [
@@ -438,8 +438,15 @@ function commonCwdOf(agents: OverviewAgent[]): string | undefined {
   return best;
 }
 
-function roleIndexOf(agent: OverviewAgent): number {
-  return agent.tab.kind === "orchestration" ? agent.tab.roleIndex : 0;
+/** Issue #929: the role slot an agent fills, for `compareRoleSlots`. */
+function roleSlotFieldsOf(agent: OverviewAgent): { roleIndex: number; roleName: string } {
+  return agent.tab.kind === "orchestration" ? { roleIndex: agent.tab.roleIndex, roleName: agent.tab.roleName } : { roleIndex: 0, roleName: "" };
+}
+
+/** Issue #929 (review R5): the key of the role slot an agent fills (`roleSlotKey`). */
+function roleSlotOf(agent: OverviewAgent): string {
+  const { roleIndex, roleName } = roleSlotFieldsOf(agent);
+  return roleSlotKey(roleIndex, roleName);
 }
 
 /**

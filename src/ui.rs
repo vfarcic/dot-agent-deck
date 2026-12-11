@@ -4056,19 +4056,20 @@ pub fn on_demand_instance_role(
 }
 
 /// Issue #929: whether slot `slot` of an orchestration tab built from `config`
-/// holds an on-demand instance — a slot the tab added under an instance name
-/// of one of its declared roles ([`on_demand_instance_role`]).
+/// holds an on-demand instance — a slot the tab added as one
+/// ([`on_demand_instance_role`]) and recorded in `instance_names`
+/// ([`crate::tab::TabManager::mark_instance_slot`]). Review R4: recorded, not
+/// read from the name, so a declared role named like an instance
+/// (`reviewer-1`, `orchestrator-1`) stays a declared role.
 pub fn tab_slot_is_instance(
     config: &crate::project_config::OrchestrationConfig,
+    instance_names: &[String],
     slot: usize,
 ) -> bool {
-    config.on_demand
-        && config.roles.get(slot).is_some_and(|role| {
-            config
-                .roles
-                .iter()
-                .any(|declared| is_instance_name_of(&declared.name, &role.name))
-        })
+    config
+        .roles
+        .get(slot)
+        .is_some_and(|role| instance_names.contains(&role.name))
 }
 
 /// Issue #929: the role panes an orchestration tab shows cards and panes for.
@@ -4076,17 +4077,20 @@ pub fn tab_slot_is_instance(
 /// each open instance — so a declared worker role's dead slot, which only says
 /// that no instance of the role was started at open, is left out. Every other
 /// tab shows every slot, as before.
+///
+/// Review R4: a tab that holds instances keeps that layout when its config is
+/// re-approved with `on_demand` turned off, until it is opened again.
 fn shown_role_pane_ids(
     config: &crate::project_config::OrchestrationConfig,
+    instance_names: &[String],
     role_pane_ids: &[String],
     start_role_index: usize,
 ) -> Vec<String> {
+    let on_demand = config.on_demand || !instance_names.is_empty();
     role_pane_ids
         .iter()
         .enumerate()
-        .filter(|(slot, id)| {
-            !config.on_demand || *slot == start_role_index || !is_dead_slot_pane_id(id)
-        })
+        .filter(|(slot, id)| !on_demand || *slot == start_role_index || !is_dead_slot_pane_id(id))
         .map(|(_, id)| id.clone())
         .collect()
 }
@@ -4131,15 +4135,23 @@ pub fn grown_orchestration_tab_drift_warning(
     cwd: &str,
 ) -> Option<String> {
     let configured: Vec<&str> = local.roles.iter().map(|r| r.name.as_str()).collect();
-    // Issue #929: an on-demand instance (`reviewer-2`) is named after a role
-    // the file still lists, so it is not drift.
+    // Issue #929: an on-demand instance (`reviewer-2`) is named after a worker
+    // role the file still lists, so it is not drift. Review R10: the
+    // orchestrator has no instances, so `orchestrator-1` is drift.
+    let orchestrator = local.orchestrator_role_index();
+    let workers: Vec<&str> = configured
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != orchestrator)
+        .map(|(_, name)| *name)
+        .collect();
     let missing: Vec<&str> = tab_role_names
         .iter()
         .copied()
         .filter(|role| {
             !configured.contains(role)
                 && !(local.on_demand
-                    && configured
+                    && workers
                         .iter()
                         .any(|declared| is_instance_name_of(declared, role)))
         })
@@ -4935,6 +4947,7 @@ fn drive_orchestrator_remits(
             cwd,
             context_path,
             context_recorded_by_daemon,
+            instance_names,
             ..
         } = tab
         {
@@ -5032,7 +5045,7 @@ fn drive_orchestrator_remits(
                 // same compaction instead of dropping its re-assertion until
                 // the next one.
                 false
-            } else if !rearm_trust_gate(ui, pane, config, cwd) {
+            } else if !rearm_trust_gate(ui, pane, config, instance_names, cwd) {
                 // PRD #1885: not the approved text (a warm reattach adopted
                 // `config` from the file without a trust check), and the gate
                 // said why. This compaction is settled — retrying it every
@@ -5059,7 +5072,7 @@ fn drive_orchestrator_remits(
                 // the no-task behavior when there is none.
                 // Issue #929: from the declared roles, not the instances.
                 match reassert_orchestrator_prompt(
-                    &split_instance_roles(config).0,
+                    &split_instance_roles(config, instance_names).0,
                     cwd,
                     context_path.as_deref(),
                 ) {
@@ -5128,6 +5141,7 @@ fn drive_orchestrator_remits(
             cwd,
             context_path,
             context_recorded_by_daemon,
+            instance_names,
             ..
         } = tab
         {
@@ -5203,7 +5217,7 @@ fn drive_orchestrator_remits(
                 } else if no_delivery_pending
                     && !permanently_excluded
                     && retry_floor_ok
-                    && !rearm_trust_gate(ui, pane, config, cwd)
+                    && !rearm_trust_gate(ui, pane, config, instance_names, cwd)
                 {
                     // PRD #1885: not the approved text, and the gate said
                     // why. This `/clear` is settled — retrying it every
@@ -5218,7 +5232,7 @@ fn drive_orchestrator_remits(
                     // survives a `/clear` re-assertion instead of being
                     // silently replaced with the no-task pointer.
                     if let Some(published) = reassert_orchestrator_prompt(
-                        &split_instance_roles(config).0,
+                        &split_instance_roles(config, instance_names).0,
                         cwd,
                         context_path.as_deref(),
                     ) {
@@ -6166,6 +6180,11 @@ fn surface_one_orchestration(
                 &orch_config.roles,
             ) {
                 grew_any = true;
+                // Review R4: recorded as an instance because it was added as
+                // one, not read back from its name later.
+                if is_instance {
+                    tab_manager.mark_instance_slot(existing_tab_index, &role_config.name);
+                }
                 // Mirror `open_orchestration_tab`'s own live-open path
                 // (above, in the Ctrl+N handler): a role pane needs an
                 // immediate placeholder session to appear on the card grid
@@ -6308,6 +6327,7 @@ fn surface_one_orchestration(
                         start_role_index,
                         role_pane_ids,
                         config: tab_config,
+                        instance_names,
                         ..
                     }) = tab_manager.tabs().get(existing_tab_index)
                     && let Some(start_pane_id) = role_pane_ids.get(*start_role_index).cloned()
@@ -6316,7 +6336,9 @@ fn surface_one_orchestration(
                         .roles
                         .iter()
                         .enumerate()
-                        .filter(|(slot, _)| !tab_slot_is_instance(tab_config, *slot))
+                        .filter(|(slot, _)| {
+                            !tab_slot_is_instance(tab_config, instance_names, *slot)
+                        })
                         .map(|(_, r)| r.name.clone())
                         .collect();
                     let start_index = *start_role_index;
@@ -8841,6 +8863,7 @@ fn pane_is_tab_instance(tab_manager: &TabManager, pane_id: &str) -> bool {
     let Some(Tab::Orchestration {
         role_pane_ids,
         config,
+        instance_names,
         ..
     }) = tab_manager.tabs().get(index)
     else {
@@ -8849,7 +8872,7 @@ fn pane_is_tab_instance(tab_manager: &TabManager, pane_id: &str) -> bool {
     role_pane_ids
         .iter()
         .position(|id| id == pane_id)
-        .is_some_and(|slot| tab_slot_is_instance(config, slot))
+        .is_some_and(|slot| tab_slot_is_instance(config, instance_names, slot))
 }
 
 /// Issue #929: the card of the on-demand instance focused on the active tab,
@@ -10607,10 +10630,12 @@ fn tab_scoped_cards<'a>(
             role_pane_ids,
             config,
             start_role_index,
+            instance_names,
             ..
         } => {
             // Issue #929: the same slots the frame draws.
-            let role_pane_ids = &shown_role_pane_ids(config, role_pane_ids, *start_role_index);
+            let role_pane_ids =
+                &shown_role_pane_ids(config, instance_names, role_pane_ids, *start_role_index);
             let mut orch_filtered: Vec<_> = all_filtered
                 .into_iter()
                 .filter(|(_, s)| {
@@ -18596,11 +18621,12 @@ fn rearm_trust_gate(
     ui: &mut UiState,
     pane: &dyn PaneController,
     config: &mut OrchestrationConfig,
+    instance_names: &[String],
     cwd: &str,
 ) -> bool {
     // Issue #929: the approved text is the file's, which lists declared roles
     // only; the instances the tab added are checked without, and kept.
-    let (declared, instances) = split_instance_roles(config);
+    let (declared, _) = split_instance_roles(config, instance_names);
     let name = declared.name.clone();
     let dir = std::path::Path::new(cwd);
     let answer = pane.project_trust_state(cwd, &name);
@@ -18612,9 +18638,8 @@ fn rearm_trust_gate(
     };
     match crate::trust_prompt::decide_rearm_for_dir(answer, dir, &declared, reread) {
         crate::trust_prompt::Rearm::Publish => true,
-        crate::trust_prompt::Rearm::PublishApproved(mut fresh) => {
-            fresh.roles.extend(instances);
-            *config = fresh;
+        crate::trust_prompt::Rearm::PublishApproved(fresh) => {
+            *config = adopt_reapproved_config(config, instance_names, fresh);
             true
         }
         crate::trust_prompt::Rearm::Refuse(message) => {
@@ -18628,12 +18653,55 @@ fn rearm_trust_gate(
     }
 }
 
+/// Issue #929 (review R4): `tab_config`, the config of a tab that holds the
+/// instances `instance_names`, with the re-approved `fresh` adopted in place:
+/// every slot keeps its position, so the tab's roles stay aligned with its
+/// panes and statuses; a declared slot takes its role's fresh config, and an
+/// instance slot the fresh config of the role it is an instance of, under its
+/// own name. `fresh` has the same declared roles
+/// ([`crate::trust_prompt::Rearm::PublishApproved`]); everything else, such as
+/// `on_demand`, is taken from it.
+fn adopt_reapproved_config(
+    tab_config: &OrchestrationConfig,
+    instance_names: &[String],
+    fresh: OrchestrationConfig,
+) -> OrchestrationConfig {
+    let roles = tab_config
+        .roles
+        .iter()
+        .map(|role| {
+            let source = if instance_names.contains(&role.name) {
+                fresh
+                    .roles
+                    .iter()
+                    .filter(|declared| is_instance_name_of(&declared.name, &role.name))
+                    .max_by_key(|declared| declared.name.len())
+            } else {
+                fresh
+                    .roles
+                    .iter()
+                    .find(|declared| declared.name == role.name)
+            };
+            source.map_or_else(
+                || role.clone(),
+                |source| {
+                    let mut adopted = source.clone();
+                    adopted.name = role.name.clone();
+                    adopted
+                },
+            )
+        })
+        .collect();
+    OrchestrationConfig { roles, ..fresh }
+}
+
 /// Issue #929: an orchestration tab's config split into the declared
 /// orchestration — the file's roles, which the context, its approval and the
 /// saved session describe — and the role configs of the on-demand instances
 /// the tab added after them ([`tab_slot_is_instance`]), in tab order.
 fn split_instance_roles(
     config: &OrchestrationConfig,
+    instance_names: &[String],
 ) -> (
     OrchestrationConfig,
     Vec<crate::project_config::OrchestrationRoleConfig>,
@@ -18645,7 +18713,7 @@ fn split_instance_roles(
         .iter()
         .enumerate()
         .filter_map(|(slot, role)| {
-            if tab_slot_is_instance(config, slot) {
+            if tab_slot_is_instance(config, instance_names, slot) {
                 instances.push(role.clone());
                 None
             } else {
@@ -20278,6 +20346,9 @@ pub fn run_tui(
             dead_slot_synthetic_ids: Vec<String>,
             start_role_index: usize,
             mirror_seat: bool,
+            /// Issue #929 (review R4): the slots added for on-demand
+            /// instances.
+            instance_names: Vec<String>,
         }
         struct PreparedHydration {
             partition: HydrationPartition,
@@ -20412,10 +20483,12 @@ pub fn run_tui(
                     let (role, number) = instance.name.rsplit_once('-').unwrap_or_default();
                     (role.to_string(), number.parse::<u32>().unwrap_or_default())
                 });
+                let mut instance_names = Vec::new();
                 for (instance, pane_id) in instance_slots {
                     if orch_config.roles.len() > crate::agent_pty::ORCHESTRATION_ROLE_INDEX_MAX {
                         break;
                     }
+                    instance_names.push(instance.name.clone());
                     orch_config.roles.push(instance);
                     role_pane_ids.push(Some(pane_id));
                 }
@@ -20472,6 +20545,7 @@ pub fn run_tui(
                     dead_slot_synthetic_ids,
                     start_role_index,
                     mirror_seat,
+                    instance_names,
                 });
             }
             // Issue #1965: which role died and why, for the dead slots, from
@@ -20632,6 +20706,7 @@ pub fn run_tui(
                     dead_slot_synthetic_ids,
                     start_role_index,
                     mirror_seat,
+                    instance_names,
                     ..
                 } = prepared;
                 match tab_manager.open_orchestration_tab_with_existing_role_panes_seated(
@@ -20645,6 +20720,9 @@ pub fn run_tui(
                     Ok((tab_index, _)) => {
                         if first_orchestration_tab_index.is_none() {
                             first_orchestration_tab_index = Some(tab_index);
+                        }
+                        for name in &instance_names {
+                            tab_manager.mark_instance_slot(tab_index, name);
                         }
                         // PRD #1790 Stage 4: the tab records which team it
                         // is, from what the daemon recorded for its roles.
@@ -21562,11 +21640,17 @@ pub fn run_tui(
                     zoomed,
                     config,
                     start_role_index,
+                    instance_names,
                     ..
                 } => ActiveTabView::Orchestration {
                     // Issue #929: an on-demand tab leaves out its declared
                     // roles that were never started.
-                    role_pane_ids: shown_role_pane_ids(config, role_pane_ids, *start_role_index),
+                    role_pane_ids: shown_role_pane_ids(
+                        config,
+                        instance_names,
+                        role_pane_ids,
+                        *start_role_index,
+                    ),
                     // PRD #336: carry the split into the render snapshot so
                     // `compute_frame_layout` resolves the ratio from data. Every
                     // orchestration tab holds the same (global) value — see
@@ -23565,6 +23649,7 @@ mod deck_attention_tests {
                 zoomed: false,
                 orchestration_id: None,
                 context_path: None,
+                instance_names: Vec::new(),
                 context_recorded_by_daemon: false,
             },
         ]
@@ -61294,9 +61379,10 @@ mod config_drift_tests {
         tab_config
             .roles
             .push(on_demand_instance_role(&local, 1, "reviewer-1").unwrap());
-        assert!(tab_slot_is_instance(&tab_config, 3));
-        assert!(!tab_slot_is_instance(&tab_config, 1));
-        let (declared, instances) = split_instance_roles(&tab_config);
+        let names = vec!["reviewer-1".to_string()];
+        assert!(tab_slot_is_instance(&tab_config, &names, 3));
+        assert!(!tab_slot_is_instance(&tab_config, &names, 1));
+        let (declared, instances) = split_instance_roles(&tab_config, &names);
         assert_eq!(declared, local);
         assert_eq!(instances.len(), 1);
         assert_eq!(instances[0].name, "reviewer-1");
@@ -61318,12 +61404,97 @@ mod config_drift_tests {
             "p-reviewer-1".to_string(),
         ];
         assert_eq!(
-            shown_role_pane_ids(&local, &ids, 0),
+            shown_role_pane_ids(&local, &[], &ids, 0),
             vec![ids[0].clone(), ids[3].clone()]
         );
         let mut eager = local;
         eager.on_demand = false;
-        assert_eq!(shown_role_pane_ids(&eager, &ids, 0), ids);
+        assert_eq!(shown_role_pane_ids(&eager, &[], &ids, 0), ids);
+        // Review R4: a tab holding instances keeps that layout when its
+        // config is re-approved with the flag off.
+        let names = vec!["reviewer-1".to_string()];
+        assert_eq!(
+            shown_role_pane_ids(&eager, &names, &ids, 0),
+            vec![ids[0].clone(), ids[3].clone()]
+        );
+    }
+
+    /// Review R4: a declared role named like an instance of another declared
+    /// role, or of the orchestrator, is a declared role: only the slots the
+    /// tab added as instances are split off, so the re-arm's check of the
+    /// declared roles sees every one the file lists.
+    #[test]
+    fn a_declared_role_named_like_an_instance_is_not_one() {
+        let local = config(
+            "od",
+            &["orchestrator", "reviewer", "reviewer-1", "orchestrator-1"],
+        );
+        let mut local = local;
+        local.on_demand = true;
+        for slot in 0..4 {
+            assert!(!tab_slot_is_instance(&local, &[], slot), "{slot}");
+        }
+        let (declared, instances) = split_instance_roles(&local, &[]);
+        assert_eq!(declared, local);
+        assert!(instances.is_empty());
+    }
+
+    /// Review R4: a re-approved config is adopted slot by slot, so the tab's
+    /// roles stay aligned with its panes and statuses even when a declared
+    /// role was grown after an instance; an instance takes its role's fresh
+    /// config under its own name; `on_demand` follows the file.
+    #[test]
+    fn a_reapproved_config_keeps_every_slot_in_place() {
+        let local = on_demand_config();
+        let mut tab_config = config("od", &["orchestrator", "reviewer"]);
+        tab_config.on_demand = true;
+        tab_config
+            .roles
+            .push(on_demand_instance_role(&local, 1, "reviewer-1").unwrap());
+        tab_config.roles.push(local.roles[2].clone()); // `coder`, grown later.
+        let names = vec!["reviewer-1".to_string()];
+        let mut fresh = local.clone();
+        fresh.on_demand = false;
+        fresh.roles[1].command = "fresh-reviewer".into();
+        fresh.roles[2].command = "fresh-coder".into();
+        let adopted = adopt_reapproved_config(&tab_config, &names, fresh.clone());
+        let shown: Vec<(&str, &str)> = adopted
+            .roles
+            .iter()
+            .map(|r| (r.name.as_str(), r.command.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("orchestrator", local.roles[0].command.as_str()),
+                ("reviewer", "fresh-reviewer"),
+                ("reviewer-1", "fresh-reviewer"),
+                ("coder", "fresh-coder"),
+            ]
+        );
+        assert!(!adopted.on_demand);
+        let (declared, instances) = split_instance_roles(&adopted, &names);
+        assert_eq!(
+            declared.roles.iter().map(|r| &r.name).collect::<Vec<_>>(),
+            ["orchestrator", "reviewer", "coder"]
+        );
+        assert_eq!(instances.len(), 1);
+    }
+
+    /// Review R10: the orchestrator has no instances, so a tab role named
+    /// `orchestrator-1` is drift.
+    #[test]
+    fn an_orchestrator_instance_name_on_a_grown_tab_is_drift() {
+        let local = on_demand_config();
+        assert!(
+            grown_orchestration_tab_drift_warning(
+                &["orchestrator", "orchestrator-1"],
+                &local,
+                "od",
+                "/w"
+            )
+            .is_some()
+        );
     }
 
     /// Issue #929: the close dialog says an instance closes alone.

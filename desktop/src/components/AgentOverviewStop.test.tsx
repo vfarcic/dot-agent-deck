@@ -90,6 +90,19 @@ describe("orchestration/on-demand/010: open instances in the orchestration view"
     expect(row(FIXTURE_REMOTE_DAEMON_ID, "orch")).toHaveTextContent("orchestrator");
   });
 
+  /// Scenario: The daemon lists reviewer-10 before reviewer-2 and reports that reviewer-3 and reviewer-4 crashed while reviewer-2 still runs. The view orders the live instances by number and shows a crashed row for each of reviewer-3 and reviewer-4, though they share reviewer-2's role index.
+  it("orders sibling instances by number and shows every crashed instance beside a live one", () => {
+    const fleet = instances().map((deck) => ({
+      ...deck,
+      agents: [deck.agents[0], role(FIXTURE_REMOTE_DAEMON_ID, "tenth", "reviewer-10", 1), deck.agents[2]],
+      endedRoles: ["reviewer-4", "reviewer-3"].map((roleName, n) => ({ paneId: `pane-dead-${n}`, agentId: `dead-${n}`, roleIndex: 1, roleName, orchestrationId: "orc-loop", orchestrationName: "loop", reason: "exited with status 1", headline: "", lastOutput: [] })),
+    }));
+    render(<AgentOverview runtime={runtime(vi.fn(), fleet)} onNavigate={vi.fn()} />);
+    const names = screen.getAllByRole("row").map((r) => r.textContent ?? "").filter((text) => /reviewer-\d+/.test(text)).map((text) => /reviewer-\d+/.exec(text)![0]);
+    expect(names).toEqual(["reviewer-2", "reviewer-10", "reviewer-3", "reviewer-4"]);
+    expect(screen.getAllByTestId("overview-ended-role")).toHaveLength(2);
+  });
+
   /// Scenario: Close reviewer-2 using its orchestration row or the existing stop-agent voice action. Both open a confirmation naming that instance, send nothing until Close agent is pressed, and then stop only reviewer-2 on its own daemon.
   it.each(["button", "voice"] as const)("closes only the chosen instance through %s", async (via) => {
     const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
