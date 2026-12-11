@@ -183,6 +183,37 @@ pub fn credential_uri(secret: &str) -> Option<String> {
         .then(|| format!("ate-secret://k8s.io/default/{namespace}/{name}/{key}"))
 }
 
+/// In the daemon's environment, e2e builds only: a DNS suffix (e.g.
+/// `dad-stub.svc.cluster.local`). Each credential host's rule gets a
+/// cleartext twin on `<host with dots as dashes>.<suffix>` carrying the same
+/// headers, so the KinD test's stub upstream (`scripts/substrate-kind.sh
+/// stub`) sees what the gateway injects (`substrate/kind/004`).
+pub const E2E_CREDENTIAL_STUB_ENV: &str = "DOT_AGENT_DECK_E2E_CREDENTIAL_STUB";
+
+/// The stub host standing in for `host` under `suffix`.
+pub fn stub_host(host: &str, suffix: &str) -> String {
+    format!("{}.{suffix}", host.replace('.', "-"))
+}
+
+/// A cleartext `http` rule on [`stub_host`] for each rule that injects a
+/// header, with the same headers.
+pub fn stub_rules(rules: &[api::EgressRule], suffix: &str) -> Vec<api::EgressRule> {
+    rules
+        .iter()
+        .filter_map(|r| r.https.as_ref())
+        .filter_map(|https| Some((https.hostnames.first()?, https.effects.clone()?)))
+        .filter(|(host, _)| !host.starts_with('*'))
+        .map(|(host, effects)| api::EgressRule {
+            http: Some(api::HttpRule {
+                hostnames: vec![stub_host(host, suffix)],
+                ports: None,
+                effects: Some(effects),
+            }),
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// The agent's egress policy in `atespace`: one `https` rule per pattern of
 /// [`allow_list`], each credential host's carrying the headers the gateway
 /// injects there. Refused when it would hold more rules than Substrate takes.
@@ -232,7 +263,18 @@ pub fn policy(atespace: &str, inputs: Inputs<'_>) -> Result<api::EgressPolicy, S
                 ..Default::default()
             }
         })
-        .collect();
+        .collect::<Vec<api::EgressRule>>();
+    #[cfg(feature = "e2e")]
+    let rules = {
+        let mut rules = rules;
+        if let Some(suffix) = std::env::var(E2E_CREDENTIAL_STUB_ENV)
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
+            rules.extend(stub_rules(&rules, &suffix));
+        }
+        rules
+    };
     Ok(api::EgressPolicy {
         metadata: Some(api::ResourceMetadata {
             atespace: atespace.to_string(),
@@ -274,6 +316,40 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The KinD test's stub twins: a cleartext rule per credential host,
+    /// carrying the same headers; a host without headers, or a wildcard,
+    /// gets none.
+    #[test]
+    fn stub_rules_twin_each_credential_host() {
+        let s = settings(&[
+            ("anthropic_key_secret", "s/anthropic/api-key"),
+            ("network.allow", "*.example.com"),
+        ]);
+        let creds = [Credential::AnthropicKey];
+        let p = policy(
+            "a",
+            Inputs {
+                settings: &s,
+                credentials: &creds,
+                role: &[],
+                agent: &[],
+            },
+        )
+        .unwrap();
+        let twins = stub_rules(&p.rules, "dad-stub.svc.cluster.local");
+        assert_eq!(twins.len(), 1, "{twins:?}");
+        let http = twins[0].http.as_ref().unwrap();
+        assert_eq!(
+            http.hostnames,
+            ["api-anthropic-com.dad-stub.svc.cluster.local"]
+        );
+        assert_eq!(
+            http.effects,
+            rule(&p, "api.anthropic.com").unwrap().effects,
+            "the twin injects what the real host's rule does"
+        );
     }
 
     /// Scenario: Build an agent's egress policy from the deck's settings, its credentials, its role's `network` and a host allowed for it alone. The policy is the union, one rule per host, the credential hosts carry the gateway's headers (an exact host keeps them beside a wildcard that also covers it), `network.defaults = off` drops the curated registries, patterns are checked as Substrate checks them, and a list over Substrate's 256 rules is refused with the count.

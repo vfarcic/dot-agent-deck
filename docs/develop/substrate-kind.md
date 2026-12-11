@@ -15,6 +15,10 @@ scripts/substrate-kind.sh image    # rebuild the agent image from this checkout 
 scripts/substrate-kind.sh workerpool        # (re)create the WorkerPool agents run on
 scripts/substrate-kind.sh secret   # opt-in: this shell's ANTHROPIC_API_KEY into a Secret in the cluster
 scripts/substrate-kind.sh secret-delete     # delete that Secret and its grant again
+scripts/substrate-kind.sh secret --dummy    # for kind/004: a Secret of fixed DUMMY values (dad-secrets/dad-dummy), never a real key
+scripts/substrate-kind.sh secret-delete --dummy   # delete the dummy Secret (the grant stays while the real one uses it)
+scripts/substrate-kind.sh stub     # for kind/004: a stub upstream in dad-stub that logs the credential headers it gets
+scripts/substrate-kind.sh stub-delete       # delete the stub's namespace
 scripts/substrate-kind.sh down     # delete the cluster (tools and checkout stay as a cache)
 scripts/substrate-kind.sh down --purge      # also delete the tools and the Substrate checkout
 scripts/substrate-kind.sh claim    # record a cluster an earlier version of this script created
@@ -47,6 +51,7 @@ DAD_SUBSTRATE_KIND_KUBECONFIG="$PWD/.substrate-kind/kubeconfig-dad-substrate-266
 Two more KinD tests run an agent in an actor, from the image `up` built:
 
 - `substrate/kind/001` (`tests/e2e_substrate_kind.rs`, lane 1): a shell agent, reached through the router, echoes a typed line, and stopping it deletes its actor. It prints `SKIP:` without the cluster or without `DAD_SUBSTRATE_KIND_IMAGE` in the env file.
+- `substrate/kind/004` (`tests/e2e_substrate_kind.rs`, lane 1, PRD #2662 M5a): credentials and network in a real actor, with no real credential. It needs `secret --dummy` and `stub` first. The daemon it starts carries `DOT_AGENT_DECK_E2E_CREDENTIAL_STUB` (e2e builds only), which gives each credential host's egress rule a cleartext twin on the stub's Service for that host (`api-anthropic-com.dad-stub.svc.cluster.local` and so on), so the stub's log shows what the gateway injected; the test reads it with the cluster's `kubectl`.
 - `substrate/live/001` (`tests/e2e_substrate_live.rs`, lane 2): Claude Code on Haiku in an actor, driven through the TUI, writes a sentinel file in the actor. It runs `secret` itself and `secret-delete` when it ends, pass or fail, so the key is in the cluster only while the test runs.
 
 ```sh

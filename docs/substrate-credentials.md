@@ -1,0 +1,109 @@
+# Credentials and Network for Agents in Substrate
+
+DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate its model and git credentials without the agent ever holding them, and limits which sites it can reach. Name the Kubernetes Secrets once with `dot-agent-deck substrate set`, in **Settings → Substrate** in the desktop app or with `,` in the TUI; when an agent is blocked from a site it needs, allow it from the agent's card or with `dot-agent-deck substrate allow`. Connecting a deck to Substrate is covered in [Run Agents in Agent Substrate](substrate.md).
+
+## Which credential each agent gets
+
+| Setting | Names | Sent to | Used by |
+| --- | --- | --- | --- |
+| `anthropic_key_secret` | `namespace/secret/key`, a Secret holding an Anthropic API key | `api.anthropic.com` | Claude Code, and OpenCode with Anthropic models |
+| `openai_key_secret` | `namespace/secret/key`, a Secret holding an OpenAI API key | `api.openai.com` | Codex, and OpenCode with OpenAI models |
+| `git_token_secret` | `namespace/secret`, a Secret with two keys: `basic` and `token` | `basic` to each host in `git_hosts`, for `git` over HTTPS; `token` to `api.github.com`, for `gh` | every agent |
+| `git_hosts` | the git hosts, comma-separated (`github.com` when unset) | | every agent's `git` |
+
+The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies to agents started after it.
+
+The settings name Secrets; none holds a key, so every client shows them as plain values. Each is optional and none has a default, apart from `git_hosts`.
+
+## Put a key in the cluster
+
+1. Create the Secret in a namespace of your choice, piping the key so it stays off the command line and out of your shell history:
+
+   ```bash
+   printf '%s' "$ANTHROPIC_API_KEY" | kubectl -n agent-secrets create secret generic anthropic --from-file=api-key=/dev/stdin
+   printf '%s' "$OPENAI_API_KEY" | kubectl -n agent-secrets create secret generic openai --from-file=api-key=/dev/stdin
+   ```
+
+   For git, `basic` is the Base64 of `<user>:<token>` (for GitHub, any user name works with a personal access token, e.g. `x-access-token`), and `token` is the token itself:
+
+   ```bash
+   kubectl -n agent-secrets create secret generic github \
+     --from-file=basic=<(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0) \
+     --from-file=token=<(printf '%s' "$GITHUB_TOKEN")
+   ```
+
+2. Let Substrate's credential provider read Secrets in that namespace for the deck's atespace (the `atespace` setting; `substrate show` prints it). In the `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, list it under `namespace-policy.yaml`, then restart the provider:
+
+   ```yaml
+   policies:
+   - atespace: <the deck's atespace>
+     allowedNamespaces:
+     - agent-secrets
+   ```
+
+   ```bash
+   kubectl -n ate-system rollout restart deployment/k8s-credential-provider
+   ```
+
+3. Name the Secrets on the deck:
+
+   ```bash
+   dot-agent-deck substrate set anthropic_key_secret agent-secrets/anthropic/api-key
+   dot-agent-deck substrate set openai_key_secret agent-secrets/openai/api-key
+   dot-agent-deck substrate set git_token_secret agent-secrets/github
+   dot-agent-deck substrate set git_hosts github.com,gitlab.example.com
+   ```
+
+   In the desktop app, set the same keys in **Settings → Substrate**; in the TUI, press `,` and edit them in **Substrate connection**.
+
+A key pasted into a setting is refused, so a key cannot end up in the deck's settings file by mistake.
+
+## Subscriptions and cloud identities
+
+- **A Claude subscription or a ChatGPT login: not offered yet.** Agents in Substrate use API keys.
+- **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's cloud identity to reach a model provider, such as Amazon Bedrock or Google Vertex AI through workload identity. Claude Code can also reach Bedrock with a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`; the deck does not set that up, and that route has not been tested with the deck.
+
+## What an agent can reach
+
+An agent in Substrate reaches these hosts, and is blocked from every other:
+
+- the hosts its credentials go to (above);
+- the git hosts in `git_hosts`;
+- common package registries: `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org`, `github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com`, `ghcr.io` and `deb.debian.org`;
+- the hosts in the deck's `network.allow` setting;
+- for an orchestration role, the hosts in its `network` list;
+- the hosts allowed for that agent from its card.
+
+`dot-agent-deck substrate show` prints the deck's part of the list as `every agent may reach: …`.
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `network.allow` | — | Hosts every agent on this deck may reach, comma-separated: `docs.example.com,*.example.org`. A `*.` covers one level of subdomain. No scheme, port or path. |
+| `network.defaults` | on | `off` drops the package registries from the list. |
+
+An agent's list holds at most 256 hosts; an agent whose list would be longer does not start, and the deck says how many hosts it names.
+
+To give one orchestration role more, add `network` to the role in `.dot-agent-deck.toml`. Changing it asks for the orchestration's [approval](project-trust.md) again:
+
+```toml
+[[orchestrations.roles]]
+name = "coder"
+command = "claude"
+runs_in = "substrate"
+network = ["docs.rs", "*.crates.io"]
+```
+
+## When an agent is blocked
+
+When an agent looks up a site it may not reach, its card says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
+
+Allow a site in either client, from the CLI or by voice:
+
+- **TUI:** select the agent's card and press `b` (the `blocked_hosts` key in [Keyboard Shortcuts](keyboard-shortcuts.md)). **Blocked hosts** lists each site, how many times it was blocked and when last. `Up` / `Down` (or `k` / `j`) choose a site, `a` is **Allow for this agent**, `d` is **Allow on this deck**, and `Escape` closes the list.
+- **Desktop app:** the agent's row on the dashboard shows the same line, in the Table and Cards views; click it to open the same list, choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
+- **Voice:** say "allow the blocked site", naming the agent when more than one agent has blocked sites ([Voice Control](desktop/voice.md)). When the agent has one blocked site it is allowed for that agent; with several, the list opens so you can choose, because site names are easy to mishear. Allowing a site for the whole deck is a press of its button, not a voice command.
+- **CLI:** `dot-agent-deck substrate allow pypi.org --pane <pane id>` allows it for one agent, and `dot-agent-deck substrate allow pypi.org --deck` for the deck.
+
+**Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included. To allow a site for an orchestration role every time it starts, add it to the role's `network` (above); the list says so too.
+
+Allowing needs a daemon from this release. An older one refuses with "This deck's daemon cannot allow hosts", followed by how to restart it on the current version.

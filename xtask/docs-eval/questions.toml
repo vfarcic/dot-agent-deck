@@ -937,3 +937,21 @@ all = []
 any = []
 none = []
 regex = ['(^|[^a-z]),([^a-z]|$)|\bcomma\b']
+
+[[question]]
+id = "substrate-credentials-01"
+page = "substrate-credentials"
+question = "Which dot-agent-deck setting names the Kubernetes Secret that holds the OpenAI API key for Codex agents running in Agent Substrate?"
+all = ["openai_key_secret"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "substrate-credentials-02"
+page = "substrate-credentials"
+question = "Which dot-agent-deck command lets an agent running in Agent Substrate reach a site its network blocked, for every agent on the deck?"
+all = ["dot-agent-deck substrate allow", "--deck"]
+any = []
+none = []
+regex = []

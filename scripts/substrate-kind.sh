@@ -5,7 +5,8 @@
 # runs it, and the deck never installs Substrate for a user.
 #
 # Usage: scripts/substrate-kind.sh up|down [--purge]|status|env|claim|atespace <name>
-#                                   |image|workerpool|secret|secret-delete
+#                                   |image|workerpool|secret [--dummy]
+#                                   |secret-delete [--dummy]|stub|stub-delete
 #
 #   up        create the cluster (unless this script created it already),
 #             install Substrate with its own installer, build the gVisor worker
@@ -35,8 +36,19 @@
 #             record its name (never its value) in the env file
 #             (DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET); the key is piped, never
 #             put on a command line, in a file or in a log
-#   secret-delete
-#             delete that Secret, the atespace's grant and the namespace
+#   secret --dummy
+#             for the credential test (substrate/kind/004): a Secret of fixed
+#             DUMMY values, never a real credential (dad-secrets/dad-dummy,
+#             keys anthropic, openai, basic and token), the same grant, and
+#             its name in the env file (DAD_SUBSTRATE_KIND_DUMMY_SECRET)
+#   stub      for the same test: an in-cluster stub upstream (namespace
+#             dad-stub) that logs the credential headers each request
+#             carries and answers 401, one Service per credential host
+#             (api-anthropic-com, api-openai-com, github-com, api-github-com),
+#             run from the agent image; its DNS suffix goes in the env file
+#             (DAD_SUBSTRATE_KIND_STUB). stub-delete removes it
+#   secret-delete [--dummy]
+#             delete that Secret (with --dummy, the dummy one), the atespace's grant and the namespace
 #             again — only what secret created, and the grant only while
 #             the policy still reads exactly what secret wrote; a secret
 #             that fails part way undoes what it changed itself
@@ -573,6 +585,18 @@ WORKER_REPLICAS="${DAD_SUBSTRATE_KIND_WORKERS:-2}"
 SECRET_NAMESPACE="dad-secrets"
 SECRET_NAME="anthropic"
 SECRET_KEY="api-key"
+# `secret --dummy`: fixed values that are not credentials, one key per
+# credential the deck injects (src/substrate/credentials.rs).
+DUMMY_SECRET_NAME="dad-dummy"
+DUMMY_VALUES=(
+  "anthropic=DUMMY-ANTHROPIC-INJECTED"
+  "openai=DUMMY-OPENAI-INJECTED"
+  "basic=RFVNTVktR0lULUlOSkVDVEVE"
+  "token=DUMMY-GH-INJECTED"
+)
+DUMMY=0
+STUB_NAMESPACE="dad-stub"
+STUB_HOSTS=(api-anthropic-com api-openai-com github-com api-github-com)
 POLICY_CONFIGMAP="k8s-credential-provider-namespace-policy"
 
 # Set NAME=VALUE in the env file, replacing an earlier line of that name.
@@ -794,7 +818,7 @@ secret_undo() {
 
 cmd_secret() {
   require_owned_cluster "put a Secret in"
-  [[ -n "${ANTHROPIC_API_KEY:-}" ]] || die "ANTHROPIC_API_KEY is not set in this shell; nothing was created"
+  [[ "${DUMMY}" == 1 || -n "${ANTHROPIC_API_KEY:-}" ]] || die "ANTHROPIC_API_KEY is not set in this shell; nothing was created"
   local current wanted ns_state secret_state=absent
   current="$(read_policy)"
   wanted="$(secret_policy)"
@@ -818,12 +842,22 @@ cmd_secret() {
       kc apply -f - >/dev/null
   fi
   [[ "${secret_state}" == absent ]] && SECRET_MADE_SECRET=1
-  # The key goes through pipes only: never an argument, a file or a log line.
-  printf '%s' "${ANTHROPIC_API_KEY}" |
+  if [[ "${DUMMY}" == 1 ]]; then
+    # Fixed dummy values, not credentials: arguments are fine.
+    local literals=() pair
+    for pair in "${DUMMY_VALUES[@]}"; do literals+=("--from-literal=${pair}"); done
     kc -n "${SECRET_NAMESPACE}" create secret generic "${SECRET_NAME}" \
-      --from-file="${SECRET_KEY}"=/dev/stdin --dry-run=client -o yaml |
-    kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
-    kc apply -f - >/dev/null
+      "${literals[@]}" --dry-run=client -o yaml |
+      kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
+      kc apply -f - >/dev/null
+  else
+    # The key goes through pipes only: never an argument, a file or a log line.
+    printf '%s' "${ANTHROPIC_API_KEY}" |
+      kc -n "${SECRET_NAMESPACE}" create secret generic "${SECRET_NAME}" \
+        --from-file="${SECRET_KEY}"=/dev/stdin --dry-run=client -o yaml |
+      kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
+      kc apply -f - >/dev/null
+  fi
   if [[ "${current}" != "${wanted}" ]]; then
     log "letting atespace ${ATESPACE} resolve Secrets in ${SECRET_NAMESPACE}"
     SECRET_OLD_POLICY="${current}"
@@ -832,9 +866,14 @@ cmd_secret() {
     kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
     kc -n ate-system rollout status deployment/k8s-credential-provider --timeout=5m
   fi
-  set_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET "${SECRET_NAMESPACE}/${SECRET_NAME}/${SECRET_KEY}"
   SECRET_DONE=1
-  log "the Secret is ${SECRET_NAMESPACE}/${SECRET_NAME} (key ${SECRET_KEY}); delete it with $0 secret-delete"
+  if [[ "${DUMMY}" == 1 ]]; then
+    set_env_line DAD_SUBSTRATE_KIND_DUMMY_SECRET "${SECRET_NAMESPACE}/${SECRET_NAME}"
+    log "the dummy Secret is ${SECRET_NAMESPACE}/${SECRET_NAME}; delete it with $0 secret-delete --dummy"
+  else
+    set_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET "${SECRET_NAMESPACE}/${SECRET_NAME}/${SECRET_KEY}"
+    log "the Secret is ${SECRET_NAMESPACE}/${SECRET_NAME} (key ${SECRET_KEY}); delete it with $0 secret-delete"
+  fi
 }
 
 # Undo `secret`, touching only what it made: its labelled Secret (by UID),
@@ -853,6 +892,14 @@ cmd_secret_delete() {
       *) die "cannot read Secret ${SECRET_NAMESPACE}/${SECRET_NAME}" ;;
     esac
   fi
+  # The other Secret (the real one, or the dummy one) still uses the grant.
+  local other="${DUMMY_SECRET_NAME}"
+  [[ "${DUMMY}" == 1 ]] && other="anthropic"
+  if [[ "${ns_state}" != absent && "$(ownership "secret/${other}" "${SECRET_NAMESPACE}")" == ours ]]; then
+    log "kept atespace ${ATESPACE}'s grant to ${SECRET_NAMESPACE}: Secret ${other} still uses it"
+    if [[ "${DUMMY}" == 1 ]]; then unset_env_line DAD_SUBSTRATE_KIND_DUMMY_SECRET; else unset_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET; fi
+    return 0
+  fi
   current="$(read_policy)"
   if [[ "${current}" == "$(secret_policy)" ]]; then
     write_policy "policies: []"
@@ -866,7 +913,80 @@ cmd_secret_delete() {
   elif [[ "${ns_state}" == foreign ]]; then
     log "left namespace ${SECRET_NAMESPACE} alone: this script did not create it"
   fi
-  unset_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET
+  if [[ "${DUMMY}" == 1 ]]; then unset_env_line DAD_SUBSTRATE_KIND_DUMMY_SECRET; else unset_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET; fi
+}
+
+# The stub upstream's code: logs each request's credential headers (dummy
+# values only) as one JSON line, and answers 401 so nothing mistakes it for a
+# provider.
+STUB_JS='const http = require("http");
+http.createServer((q, r) => {
+  q.resume();
+  q.on("end", () => {
+    const h = q.headers;
+    console.log(JSON.stringify({ method: q.method, host: h.host, url: q.url,
+      "x-api-key": h["x-api-key"], authorization: h["authorization"] }));
+    r.writeHead(401, { "content-type": "application/json" });
+    r.end(JSON.stringify({ error: { type: "authentication_error", message: "dot-agent-deck stub: not a provider" } }));
+  });
+}).listen(8080, () => console.log("stub listening on 8080"));'
+
+# Deploy the stub upstream in its own labelled namespace, from the agent
+# image (it has node), with a Service per credential host.
+cmd_stub() {
+  require_owned_cluster "deploy the stub in"
+  local image ns_state host
+  image="$(grep '^DAD_SUBSTRATE_KIND_IMAGE=' "${ENV_FILE}" | cut -d= -f2-)"
+  [[ -n "${image}" ]] || die "the env file names no agent image; run $0 image first"
+  ns_state="$(ownership "namespace/${STUB_NAMESPACE}" "")" || die "cannot read namespace ${STUB_NAMESPACE}"
+  [[ "${ns_state}" != foreign ]] || die "namespace ${STUB_NAMESPACE} exists and this script did not create it; nothing was created"
+  kc create namespace "${STUB_NAMESPACE}" --dry-run=client -o yaml |
+    kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
+    kc apply -f - >/dev/null
+  kc -n "${STUB_NAMESPACE}" create configmap stub --from-literal=stub.js="${STUB_JS}" --dry-run=client -o yaml |
+    kc apply -f - >/dev/null
+  kc apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: stub, namespace: ${STUB_NAMESPACE}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: dad-stub}}
+  template:
+    metadata: {labels: {app: dad-stub}}
+    spec:
+      containers:
+      - name: stub
+        image: ${image}
+        command: ["node", "/stub/stub.js"]
+        ports: [{containerPort: 8080}]
+        volumeMounts: [{name: stub, mountPath: /stub}]
+      volumes: [{name: stub, configMap: {name: stub}}]
+YAML
+  for host in "${STUB_HOSTS[@]}"; do
+    kc apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Service
+metadata: {name: ${host}, namespace: ${STUB_NAMESPACE}}
+spec:
+  selector: {app: dad-stub}
+  ports: [{port: 80, targetPort: 8080}]
+YAML
+  done
+  kc -n "${STUB_NAMESPACE}" rollout status deployment/stub --timeout=5m
+  set_env_line DAD_SUBSTRATE_KIND_STUB "${STUB_NAMESPACE}.svc.cluster.local"
+  log "the stub runs in ${STUB_NAMESPACE}; its log: kubectl -n ${STUB_NAMESPACE} logs deployment/stub; delete it with $0 stub-delete"
+}
+
+cmd_stub_delete() {
+  require_owned_cluster "delete the stub from"
+  case "$(ownership "namespace/${STUB_NAMESPACE}" "")" in
+    ours) kc delete namespace "${STUB_NAMESPACE}" --wait=true >/dev/null; log "deleted namespace ${STUB_NAMESPACE}" ;;
+    foreign) log "left namespace ${STUB_NAMESPACE} alone: this script did not create it" ;;
+    absent) ;;
+    *) die "cannot read namespace ${STUB_NAMESPACE}" ;;
+  esac
+  unset_env_line DAD_SUBSTRATE_KIND_STUB
 }
 
 case "${1:-}" in
@@ -887,8 +1007,17 @@ case "${1:-}" in
     ;;
   image) cmd_image ;;
   workerpool) cmd_workerpool ;;
-  secret) cmd_secret ;;
-  secret-delete) cmd_secret_delete ;;
+  secret | secret-delete)
+    if [[ "${2:-}" == "--dummy" ]]; then
+      DUMMY=1
+      SECRET_NAME="${DUMMY_SECRET_NAME}"
+    elif [[ -n "${2:-}" ]]; then
+      die "usage: $0 $1 [--dummy]"
+    fi
+    if [[ "$1" == secret ]]; then cmd_secret; else cmd_secret_delete; fi
+    ;;
+  stub) cmd_stub ;;
+  stub-delete) cmd_stub_delete ;;
   -h | --help | help) sed -n '2,/^# docs\/develop/p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>|image|workerpool|secret|secret-delete" ;;
+  *) die "usage: $0 up|down [--purge]|status|env|claim|atespace <name>|image|workerpool|secret [--dummy]|secret-delete [--dummy]|stub|stub-delete" ;;
 esac

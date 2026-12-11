@@ -1054,9 +1054,11 @@ slow-timeout = { period = "60s", terminate-after = 14 }
 # beyond this 480s nextest window and within the reaper's 900s ceiling.
 # M3's mixed-team kind/002 uses the same shared budget and lifetime.
 # kind/003 shares that budget across startup, a twenty-second suspension,
-# mail-triggered resume and deletion while asleep.
+# mail-triggered resume and deletion while asleep. kind/004 (PRD #2662 M5a)
+# shares it across startup, a real `claude -p` against the stub (bounded at
+# 65s), a refused lookup, an allow and the policy reaching the gateway.
 [[profile.default.overrides]]
-filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_mixed_team_mail_badges_clear_and_actor_cleanup) | test(kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes)'
+filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_mixed_team_mail_badges_clear_and_actor_cleanup) | test(kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes) | test(kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #2662 M2: `substrate/live/001` (lane 2) runs Claude Code on Haiku in a

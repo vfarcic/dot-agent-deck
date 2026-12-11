@@ -150,7 +150,12 @@ description = "Bootstrap commands for a Linux or macOS host, the reverse-tunnel 
 [[page]]
 slug = "substrate"
 title = "Run Agents in Agent Substrate"
-description = "Connect a deck in DOT Deck to an Agent Substrate cluster from the desktop app (Settings → Substrate), the TUI (,) or dot-agent-deck substrate show/set/test: what you bring, each setting, the connection check and how to fix each failing piece, and what the router identity reaches; then run an agent in Substrate with Run in: Substrate in the New agent form, the Substrate badge and its starting and reconnecting states, the Anthropic key through Substrate's gateway, and what does not work in Substrate yet."
+description = "Connect a deck in DOT Deck to an Agent Substrate cluster from the desktop app (Settings → Substrate), the TUI (,) or dot-agent-deck substrate show/set/test: what you bring, each setting, the connection check and how to fix each failing piece, and what the router identity reaches; then run an agent in Substrate with Run in: Substrate in the New agent form, the Substrate badge and its starting and reconnecting states, and what does not work in Substrate yet."
+
+[[page]]
+slug = "substrate-credentials"
+title = "Credentials and Network for Agents in Substrate"
+description = "Give agents running in Agent Substrate their model and git credentials from Kubernetes Secrets without the agent holding them (anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts), what each agent gets, the namespace-policy grant, what is not offered yet (subscriptions, cloud identities), which sites an agent can reach (package registries, network.allow, network.defaults, a role's network), and how to allow a blocked site from the card in the TUI (b) or the desktop app, by voice, or with dot-agent-deck substrate allow."
 
 [[page]]
 slug = "keyboard-shortcuts"

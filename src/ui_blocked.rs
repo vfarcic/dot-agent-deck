@@ -169,7 +169,7 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
         {
             Ok(Ok(GatedQuery::Answered(_))) => Ok(()),
             Ok(Ok(GatedQuery::Unsupported)) => {
-                Err("this deck's daemon is too old to allow hosts; upgrade it".to_string())
+                Err("This deck's daemon cannot allow hosts: it is older than this TUI. Restart it on this version (dot-agent-deck daemon restart), then try again.".to_string())
             }
             Ok(Err(ClientError::Server(why))) => Err(why),
             Ok(Err(other)) => Err(other.to_string()),
