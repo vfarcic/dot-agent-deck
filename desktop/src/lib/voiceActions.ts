@@ -1493,10 +1493,14 @@ export const VOICE_ACTIONS = {
   setAgentSleep: {
     label: "Let agents in Substrate sleep after a delay, or keep them awake",
     voice: true,
-    needs: [],
-    run: (_context: unknown, target?: Pick<VoiceDispatchTarget, "sleepAfter">) => {
+    needs: ["openOverlay"],
+    run: (context: Pick<VoiceActionContext, "openOverlay">, target?: Pick<VoiceDispatchTarget, "sleepAfter">) => {
       requestSettingsSection("substrate");
       if (target?.sleepAfter) requestSubstrateSleep(target.sleepAfter);
+      /* The section consumes the queued save once it is mounted, so it has to
+         be opened: from the dashboard, with Settings closed, nothing else
+         mounts it (Qodo finding 1). */
+      context.openOverlay("settings");
     },
   },
 
