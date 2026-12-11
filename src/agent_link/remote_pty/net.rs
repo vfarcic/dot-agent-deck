@@ -214,12 +214,13 @@ impl NetState {
     /// when they were read again. The policy is rewritten from it and the
     /// agent's own hosts, so a host the role no longer names is withdrawn
     /// and a new one added; a refused write leaves the old list in force and
-    /// answers why.
+    /// answers why. Answers the role's `network` it replaced, which a
+    /// refused restart puts back (review R12-1).
     pub async fn set_role(
         &self,
         role: Vec<String>,
         deck: Option<NetworkSettings>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let _write = self.writes.lock().await;
         let granted = match self.policy() {
             Some(policy) => Some(
@@ -233,18 +234,18 @@ impl NetState {
             ),
             None => None,
         };
-        {
+        let previous = {
             let mut inner = self.lock();
             if let Some(list) = granted {
                 inner.base = list;
             }
-            inner.role = role;
-        }
+            std::mem::replace(&mut inner.role, role)
+        };
         let allow = self.allow_list();
         self.lock()
             .blocked
             .retain(|name, _| !crate::substrate::egress::allowed_by(&allow, name));
-        Ok(())
+        Ok(previous)
     }
 
     /// The policy writer, when this agent has one (an actor's).
@@ -264,6 +265,126 @@ fn is_dns_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+}
+
+/// Unit tests elsewhere in the crate: a policy writer that keeps what it was
+/// last written in memory and refuses a list past a rule limit, and a launch
+/// over a transport that never connects.
+#[cfg(test)]
+pub(crate) mod test_policy {
+    use super::*;
+
+    /// What a [`Recorder`] holds in force.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct InForce {
+        pub deck: Vec<String>,
+        pub role: Vec<String>,
+        pub agent: Vec<String>,
+    }
+
+    /// A [`NetworkPolicy`] that writes to memory. Its rule count is the
+    /// deck's, the role's and the agent's hosts added up.
+    #[derive(Debug, Default)]
+    pub struct Recorder {
+        pub limit: Option<usize>,
+        pub in_force: Mutex<InForce>,
+        pub writes: Mutex<Vec<PolicyChange>>,
+    }
+
+    impl Recorder {
+        pub fn new(deck: &[&str], role: &[&str], limit: Option<usize>) -> Self {
+            Self {
+                limit,
+                in_force: Mutex::new(InForce {
+                    deck: deck.iter().map(|h| h.to_string()).collect(),
+                    role: role.iter().map(|h| h.to_string()).collect(),
+                    agent: Vec::new(),
+                }),
+                writes: Mutex::new(Vec::new()),
+            }
+        }
+
+        pub fn in_force(&self) -> InForce {
+            self.in_force.lock().unwrap().clone()
+        }
+
+        fn candidate(&self, change: &PolicyChange) -> Result<InForce, String> {
+            let now = self.in_force();
+            let deck = match &change.deck {
+                Some(settings) => crate::substrate::egress::parse_patterns(
+                    settings.allow.as_deref().unwrap_or(""),
+                )?,
+                None => now.deck,
+            };
+            let next = InForce {
+                deck,
+                role: change.role.clone().unwrap_or(now.role),
+                agent: change.agent.clone(),
+            };
+            let rules = next.deck.len() + next.role.len() + next.agent.len();
+            match self.limit {
+                Some(limit) if rules > limit => Err(format!(
+                    "the agent's network would need {rules} rules, more than {limit}"
+                )),
+                _ => Ok(next),
+            }
+        }
+    }
+
+    impl NetworkPolicy for Recorder {
+        fn check(&self, change: &PolicyChange) -> Result<(), String> {
+            self.candidate(change).map(|_| ())
+        }
+
+        fn apply(&self, change: PolicyChange) -> BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async move {
+                let next = self.candidate(&change)?;
+                self.writes.lock().unwrap().push(change);
+                let granted: Vec<String> = next.deck.iter().chain(&next.role).cloned().collect();
+                *self.in_force.lock().unwrap() = next;
+                Ok(granted)
+            })
+        }
+    }
+
+    /// A transport whose dial never answers: a launch over it is published
+    /// without reaching any host.
+    #[derive(Debug)]
+    pub struct NoHost;
+
+    impl crate::agent_link::transport::LinkTransport for NoHost {
+        fn dial(
+            &self,
+        ) -> BoxFuture<'_, std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn describe(&self) -> String {
+            "test host with no connection".into()
+        }
+    }
+
+    /// A launch in an actor over [`NoHost`], whose policy `recorder` writes,
+    /// started from the deck's `deck` and the role's `role`.
+    pub fn launch(
+        recorder: &Arc<Recorder>,
+        deck: &[&str],
+        role: &[&str],
+    ) -> crate::agent_link::remote_pty::RemoteLaunch {
+        let base: Vec<String> = deck.iter().chain(role).map(|h| h.to_string()).collect();
+        crate::agent_link::remote_pty::RemoteLaunch::new(
+            Arc::new(NoHost),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .in_actor("test-atespace".into(), "test-actor".into())
+        .with_network(
+            base,
+            role.iter().map(|h| h.to_string()).collect(),
+            Some(Arc::clone(recorder) as Arc<dyn NetworkPolicy>),
+        )
+    }
 }
 
 #[cfg(test)]

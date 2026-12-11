@@ -76,6 +76,8 @@ mod net;
 mod procs;
 
 pub use conns::AgentAttachService;
+#[cfg(test)]
+pub(crate) use net::test_policy;
 pub use net::{NetState, NetworkPolicy, PolicyChange};
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
@@ -425,12 +427,14 @@ impl RemoteLaunch {
     /// deck's network settings `deck` as they now stand: the policy is
     /// rewritten from them and the hosts allowed for this agent alone, before
     /// the next generation starts. Answers why it could not be, in which case
-    /// the old policy stays and the restart is to be refused.
+    /// the old policy stays and the restart is to be refused; otherwise the
+    /// role `network` it replaced, which a restart refused afterwards puts
+    /// back (review R12-1).
     pub async fn set_role_network(
         &self,
         role: Vec<String>,
         deck: Option<crate::substrate::settings::NetworkSettings>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         self.net.set_role(role, deck).await
     }
 

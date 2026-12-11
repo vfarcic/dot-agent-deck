@@ -9980,6 +9980,9 @@ pub struct AgentPtyRegistry {
     /// per daemon, since the provider limit it spreads is the account's. See
     /// [`crate::role_start_pacing`].
     role_start_pacer: crate::role_start_pacing::RoleStartPacer,
+    /// PRD #2662 M5a (audit A11-2, A11-3): the order changes to the deck's
+    /// network reach the agents in Substrate in.
+    deck_network: crate::substrate::deck_network::DeckNetwork,
     /// PRD #1790 stage 3: the panes a restore is waiting on, each with the
     /// first attested session its agent reported: `(agent id, session)`.
     /// Keyed by the pane id the restore mints before it spawns, so a hook
@@ -12734,6 +12737,7 @@ impl AgentPtyRegistry {
             shutting_down: AtomicBool::new(false),
             admission_frozen: AtomicUsize::new(0),
             role_start_pacer: crate::role_start_pacing::RoleStartPacer::default(),
+            deck_network: crate::substrate::deck_network::DeckNetwork::default(),
             restore_watches: Mutex::new(HashMap::new()),
             pane_input: Arc::new(Mutex::new(PaneInputState::default())),
             held_display: Arc::new(Notify::new()),
@@ -16562,6 +16566,13 @@ impl AgentPtyRegistry {
         &self.role_start_pacer
     }
 
+    /// PRD #2662 M5a (audit A11-2, A11-3): the order changes to the deck's
+    /// network reach the agents in Substrate in. See
+    /// [`crate::substrate::deck_network`].
+    pub fn deck_network(&self) -> &crate::substrate::deck_network::DeckNetwork {
+        &self.deck_network
+    }
+
     /// Spawn a new agent and return its registry id.
     pub fn spawn_agent(self: &Arc<Self>, opts: SpawnOptions<'_>) -> Result<String, AgentPtyError> {
         self.spawn_agent_with_dir(opts, None, Admission::Fresh)
@@ -18868,14 +18879,36 @@ impl AgentPtyRegistry {
         // withdraws the hosts it no longer names and a refused write leaves
         // the running agent as it was rather than restarting it under the old
         // grants.
+        //
+        // Review R12-1: the write is put back when the restart is refused
+        // before the old generation is torn down, by any of the checks below,
+        // so a refused restart never leaves the running agent under a policy
+        // it was not started with. It holds the host's session (a host that
+        // is already gone refuses the restart as one, before anything is
+        // written) and the deck network's order (audit A11-2: no deck allow
+        // writes between this read of the deck's network and the write, or
+        // its undoing) until the old generation is lifted out.
+        #[cfg(unix)]
+        type Applied<'a> = (
+            Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+            Vec<String>,
+            crate::agent_link::remote_pty::SessionHold,
+            tokio::sync::RwLockReadGuard<'a, ()>,
+        );
+        #[cfg(unix)]
+        let mut applied: Option<Applied<'_>> = None;
         #[cfg(unix)]
         if runs_in == Some(RunsIn::Substrate)
             && fresh_remote.is_none()
             && let Some(launch) = self.pane_remote_launch(pane_id_env)
         {
-            let deck = tokio::task::spawn_blocking(|| {
-                crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
-                    .map(|settings| settings.network)
+            let session = launch
+                .hold()
+                .ok_or_else(|| AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()))?;
+            let held = self.deck_network().hold().await;
+            let path = self.deck_network().settings_path();
+            let deck = tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path).map(|settings| settings.network)
             })
             .await
             .map_err(|_| AgentPtyError::Spawn("reading the deck's network did not finish".into()))?
@@ -18884,7 +18917,7 @@ impl AgentPtyRegistry {
                     "the deck's network could not be read ({why}); the agent was not restarted"
                 ))
             })?;
-            launch
+            let previous = launch
                 .set_role_network(network.to_vec(), Some(deck))
                 .await
                 .map_err(|why| {
@@ -18893,10 +18926,17 @@ impl AgentPtyRegistry {
                          restarted"
                     ))
                 })?;
+            applied = Some((launch, previous, session, held));
         }
-        // Whether the predecessor ran in Substrate and the role now says
-        // `Local`: its replacement starts here, without what placed it there.
-        let leaving_substrate: bool;
+        // The host an agent in Substrate runs on (see `remote` below), as the
+        // lift found it.
+        #[cfg(unix)]
+        type HeldRemote = Option<(
+            Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+            crate::agent_link::remote_pty::SessionHold,
+        )>;
+        #[cfg(not(unix))]
+        type HeldRemote = ();
         // Step 1: atomically lift the existing entry out of the
         // registry. Holding the sync lock across the find+remove keeps
         // a concurrent pane-keyed write from racing in and
@@ -18943,225 +18983,264 @@ impl AgentPtyRegistry {
         // `respawn_or_recreate_agent_for_pane` answers by retrying the respawn.
         const OCCUPANT_CHECKS: usize = 3;
         let mut checks = 0;
-        // PRD #2662 M3: the agent host an agent in Substrate runs on, held
-        // across the old generation's teardown so the next generation starts
-        // on the same host (the same actor, keeping its volume). Dropped at
-        // the end of this function, after the replacement holds the session
-        // itself, or with it, when the replacement never started.
-        #[cfg(unix)]
-        let remote: Option<(
-            Arc<crate::agent_link::remote_pty::RemoteLaunch>,
-            crate::agent_link::remote_pty::SessionHold,
-        )>;
-        #[allow(unused_variables)]
-        let (removed, verified_dir, agent_id) = loop {
-            checks += 1;
-            let checked = self
-                .inner
-                .lock()
-                .agents
-                .iter()
-                .find(|(_, a)| a.pane_id_env.as_deref() == Some(pane_id_env))
-                .map(|(id, a)| (id.clone(), a.cwd.clone()));
-            #[cfg(unix)]
-            let verified_dir = match checked.as_ref() {
-                Some((_, cwd)) => self.reverify_prepared_pane(pane_id_env, cwd.as_deref())?,
-                None => None,
-            };
-            // No prepared start exists off Unix, so there is never a directory
-            // to carry; the type keeps the loop's two arms the same shape.
-            #[cfg(not(unix))]
-            let verified_dir: Option<std::convert::Infallible> = None;
-            #[cfg(unix)]
-            let prepared = verified_dir.is_some();
-            #[cfg(not(unix))]
-            let prepared = false;
-            if !prepared
-                && let Some((_, Some(cwd))) = checked.as_ref()
-                && !std::path::Path::new(cwd).is_dir()
-            {
-                return Err(AgentPtyError::CwdNotADirectory(cwd.clone()));
-            }
+        let mut lift = || -> Result<(_, _, String, HeldRemote, bool), AgentPtyError> {
+            loop {
+                checks += 1;
+                let checked = self
+                    .inner
+                    .lock()
+                    .agents
+                    .iter()
+                    .find(|(_, a)| a.pane_id_env.as_deref() == Some(pane_id_env))
+                    .map(|(id, a)| (id.clone(), a.cwd.clone()));
+                #[cfg(unix)]
+                let verified_dir = match checked.as_ref() {
+                    Some((_, cwd)) => self.reverify_prepared_pane(pane_id_env, cwd.as_deref())?,
+                    None => None,
+                };
+                // No prepared start exists off Unix, so there is never a directory
+                // to carry; the type keeps the loop's two arms the same shape.
+                #[cfg(not(unix))]
+                let verified_dir: Option<std::convert::Infallible> = None;
+                #[cfg(unix)]
+                let prepared = verified_dir.is_some();
+                #[cfg(not(unix))]
+                let prepared = false;
+                if !prepared
+                    && let Some((_, Some(cwd))) = checked.as_ref()
+                    && !std::path::Path::new(cwd).is_dir()
+                {
+                    return Err(AgentPtyError::CwdNotADirectory(cwd.clone()));
+                }
 
-            let mut inner = self.inner.lock();
-            // Issue #1114: a pane held for cleanup has no record this respawn
-            // may replace, EVEN THOUGH it still has one. `spawn_agent` refuses a
-            // held pane outright (its third exclusion, issue #454 round 3), and
-            // by the time this function reaches that refusal it has already
-            // lifted the record out and terminated the child it belonged to — so
-            // a `clear = true` delegate landing between `StopAgent`'s
-            // `begin_pane_close` and its `close_agent` destroyed the pane's
-            // record on its way to failing, left the role with no agent, and
-            // left the in-flight close to fail `NotFound` against an id that was
-            // no longer there. Reproduced deterministically in issue #1114 and
-            // pinned by `orchestration/delegate/032`.
-            //
-            // Checked under the SAME lock hold as the removal below, so the
-            // answer cannot go stale between the question and the act:
-            // `cleanup_holds` and `agents` live in this one `inner`. That is the
-            // whole of what this closes, and it is the half the reported failure
-            // needs — a hold that is ALREADY up when a delegate arrives.
-            //
-            // A hold taken AFTER this instant is still reachable and is not
-            // claimed to be closed here: `StopAgent` reads its record and calls
-            // `hold_pane_for_cleanup` in two separate statements, so one that
-            // read its record just before this removal can still take the hold
-            // just after it. That residue is covered a layer up, where
-            // `respawn_or_recreate_agent_for_pane` retries a `DuplicatePaneId`
-            // whose pane is still mid-close — see its `create_agent_for_pane`
-            // arm.
-            //
-            // `NotFound`, deliberately, rather than a distinct error: it is the
-            // one this function's recovering wrapper routes to the issue-#606
-            // path, which waits for the close to release the pane and then
-            // retries this very call — and a retry is exactly the right answer
-            // for a pane whose record is there but not ours yet. The wrapper's
-            // retry finds the record again if the close rolled back, and finds
-            // it gone if the close completed.
-            if inner.cleanup_holds.contains(pane_id_env) {
-                return Err(AgentPtyError::NotFound(pane_id_env.to_string()));
-            }
-            // PRD #1487 re-check R2: a restart's reservation refuses a respawn
-            // HERE, before the old record is touched, rather than at the fresh
-            // spawn — which is after the old child was terminated, so a restart
-            // that then aborted would leave the pane's worker stopped and its
-            // record gone. Under the same lock hold as the removal, and the
-            // reservation is set under this lock too, so a respawn either sees
-            // the reservation and leaves the pane alone or is counted in flight
-            // below before the reservation's wait reads the count.
-            if self.is_admission_frozen() {
-                return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
-            }
-            // PRD #2662 M3: an agent in Substrate restarts on the host it runs
-            // on, unless its role now says `Local`. One whose host has already
-            // gone is refused before its record is touched, so the pane is
-            // left as it was.
-            #[cfg(unix)]
-            let mut found_remote = None;
-            let mut found_leaving = false;
-            if let Some(placement) = inner
-                .agents
-                .values()
-                .find(|a| a.pane_id_env.as_deref() == Some(pane_id_env))
-                .and_then(|a| a.placement.clone())
-            {
-                if runs_in == Some(RunsIn::Local) {
-                    found_leaving = true;
-                } else {
-                    #[cfg(unix)]
-                    {
-                        let launch = placement
-                            .remote_launch()
-                            .ok_or_else(|| AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()))?;
-                        let hold = launch
-                            .hold()
-                            .ok_or_else(|| AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()))?;
-                        found_remote = Some((launch, hold));
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = placement;
-                        return Err(AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()));
+                let mut inner = self.inner.lock();
+                // Issue #1114: a pane held for cleanup has no record this respawn
+                // may replace, EVEN THOUGH it still has one. `spawn_agent` refuses a
+                // held pane outright (its third exclusion, issue #454 round 3), and
+                // by the time this function reaches that refusal it has already
+                // lifted the record out and terminated the child it belonged to — so
+                // a `clear = true` delegate landing between `StopAgent`'s
+                // `begin_pane_close` and its `close_agent` destroyed the pane's
+                // record on its way to failing, left the role with no agent, and
+                // left the in-flight close to fail `NotFound` against an id that was
+                // no longer there. Reproduced deterministically in issue #1114 and
+                // pinned by `orchestration/delegate/032`.
+                //
+                // Checked under the SAME lock hold as the removal below, so the
+                // answer cannot go stale between the question and the act:
+                // `cleanup_holds` and `agents` live in this one `inner`. That is the
+                // whole of what this closes, and it is the half the reported failure
+                // needs — a hold that is ALREADY up when a delegate arrives.
+                //
+                // A hold taken AFTER this instant is still reachable and is not
+                // claimed to be closed here: `StopAgent` reads its record and calls
+                // `hold_pane_for_cleanup` in two separate statements, so one that
+                // read its record just before this removal can still take the hold
+                // just after it. That residue is covered a layer up, where
+                // `respawn_or_recreate_agent_for_pane` retries a `DuplicatePaneId`
+                // whose pane is still mid-close — see its `create_agent_for_pane`
+                // arm.
+                //
+                // `NotFound`, deliberately, rather than a distinct error: it is the
+                // one this function's recovering wrapper routes to the issue-#606
+                // path, which waits for the close to release the pane and then
+                // retries this very call — and a retry is exactly the right answer
+                // for a pane whose record is there but not ours yet. The wrapper's
+                // retry finds the record again if the close rolled back, and finds
+                // it gone if the close completed.
+                if inner.cleanup_holds.contains(pane_id_env) {
+                    return Err(AgentPtyError::NotFound(pane_id_env.to_string()));
+                }
+                // PRD #1487 re-check R2: a restart's reservation refuses a respawn
+                // HERE, before the old record is touched, rather than at the fresh
+                // spawn — which is after the old child was terminated, so a restart
+                // that then aborted would leave the pane's worker stopped and its
+                // record gone. Under the same lock hold as the removal, and the
+                // reservation is set under this lock too, so a respawn either sees
+                // the reservation and leaves the pane alone or is counted in flight
+                // below before the reservation's wait reads the count.
+                if self.is_admission_frozen() {
+                    return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
+                }
+                // PRD #2662 M3: an agent in Substrate restarts on the host it runs
+                // on, unless its role now says `Local`. One whose host has already
+                // gone is refused before its record is touched, so the pane is
+                // left as it was.
+                #[cfg(unix)]
+                let mut found_remote: HeldRemote = None;
+                #[cfg(not(unix))]
+                let found_remote: HeldRemote = ();
+                let mut found_leaving = false;
+                if let Some(placement) = inner
+                    .agents
+                    .values()
+                    .find(|a| a.pane_id_env.as_deref() == Some(pane_id_env))
+                    .and_then(|a| a.placement.clone())
+                {
+                    if runs_in == Some(RunsIn::Local) {
+                        found_leaving = true;
+                    } else {
+                        #[cfg(unix)]
+                        {
+                            let launch = placement.remote_launch().ok_or_else(|| {
+                                AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into())
+                            })?;
+                            let hold = launch.hold().ok_or_else(|| {
+                                AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into())
+                            })?;
+                            found_remote = Some((launch, hold));
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            let _ = placement;
+                            return Err(AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()));
+                        }
                     }
                 }
-            }
-            let agent_id = inner
-                .agents
-                .iter()
-                .find(|(_, a)| a.pane_id_env.as_deref() == Some(pane_id_env))
-                .map(|(id, _)| id.clone())
-                .ok_or_else(|| AgentPtyError::NotFound(pane_id_env.to_string()))?;
-            if checked.as_ref().map(|(id, _)| id) != Some(&agent_id) {
-                if checks < OCCUPANT_CHECKS {
-                    continue;
+                let agent_id = inner
+                    .agents
+                    .iter()
+                    .find(|(_, a)| a.pane_id_env.as_deref() == Some(pane_id_env))
+                    .map(|(id, _)| id.clone())
+                    .ok_or_else(|| AgentPtyError::NotFound(pane_id_env.to_string()))?;
+                if checked.as_ref().map(|(id, _)| id) != Some(&agent_id) {
+                    if checks < OCCUPANT_CHECKS {
+                        continue;
+                    }
+                    return Err(AgentPtyError::NotFound(pane_id_env.to_string()));
                 }
-                return Err(AgentPtyError::NotFound(pane_id_env.to_string()));
+                // Review R12-1: the host this lift found must be the one whose
+                // policy was written above. A pane that changed hands meanwhile (a
+                // `StopAgent` and a new start, or a local agent replaced by one in
+                // Substrate) has a host whose policy was not, so the write is put
+                // back and the respawn is retried as `NotFound`, which writes the
+                // current host's.
+                #[cfg(unix)]
+                if runs_in == Some(RunsIn::Substrate) {
+                    let written = applied.as_ref().map(|(launch, ..)| launch);
+                    let found = found_remote.as_ref().map(|(launch, _)| launch);
+                    let same = match (written, found) {
+                        (Some(written), Some(found)) => Arc::ptr_eq(written, found),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same {
+                        return Err(AgentPtyError::NotFound(pane_id_env.to_string()));
+                    }
+                }
+                // PRD #1589 D4 (auditor B2): a pane of an orchestration instance a
+                // `close` is taking down, or has finished, is not respawned. Under
+                // the same lock hold as the removal below, and the close opens its
+                // admission state under this lock too, so a respawn either sees the
+                // close and leaves the running generation exactly as it was, or is
+                // admitted first and counted in `respawning_members`, where the
+                // close finds it and waits for it to settle. Its replacement is
+                // then let through the close's admission state (only a finished
+                // close refuses it), because refusing at the fresh spawn would come
+                // after the old child was terminated: a close that went on to
+                // refuse would have destroyed the pane (auditor B1).
+                if let Some(instance) = inner.agents.get(&agent_id).and_then(|a| {
+                    orchestration_instance_of(a.tab_membership.as_ref()).map(str::to_string)
+                }) && Self::instance_refuses_spawns_locked(&inner, &instance)
+                {
+                    return Err(AgentPtyError::Spawn(INSTANCE_CLOSING_REASON.into()));
+                }
+                // PRD #1589 (auditor SF1): the same rule for one generation a close
+                // is taking down — a single unit's agent, or a pane closed by
+                // `--pane`. Under this lock hold, so the close's read of the
+                // respawns in flight, made after it opened its admission state,
+                // sees every respawn that got past here.
+                if inner.closing_generations.contains(&agent_id) {
+                    return Err(AgentPtyError::Spawn(GENERATION_CLOSING_REASON.into()));
+                }
+                let mut removed = inner
+                    .agents
+                    .remove(&agent_id)
+                    .expect("agent_id was just located inside the same lock hold");
+                inner.retired_hook_tokens.record(
+                    &removed.hook_token,
+                    removed.pane_id_env.as_deref(),
+                    &agent_id,
+                );
+                let removed_record = Self::cleanup_record(&agent_id, &removed);
+                // PRD #1666 part 3, round 5-wake: under the lock hold that lifts the
+                // record out; the ticket settles it.
+                removed.removal.respawning();
+                // Issue #2028 (review): and what the record knew of its child.
+                let report = removed.wrapper_child_exit.clone();
+                removed.removal.note_child_at_removal(
+                    &mut removed.child,
+                    removed.child_role,
+                    report,
+                );
+                // Issue #542: the old generation's launcher standing leaves with
+                // it. The pane-keyed clocks stay — the pane is not going away, and
+                // `spawn_agent` resets what a new occupant must not inherit. The
+                // old generation's writer is retired all the same, so a write it is
+                // still finishing cannot record into the successor's input box.
+                removed.pane_retired.store(true, Ordering::SeqCst);
+                // PRD #1666 part 3, round 5-wake: the retired generation's ledger
+                // and doorbell cell.
+                removed.ingress.close();
+                // PRD #1666 part 3 (Q35-15): and its fence gate.
+                let discarded = removed.gate.retire();
+                if let Some(pane) = removed.pane_id_env.as_deref() {
+                    self.note_discard(&mut inner, pane, &agent_id, discarded);
+                }
+                // PRD #1666 part 3 (Q35-06): and its input epoch's structures.
+                removed.bus.input().retire();
+                removed.doorbell.retire();
+                removed
+                    .bus
+                    .close_release(crate::release_scanner::WindowClose::Retired);
+                // Issue #1612: the pane keeps its working directory in use while it
+                // has neither a record nor a reservation. Released with the ticket.
+                let dirs = removed.rooted_dirs().collect();
+                inner.respawning_dirs.insert(agent_id.clone(), dirs);
+                inner
+                    .respawning_members
+                    .insert(agent_id.clone(), removed_record);
+                // LAST in this lock hold, and nothing that can fail comes between
+                // it and the ticket below (PRD #1487 final audit F3): a panic after
+                // the increment and before the ticket exists would leak the count,
+                // and every later restart would wait it out and give up. The ticket
+                // cannot be built here instead, at the increment: its drop takes
+                // this same lock, so an unwind with the guard still held would
+                // deadlock on it.
+                inner.respawns_in_flight += 1;
+                break Ok((removed, verified_dir, agent_id, found_remote, found_leaving));
             }
-            // PRD #1589 D4 (auditor B2): a pane of an orchestration instance a
-            // `close` is taking down, or has finished, is not respawned. Under
-            // the same lock hold as the removal below, and the close opens its
-            // admission state under this lock too, so a respawn either sees the
-            // close and leaves the running generation exactly as it was, or is
-            // admitted first and counted in `respawning_members`, where the
-            // close finds it and waits for it to settle. Its replacement is
-            // then let through the close's admission state (only a finished
-            // close refuses it), because refusing at the fresh spawn would come
-            // after the old child was terminated: a close that went on to
-            // refuse would have destroyed the pane (auditor B1).
-            if let Some(instance) = inner.agents.get(&agent_id).and_then(|a| {
-                orchestration_instance_of(a.tab_membership.as_ref()).map(str::to_string)
-            }) && Self::instance_refuses_spawns_locked(&inner, &instance)
-            {
-                return Err(AgentPtyError::Spawn(INSTANCE_CLOSING_REASON.into()));
-            }
-            // PRD #1589 (auditor SF1): the same rule for one generation a close
-            // is taking down — a single unit's agent, or a pane closed by
-            // `--pane`. Under this lock hold, so the close's read of the
-            // respawns in flight, made after it opened its admission state,
-            // sees every respawn that got past here.
-            if inner.closing_generations.contains(&agent_id) {
-                return Err(AgentPtyError::Spawn(GENERATION_CLOSING_REASON.into()));
-            }
-            let mut removed = inner
-                .agents
-                .remove(&agent_id)
-                .expect("agent_id was just located inside the same lock hold");
-            inner.retired_hook_tokens.record(
-                &removed.hook_token,
-                removed.pane_id_env.as_deref(),
-                &agent_id,
-            );
-            let removed_record = Self::cleanup_record(&agent_id, &removed);
-            // PRD #1666 part 3, round 5-wake: under the lock hold that lifts the
-            // record out; the ticket settles it.
-            removed.removal.respawning();
-            // Issue #2028 (review): and what the record knew of its child.
-            let report = removed.wrapper_child_exit.clone();
-            removed
-                .removal
-                .note_child_at_removal(&mut removed.child, removed.child_role, report);
-            // Issue #542: the old generation's launcher standing leaves with
-            // it. The pane-keyed clocks stay — the pane is not going away, and
-            // `spawn_agent` resets what a new occupant must not inherit. The
-            // old generation's writer is retired all the same, so a write it is
-            // still finishing cannot record into the successor's input box.
-            removed.pane_retired.store(true, Ordering::SeqCst);
-            // PRD #1666 part 3, round 5-wake: the retired generation's ledger
-            // and doorbell cell.
-            removed.ingress.close();
-            // PRD #1666 part 3 (Q35-15): and its fence gate.
-            let discarded = removed.gate.retire();
-            if let Some(pane) = removed.pane_id_env.as_deref() {
-                self.note_discard(&mut inner, pane, &agent_id, discarded);
-            }
-            // PRD #1666 part 3 (Q35-06): and its input epoch's structures.
-            removed.bus.input().retire();
-            removed.doorbell.retire();
-            removed
-                .bus
-                .close_release(crate::release_scanner::WindowClose::Retired);
-            // Issue #1612: the pane keeps its working directory in use while it
-            // has neither a record nor a reservation. Released with the ticket.
-            let dirs = removed.rooted_dirs().collect();
-            inner.respawning_dirs.insert(agent_id.clone(), dirs);
-            inner
-                .respawning_members
-                .insert(agent_id.clone(), removed_record);
-            // LAST in this lock hold, and nothing that can fail comes between
-            // it and the ticket below (PRD #1487 final audit F3): a panic after
-            // the increment and before the ticket exists would leak the count,
-            // and every later restart would wait it out and give up. The ticket
-            // cannot be built here instead, at the increment: its drop takes
-            // this same lock, so an unwind with the guard still held would
-            // deadlock on it.
-            inner.respawns_in_flight += 1;
-            #[cfg(unix)]
-            {
-                remote = found_remote;
-            }
-            leaving_substrate = found_leaving;
-            break (removed, verified_dir, agent_id);
         };
+        // PRD #2662 M3: `remote` is the agent host an agent in Substrate runs
+        // on, held across the old generation's teardown so the next
+        // generation starts on the same host (the same actor, keeping its
+        // volume). Dropped at the end of this function, after the replacement
+        // holds the session itself, or with it, when the replacement never
+        // started. `leaving_substrate` is whether the predecessor ran in
+        // Substrate and the role now says `Local`: its replacement starts
+        // here, without what placed it there.
+        #[allow(unused_variables)]
+        let (removed, verified_dir, agent_id, remote, leaving_substrate) = match lift() {
+            Ok(lifted) => lifted,
+            Err(refused) => {
+                // Review R12-1: the old generation still runs, so the role
+                // network it was started with is put back.
+                #[cfg(unix)]
+                if let Some((launch, previous, _session, _held)) = applied.take()
+                    && let Err(why) = launch.set_role_network(previous, None).await
+                {
+                    tracing::warn!(
+                        pane_id = %pane_id_env,
+                        why,
+                        "respawn: the restart was refused, and the role network the running \
+                         agent was started with could not be put back"
+                    );
+                }
+                return Err(refused);
+            }
+        };
+        #[cfg(unix)]
+        drop(applied);
         // Counted in flight from the lock hold above until this function
         // returns — the replacement published, or the respawn failed — so a
         // restart's reservation waits for the pane to be refilled.
@@ -43519,5 +43598,113 @@ mod sleep_view_tests {
         );
         let ended = crate::ended_role::placement_at_end(Some(failed)).unwrap();
         assert_eq!(ended.wake_error, None, "an ended role keeps no wake error");
+    }
+}
+
+/// PRD #2662 M5a: what a restart and a deck allow do to an agent's network
+/// in Substrate, against a launch whose policy is written to memory.
+#[cfg(all(test, unix))]
+mod deck_network_tests {
+    use super::*;
+    use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+    use crate::daemon_protocol::RunsIn;
+    use spec::spec;
+
+    fn spawn_remote(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+        cwd: Option<&str>,
+        launch: crate::agent_link::remote_pty::RemoteLaunch,
+    ) -> String {
+        registry
+            .spawn_agent(SpawnOptions {
+                command: Some("/bin/cat"),
+                cwd,
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    pane.to_string(),
+                )]),
+                placement: Placement::Remote(Arc::new(launch)),
+                ..SpawnOptions::default()
+            })
+            .expect("the remote pane is published without reaching a host")
+    }
+
+    /// Review R12-1. Scenario: an agent in Substrate runs with the role network `old.example.com`; its role is restarted under a newly approved `new.example.com` while the daemon's admission is frozen, and again after its working directory was removed. Both restarts are refused, the running agent is the same one, and its policy, what it is allowed and what its host is told are still the old role's.
+    #[spec("substrate/net/008")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn net_008_a_refused_restart_leaves_the_running_agents_network_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry
+            .deck_network()
+            .use_settings_path(dir.path().join("substrate.toml"));
+        let cwd = dir.path().join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &["old.example.com"], None));
+        let old = spawn_remote(
+            &registry,
+            "net-008-refused",
+            Some(cwd.to_str().unwrap()),
+            launch(&recorder, &[], &["old.example.com"]),
+        );
+        let new_network = vec!["new.example.com".to_string()];
+        let unchanged = |why: &str| {
+            assert_eq!(
+                recorder.in_force().role,
+                vec!["old.example.com".to_string()],
+                "{why}: the policy in force is the old role's"
+            );
+            let launch = registry.remote_launch_of(&old).expect("the old agent runs");
+            let list = launch.allow_list();
+            assert!(
+                list.contains(&"old.example.com".to_string()),
+                "{why}: {list:?}"
+            );
+            assert!(
+                !list.contains(&"new.example.com".to_string()),
+                "{why}: {list:?}"
+            );
+        };
+
+        {
+            let _frozen = registry
+                .freeze_admission()
+                .await
+                .expect("nothing is respawning");
+            let refused = registry
+                .respawn_agent_for_pane_declared(
+                    "net-008-refused",
+                    "/bin/cat",
+                    None,
+                    Some(RunsIn::Substrate),
+                    &new_network,
+                )
+                .await
+                .expect_err("a frozen daemon refuses the restart");
+            assert!(
+                refused.to_string().contains(ADMISSION_FROZEN_REASON),
+                "{refused}"
+            );
+        }
+        unchanged("admission frozen");
+
+        std::fs::remove_dir_all(&cwd).unwrap();
+        let refused = registry
+            .respawn_agent_for_pane_declared(
+                "net-008-refused",
+                "/bin/cat",
+                None,
+                Some(RunsIn::Substrate),
+                &new_network,
+            )
+            .await
+            .expect_err("a removed directory refuses the restart");
+        assert!(
+            matches!(refused, AgentPtyError::CwdNotADirectory(_)),
+            "{refused}"
+        );
+        unchanged("directory removed");
+        registry.shutdown_all();
     }
 }

@@ -21895,9 +21895,9 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/net/008 — A restart on the same actor applies the role network its newly approved config gives.
-- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, `src/agent_pty.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
 - **Agent:** none in the unit half; synthetic Python roles on a direct host in the e2e half.
-- **Asserts:** the unit half rewrites the policy from the new role list and the agent's own hosts, so a host the role no longer names is withdrawn, a new one added and an agent-scoped grant kept, a refused write leaves the old list in force, and an agent with no policy writer keeps its role's hosts apart so a narrowing withdraws them too. The e2e half starts a `clear = true` Substrate worker with two role hosts, changes and approves the config to drop one and add another, delegates, and the new generation on the same host is handed the kept and added host and not the dropped one.
+- **Asserts:** the unit half rewrites the policy from the new role list and the agent's own hosts, so a host the role no longer names is withdrawn, a new one added and an agent-scoped grant kept, a refused write leaves the old list in force, and an agent with no policy writer keeps its role's hosts apart so a narrowing withdraws them too; a restart refused after the write (the daemon's admission frozen, the agent's working directory removed) leaves the same agent running with the old role's network in its policy and its allow list. The e2e half starts a `clear = true` Substrate worker with two role hosts, changes and approves the config to drop one and add another, delegates, and the new generation on the same host is handed the kept and added host and not the dropped one.
 - **Does not assert:** Substrate applying the rewritten policy to a real actor (`substrate/kind/004` covers an allow's rewrite), or a deck network edited between starts through `substrate set`.
 - **Platform coverage:** mac+linux (the e2e half), mac+linux+windows (the unit half).
 
