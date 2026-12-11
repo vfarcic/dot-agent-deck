@@ -409,10 +409,18 @@ mod e2e_only_tests {
         use std::io::BufRead;
         use std::os::unix::process::CommandExt;
         let dir = crate::test_temp::tempdir().unwrap();
-        // The host starts its agent in a group of its own (job control),
-        // as the agent host does, and says its pid.
+        // The host starts its agent in a group of its own, as the agent host
+        // does, and the agent says its pid once it leads that group. The
+        // group comes from `setsid`, not from `set -m`: the dash on CI's
+        // runners turns job control off without a tty, which left the agent
+        // in the host's group. `setsid` runs in place (a background job is
+        // not a group leader, so it does not fork), keeping the agent the
+        // host's child.
         let mut host = std::process::Command::new("sh")
-            .args(["-c", "set -m; sleep 60 & echo $!; exec sleep 60"])
+            .args([
+                "-c",
+                "setsid sh -c 'echo $$; exec sleep 60' & exec sleep 60",
+            ])
             .stdout(std::process::Stdio::piped())
             .process_group(0)
             .spawn()
