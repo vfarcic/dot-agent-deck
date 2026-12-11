@@ -21663,7 +21663,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/sleep/019 — A process table the deck does not read keeps the agent awake, and a deep one is walked once.
 - **Layer:** fast unit (`src/substrate/sleep.rs`), hand-built `ProcsReply` tables.
 - **Agent:** none.
-- **Asserts:** a table longer than `MAX_PROCS`, one listing a pid twice, or one with a name longer than `MAX_COMM_BYTES` gives no baseline and keeps the agent awake as unknown; a 3,000-deep chain under the agent is checked within 500 ms and its bottom process still blocks; a cycle of parents that never reaches the host is not under it (review A5-1).
+- **Asserts:** a table longer than `MAX_PROCS`, one listing a pid twice, one with a name longer than `MAX_COMM_BYTES`, or one whose `deck_pids` is longer than `MAX_PROCS` (review R7-1) gives no baseline and keeps the agent awake as unknown; a 3,000-deep chain under the agent is checked within 500 ms and its bottom process still blocks; a cycle of parents that never reaches the host is not under it (review A5-1).
 - **Does not assert:** the host's own table size.
 - **Platform coverage:** mac+linux.
 

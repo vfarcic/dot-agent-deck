@@ -159,11 +159,17 @@ impl DeckWaiter {
 }
 
 /// Review A5-1: whether `reply` is a table the daemon weighs: at most
-/// [`MAX_PROCS`] processes, each pid once, and names and states of a size a
-/// real table has. Anything else is the host's word the daemon does not
-/// read, and the agent stays awake.
+/// [`MAX_PROCS`] processes, each pid once, names and states of a size a
+/// real table has, and (review R7-1) at most [`MAX_PROCS`] deck pids, which
+/// on a real host are a subset of the table. Anything else is the host's
+/// word the daemon does not read, and the agent stays awake.
 fn well_formed(reply: &ProcsReply) -> bool {
-    if reply.procs.len() > MAX_PROCS {
+    if reply.procs.len() > MAX_PROCS
+        || reply
+            .deck_pids
+            .as_deref()
+            .is_some_and(|d| d.len() > MAX_PROCS)
+    {
         return false;
     }
     let mut seen = HashSet::with_capacity(reply.procs.len());
@@ -731,7 +737,7 @@ mod tests {
         ));
     }
 
-    /// Scenario: The daemon is handed process tables it should not trust: one too long, one listing a pid twice, one with an over-long name, and a deep chain and a cycle of parents. It keeps the agent awake for each malformed one, walks the deep and cyclic ones once rather than once per process, and still finds the command at the bottom of the deep one.
+    /// Scenario: The daemon is handed process tables it should not trust: one too long, one listing a pid twice, one with an over-long name, one naming more of the deck's own processes than a table holds, and a deep chain and a cycle of parents. It keeps the agent awake for each malformed one, walks the deep and cyclic ones once rather than once per process, and still finds the command at the bottom of the deep one.
     #[spec("substrate/sleep/019")]
     #[test]
     fn sleep_019_a_table_the_deck_does_not_read_keeps_the_agent_awake() {
@@ -757,6 +763,11 @@ mod tests {
             &"n".repeat(MAX_COMM_BYTES + 1),
         )]);
         assert!(unknown(&named), "a name no kernel gives");
+        // Review R7-1: the deck's own pids are a subset of the table, so a
+        // list of them longer than the deck reads is malformed too.
+        let mut many_deck = table(vec![]);
+        many_deck.deck_pids = Some((0..=MAX_PROCS as u32).collect());
+        assert!(unknown(&many_deck), "more deck pids than the deck reads");
 
         // A chain 3000 deep under the agent: one walk, and the command at
         // its bottom still keeps the agent awake.
