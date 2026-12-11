@@ -1105,7 +1105,13 @@ impl LinkSession {
                 .mails
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(spec.generation, mail);
+                .insert(spec.generation, Arc::clone(&mail));
+            // Read after the insert: a change since is told to it by
+            // [`Core::set_link`] (Qodo finding 13).
+            mail.set_link_up(
+                self.core.link_state() == LinkState::Connected,
+                std::time::Instant::now(),
+            );
         }
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
         // The generation's identity is published with it, in one insert:
@@ -1570,6 +1576,20 @@ impl Core {
 
     fn set_link(&self, state: LinkState) {
         let before = self.link.swap(state as u8, Ordering::SeqCst);
+        if before != state as u8 {
+            // Qodo finding 13: a long message's copy waits for its host's
+            // answer only while the link can carry it.
+            let now = std::time::Instant::now();
+            let up = state == LinkState::Connected;
+            for mail in self
+                .mails
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+            {
+                mail.set_link_up(up, now);
+            }
+        }
         if before != state as u8
             && let Some(watcher) = self
                 .watcher

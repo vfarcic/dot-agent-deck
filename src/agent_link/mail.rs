@@ -69,9 +69,13 @@ pub struct MailLink {
 struct Copies {
     /// The directory the host keeps them in, as its start said.
     dir: Option<PathBuf>,
-    /// The messages sent to it already, oldest first, each with when it
-    /// was sent.
+    /// The messages sent to it already, oldest first, each with when its
+    /// [`COPY_WAIT`] started: when it was sent, or when the link came up
+    /// again after it was (Qodo finding 13).
     sent: std::collections::VecDeque<(String, Instant)>,
+    /// The link cannot carry the copies now: the host is asleep, waking or
+    /// being reconnected to. No [`COPY_WAIT`] runs meanwhile.
+    link_down: bool,
     /// Those of [`Self::sent`] the host said it wrote ([`Mail::Copied`]):
     /// only these are named to the agent (review Q9).
     stored: std::collections::HashSet<String>,
@@ -192,6 +196,25 @@ impl MailLink {
         self.generation
     }
 
+    /// The link carries frames to the host (`up`), or it does not: the host
+    /// is asleep, waking or being reconnected to.
+    /// Qodo finding 13: a copy's [`COPY_WAIT`] counts only while the link
+    /// is up, so a host that sleeps or takes a while to wake is not taken
+    /// for one that failed to answer: when the link comes up again, every
+    /// copy not yet answered gets its whole wait from then.
+    pub fn set_link_up(&self, up: bool, now: Instant) {
+        let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        if up && copies.link_down {
+            let Copies { sent, stored, .. } = &mut *copies;
+            for (msg, at) in sent.iter_mut() {
+                if !stored.contains(msg) {
+                    *at = now;
+                }
+            }
+        }
+        copies.link_down = !up;
+    }
+
     /// The host said, at this generation's start, where it keeps long
     /// messages' copies.
     pub fn set_copies(&self, dir: PathBuf) {
@@ -255,6 +278,10 @@ impl MailLink {
             return CopyName::Unnamed;
         }
         match copies.sent.iter().find(|(sent, _)| sent == msg) {
+            // The wait has not started: the link cannot carry the copy yet.
+            Some(_) if copies.link_down => CopyName::Pending {
+                until: now + COPY_WAIT,
+            },
             Some((_, at)) if now < *at + COPY_WAIT => CopyName::Pending {
                 until: *at + COPY_WAIT,
             },
@@ -747,6 +774,41 @@ mod tests {
                 "no host to send it to"
             )),
             CopyName::Unnamed
+        );
+    }
+
+    /// Scenario: A long message is handed to an agent in Substrate whose host is asleep. Its copy is sent ahead and the hand-over waits for the host's answer for as long as the host is asleep or waking, however long that takes; once the link is up again the host has its usual few seconds to answer, after which the hand-over names no file (Qodo finding 13).
+    #[test]
+    fn a_copys_wait_starts_once_the_link_can_carry_it() {
+        let (link, _end) = link(MAIL_LINK_VERSION);
+        link.set_copies(PathBuf::from("/home/agent/.dot-agent-deck"));
+        let start = Instant::now();
+        link.set_link_up(false, start);
+        let CopyName::Pending { .. } = link.hand_over_name("m-1", || "whole".into(), start) else {
+            panic!("a hand-over waits for the host's answer");
+        };
+        // Asleep, then waking for a minute: still waiting, not given up.
+        let woken = start + Duration::from_secs(60);
+        assert!(
+            matches!(
+                link.hand_over_name("m-1", || panic!("not sent again"), woken),
+                CopyName::Pending { .. }
+            ),
+            "the wait does not run while the link cannot carry the copy"
+        );
+        link.set_link_up(true, woken);
+        let CopyName::Pending { until } = link.hand_over_name(
+            "m-1",
+            || panic!("not sent again"),
+            woken + Duration::from_secs(1),
+        ) else {
+            panic!("the host has its few seconds once the link is up");
+        };
+        assert_eq!(until, woken + COPY_WAIT);
+        assert_eq!(
+            link.hand_over_name("m-1", || panic!("not sent again"), until),
+            CopyName::Unnamed,
+            "past the wait on a link that is up, the hand-over names no file"
         );
     }
 
