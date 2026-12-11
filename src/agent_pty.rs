@@ -16285,6 +16285,23 @@ impl AgentPtyRegistry {
         (reached_rx, release_tx)
     }
 
+    /// Test seam: hold `agent_id`'s reader before its bounded termination
+    /// observation starts. The receiver yields once the reader is held;
+    /// sending on (or dropping) the sender lets it go on.
+    #[cfg(test)]
+    pub(crate) fn hold_termination_capture_for_test(
+        &self,
+        agent_id: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        self.termination_holds
+            .lock()
+            .unwrap()
+            .insert(agent_id.to_string(), (reached_tx, release_rx));
+        (reached_rx, release_tx)
+    }
+
     /// PRD #1666 (r8k R8G-02) test seam: park the next PTY write into
     /// `pane_id_env` at `at` — before it, or after it returned and its turn
     /// count was read but before its bytes are recorded. The first receiver

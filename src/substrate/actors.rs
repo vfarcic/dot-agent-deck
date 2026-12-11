@@ -444,6 +444,11 @@ impl TokenRead {
             .map_err(|_| "the token file was not read in time".to_string())?
     }
 
+    /// The file's bytes, waited on for as long as the caller waits: for a
+    /// caller that bounds the whole call with a deadline of its own (Qodo
+    /// 4885169770: the actor's deletion at pane close, which a token read
+    /// capped at [`TOKEN_READ_LIMIT`] would abandon well inside its
+    /// [`DELETE_LIMIT`]).
     async fn read_unbounded(&self) -> Result<Vec<u8>, String> {
         let mut in_flight = self.in_flight.lock().await;
         let read = in_flight.get_or_insert_with(|| {
@@ -457,6 +462,15 @@ impl TokenRead {
         done.map_err(|_| "reading the token file did not finish".to_string())?
             .map_err(|e| format!("the token file could not be read: {e}"))
     }
+}
+
+/// How long [`Connection::control_reading`] waits for the token file.
+#[derive(Clone, Copy)]
+enum TokenWait {
+    /// At most the read's limit ([`TOKEN_READ_LIMIT`]).
+    Limited,
+    /// As long as the caller, which has a deadline of its own, waits.
+    CallersDeadline,
 }
 
 impl Connection {
@@ -496,7 +510,25 @@ impl Connection {
 
     /// A control API client, with a token read from the token file or
     /// minted for this call (minted tokens last an hour).
+    ///
+    /// The token file is waited on for at most [`TOKEN_READ_LIMIT`]: this is
+    /// for a caller with no deadline of its own (a provision, a suspend, a
+    /// resume). A caller that bounds the whole call itself uses
+    /// [`Self::control_by_caller_deadline`].
     pub async fn control(&self) -> Result<Control, String> {
+        self.control_reading(TokenWait::Limited).await
+    }
+
+    /// [`Self::control`] for a caller that bounds the whole call with a
+    /// deadline of its own (the actor's deletion at pane close, under
+    /// [`DELETE_LIMIT`]; the state question after a failed suspend, under
+    /// [`super::control::CALL_TIMEOUT`]): the token file is waited on for as
+    /// long as that caller waits, not cut short at [`TOKEN_READ_LIMIT`].
+    pub async fn control_by_caller_deadline(&self) -> Result<Control, String> {
+        self.control_reading(TokenWait::CallersDeadline).await
+    }
+
+    async fn control_reading(&self, wait: TokenWait) -> Result<Control, String> {
         let address = self
             .resolved
             .control_api
@@ -504,7 +536,10 @@ impl Connection {
             .ok_or("control_api is not set")?;
         let token = match &self.token_file {
             Some(file) => {
-                let bytes = file.read().await?;
+                let bytes = match wait {
+                    TokenWait::Limited => file.read().await?,
+                    TokenWait::CallersDeadline => file.read_unbounded().await?,
+                };
                 String::from_utf8_lossy(&bytes).trim().to_string()
             }
             None => cluster::mint_control_api_token(&self.kube)
@@ -776,7 +811,7 @@ impl SubstrateTransport {
                     None => Arc::new(Connection::open(&plan).await?),
                 };
                 let atespace = conn.resolved.atespace.clone();
-                let mut control = conn.control().await?;
+                let mut control = conn.control_by_caller_deadline().await?;
                 control
                     .delete_actor(&atespace, &target)
                     .await
@@ -859,7 +894,7 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
         Box::pin(async move {
             let read = async {
                 let ready = self.ready().await?;
-                let mut control = ready.conn.control().await?;
+                let mut control = ready.conn.control_by_caller_deadline().await?;
                 control
                     .actor_state(&ready.conn.resolved.atespace, &self.actor)
                     .await
@@ -1067,6 +1102,16 @@ mod tests {
     async fn transport_with_stalled_token(
         limit: Duration,
     ) -> (SubstrateTransport, std::sync::mpsc::Sender<()>) {
+        transport_with_stalled_token_at(limit, "127.0.0.1:1").await
+    }
+
+    /// [`transport_with_stalled_token`], with the control API at
+    /// `control_api`; the connection is also the one the pane's cleanup
+    /// holds, and the actor counts as asked for.
+    async fn transport_with_stalled_token_at(
+        limit: Duration,
+        control_api: &str,
+    ) -> (SubstrateTransport, std::sync::mpsc::Sender<()>) {
         let (unstall, stalled) = std::sync::mpsc::channel::<()>();
         let stalled = std::sync::Mutex::new(stalled);
         let token = TokenRead::reading_with(
@@ -1090,7 +1135,7 @@ mod tests {
         .unwrap();
         let conn = Arc::new(Connection {
             resolved: Resolved {
-                control_api: Some("127.0.0.1:1".into()),
+                control_api: Some(control_api.into()),
                 router: None,
                 kubeconfig: None,
                 context: None,
@@ -1120,12 +1165,49 @@ mod tests {
             anthropic_key: false,
         })
         .unwrap();
+        *transport.conn.lock().unwrap() = Some(Arc::clone(&conn));
+        transport.attempted.store(true, Ordering::SeqCst);
         let ready = Arc::new(Ready {
             conn,
             identity: tokio::sync::Mutex::new(None),
         });
         assert!(transport.ready.set(Ok(ready)).is_ok());
         (transport, unstall)
+    }
+
+    /// Scenario: A pane whose agent runs in Substrate is closed while the control API token's file is slow: it becomes readable after the token read's own limit but well inside the deletion's deadline. The deletion waits for it and goes on to reach the control API to delete the actor, instead of giving up at the token read's limit and leaving the actor allocated (Qodo 4885169770).
+    #[test]
+    fn a_pane_closed_while_the_token_file_is_slow_still_reaches_the_control_api() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (transport, unstall) = runtime.block_on(transport_with_stalled_token_at(
+            Duration::from_millis(200),
+            &address,
+        ));
+        let cleanup = transport.cleanup();
+        let (reached, reached_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The first connection is the deletion's; dropping it fails its
+            // TLS handshake, which ends the cleanup.
+            if let Ok((conn, _)) = listener.accept() {
+                let _ = reached.send(());
+                drop(conn);
+            }
+        });
+        std::thread::spawn(move || {
+            // Readable after the token read's limit, inside DELETE_LIMIT.
+            std::thread::sleep(Duration::from_millis(800));
+            let _ = unstall.send(());
+        });
+        let started = Instant::now();
+        cleanup();
+        assert!(
+            reached_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+            "the deletion gave up on the slow token file and never reached the control API (it ended after {:?})",
+            started.elapsed()
+        );
+        drop(runtime);
     }
 
     /// Scenario: An agent in Substrate is woken while the control API token's file sits on a stalled mount. The resume fails within the token read's limit, saying the token file was not read in time, instead of hanging before the wake's own limit, so the link's fallbacks (an attach through the router, a retried wake) can run (review R10-1).

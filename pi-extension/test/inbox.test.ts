@@ -2134,7 +2134,10 @@ test("pi_036 a revoked hand-over Pi never saw holds nothing back", async (t) => 
 test("pi_036 a hand-over whose approval expired holds nothing back", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { pi, child } = await started();
-	let now = performance.now();
+	// A whole number: for about 3% of real readings, `(now + 5000) - now`
+	// rounds to 4999.999…, which leaves the approval fresh at the moment the
+	// test expires it (macOS run 48732531411).
+	let now = Math.ceil(performance.now());
 	t.mock.method(performance, "now", () => now);
 	pi.ctx.isIdle = () => false;
 	pi.ctx.hasPendingMessages = () => false;
