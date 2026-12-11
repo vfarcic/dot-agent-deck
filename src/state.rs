@@ -13724,6 +13724,12 @@ pub async fn handle_attested_delegate(
         Ok(start) => start,
         Err(response) => return *response,
     };
+    // Issue #929: a role the restart's restore has published but not yet
+    // registered again is waited for, briefly, rather than reported as
+    // reaching no worker.
+    if let Some(refusal) = on_demand::hold_for_restoring_targets(&signal, state, registry).await {
+        return refusal;
+    }
     let (guard, configs) =
         read_guard_with_project_configs(state, |s| s.delegate_config_dirs(&signal, registry)).await;
     let mut response = guard

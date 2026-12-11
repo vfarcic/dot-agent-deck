@@ -578,6 +578,25 @@ impl AutoRestore {
         }
     }
 
+    /// Issue #929 (audit A2): the orchestration instances this daemon's
+    /// automatic restore is bringing back, while it runs (empty once it no
+    /// longer does). `None` while it is still planning, when which those are
+    /// is not known yet.
+    pub fn restoring_orchestrations(&self) -> Option<HashSet<String>> {
+        let inner = self.lock();
+        match inner.status.as_ref().map(|status| status.phase) {
+            Some(AutoRestorePhase::Planning) => None,
+            Some(AutoRestorePhase::Running) => Some(
+                inner
+                    .restoring_roles
+                    .iter()
+                    .map(|(instance, _)| instance.clone())
+                    .collect(),
+            ),
+            _ => Some(HashSet::new()),
+        }
+    }
+
     /// Whether this daemon's automatic restore is still planning or bringing
     /// agents back: an agent it brings back holds its role again only once
     /// its own start has finished, and the phase leaves

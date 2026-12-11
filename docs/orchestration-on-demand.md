@@ -64,6 +64,10 @@ When the orchestrator's conversation is compacted or cleared, the instructions t
 
 When the deck's daemon restarts, every instance that was open comes back under its name, as other agents come back ([Interrupted Work](interrupted-work.md)), whether or not it had a task in progress. Until they are back, `instance list` and `instance close` keep asking for up to a minute before they answer, the instructions sent after a compaction say the list may be incomplete and name the instances still coming back, and a new instance does not take the name of one coming back. Numbering continues across the restart: when you closed `reviewer-2` before it, the next instance of `reviewer` is `reviewer-3`, not a second `reviewer-2`.
 
+A follow-up that names an instance still coming back waits a moment for it. If the instance is not back by then, the delegate is refused with nothing sent, and the message says to send it again in a few seconds. This works the same whether you use the TUI or the desktop app.
+
+If the deck cannot save an instance's number (a full disk, or a state folder it cannot write to), it does not start that instance. The delegate's answer names the file and the error, so a later restart never gives that name to a different worker.
+
 ## When the daemon is older than the mode
 
 An on-demand orchestration needs a daemon that supports it. With an older daemon:

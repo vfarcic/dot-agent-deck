@@ -160,8 +160,11 @@ impl OnDemandInstances {
 /// older daemon does not read it.
 pub(crate) const INSTANCE_NUMBERS_FILE: &str = "on-demand-instance-numbers.json";
 
-/// How many orchestration instances [`INSTANCE_NUMBERS_FILE`] remembers; the
-/// one written longest ago is forgotten first.
+/// How many orchestration instances [`INSTANCE_NUMBERS_FILE`] remembers once
+/// they are closed; the one written longest ago is forgotten first. An
+/// orchestration that is still open is never forgotten
+/// ([`remember_number`]), so the file holds at most this many closed ones
+/// beside the open ones, which are as many as the daemon has tabs.
 const REMEMBERED_ORCHESTRATIONS: usize = 1024;
 
 /// The largest [`INSTANCE_NUMBERS_FILE`] read; a larger one is read as empty.
@@ -233,11 +236,38 @@ pub(crate) fn remembered_number(
 
 /// Keep `number` as the last of `role` in `orchestration_id`, unless a higher
 /// one is kept already. Blocking.
+///
+/// Writers are serialized by one process-wide lock around the read, the merge
+/// and the write, so two delegates writing at once cannot lose each other's
+/// number, and a number on disk is only ever raised. Past
+/// [`REMEMBERED_ORCHESTRATIONS`] the orchestration written longest ago is
+/// forgotten, but never one in `open`, the orchestrations still open in the
+/// daemon; `None` (which are open is not known yet) forgets none.
 pub(crate) fn remember_number(
     state_dir: &std::path::Path,
     orchestration_id: &str,
     role: &str,
     number: u32,
+    open: Option<&HashSet<String>>,
+) -> std::io::Result<()> {
+    remember_number_within(
+        state_dir,
+        orchestration_id,
+        role,
+        number,
+        open,
+        REMEMBERED_ORCHESTRATIONS,
+    )
+}
+
+/// [`remember_number`], forgetting closed orchestrations past `bound`.
+fn remember_number_within(
+    state_dir: &std::path::Path,
+    orchestration_id: &str,
+    role: &str,
+    number: u32,
+    open: Option<&HashSet<String>>,
+    bound: usize,
 ) -> std::io::Result<()> {
     let _writing = INSTANCE_NUMBERS_WRITE
         .lock()
@@ -252,11 +282,13 @@ pub(crate) fn remember_number(
     remembered.touched_ms = now;
     let kept = remembered.roles.entry(role.to_string()).or_insert(0);
     *kept = (*kept).max(number);
-    while file.orchestrations.len() > REMEMBERED_ORCHESTRATIONS {
+    while let Some(open) = open
+        && file.orchestrations.len() > bound
+    {
         let Some(oldest) = file
             .orchestrations
             .iter()
-            .filter(|(id, _)| id.as_str() != orchestration_id)
+            .filter(|(id, _)| id.as_str() != orchestration_id && !open.contains(id.as_str()))
             .min_by_key(|(_, remembered)| remembered.touched_ms)
             .map(|(id, _)| id.clone())
         else {
@@ -503,6 +535,129 @@ impl Restoring {
     }
 }
 
+/// How long a delegate to a name the automatic restore is bringing back waits
+/// for that name to be registered again ([`hold_for_restoring_targets`]).
+/// The delegate CLI waits [`crate::hook::DELEGATE_REPLY_TIMEOUT`] (5s) for
+/// its whole answer, and the delegate path itself may wait up to three of
+/// those seconds for its posts, so the hold stays well under the rest.
+pub(super) const RESTORING_TARGET_HOLD: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The names among `targets` that `restoring` says are still coming back,
+/// and whether the restore is still planning: while it plans, every target
+/// not registered yet in `identity` may be one; while it runs, the pending
+/// names it brings back are.
+fn restoring_targets(
+    state: &AppState,
+    restoring: crate::auto_restore::RestoringRoles,
+    identity: &OrchestrationIdentity,
+    targets: &[String],
+) -> (Vec<String>, bool) {
+    let (pending, planning): (Vec<String>, bool) = match Restoring::of(state, restoring, identity) {
+        Restoring::Done => return (Vec::new(), false),
+        Restoring::Planning => {
+            let registered = state.registered_names_of(identity);
+            let unregistered = targets
+                .iter()
+                .filter(|name| !registered.contains(*name))
+                .cloned()
+                .collect();
+            (unregistered, true)
+        }
+        Restoring::Pending(names) => (names, false),
+    };
+    let mut waiting: Vec<String> = targets
+        .iter()
+        .filter(|name| pending.contains(name))
+        .cloned()
+        .collect();
+    waiting.sort();
+    waiting.dedup();
+    (waiting, planning)
+}
+
+/// Wait while `still_coming_back` names any target, for at most `bound`;
+/// answers the names still coming back when the wait ends (empty once none
+/// is), and whether the restore was still planning.
+async fn hold_while_coming_back<F, Fut>(
+    bound: std::time::Duration,
+    mut still_coming_back: F,
+) -> (Vec<String>, bool)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = (Vec<String>, bool)>,
+{
+    let deadline = tokio::time::Instant::now() + bound;
+    loop {
+        let waiting = still_coming_back().await;
+        if waiting.0.is_empty() || tokio::time::Instant::now() >= deadline {
+            return waiting;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Issue #929: after a daemon restart, the automatic restore publishes an
+/// agent it brings back a moment before it registers the agent's role again
+/// (it reads the project config first, off the state guard). A delegate from
+/// an orchestrator that names such a role in that moment would be answered
+/// "reached no worker", which is wrong: the worker is coming back. So a
+/// delegate naming a role the restore is still bringing back to the caller's
+/// orchestration waits up to [`RESTORING_TARGET_HOLD`] for it to register,
+/// and is then routed as usual; when it is still not back, the delegate is
+/// refused with nothing sent, as a delegate during the restore's planning is,
+/// for the orchestrator to send again. Any orchestration, on-demand or not:
+/// a declared role the restore brings back has the same moment.
+///
+/// `None` lets the delegate go on; `Some` is the reply to send instead.
+pub(super) async fn hold_for_restoring_targets(
+    signal: &DelegateSignal,
+    state: &SharedState,
+    registry: &Arc<AgentPtyRegistry>,
+) -> Option<crate::event::DelegateResponse> {
+    if !registry.auto_restore().bringing_back() {
+        return None;
+    }
+    let (waiting, planning) = hold_while_coming_back(RESTORING_TARGET_HOLD, || async {
+        let guard = state.read().await;
+        if !guard.is_orchestrator_caller(&signal.pane_id) {
+            return (Vec::new(), false);
+        }
+        let Some(identity) = guard.pane_orchestration_map.get(&signal.pane_id) else {
+            return (Vec::new(), false);
+        };
+        restoring_targets(
+            &guard,
+            registry.auto_restore().restoring_roles_of(&identity.id),
+            identity,
+            &signal.to,
+        )
+    })
+    .await;
+    if waiting.is_empty() {
+        return None;
+    }
+    let names = waiting
+        .iter()
+        .map(|name| format!("`{}`", trusted_body_name(name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let why = if planning {
+        format!(
+            "the deck is still working out which agents to bring back after its restart, and \
+             {names} may be one of them"
+        )
+    } else {
+        format!("the deck is still bringing back {names} after its restart")
+    };
+    Some(crate::event::DelegateResponse {
+        error: Some(format!(
+            "{why}, so the delegate was not sent to any role; send it again in a few seconds"
+        )),
+        unresolved_roles: signal.to.clone(),
+        ..Default::default()
+    })
+}
+
 /// Audit A4: a role or instance name as it may sit in a deck-written message
 /// body: one line, no terminal controls or bidi marks, and no spelling of a
 /// message marker that could close the block or forge one.
@@ -747,7 +902,7 @@ async fn start_instance(
         }
         None => 0,
     };
-    let instance = {
+    let (instance, open) = {
         let mut guard = state.write().await;
         guard
             .on_demand_instances
@@ -755,25 +910,13 @@ async fn start_instance(
         let mut taken = seat.names.declared.clone();
         taken.extend(seat.reserved.iter().cloned());
         taken.extend(guard.registered_names_of(identity));
-        guard
+        let instance = guard
             .on_demand_instances
-            .allocate(identity, &plan.requested, &taken)?
+            .allocate(identity, &plan.requested, &taken)?;
+        (instance, open_orchestrations(&guard, registry))
     };
     if let Some(dir) = numbers_dir {
-        let (id, role, number) = (identity.id.clone(), plan.requested.clone(), instance.number);
-        let kept = off_runtime(
-            Err(std::io::Error::other("the write did not run")),
-            move || remember_number(&dir, &id, &role, number),
-        )
-        .await;
-        if let Err(error) = kept {
-            warn!(
-                instance = %escape_id_for_log(&instance.name),
-                %error,
-                "on-demand: could not keep the instance's number on disk; a restart may hand \
-                 it out again"
-            );
-        }
+        keep_number_or_refuse(dir, &instance, open).await?;
     }
     let pane_id = crate::spawn::next_pane_id(identity.name(), Some(plan.role_index));
     let agent_id = registry
@@ -816,6 +959,57 @@ async fn start_instance(
         event_tx,
     )
     .await
+}
+
+/// The orchestration instances still open in the daemon, for
+/// [`remember_number`] to keep: every one a pane is registered in, and every
+/// one the automatic restore is bringing back. `None` while the restore is
+/// still planning, when which those are is not known yet.
+fn open_orchestrations(state: &AppState, registry: &AgentPtyRegistry) -> Option<HashSet<String>> {
+    let mut open = registry.auto_restore().restoring_orchestrations()?;
+    open.extend(
+        state
+            .pane_orchestration_map
+            .values()
+            .map(|identity| identity.id.clone()),
+    );
+    Some(open)
+}
+
+/// Audit A2: keep `instance`'s number in `dir` before its agent starts, or
+/// refuse the start. A number that was not kept could be handed out again
+/// after a restart, and a stale follow-up or `instance close` naming it would
+/// then reach a different worker, which is worse than a refused delegate.
+async fn keep_number_or_refuse(
+    dir: std::path::PathBuf,
+    instance: &OnDemandInstance,
+    open: Option<HashSet<String>>,
+) -> Result<(), String> {
+    let path = dir.join(INSTANCE_NUMBERS_FILE);
+    let (id, role, number) = (
+        instance.orchestration.id.clone(),
+        instance.role.clone(),
+        instance.number,
+    );
+    let kept = off_runtime(
+        Err(std::io::Error::other("the write did not run")),
+        move || remember_number(&dir, &id, &role, number, open.as_ref()),
+    )
+    .await;
+    kept.map_err(|error| {
+        warn!(
+            instance = %escape_id_for_log(&instance.name),
+            path = %path.display(),
+            %error,
+            "on-demand: could not keep the instance's number on disk; not starting it"
+        );
+        format!(
+            "`{}` was not started: the deck could not record its number in {}: {error}. \
+             Without that record a restart could give the same name to a different worker",
+            crate::untrusted_text::escape_control_and_bidi(&instance.name),
+            path.display()
+        )
+    })
 }
 
 /// An instance whose agent [`start_instance`] spawned.
@@ -1496,9 +1690,9 @@ mod tests {
     fn the_last_number_handed_out_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), 0);
-        remember_number(dir.path(), "tab-a", "reviewer", 2).unwrap();
-        remember_number(dir.path(), "tab-a", "reviewer", 1).unwrap();
-        remember_number(dir.path(), "tab-b", "reviewer", 7).unwrap();
+        remember_number(dir.path(), "tab-a", "reviewer", 2, no_open()).unwrap();
+        remember_number(dir.path(), "tab-a", "reviewer", 1, no_open()).unwrap();
+        remember_number(dir.path(), "tab-b", "reviewer", 7, no_open()).unwrap();
         assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), 2);
         assert_eq!(remembered_number(dir.path(), "tab-a", "coder"), 0);
         assert_eq!(remembered_number(dir.path(), "tab-b", "reviewer"), 7);
@@ -1524,6 +1718,212 @@ mod tests {
         );
     }
 
+    /// No orchestration is open: every one may be forgotten past the bound.
+    fn no_open() -> Option<&'static HashSet<String>> {
+        static EMPTY_OPEN: std::sync::LazyLock<HashSet<String>> =
+            std::sync::LazyLock::new(HashSet::new);
+        Some(&EMPTY_OPEN)
+    }
+
+    /// Audit A2: an orchestration still open is never forgotten, however
+    /// long ago its number was written and however many others were written
+    /// since; while which are open is not known, none is forgotten.
+    #[test]
+    fn an_open_orchestration_survives_the_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        const BOUND: usize = 4;
+        let dir = dir.path();
+        remember_number_within(dir, "tab-open", "reviewer", 4, no_open(), BOUND).unwrap();
+        let open: HashSet<String> = ["tab-open".to_string()].into();
+        for n in 0..BOUND + 3 {
+            remember_number_within(dir, &format!("tab-{n}"), "reviewer", 1, Some(&open), BOUND)
+                .unwrap();
+        }
+        assert_eq!(remembered_number(dir, "tab-open", "reviewer"), 4);
+        let file = read_instance_numbers(dir);
+        assert_eq!(file.orchestrations.len(), BOUND);
+        assert_eq!(remembered_number(dir, "tab-0", "reviewer"), 0);
+
+        remember_number_within(dir, "tab-late", "reviewer", 1, None, BOUND).unwrap();
+        let file = read_instance_numbers(dir);
+        assert_eq!(
+            file.orchestrations.len(),
+            BOUND + 1,
+            "nothing is forgotten while which orchestrations are open is unknown"
+        );
+    }
+
+    /// Audit A2: writers running at once lose no number and never lower
+    /// one: each thread raises its own orchestration's numbers and a shared
+    /// one's, all released together by a barrier.
+    #[test]
+    fn concurrent_writers_lose_no_update() {
+        const THREADS: usize = 8;
+        const ROUNDS: u32 = 4;
+        let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(THREADS));
+        let writers: Vec<_> = (0..THREADS)
+            .map(|t| {
+                let (path, barrier) = (dir.path().to_path_buf(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for round in 1..=ROUNDS {
+                        remember_number(&path, &format!("tab-{t}"), "reviewer", round, no_open())
+                            .unwrap();
+                        remember_number(&path, "shared", &format!("role-{t}"), round, no_open())
+                            .unwrap();
+                        // A lower number written late never lowers a kept one.
+                        remember_number(&path, "shared", "common", round.min(3), no_open())
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        for t in 0..THREADS {
+            assert_eq!(
+                remembered_number(dir.path(), &format!("tab-{t}"), "reviewer"),
+                ROUNDS,
+                "tab-{t}"
+            );
+            assert_eq!(
+                remembered_number(dir.path(), "shared", &format!("role-{t}")),
+                ROUNDS,
+                "role-{t}"
+            );
+        }
+        assert_eq!(remembered_number(dir.path(), "shared", "common"), 3);
+    }
+
+    /// A planned instance of role `reviewer` (index 1) running `command`.
+    fn reviewer_plan(command: &str) -> PlannedInstance {
+        PlannedInstance {
+            requested: "reviewer".into(),
+            role_index: 1,
+            role_config: OrchestrationRoleConfig {
+                name: "reviewer".into(),
+                command: command.into(),
+                agent: None,
+                start: false,
+                description: None,
+                prompt_template: None,
+                clear: false,
+            },
+        }
+    }
+
+    /// Review R2 / audit A1, through the real start path: with the restore
+    /// bringing back reviewer-1 and reviewer-2, neither registered yet, a
+    /// delegate's new instance is reviewer-3, not a second reviewer-1.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delegate_while_names_are_reserved_skips_them() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(16);
+        let a = identity("a");
+        state.write().await.register_orchestration_role(
+            "p0",
+            "orchestrator",
+            true,
+            a.clone(),
+            None,
+        );
+        let declared = names(&["reviewer"]);
+        let reserved: HashSet<String> = ["reviewer-1".to_string(), "reviewer-2".to_string()].into();
+        let seat = InstanceSeat {
+            orchestrator_pane: "p0",
+            identity: &a,
+            cwd: "/",
+            display_title: None,
+            names: &declared,
+            reserved: &reserved,
+        };
+        let started = start_instance(
+            &reviewer_plan("sleep 30"),
+            &seat,
+            &state,
+            &registry,
+            &event_tx,
+        )
+        .await;
+        for (_, agent) in registry.live_pane_agents() {
+            let _ = registry.close_agent(&agent);
+        }
+        assert_eq!(started.as_deref(), Ok("reviewer-3"));
+    }
+
+    /// Audit A2: when the instance's number cannot be kept on disk, the start
+    /// is refused with the file and the OS error named, and no agent is
+    /// started.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_number_that_cannot_be_kept_refuses_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            crate::work_journal::WorkJournal::try_open_with(
+                &state_dir,
+                "r1",
+                &crate::deck_identity::DeckId::parse("abcdefgh").unwrap(),
+                crate::work_journal::JournalOptions::default(),
+            )
+            .expect("open the journal"),
+        );
+        // A directory where the file goes: it cannot be replaced.
+        let blocked = state_dir.join(INSTANCE_NUMBERS_FILE);
+        std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(16);
+        let a = identity("a");
+        state.write().await.register_orchestration_role(
+            "p0",
+            "orchestrator",
+            true,
+            a.clone(),
+            None,
+        );
+        let declared = names(&["reviewer"]);
+        let reserved = HashSet::new();
+        let seat = InstanceSeat {
+            orchestrator_pane: "p0",
+            identity: &a,
+            cwd: "/",
+            display_title: None,
+            names: &declared,
+            reserved: &reserved,
+        };
+        let refused = start_instance(
+            &reviewer_plan("sleep 30"),
+            &seat,
+            &state,
+            &registry,
+            &event_tx,
+        )
+        .await;
+        let live = registry.live_pane_agents();
+        for (_, agent) in &live {
+            let _ = registry.close_agent(agent);
+        }
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains(INSTANCE_NUMBERS_FILE) && refused.contains("was not started"),
+            "{refused}"
+        );
+        assert!(live.is_empty(), "no agent may start: {live:?}");
+        let state = state.read().await;
+        assert!(state.on_demand_instances.of_orchestration(&a).is_empty());
+        assert_eq!(
+            state.registered_names_of(&a).len(),
+            1,
+            "only the orchestrator"
+        );
+    }
+
     /// Audit A2: a file that does not parse reads as nothing kept, and the
     /// next write replaces it; the file is bounded in orchestrations.
     #[test]
@@ -1531,12 +1931,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(INSTANCE_NUMBERS_FILE), "{not json").unwrap();
         assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), 0);
-        for n in 0..REMEMBERED_ORCHESTRATIONS + 3 {
-            remember_number(dir.path(), &format!("tab-{n}"), "reviewer", 1).unwrap();
+        const BOUND: usize = 4;
+        for n in 0..BOUND + 3 {
+            remember_number_within(
+                dir.path(),
+                &format!("tab-{n}"),
+                "reviewer",
+                1,
+                no_open(),
+                BOUND,
+            )
+            .unwrap();
         }
         let file = read_instance_numbers(dir.path());
-        assert_eq!(file.orchestrations.len(), REMEMBERED_ORCHESTRATIONS);
-        let last = format!("tab-{}", REMEMBERED_ORCHESTRATIONS + 2);
+        assert_eq!(file.orchestrations.len(), BOUND);
+        let last = format!("tab-{}", BOUND + 2);
         assert_eq!(remembered_number(dir.path(), &last, "reviewer"), 1);
     }
 
@@ -1631,6 +2040,67 @@ mod tests {
             ),
             Restoring::Done
         );
+    }
+
+    /// Issue #929: a delegate waits only for the names it targets that the
+    /// restore is still bringing back; while the restore plans, any target
+    /// not registered yet may be one.
+    #[test]
+    fn a_delegate_waits_only_for_targets_still_coming_back() {
+        use crate::auto_restore::RestoringRoles;
+        let a = identity("a");
+        let mut state = AppState::default();
+        state.register_orchestration_role("p0", "orchestrator", true, a.clone(), None);
+        state.register_orchestration_role("p3", "reviewer-3", false, a.clone(), None);
+        let to = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let known =
+            |names: &[&str]| RestoringRoles::Known(names.iter().map(|n| n.to_string()).collect());
+        assert_eq!(
+            restoring_targets(
+                &state,
+                known(&["reviewer-1", "reviewer-3"]),
+                &a,
+                &to(&["reviewer-3", "reviewer-1", "coder"])
+            ),
+            (vec!["reviewer-1".to_string()], false)
+        );
+        assert_eq!(
+            restoring_targets(&state, known(&[]), &a, &to(&["reviewer-1"])),
+            (Vec::new(), false)
+        );
+        assert_eq!(
+            restoring_targets(
+                &state,
+                RestoringRoles::Unknown,
+                &a,
+                &to(&["reviewer-3", "reviewer-1"])
+            ),
+            (vec!["reviewer-1".to_string()], true)
+        );
+    }
+
+    /// Issue #929: the hold ends as soon as nothing is still coming back, and
+    /// at its bound otherwise, answering what is still coming back.
+    #[tokio::test]
+    async fn the_hold_ends_when_the_role_is_back_or_at_its_bound() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let back = hold_while_coming_back(std::time::Duration::from_secs(10), || async {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 3 {
+                (vec!["reviewer-1".to_string()], false)
+            } else {
+                (Vec::new(), false)
+            }
+        })
+        .await;
+        assert_eq!(back, (Vec::new(), false));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+        let started = tokio::time::Instant::now();
+        let still = hold_while_coming_back(std::time::Duration::from_millis(60), || async {
+            (vec!["reviewer-1".to_string()], false)
+        })
+        .await;
+        assert_eq!(still.0, ["reviewer-1"]);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(60));
     }
 
     /// Review R2: a new instance is not given a name the restore is about to

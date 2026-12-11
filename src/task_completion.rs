@@ -90,7 +90,8 @@ pub(crate) const FAULT_AFTER_HANDOVER: &str = "work-done-after-handover";
 /// `<seam>.fault` makes the next pass of that fault point fail. Only the
 /// `work-done-*` seams, team relinking's `restore-task-*` seams and its
 /// `restore-relink-read` and `restore-relink-record-read` faults, the automatic restore's
-/// `auto-restore-plan-committed` and `auto-restore-member-started` pauses, startup's
+/// `auto-restore-plan-committed`, `auto-restore-member-started` and
+/// `auto-restore-role-registration` pauses, startup's
 /// `startup-hydration-after-cards` and `startup-hydration-committed`, and the
 /// spawn's `dispatch-seed` pause
 /// ([`crate::spawn::PAUSE_DISPATCH_SEED`]) read them. Built only with the
@@ -116,6 +117,7 @@ pub(crate) mod e2e_seams {
             && name != "restore-relink-record-read"
             && name != "auto-restore-plan-committed"
             && name != "auto-restore-member-started"
+            && name != "auto-restore-role-registration"
         {
             return None;
         }
@@ -137,6 +139,20 @@ pub(crate) mod e2e_seams {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// [`pause`] that is taken only by the caller whose `key` the armed
+    /// marker names (any caller when the marker is empty), so a test can stop
+    /// one agent of several at the seam.
+    pub(crate) async fn pause_for(name: &str, key: &str) {
+        let Some(root) = root(name) else {
+            return;
+        };
+        let armed = root.join(format!("{name}.armed"));
+        match std::fs::read_to_string(&armed) {
+            Ok(wanted) if wanted.trim().is_empty() || wanted.trim() == key => pause(name).await,
+            _ => {}
         }
     }
 

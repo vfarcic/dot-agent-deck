@@ -1073,6 +1073,11 @@ fn launch_restartable(edit: impl FnOnce(String) -> String) -> RestartableDeck {
 /// Detach `run`'s TUI, stop its private daemon, and start a new TUI and
 /// daemon on the same state, which restores the saved orchestration.
 fn restart(run: &mut RestartableDeck) -> TuiDeck {
+    restart_with(run, &[])
+}
+
+/// [`restart`], with `env` added to the new TUI's and daemon's environment.
+fn restart_with(run: &mut RestartableDeck, env: &[(&str, &str)]) -> TuiDeck {
     let deck = &mut run.deck;
     if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
         deck.send_keys(b"\x04");
@@ -1104,7 +1109,11 @@ fn restart(run: &mut RestartableDeck) -> TuiDeck {
             std::fs::remove_file(entry.path()).unwrap();
         }
     }
-    TuiDeck::builder()
+    let mut builder = TuiDeck::builder();
+    for (key, value) in env {
+        builder = builder.with_env(*key, *value);
+    }
+    builder
         .with_pty_size(160, 45)
         .with_env("DOT_AGENT_DECK_SESSION", run.session.to_string_lossy())
         .with_env(
@@ -1327,6 +1336,127 @@ fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
             .iter()
             .any(|(name, _)| name == "reviewer-2"),
         "the closed reviewer-2's number must not be handed out again"
+    );
+}
+
+/// Scenario: Leave reviewer-1 open and idle, restart the deck, and hold the automatic restore at the moment reviewer-1's agent is back but its role is not registered yet. A follow-up to reviewer-1 sent as soon as it appears, without waiting for the restore to settle, is refused with "send it again" rather than "reached no worker"; once the restore goes on, the same follow-up reaches reviewer-1 in the reviewer role's template.
+#[test]
+#[spec("orchestration/on-demand/017")]
+fn on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_lost() {
+    const PAUSES: &str = "on-demand-017-pauses";
+    const SEAM: &str = "auto-restore-role-registration";
+    let mut run = launch_restartable(|config| {
+        config.replacen(
+            "name = \"reviewer\"\n",
+            "name = \"reviewer\"\nprompt_template = \"ON_DEMAND_REVIEWER_TEMPLATE\"\n",
+            1,
+        )
+    });
+    let deck = &run.deck;
+    open_orchestration(deck);
+    delegate(deck, 1);
+    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    report(
+        deck,
+        &first,
+        "ON_DEMAND_TASK_1",
+        "ON_DEMAND_IDLE_BEFORE_RESTART",
+    );
+    // Armed before the new daemon starts: its restore stops at reviewer-1
+    // only, once the agent is published and before its role is registered.
+    let pauses = deck.home_dir().join(PAUSES);
+    std::fs::create_dir_all(&pauses).unwrap();
+    std::fs::write(pauses.join(format!("{SEAM}.armed")), "reviewer-1").unwrap();
+
+    let restored = restart_with(
+        &mut run,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", PAUSES)],
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || pauses.join(format!("{SEAM}.reached")).exists()),
+        "fixture: the restore must reach reviewer-1's registration; live roles: {:?}",
+        roles(&restored)
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            let names: Vec<String> = roles(&restored).into_iter().map(|(n, _)| n).collect();
+            names.iter().any(|n| n == "orchestrator") && names.iter().any(|n| n == "reviewer-1")
+        }),
+        "fixture: the orchestrator and reviewer-1 must be back; live roles: {:?}",
+        roles(&restored)
+    );
+    let early = cli(
+        &restored,
+        &orchestrator(&restored),
+        &[
+            "delegate",
+            "--to",
+            "reviewer-1",
+            "--task",
+            "ON_DEMAND_EARLY_FOLLOW_UP",
+        ],
+    );
+    assert!(
+        !early.output.contains("reached no worker"),
+        "a follow-up to an instance the restore is bringing back must not be told it reached \
+         no worker; output:\n{}",
+        early.output
+    );
+    early.refuses("the follow-up cannot be routed while reviewer-1 is not registered");
+    assert!(
+        early.output.contains("still bringing back")
+            && early.output.contains("reviewer-1")
+            && early.output.contains("send it again"),
+        "the refusal must say reviewer-1 is coming back and to send again; output:\n{}",
+        early.output
+    );
+    assert!(
+        !pauses.join(format!("{SEAM}.timed-out")).exists(),
+        "fixture: the pause must still hold when the follow-up is answered"
+    );
+
+    std::fs::write(pauses.join(format!("{SEAM}.release")), b"").unwrap();
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let again = cli(
+            &restored,
+            &orchestrator(&restored),
+            &[
+                "delegate",
+                "--to",
+                "reviewer-1",
+                "--task",
+                "ON_DEMAND_EARLY_FOLLOW_UP",
+            ],
+        );
+        if again.code == 0 {
+            break;
+        }
+        assert!(
+            again.output.contains("send it again") && std::time::Instant::now() < deadline,
+            "once the restore goes on, the follow-up must reach reviewer-1; output:\n{}",
+            again.output
+        );
+    }
+    let restored_first = wait_for_instance(&restored, "reviewer-1", "ON_DEMAND_EARLY_FOLLOW_UP");
+    let pane = restored_first
+        .pane_id_env
+        .as_deref()
+        .expect("instance pane");
+    let bodies: Vec<String> = view::messages(restored.attach_socket_path(), pane)
+        .into_iter()
+        .filter_map(|message| message.text)
+        .filter(|body| body.contains("ON_DEMAND_EARLY_FOLLOW_UP"))
+        .collect();
+    assert_eq!(
+        bodies.len(),
+        1,
+        "the refused follow-up must not have been delivered as well: {bodies:?}"
+    );
+    assert!(
+        bodies[0].contains("ON_DEMAND_REVIEWER_TEMPLATE"),
+        "the follow-up must be wrapped in the reviewer role's template: {}",
+        bodies[0]
     );
 }
 

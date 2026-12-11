@@ -7690,6 +7690,14 @@ without depending on the config struct API.
 - **Asserts:** an approved configuration declares reviewer-1 and opens reviewer-2 as an instance of reviewer. After the old context file is pruned, compaction makes the attached TUI republish through its trust gate; fresh instructions preserve the declared role and list reviewer-2 as reviewer/busy, and that instance stays live.
 - **Test:** `on_demand_016_compaction_with_open_instances_passes_the_tui_trust_gate`.
 - **Does not assert:** automatic retention timing, real-agent compaction, reapproval after config edits or desktop rendering.
+
+##### orchestration/on-demand/017 — A follow-up sent while the restore is registering the instance is held or refused, never lost.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause between a restored agent being published and its role being registered.
+- **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
+- **Asserts:** with idle reviewer-1 open across a restart and the restore held at reviewer-1's registration, a follow-up to reviewer-1 sent as soon as it appears, without waiting for Settled, fails with "still bringing back reviewer-1 … send it again" and not "reached no worker", and is not delivered; after the restore goes on, the same follow-up reaches reviewer-1 once, in the reviewer role's prompt template.
+- **Test:** `on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_lost`.
+- **Does not assert:** the hold's success path within its one-second bound (unit `the_hold_ends_when_the_role_is_back_or_at_its_bound`), a declared role restored in an orchestration without `on_demand`, or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
 ### Orchestration delegation

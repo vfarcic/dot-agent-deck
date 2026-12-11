@@ -3191,6 +3191,15 @@ async fn start(
             id: instance.clone(),
             name: name.clone(),
         };
+        // e2e only: the agent is published and its role not registered yet.
+        #[cfg(feature = "e2e")]
+        if auto {
+            crate::task_completion::e2e_seams::pause_for(
+                "auto-restore-role-registration",
+                role_name,
+            )
+            .await;
+        }
         // Issue #929 (review R1): an on-demand instance is taken as the
         // instance it was under the guard it is registered under, so a
         // report or follow-up that reaches it before anything lists the
