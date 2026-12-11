@@ -13,6 +13,8 @@ DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate 
 
 The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies to agents started after it.
 
+Pi, Devin and Antigravity get the git token (`git` and `gh`) and no model key: the deck has not yet checked how each of them reads one in Substrate, so give them their model credential another way for now.
+
 The settings name Secrets; none holds a key, so every client shows them as plain values. Each is optional and none has a default, apart from `git_hosts`.
 
 ## Put a key in the cluster
@@ -28,7 +30,7 @@ The settings name Secrets; none holds a key, so every client shows them as plain
 
    ```bash
    kubectl -n agent-secrets create secret generic github \
-     --from-file=basic=<(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0) \
+     --from-file=basic=<(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n') \
      --from-file=token=<(printf '%s' "$GITHUB_TOKEN")
    ```
 
@@ -106,4 +108,21 @@ Allow a site in either client, from the CLI or by voice:
 
 **Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included. To allow a site for an orchestration role every time it starts, add it to the role's `network` (above); the list says so too.
 
+When the site cannot be added, it stays blocked and nothing changes: the list, the CLI and voice say why, such as an agent's list being full at 256 hosts or the cluster refusing the change. **Allow on this deck** checks every running agent in Substrate first, and saves nothing when any of them cannot take the site.
+
+A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it: a host removed from the list is no longer reachable, a host added is, and sites allowed for that agent or on the deck stay allowed.
+
 Allowing needs a daemon from this release. An older one refuses with "This deck's daemon cannot allow hosts", followed by how to restart it on the current version.
+
+## What a sleeping agent's snapshot holds, and who can read it
+
+When an agent in Substrate goes to sleep, Substrate saves its whole sandbox, memory included, as a snapshot, and restores it on wake. A snapshot holds the agent's conversation, the files it wrote and its terminal. It holds no model or git credential set up on this page, because the agent only ever has the placeholders. A subscription or login placed inside the sandbox would be in it; the deck does not place one.
+
+Snapshots are kept in the object storage Substrate is installed with, under the deck's atespace, and a copy sits on the worker node until Substrate removes it. These can read a snapshot:
+
+- whoever can read that storage bucket;
+- root on the worker node;
+- Substrate's control plane;
+- anyone with the editor role on the deck's atespace, who can start a new sandbox from a sleeping agent's snapshot, memory included.
+
+Substrate 1.0.1 does not encrypt snapshots per sandbox. The deck cannot narrow who reads them: that is the cluster operator's to decide, through who gets the bucket, the worker nodes and the atespace's editor role. To keep an agent from ever being snapshotted, set `sleep_after` to `off` ([Sleeping agents](substrate.md#sleeping-agents)).

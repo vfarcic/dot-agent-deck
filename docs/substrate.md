@@ -174,6 +174,8 @@ The deck puts an agent to sleep once all of these have held for the `sleep_after
 
 **Change the delay or turn it off** with the `sleep_after` setting, from the deck's Substrate settings in either client (desktop app: **Settings**, **Substrate**; by voice, say "let agents sleep after ten minutes" or "keep agents awake"; TUI: the Substrate settings form) or with `dot-agent-deck substrate set sleep_after 10m` (`off` to keep agents awake, empty to go back to five minutes). The deck checks every 15 seconds, so a new value applies within 15 seconds.
 
+A sleeping agent is kept as a snapshot in the cluster; what it holds and who can read it is in [Credentials and Network for Agents in Substrate](substrate-credentials.md#what-a-sleeping-agents-snapshot-holds-and-who-can-read-it).
+
 **An agent's own timer does not wake it.** An agent that waits on a timer of its own, such as Claude Code's `/loop`, pauses with it while it sleeps, and carries on only when something above wakes it. Use a deck schedule, which sends it mail, for work that has to happen on time, or set `sleep_after` to `off`.
 
 **An older TUI or desktop app keeps agents awake.** A client from before this release cannot tell the deck which panes it shows, so every agent it is attached to counts as viewed and does not sleep. Update the client to let them sleep.

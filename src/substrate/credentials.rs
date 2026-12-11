@@ -310,16 +310,6 @@ pub fn strip_placeholders(env: &mut Vec<(String, String)>) {
     env.retain(|(k, v)| !(PLACEHOLDER_VARS.contains(&k.as_str()) && is_placeholder(v)));
 }
 
-/// Which agents a credential serves, in words, for the connection check.
-pub fn serves(credential: Credential) -> &'static str {
-    match credential {
-        Credential::AnthropicKey => "Claude Code and OpenCode (Anthropic)",
-        Credential::OpenAiKey => "Codex and OpenCode (OpenAI)",
-        Credential::GitBasic => "every agent's git",
-        Credential::GitToken => "every agent's gh",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
