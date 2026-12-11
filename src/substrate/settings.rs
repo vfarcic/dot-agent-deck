@@ -1150,9 +1150,14 @@ mod credential_settings_tests {
             assert!(validate_value("git_hosts", refused).is_err(), "{refused}");
         }
         let why = validate_value("git_hosts", "1.2.3.4").unwrap_err();
-        assert!(why.contains("not a host name") && why.contains("address"), "{why}");
-        let mut hand_edited = SubstrateSettings::default();
-        hand_edited.git_hosts = Some("gitlab.example.com,localhost".into());
+        assert!(
+            why.contains("not a host name") && why.contains("address"),
+            "{why}"
+        );
+        let hand_edited = SubstrateSettings {
+            git_hosts: Some("gitlab.example.com,localhost".into()),
+            ..Default::default()
+        };
         assert_eq!(
             super::super::credentials::git_hosts(&hand_edited),
             vec![super::super::credentials::DEFAULT_GIT_HOST.to_string()],

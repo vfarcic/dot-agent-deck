@@ -1719,6 +1719,13 @@ mod role_network_tests {
         let changed = ApprovedRole::from_config(&parsed[2].roles[0]);
         assert_ne!(approved, changed, "a changed network asks again");
         assert_eq!(approved.network, parsed[0].roles[0].network);
+        // Review R11-7: the approval's own digest moves with the network.
+        let project = std::path::Path::new("/p");
+        assert_ne!(
+            digest(project, "base", std::slice::from_ref(&approved)),
+            digest(project, "base", std::slice::from_ref(&changed)),
+            "the digest an approval is kept under changes with the network"
+        );
 
         // A role without the key records nothing, so an approval given
         // before the key existed still matches it.

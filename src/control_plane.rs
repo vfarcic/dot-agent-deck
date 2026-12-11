@@ -827,6 +827,9 @@ mod tests {
             json!({"op":"restart-daemon","expected_version":"x"}),
             json!({"op":"start-agent","command":"sh","cwd":"/"}),
             json!({"op":"answer-agent-permission","request_id":"r","key":"stop-deck","allow":true}),
+            // PRD #2662 M5a (review R11-7): an agent never widens a network.
+            json!({"op":"allow-substrate-host","id":"1","host":"pypi.org","scope":"agent"}),
+            json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
         ] {
             assert_eq!(
                 agent_access(&request(refused.clone())),

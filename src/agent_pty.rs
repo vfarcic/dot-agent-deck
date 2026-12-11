@@ -19450,7 +19450,8 @@ impl AgentPtyRegistry {
         let placement = match (reused, fresh_remote) {
             (Some(placement), _) => placement,
             (None, Some((placement, added))) => {
-                spawn_env.extend(added);
+                // Review R11-8: after the pane's own `GIT_CONFIG_*` entries.
+                crate::substrate::credentials::merge_placement_env(&mut spawn_env, added);
                 placement
             }
             // Review S5: the pane ran in Substrate when it was checked above,
@@ -19466,7 +19467,8 @@ impl AgentPtyRegistry {
                         network,
                     )
                     .await?;
-                spawn_env.extend(added);
+                // Review R11-8: after the pane's own `GIT_CONFIG_*` entries.
+                crate::substrate::credentials::merge_placement_env(&mut spawn_env, added);
                 placement
             }
             (None, None) => Placement::Local,

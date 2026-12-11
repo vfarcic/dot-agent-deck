@@ -76,7 +76,10 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
     let Some(dialog) = ui.blocked.as_mut() else {
         return;
     };
-    if let Some((_, placement)) = snapshot.pane_placements.get(&dialog.pane_id) {
+    if let Some((agent_id, placement)) = snapshot.pane_placements.get(&dialog.pane_id) {
+        // Review R11-8: a pane restarted while the list is open runs a new
+        // agent; an allow goes to the agent the pane runs now.
+        dialog.agent_id.clone_from(agent_id);
         dialog.hosts = placement.blocked.clone().unwrap_or_default();
         dialog.selected = dialog.selected.min(dialog.hosts.len().saturating_sub(1));
     }
@@ -287,4 +290,46 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
         height: 1,
     };
     render_modal_button_row(frame, &buttons, row, 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placement(hosts: &[&str]) -> crate::agent_pty::PlacementView {
+        crate::agent_pty::PlacementView {
+            runs_in: crate::daemon_protocol::RunsIn::Substrate,
+            atespace: None,
+            actor: None,
+            link: crate::agent_pty::LinkView::Connected,
+            wake_error: None,
+            blocked: Some(
+                hosts
+                    .iter()
+                    .map(|h| BlockedView {
+                        host: (*h).to_string(),
+                        count: 1,
+                        last: 0,
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Scenario: the Blocked hosts list is open for a Substrate pane when the pane restarts and runs a new agent (PRD #2662 M5a, review R11-8). The list follows the pane: it shows the new agent's blocked hosts, and an allow pressed now goes to the new agent rather than the one that ended.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_the_open_list_follows_its_pane_to_a_restarted_agent() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements
+            .insert("p".into(), ("1".into(), placement(&["pypi.org"])));
+        assert!(open(&mut ui, &app, "p"));
+        app.pane_placements
+            .insert("p".into(), ("2".into(), placement(&["docs.rs"])));
+        drain(&mut ui, &app);
+        let dialog = ui.blocked.as_ref().expect("still open");
+        assert_eq!(dialog.agent_id, "2");
+        assert_eq!(dialog.hosts[0].host, "docs.rs");
+    }
 }

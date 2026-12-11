@@ -355,6 +355,68 @@ mod tests {
         m
     }
 
+    /// Scenario: Ask the host's DNS stub over TCP, as a resolver does for a long answer, against a stand-in upstream that answers one name and refuses another (PRD #2662 M5a, review R11-7). Two queries on one connection each come back length-framed and unchanged, and the refused name is counted as blocked, as over UDP.
+    #[spec("substrate/net/002")]
+    #[tokio::test]
+    async fn net_002_the_stub_forwards_tcp_framed_and_counts_its_refusals() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let upstream_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_tcp.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut conn, _) = upstream_tcp.accept().await.unwrap();
+            loop {
+                let mut len = [0u8; 2];
+                if conn.read_exact(&mut len).await.is_err() {
+                    return;
+                }
+                let mut answer = vec![0u8; u16::from_be_bytes(len) as usize];
+                conn.read_exact(&mut answer).await.unwrap();
+                answer[2] |= 0x80;
+                if String::from_utf8_lossy(&answer).contains("blocked") {
+                    answer[3] = (answer[3] & 0xf0) | NXDOMAIN;
+                }
+                conn.write_all(&len).await.unwrap();
+                conn.write_all(&answer).await.unwrap();
+            }
+        });
+        let watch = Arc::new(NetWatch::default());
+        let upstream: Upstream = Arc::new(Mutex::new(Some(upstream_addr)));
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stub = probe.local_addr().unwrap();
+        drop(probe);
+        serve(stub, Arc::clone(&watch), upstream).await.unwrap();
+
+        let mut client = tokio::net::TcpStream::connect(stub).await.unwrap();
+        for name in ["ok.example.test", "pypi.blocked.test"] {
+            let query = message(name, None);
+            client
+                .write_all(&(query.len() as u16).to_be_bytes())
+                .await
+                .unwrap();
+            client.write_all(&query).await.unwrap();
+            let mut len = [0u8; 2];
+            tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut len))
+                .await
+                .expect("answered")
+                .unwrap();
+            let mut answer = vec![0u8; u16::from_be_bytes(len) as usize];
+            client.read_exact(&mut answer).await.unwrap();
+            assert_eq!(&answer[4..], &query[4..], "{name} returned unchanged");
+            let rcode = read_response(&answer).map(|(_, rc)| rc);
+            assert_eq!(
+                rcode,
+                Some(if name.contains("blocked") {
+                    NXDOMAIN
+                } else {
+                    0
+                })
+            );
+        }
+        let table = watch.snapshot();
+        assert_eq!(table.hosts.len(), 1, "{table:?}");
+        assert_eq!(table.hosts[0].name, "pypi.blocked.test");
+    }
+
     /// Scenario: Run the host's DNS stub against a stand-in upstream that answers one name and refuses another, with an allow list that names one of the refused names. Every answer comes back to the asker unchanged, a refusal is counted only for a name outside the allow list, allowing a host clears it from the table, and pointing a resolver file at the stub keeps its other lines and finds the upstream again after a restore rewrote it.
     #[spec("substrate/net/002")]
     #[tokio::test]

@@ -273,6 +273,35 @@ pub fn add_placeholders(
     env.extend(added);
 }
 
+/// Join `added`, an environment a placement built from nothing (its
+/// `GIT_CONFIG_*` entries numbered from 0), to `env`, a respawned pane's own,
+/// renumbering those entries after the ones `env` already holds and replacing
+/// its count in place (review R11-8), so none of the pane's own is shadowed.
+pub fn merge_placement_env(env: &mut Vec<(String, String)>, added: Vec<(String, String)>) {
+    let base = git_config_count(env);
+    if base == 0 || !env.iter().any(|(k, _)| k == "GIT_CONFIG_COUNT") {
+        env.extend(added);
+        return;
+    }
+    let mut count = None;
+    for (k, v) in added {
+        if k == "GIT_CONFIG_COUNT" {
+            count = v.trim().parse::<usize>().ok();
+            continue;
+        }
+        let renumbered = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
+            .iter()
+            .find_map(|prefix| {
+                let n: usize = k.strip_prefix(prefix)?.parse().ok()?;
+                Some(format!("{prefix}{}", base + n))
+            });
+        env.push((renumbered.unwrap_or(k), v));
+    }
+    if let Some(count) = count {
+        set_git_config_count(env, &(base + count).to_string());
+    }
+}
+
 /// Whether `value` is a placeholder this deck writes.
 pub fn is_placeholder(value: &str) -> bool {
     [ANTHROPIC_PLACEHOLDER, OPENAI_PLACEHOLDER, GIT_PLACEHOLDER]
@@ -465,6 +494,38 @@ mod tests {
             env.iter().filter(|(k, _)| k == "GIT_CONFIG_COUNT").count(),
             1,
             "the count is replaced, not added twice"
+        );
+        // Review R11-8: a placement's environment, numbered from 0, joins a
+        // respawned pane's own `GIT_CONFIG_*` entries after them.
+        let mut placed = vec![("OTHER".to_string(), "x".to_string())];
+        add_placeholders(&mut placed, Some(&AgentType::ClaudeCode), &git);
+        let mut spawn_env = vec![
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "core.editor".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "vi".to_string()),
+        ];
+        merge_placement_env(&mut spawn_env, placed.clone());
+        assert_eq!(get(&spawn_env, "GIT_CONFIG_COUNT"), Some("3"));
+        assert_eq!(get(&spawn_env, "GIT_CONFIG_KEY_0"), Some("core.editor"));
+        assert_eq!(get(&spawn_env, "GIT_CONFIG_VALUE_0"), Some("vi"));
+        assert_eq!(
+            get(&spawn_env, "GIT_CONFIG_KEY_2"),
+            Some("http.https://gitlab.example.com/.extraheader")
+        );
+        assert_eq!(get(&spawn_env, "OTHER"), Some("x"));
+        assert_eq!(
+            spawn_env
+                .iter()
+                .filter(|(k, _)| k == "GIT_CONFIG_COUNT" || k == "GIT_CONFIG_KEY_0")
+                .count(),
+            2,
+            "nothing of the pane's own is shadowed"
+        );
+        let mut bare = Vec::new();
+        merge_placement_env(&mut bare, placed.clone());
+        assert_eq!(
+            bare, placed,
+            "with no entries of its own, appended as placed"
         );
 
         // The default git host, and where each credential is injected.

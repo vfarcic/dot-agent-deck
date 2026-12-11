@@ -288,6 +288,40 @@ fn cli_002_substrate_commands_explain_an_older_daemon_and_exit_two() {
     );
 }
 
+/// Scenario: Ask a synthetic older daemon, one that omits its capability list, to allow a blocked host for an agent and for the deck through the production client (PRD #2662 M5a, review R11-7). Both calls come back unsupported, and the peer's request log holds only handshakes, so no allow ever reaches a daemon that cannot take it.
+#[spec("substrate/net/003")]
+#[test]
+fn net_003_the_client_withholds_an_allow_from_a_daemon_without_the_capability() {
+    common::init_test_env();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build allow runtime");
+    let daemon = ScriptedDaemon::spawn(CapabilityScript::Silent);
+    let client = DaemonClient::new(daemon.path().to_path_buf());
+    for (id, scope) in [
+        (
+            Some("1"),
+            dot_agent_deck::daemon_protocol::AllowScope::Agent,
+        ),
+        (None, dot_agent_deck::daemon_protocol::AllowScope::Deck),
+    ] {
+        let answer = runtime
+            .block_on(client.allow_substrate_host(id, "pypi.org", scope))
+            .expect("withholding is an outcome, not an error");
+        assert!(matches!(answer, GatedQuery::Unsupported), "{scope:?}");
+    }
+    let requests = daemon.requests();
+    assert!(
+        !requests.is_empty(),
+        "the client must reach the older daemon"
+    );
+    assert!(
+        requests.iter().all(|op| op == "hello"),
+        "an allow must not be sent: {requests:?}"
+    );
+}
+
 /// Scenario: Call the production project helpers against a socket peer that omits capabilities and prove its request log contains only Hello, then verify an advertising peer answers list-projects. Call the production restart helper against both an omitted capability field and a present set lacking restart-daemon; both must return Unsupported and log only Hello frames.
 #[spec("lifecycle/handshake/008")]
 #[test]
