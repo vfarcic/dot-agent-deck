@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
-import { blockedHostsFromDto, blockedLineOf, DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "../lib/bridge";
+import { blockedHostsFromDto, blockedLineOf, DEFAULT_DESKTOP_SETTINGS, networkNoteFromDto, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "../lib/bridge";
 import { dispatchVoiceAction, VOICE_ACTIONS, type VoiceDispatchContext, type VoiceOverviewContext } from "../lib/voiceActions";
 import type { BlockedHost, BlockedHostTarget, DeckRuntimeState, DeckSnapshot } from "../types";
 import { ALLOW_AGENT, ALLOW_DECK, ROLE_HINT } from "./BlockedHostsDialog";
@@ -84,6 +84,23 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
     await waitFor(() => expect(screen.getByTestId("blocked-hosts-status")).toHaveTextContent("docs.example.com is allowed for this agent."));
     await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-close")); });
     expect(screen.queryByTestId("blocked-hosts-dialog")).toBeNull();
+  });
+
+  /** Scenario: the deck says a Substrate agent's network was not updated and no host is blocked (PRD #2662 M5a, audit A12-1). The app reads the note and the crate's line from the deck; the row shows "Network not updated", and clicking it opens the list with the deck's sentence above "Nothing this agent looked up was blocked." */
+  it("shows a network the deck could not update, with its reason in the list", async () => {
+    const note = "The deck's network changed (change 3) and this agent's network was not updated (the cluster refused it).";
+    expect(networkNoteFromDto(note, "Network not updated")).toEqual({ networkNote: note, blockedLine: "Network not updated" });
+    expect(networkNoteFromDto("  ", "Network not updated")).toEqual({});
+    expect(networkNoteFromDto(undefined, "Blocked: x")).toEqual({});
+    const deck = deckOf([]);
+    const { blockedHosts: _hosts, ...agent } = deck.agents[0];
+    deck.agents = [{ ...agent, placement: "Substrate", ...networkNoteFromDto(note, "Network not updated") }];
+    const allow = vi.fn(async (): Promise<string | undefined> => undefined);
+    render(<AgentOverview runtime={runtimeOf(deck, allow)} onNavigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("overview-blocked-line")).toHaveTextContent("Network not updated"));
+    await act(async () => { fireEvent.click(screen.getByTestId("overview-blocked-line")); });
+    expect(screen.getByTestId("blocked-hosts-note")).toHaveTextContent(note);
+    expect(screen.getByTestId("blocked-hosts-none")).toBeInTheDocument();
   });
 
   /** Scenario: "allow the blocked site" is said for an agent with one blocked host (PRD #2662 M5a, substrate/net/005): that host is allowed for the agent alone, never the deck. Said for an agent with two, it allows nothing and opens the list to pick one, since host names are not dictated. */

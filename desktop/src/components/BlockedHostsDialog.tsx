@@ -33,10 +33,12 @@ export function blockedRow(host: BlockedHost, now: number): string {
  * `no_voice` reasons. A host that was allowed leaves the list when the deck
  * reports it, so the list reads the agent's hosts as the app last listed them.
  */
-export function BlockedHostsDialog({ name, target, hosts, voice, status, onClose }: {
+export function BlockedHostsDialog({ name, target, hosts, note, voice, status, onClose }: {
   name: string;
   target: BlockedHostTarget;
   hosts: readonly BlockedHost[];
+  /** Audit A12-1, A12-2: what the deck could not put in force for the agent's network. */
+  note?: string;
   voice: Pick<VoiceActionContext, "allowBlockedHost" | "allowBlockedHostOnDeck" | "closeBlockedHosts">;
   /** What the last allow came to: a sentence, and whether it failed. */
   status?: { text: string; failed: boolean; pending?: boolean };
@@ -60,6 +62,7 @@ export function BlockedHostsDialog({ name, target, hosts, voice, status, onClose
     >
       <div className="star-icon"><ShieldAlert size={20} /></div>
       <h2 id="blocked-hosts-title">Blocked hosts — {name}</h2>
+      {note && <p className="blocked-hosts-note" role="note" data-testid="blocked-hosts-note">{note}</p>}
       {hosts.length === 0 && <p data-testid="blocked-hosts-none">{NOTHING_BLOCKED}</p>}
       {hosts.length > 0 && <ul className="blocked-hosts-list" role="listbox" aria-label="Blocked hosts">
         {hosts.map((host, index) => <li key={host.host}>

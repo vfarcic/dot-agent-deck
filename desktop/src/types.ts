@@ -1666,6 +1666,13 @@ export interface AgentSession {
    */
   blockedLine?: string;
   /**
+   * HONEST. PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put
+   * in force for the agent's network (a deck network change it missed, a
+   * refused restart's network that could not be put back), the sentence the
+   * TUI's Blocked hosts list shows. Absent when nothing.
+   */
+  networkNote?: string;
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as

@@ -7680,114 +7680,49 @@ async fn allow_substrate_host_pausing(
                 let Some(launch) = launch else {
                     return AttachResponse::err(format!("agent {id} does not run in Substrate"));
                 };
-                // Audit A11-3: not between a deck allow's check of this
-                // agent's rules and its write.
-                let _held = registry.deck_network().hold().await;
-                match launch.allow_host(&host, None).await {
-                    Ok(()) => AttachResponse::ok(),
-                    Err(why) => AttachResponse::err(why),
+                // Review R13-1: written in a task of its own and waited on
+                // for a bounded time, so an agent that is starting, or whose
+                // policy another change is writing, holds up this answer only
+                // that long; the write goes on and its card shows the outcome.
+                let limit = registry.deck_network().reach_limit();
+                let allowed = {
+                    let host = host.clone();
+                    tokio::spawn(async move { launch.allow_host(&host, None).await })
+                };
+                match tokio::time::timeout(limit, allowed).await {
+                    Ok(Ok(Ok(()))) => AttachResponse::ok(),
+                    Ok(Ok(Err(why))) => AttachResponse::err(why),
+                    Ok(Err(_)) => AttachResponse::err(format!(
+                        "{host} was not allowed for agent {id}: the write did not finish"
+                    )),
+                    Err(_) => AttachResponse::err(format!(
+                        "{host} is still being allowed for agent {id}: its network is being \
+                         written (it is starting, or another change to it is under way), and \
+                         the allow goes on."
+                    )),
                 }
             }
             AllowScope::Deck => {
-                // Audit A11-2, A11-3: from the check to the last agent's
-                // write, no other deck allow and no other write of an agent's
-                // policy runs, so the agents get the deck's settings in the
-                // order they were saved and the room checked is the room
-                // written to.
-                let change = registry.deck_network().change().await;
-                let running_now =
-                    || -> Vec<(String, Arc<crate::agent_link::remote_pty::RemoteLaunch>)> {
-                        registry
-                            .agent_ids()
-                            .into_iter()
-                            .filter_map(|agent| {
-                                let launch = registry.remote_launch_of(&agent)?;
-                                Some((agent, launch))
-                            })
-                            .collect()
-                    };
-                // Audit A10-3: every running agent in Substrate is asked,
-                // before the setting is saved, whether its policy would still
-                // fit with the host added; one that would not refuses the
-                // allow, and nothing is saved.
-                let mut running = running_now();
-                let preflight = running.clone();
-                let edit_host = host.clone();
-                let path = registry.deck_network().settings_path();
-                let written = tokio::task::spawn_blocking(move || {
-                    crate::substrate::settings::allow_at(&path, &edit_host, |candidate| {
-                        let refused: Vec<String> = preflight
-                            .iter()
-                            .filter_map(|(agent, launch)| {
-                                launch
-                                    .check_network(&candidate.network)
-                                    .err()
-                                    .map(|why| format!("{agent}: {why}"))
-                            })
-                            .collect();
-                        if refused.is_empty() {
-                            Ok(())
-                        } else {
-                            Err(format!(
-                                "{edit_host} was not added to the deck's network, because these \
-                                 running agents' network could not take it: {}",
-                                refused.join("; ")
-                            ))
-                        }
-                    })
-                })
-                .await;
-                let settings = match written {
-                    Ok(Ok(settings)) => settings,
-                    Ok(Err(why)) => return AttachResponse::err(why),
-                    Err(_) => return AttachResponse::err("the deck's network was not saved"),
+                // Review R13-1: in a task of its own, so a save or an agent
+                // that takes long holds up this answer for at most
+                // `ANSWER_LIMIT`; the save and the writes go on in order.
+                let task = {
+                    let registry = Arc::clone(registry);
+                    let host = host.clone();
+                    tokio::spawn(async move { allow_on_deck(&registry, host, pause).await })
                 };
-                let revision = registry
-                    .deck_network()
-                    .saved(&change, settings.network.clone());
-                if let Some((reached, release)) = pause {
-                    let _ = reached.send(());
-                    let _ = release.await;
-                }
-                // Every running agent in Substrate gets the host now, the
-                // ones published since the check included; a later start
-                // reads it from the settings, and one placed from the
-                // settings before they were saved and published after this
-                // list is caught up once it is (review R12-2).
-                for (agent, launch) in running_now() {
-                    if !running.iter().any(|(listed, _)| *listed == agent) {
-                        running.push((agent, launch));
-                    }
-                }
-                let mut failed = Vec::new();
-                for (agent, launch) in running {
-                    match launch
-                        .allow_host(&host, Some(settings.network.clone()))
-                        .await
-                    {
-                        Ok(()) => launch.note_deck_revision(revision),
-                        Err(why) => failed.push(format!("{agent}: {why}")),
-                    }
-                }
-                drop(change);
-                let deck = registry.inbox().deck().to_string();
-                let view = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
-                    .await
-                    .ok();
-                if failed.is_empty() {
-                    AttachResponse {
-                        substrate_settings: view,
-                        ..AttachResponse::ok()
-                    }
-                } else {
-                    AttachResponse {
-                        substrate_settings: view,
-                        ..AttachResponse::err(format!(
-                            "{host} was added to the deck's network, but these running agents \
-                             were not updated: {}",
-                            failed.join("; ")
-                        ))
-                    }
+                match tokio::time::timeout(crate::substrate::deck_network::ANSWER_LIMIT, task).await
+                {
+                    Ok(Ok(answer)) => answer,
+                    Ok(Err(_)) => AttachResponse::err(format!(
+                        "{host} may not have been added to the deck's network: the change did \
+                         not finish"
+                    )),
+                    Err(_) => AttachResponse::err(format!(
+                        "{host} is still being added to the deck's network: saving the deck's \
+                         settings or writing the running agents' networks is taking long. It \
+                         goes on; an agent it does not reach says so on its card."
+                    )),
                 }
             }
         }
@@ -7796,6 +7731,141 @@ async fn allow_substrate_host_pausing(
     {
         let _ = (registry, id, host, scope, pause);
         AttachResponse::err(crate::substrate::placement::NOT_ON_THIS_PLATFORM)
+    }
+}
+
+/// [`allow_substrate_host`]'s deck-wide allow (audit A10-3, A11-2, A11-3,
+/// A12-1, review R12-2, R13-1).
+///
+/// Every running agent in Substrate is asked, before the setting is saved,
+/// whether its policy would still fit with the host added, and that room is
+/// reserved on it until the deck's write lands; one that would not fit
+/// refuses the allow, and nothing is saved. The save is numbered with a
+/// revision, and every running agent, the ones published since the check
+/// included, is written that revision's settings, each in a task of its own
+/// waited on for at most the reach limit. An agent that already has newer
+/// settings drops the write; one placed from the settings before they were
+/// saved and published after this list is caught up once it is; a write that
+/// fails is named in the answer and on the agent's card, and is tried again
+/// at the next deck change, start or restart.
+#[cfg(unix)]
+async fn allow_on_deck(
+    registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
+    host: String,
+    pause: DeckAllowPause,
+) -> AttachResponse {
+    type Launch = Arc<crate::agent_link::remote_pty::RemoteLaunch>;
+    let running_now = || -> Vec<(String, Launch)> {
+        registry
+            .agent_ids()
+            .into_iter()
+            .filter_map(|agent| {
+                let launch = registry.remote_launch_of(&agent)?;
+                Some((agent, launch))
+            })
+            .collect()
+    };
+    let mut running = running_now();
+    let preflight = running.clone();
+    let saved = {
+        let registry = Arc::clone(registry);
+        let host = host.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut reserved: Vec<(Launch, crate::substrate::settings::NetworkSettings)> =
+                Vec::new();
+            let saved = registry.deck_network().save_allow(&host, |candidate| {
+                let mut refused = Vec::new();
+                for (agent, launch) in &preflight {
+                    match launch.reserve_network(&candidate.network) {
+                        Ok(()) => reserved.push((Arc::clone(launch), candidate.network.clone())),
+                        Err(why) => refused.push(format!("{agent}: {why}")),
+                    }
+                }
+                if refused.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{host} was not added to the deck's network, because these running \
+                         agents' network could not take it: {}",
+                        refused.join("; ")
+                    ))
+                }
+            });
+            if saved.is_err() {
+                for (launch, network) in &reserved {
+                    launch.release_network(network);
+                }
+            }
+            saved
+        })
+        .await
+    };
+    let (revision, settings) = match saved {
+        Ok(Ok(saved)) => saved,
+        Ok(Err(why)) => return AttachResponse::err(why),
+        Err(_) => return AttachResponse::err("the deck's network was not saved"),
+    };
+    if let Some((reached, release)) = pause {
+        let _ = reached.send(());
+        let _ = release.await;
+    }
+    for (agent, launch) in running_now() {
+        if !running.iter().any(|(listed, _)| *listed == agent) {
+            running.push((agent, launch));
+        }
+    }
+    let writes: Vec<(String, tokio::task::JoinHandle<Result<(), String>>)> = running
+        .into_iter()
+        .map(|(agent, launch)| {
+            let host = host.clone();
+            let network = settings.network.clone();
+            let write = tokio::spawn(async move {
+                launch.allow_host_at(&host, Some((revision, network))).await
+            });
+            (agent, write)
+        })
+        .collect();
+    let deadline = tokio::time::Instant::now() + registry.deck_network().reach_limit();
+    let (mut failed, mut slow) = (Vec::new(), Vec::new());
+    for (agent, write) in writes {
+        match tokio::time::timeout_at(deadline, write).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(why))) => failed.push(format!("{agent}: {why}")),
+            Ok(Err(_)) => failed.push(format!("{agent}: the write did not finish")),
+            Err(_) => slow.push(agent),
+        }
+    }
+    let deck = registry.inbox().deck().to_string();
+    let view = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
+        .await
+        .ok();
+    let mut problems = Vec::new();
+    if !failed.is_empty() {
+        problems.push(format!(
+            "these running agents were not updated, and their cards say so: {}",
+            failed.join("; ")
+        ));
+    }
+    if !slow.is_empty() {
+        problems.push(format!(
+            "these running agents are still being updated (starting, or another change to \
+             their network is under way); a card says so if its update fails: {}",
+            slow.join(", ")
+        ));
+    }
+    if problems.is_empty() {
+        AttachResponse {
+            substrate_settings: view,
+            ..AttachResponse::ok()
+        }
+    } else {
+        AttachResponse {
+            substrate_settings: view,
+            ..AttachResponse::err(format!(
+                "{host} was added to the deck's network, but {}",
+                problems.join("; and ")
+            ))
+        }
     }
 }
 
@@ -14842,6 +14912,152 @@ mod tests {
             "{in_force:?}"
         );
         assert!(in_force.agent.is_empty(), "{in_force:?}");
+        registry.shutdown_all();
+    }
+
+    /// Waits up to ten seconds for `done`.
+    #[cfg(unix)]
+    async fn eventually(what: &str, done: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(tokio::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Scenario: two agents run in Substrate, one still starting (its policy write does not finish until it is let go) and one healthy. A deck allow of `x.example.com` writes the healthy agent and answers within its bound, naming the starting agent as still being updated; meanwhile an allow of `k.example.com` for the healthy agent alone and a restart of it under a new role network both finish. Once the starting agent's write is let go, it has `x.example.com` too. (Audit A12-3, review R13-1.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_a_starting_agent_holds_up_no_other_agents_allow_or_restart() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let starting = Arc::new(Recorder::new(&[], &[], None));
+        let release = Arc::new(tokio::sync::Notify::new());
+        starting.then(Step::Stall(Arc::clone(&release)));
+        let healthy = Arc::new(Recorder::new(&[], &["old.example.com"], None));
+        let (registry, ids) = deck_allow_registry(
+            dir.path(),
+            vec![
+                ("net-010-starting", launch(&starting, &[], &[])),
+                (
+                    "net-010-healthy",
+                    launch(&healthy, &[], &["old.example.com"]),
+                ),
+            ],
+        );
+        registry
+            .deck_network()
+            .use_reach_limit(Duration::from_millis(500));
+        let deck = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck)
+                    .await
+            })
+        };
+        let x = "x.example.com".to_string();
+        eventually("the healthy agent gets the deck's host", || {
+            healthy.in_force().deck.contains(&x)
+        })
+        .await;
+        let agent = tokio::time::timeout(
+            Duration::from_secs(5),
+            allow_substrate_host(
+                &registry,
+                Some(ids[1].clone()),
+                "k.example.com".into(),
+                AllowScope::Agent,
+            ),
+        )
+        .await
+        .expect("an allow for the healthy agent is not held up by the starting one");
+        assert!(agent.ok, "{:?}", agent.error);
+        assert_eq!(healthy.in_force().agent, vec!["k.example.com".to_string()]);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            registry.respawn_agent_for_pane_declared(
+                "net-010-healthy",
+                "/bin/cat",
+                None,
+                Some(RunsIn::Substrate),
+                &["new.example.com".to_string()],
+            ),
+        )
+        .await
+        .expect("a restart of the healthy agent is not held up by the starting one")
+        .expect("the healthy agent restarts");
+        assert_eq!(healthy.in_force().role, vec!["new.example.com".to_string()]);
+        let answer = tokio::time::timeout(Duration::from_secs(5), deck)
+            .await
+            .expect("the deck allow answers within its bound")
+            .unwrap();
+        let error = answer.error.clone().unwrap_or_default();
+        assert!(!answer.ok, "the starting agent was not written yet");
+        assert!(
+            error.contains("still being updated") && error.contains(&ids[0]),
+            "{error}"
+        );
+        assert!(!starting.in_force().deck.contains(&x));
+        release.notify_one();
+        eventually(
+            "the starting agent gets the deck's host once let go",
+            || starting.in_force().deck.contains(&x),
+        )
+        .await;
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent's placement reads the deck's settings before a deck allow of `x.example.com` saves them, and its policy refuses the catch-up when it is published (as Substrate refuses a 257th rule). Its card says `Network not updated` and its Blocked hosts list says why. When another agent starts later, the catch-up is tried again; this time the policy takes it, the agent has `x.example.com`, and the note is gone. (Audit A12-1.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_an_agent_that_missed_a_deck_allow_says_so_and_gets_it_later() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        recorder.then(Step::Refuse(
+            "the agent's network names 257 hosts, more than the 256 Substrate takes".into(),
+        ));
+        let placed =
+            launch(&recorder, &[], &[]).with_deck_revision(registry.deck_network().revision());
+        let allowed =
+            allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck).await;
+        assert!(allowed.ok, "{:?}", allowed.error);
+        let id = publish_remote(&registry, "net-010-missed", placed);
+        let launch_of = || registry.remote_launch_of(&id).unwrap();
+        eventually("the missed catch-up shows on the card", || {
+            launch_of().view().blocked_line().as_deref()
+                == Some(crate::agent_pty::NETWORK_NOT_UPDATED)
+        })
+        .await;
+        let note = launch_of().network_note().unwrap();
+        assert!(note.contains("257 hosts"), "{note}");
+        assert!(
+            !launch_of()
+                .allow_list()
+                .contains(&"x.example.com".to_string())
+        );
+
+        let other = Arc::new(Recorder::new(&[], &[], None));
+        publish_remote(&registry, "net-010-later", launch(&other, &[], &[]));
+        eventually("a later start tries the catch-up again", || {
+            recorder
+                .in_force()
+                .deck
+                .contains(&"x.example.com".to_string())
+        })
+        .await;
+        eventually("the note goes once the deck's network is in force", || {
+            launch_of().network_note().is_none()
+        })
+        .await;
+        assert!(
+            launch_of()
+                .allow_list()
+                .contains(&"x.example.com".to_string())
+        );
         registry.shutdown_all();
     }
 

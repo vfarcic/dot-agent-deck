@@ -1073,6 +1073,12 @@ pub struct DesktopAgent {
     /// TUI card's words ([`dot_agent_deck::agent_pty::PlacementView::blocked_line`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_line: Option<String>,
+    /// PRD #2662 M5a (audit A12-1, A12-2): what the deck could not put in
+    /// force for the agent's network, the sentence the TUI's Blocked hosts
+    /// list shows ([`dot_agent_deck::agent_pty::PlacementView::network_note`]);
+    /// absent when nothing, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_note: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -2862,6 +2868,10 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .filter(|p| p.blocked.iter().flatten().all(|b| is_host_name(&b.host)))
             .and_then(|p| p.blocked_line()),
+        network_note: record
+            .placement
+            .as_ref()
+            .and_then(|p| p.network_note.clone()),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).

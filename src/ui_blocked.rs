@@ -39,6 +39,9 @@ pub(super) struct BlockedDialog {
     pub(super) pane_id: String,
     pub(super) agent_id: String,
     pub(super) hosts: Vec<BlockedView>,
+    /// Audit A12-1, A12-2: what the deck could not put in force for the
+    /// agent's network ([`crate::agent_pty::PlacementView::network_note`]).
+    pub(super) note: Option<String>,
     pub(super) selected: usize,
     /// What the last allow ended with, or that one is under way; `true`
     /// for a failure.
@@ -59,6 +62,7 @@ pub(super) fn open(ui: &mut UiState, snapshot: &AppState, pane_id: &str) -> bool
         pane_id: pane_id.to_string(),
         agent_id: agent_id.clone(),
         hosts: placement.blocked.clone().unwrap_or_default(),
+        note: placement.network_note.clone(),
         selected: 0,
         status: None,
         busy: false,
@@ -81,6 +85,7 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
         // agent; an allow goes to the agent the pane runs now.
         dialog.agent_id.clone_from(agent_id);
         dialog.hosts = placement.blocked.clone().unwrap_or_default();
+        dialog.note.clone_from(&placement.network_note);
         dialog.selected = dialog.selected.min(dialog.hosts.len().saturating_sub(1));
     }
     while let Ok((host, scope, result)) = dialog.rx.try_recv() {
@@ -193,9 +198,37 @@ pub fn ago(last: u64, now: u64) -> String {
     }
 }
 
+/// The width the network note is wrapped to: the popup's text width at
+/// its widest.
+const NOTE_WIDTH: usize = 70;
+
+/// `text` in lines of at most `width` characters, broken between words (a
+/// longer word gets a line of its own).
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// The list's body, as text rows.
 pub(super) fn body(dialog: &BlockedDialog, now: u64) -> Vec<(String, bool)> {
     let mut rows = Vec::new();
+    if let Some(note) = &dialog.note {
+        rows.extend(wrap(note, NOTE_WIDTH).into_iter().map(|line| (line, false)));
+        rows.push((String::new(), false));
+    }
     if dialog.hosts.is_empty() {
         rows.push((
             "Nothing this agent looked up was blocked.".to_string(),
@@ -313,6 +346,7 @@ mod tests {
                     })
                     .collect(),
             ),
+            network_note: None,
         }
     }
 
@@ -331,5 +365,58 @@ mod tests {
         let dialog = ui.blocked.as_ref().expect("still open");
         assert_eq!(dialog.agent_id, "2");
         assert_eq!(dialog.hosts[0].host, "docs.rs");
+    }
+
+    /// Scenario: a Substrate agent whose network the deck could not update has no blocked host (PRD #2662 M5a, audit A12-1). Its card's line reads `Network not updated`; opening its Blocked hosts list shows the deck's sentence, wrapped to the list, above "Nothing this agent looked up was blocked."; with a blocked host too, the card names the host and then the note.
+    #[spec::spec("substrate/net/005")]
+    #[test]
+    fn net_005_the_list_says_why_the_agents_network_was_not_updated() {
+        let note = "The deck's network changed (change 3) and this agent's network was not \
+                    updated (the agent's network names 257 hosts). The deck tries again at its \
+                    next network change.";
+        let mut noted = placement(&[]);
+        noted.network_note = Some(note.to_string());
+        assert_eq!(noted.blocked_line().as_deref(), Some("Network not updated"));
+        let mut both = placement(&["pypi.org"]);
+        both.network_note = Some(note.to_string());
+        assert_eq!(
+            both.blocked_line().as_deref(),
+            Some("Blocked: pypi.org · network not updated")
+        );
+
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements.insert("p".into(), ("1".into(), noted));
+        assert!(open(&mut ui, &app, "p"));
+        let dialog = ui.blocked.as_ref().expect("open");
+        let backend = ratatui::backend::TestBackend::new(90, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, frame.area(), dialog);
+            })
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(90)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let flat = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("The deck's network changed (change 3) and this agent's network was not"),
+            "{screen}"
+        );
+        assert!(flat.contains("next network change."), "{screen}");
+        assert!(
+            flat.contains("Nothing this agent looked up was blocked."),
+            "{screen}"
+        );
+        assert!(
+            flat.contains("updated (the agent's network names 257 hosts)"),
+            "the note is wrapped, not cut: {screen}"
+        );
     }
 }

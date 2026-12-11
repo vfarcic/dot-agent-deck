@@ -5219,7 +5219,19 @@ pub struct PlacementView {
     /// it ignores it, and a daemon predating it never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Vec<BlockedView>>,
+    /// PRD #2662 M5a (audit A12-1, A12-2): what the deck asked of the
+    /// agent's network and could not put in force (a deck network change it
+    /// missed, a refused restart's network that could not be put back), as a
+    /// sentence both clients show; `None` when nothing. Additive, as
+    /// `blocked` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_note: Option<String>,
 }
+
+/// PRD #2662 M5a (audit A12-1, A12-2): the card's words while the deck
+/// could not put its network change in force for the agent.
+pub const NETWORK_NOT_UPDATED: &str = "Network not updated";
+const NETWORK_NOT_UPDATED_LOWER: &str = "network not updated";
 
 /// PRD #2662 M5a: one host an agent's network refused: how many lookups,
 /// and when last (Unix seconds, the agent host's clock).
@@ -5233,13 +5245,25 @@ pub struct BlockedView {
 impl PlacementView {
     /// PRD #2662 M5a: the line both clients show on the agent's card while
     /// its network refused something: `Blocked: pypi.org` or
-    /// `Blocked: pypi.org (+2 more)`. `None` when nothing was refused.
+    /// `Blocked: pypi.org (+2 more)`. Audit A12-1, A12-2: while the deck
+    /// could not put its network change in force ([`Self::network_note`]),
+    /// `Network not updated`, after the blocked hosts when there are any;
+    /// the Blocked hosts list it opens shows the note. `None` when neither.
     pub fn blocked_line(&self) -> Option<String> {
-        let blocked = self.blocked.as_ref().filter(|b| !b.is_empty())?;
-        Some(match blocked.len() {
-            1 => format!("Blocked: {}", blocked[0].host),
-            n => format!("Blocked: {} (+{} more)", blocked[0].host, n - 1),
-        })
+        let hosts = self
+            .blocked
+            .as_ref()
+            .filter(|b| !b.is_empty())
+            .map(|blocked| match blocked.len() {
+                1 => format!("Blocked: {}", blocked[0].host),
+                n => format!("Blocked: {} (+{} more)", blocked[0].host, n - 1),
+            });
+        match (hosts, self.network_note.is_some()) {
+            (None, false) => None,
+            (Some(hosts), false) => Some(hosts),
+            (None, true) => Some(NETWORK_NOT_UPDATED.to_string()),
+            (Some(hosts), true) => Some(format!("{hosts} · {NETWORK_NOT_UPDATED_LOWER}")),
+        }
     }
 
     /// A Substrate agent the deck has not reached yet — what a client shows
@@ -5252,6 +5276,7 @@ impl PlacementView {
             link: LinkView::Starting,
             wake_error: None,
             blocked: None,
+            network_note: None,
         }
     }
 
@@ -10203,6 +10228,11 @@ pub struct AgentPtyRegistry {
     /// child is terminated — see [`Self::pause_next_respawn_for_test`].
     #[cfg(test)]
     respawn_pause: RespawnPause,
+    /// PRD #2662 M5a (review R13-2) test seam: run once by the next respawn
+    /// that writes a role network, after the write and before the lift that
+    /// may still refuse it.
+    #[cfg(test)]
+    respawn_written: Mutex<Option<RespawnWritten>>,
     /// Issue #1950 test seam: replaces [`RESPAWN_SETTLE_TIMEOUT`] in
     /// [`Self::freeze_admission`] — see
     /// [`Self::shorten_respawn_settle_for_test`].
@@ -10526,6 +10556,11 @@ type StdPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 /// See [`AgentPtyRegistry::pause_next_respawn_for_test`].
 #[cfg(test)]
 type RespawnPause = Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>;
+
+/// PRD #2662 M5a (review R13-2) test seam: what the next role-network
+/// respawn runs between its write and its lift.
+#[cfg(test)]
+type RespawnWritten = Box<dyn FnOnce(&AgentPtyRegistry) + Send>;
 
 /// How long [`AgentPtyRegistry::freeze_admission`] waits for respawns already
 /// in their remove→replace window. A respawn spends at most
@@ -12806,6 +12841,8 @@ impl AgentPtyRegistry {
             respawns_settled: Notify::new(),
             #[cfg(test)]
             respawn_pause: Mutex::new(None),
+            #[cfg(test)]
+            respawn_written: Mutex::new(None),
             #[cfg(test)]
             respawn_settle: Mutex::new(None),
             #[cfg(test)]
@@ -17993,31 +18030,38 @@ impl AgentPtyRegistry {
         if let Some(pane) = agent.pane_id_env.as_deref() {
             self.auto_restore.publishing(pane, &id);
         }
-        // PRD #2662 M5a (audit A11-2, review R12-2): an agent in Substrate
-        // whose placement read the deck's settings before a deck allow saved
-        // over them, published after that allow listed the running agents,
-        // is caught up now. Read under the lock that publishes it, which the
-        // allow's list also takes, so it is in that list or sees the
-        // allow's revision here.
-        #[cfg(unix)]
-        let deck_catch_up = agent
-            .placement
-            .clone()
-            .and_then(|placement| placement.remote_launch())
-            .filter(|launch| launch.deck_revision() < self.deck_network.revision());
+        // PRD #2662 M5a (audit A11-2, A12-1, review R12-2): an agent in
+        // Substrate whose placement read the deck's settings before a deck
+        // allow saved over them, published after that allow listed the
+        // running agents, is caught up now; so is any running agent a deck
+        // change missed (its write failed or is still under way). Read under
+        // the lock that publishes it, which the allow's list also takes, so
+        // it is in that list or sees the allow's revision here.
         inner.agents.insert(id.clone(), agent);
         #[cfg(unix)]
-        if let Some(launch) = deck_catch_up {
-            match tokio::runtime::Handle::try_current() {
-                Ok(runtime) => {
-                    let registry = Arc::clone(self);
-                    runtime.spawn(async move { registry.catch_up_deck_network(launch).await });
+        {
+            let revision = self.deck_network.revision();
+            let behind: Vec<_> = inner
+                .agents
+                .values()
+                .filter_map(|a| a.placement.clone()?.remote_launch())
+                .filter(|launch| launch.deck_revision() < revision && launch.begin_catch_up())
+                .collect();
+            for launch in behind {
+                match tokio::runtime::Handle::try_current() {
+                    Ok(runtime) => {
+                        let registry = Arc::clone(self);
+                        runtime.spawn(async move { registry.catch_up_deck_network(launch).await });
+                    }
+                    Err(_) => {
+                        launch.end_catch_up();
+                        tracing::warn!(
+                            agent_id = %id,
+                            "an agent in Substrate is behind the deck's network, and no runtime \
+                             was there to give it the new list"
+                        );
+                    }
                 }
-                Err(_) => tracing::warn!(
-                    agent_id = %id,
-                    "an agent in Substrate started while the deck's network changed, and no \
-                     runtime was there to give it the new list"
-                ),
             }
         }
         self.held_display.notify_one();
@@ -18867,7 +18911,7 @@ impl AgentPtyRegistry {
         .map_err(|_| AgentPtyError::Spawn("placing the role in Substrate did not finish".into()))?
     }
 
-    async fn respawn_agent_for_pane_declared(
+    pub(crate) async fn respawn_agent_for_pane_declared(
         self: &Arc<Self>,
         pane_id_env: &str,
         command: &str,
@@ -18898,62 +18942,6 @@ impl AgentPtyRegistry {
             } else {
                 None
             };
-        // PRD #2662 M5a (audit A10-2): an agent in Substrate that restarts on
-        // its host under a role that still runs there gets the role's newly
-        // read `network` and the deck's network as it now stands, written to
-        // its host's policy before anything is torn down, so a narrowed list
-        // withdraws the hosts it no longer names and a refused write leaves
-        // the running agent as it was rather than restarting it under the old
-        // grants.
-        //
-        // Review R12-1: the write is put back when the restart is refused
-        // before the old generation is torn down, by any of the checks below,
-        // so a refused restart never leaves the running agent under a policy
-        // it was not started with. It holds the host's session (a host that
-        // is already gone refuses the restart as one, before anything is
-        // written) and the deck network's order (audit A11-2: no deck allow
-        // writes between this read of the deck's network and the write, or
-        // its undoing) until the old generation is lifted out.
-        #[cfg(unix)]
-        type Applied<'a> = (
-            Arc<crate::agent_link::remote_pty::RemoteLaunch>,
-            Vec<String>,
-            crate::agent_link::remote_pty::SessionHold,
-            tokio::sync::RwLockReadGuard<'a, ()>,
-        );
-        #[cfg(unix)]
-        let mut applied: Option<Applied<'_>> = None;
-        #[cfg(unix)]
-        if runs_in == Some(RunsIn::Substrate)
-            && fresh_remote.is_none()
-            && let Some(launch) = self.pane_remote_launch(pane_id_env)
-        {
-            let session = launch
-                .hold()
-                .ok_or_else(|| AgentPtyError::Spawn(REMOTE_RESPAWN_REFUSED.into()))?;
-            let held = self.deck_network().hold().await;
-            let path = self.deck_network().settings_path();
-            let deck = tokio::task::spawn_blocking(move || {
-                crate::substrate::settings::load_from(&path).map(|settings| settings.network)
-            })
-            .await
-            .map_err(|_| AgentPtyError::Spawn("reading the deck's network did not finish".into()))?
-            .map_err(|why| {
-                AgentPtyError::Spawn(format!(
-                    "the deck's network could not be read ({why}); the agent was not restarted"
-                ))
-            })?;
-            let previous = launch
-                .set_role_network(network.to_vec(), Some(deck))
-                .await
-                .map_err(|why| {
-                    AgentPtyError::Spawn(format!(
-                        "the role's network could not be applied ({why}); the agent was not \
-                         restarted"
-                    ))
-                })?;
-            applied = Some((launch, previous, session, held));
-        }
         // The host an agent in Substrate runs on (see `remote` below), as the
         // lift found it.
         #[cfg(unix)]
@@ -18963,6 +18951,17 @@ impl AgentPtyRegistry {
         )>;
         #[cfg(not(unix))]
         type HeldRemote = ();
+        // The host whose policy a role network was written to, if any.
+        #[cfg(unix)]
+        type Written<'a> = Option<&'a Arc<crate::agent_link::remote_pty::RemoteLaunch>>;
+        #[cfg(not(unix))]
+        type Written<'a> = Option<&'a std::convert::Infallible>;
+        // What the lift answers: with `commit` false it only checks, and
+        // answers the host it found; otherwise the lifted generation.
+        enum Lift<C, T> {
+            Checked(C),
+            Lifted(T),
+        }
         // Step 1: atomically lift the existing entry out of the
         // registry. Holding the sync lock across the find+remove keeps
         // a concurrent pane-keyed write from racing in and
@@ -19007,9 +19006,21 @@ impl AgentPtyRegistry {
         // the departed agent must not decide the current one's respawn. Bounded:
         // a pane that keeps changing hands is reported as `NotFound`, which
         // `respawn_or_recreate_agent_for_pane` answers by retrying the respawn.
+        //
+        // Review R13-2: every refusal below is asked first with `commit`
+        // false, before a role network is written or anything else changes,
+        // so a restart these checks refuse leaves the running agent exactly as
+        // it was. The committing lift asks them again, and only a change in
+        // between (a pane that changed hands, a close or a freeze that began)
+        // refuses there; that refusal undoes the write.
         const OCCUPANT_CHECKS: usize = 3;
-        let mut checks = 0;
-        let mut lift = || -> Result<(_, _, String, HeldRemote, bool), AgentPtyError> {
+        let lift = |commit: bool,
+                    written: Written<'_>|
+         -> Result<
+            Lift<HeldRemote, (_, _, String, HeldRemote, bool)>,
+            AgentPtyError,
+        > {
+            let mut checks = 0;
             loop {
                 checks += 1;
                 let checked = self
@@ -19096,6 +19107,8 @@ impl AgentPtyRegistry {
                 let mut found_remote: HeldRemote = None;
                 #[cfg(not(unix))]
                 let found_remote: HeldRemote = ();
+                #[cfg(not(unix))]
+                let _ = written;
                 let mut found_leaving = false;
                 if let Some(placement) = inner
                     .agents
@@ -19142,8 +19155,7 @@ impl AgentPtyRegistry {
                 // back and the respawn is retried as `NotFound`, which writes the
                 // current host's.
                 #[cfg(unix)]
-                if runs_in == Some(RunsIn::Substrate) {
-                    let written = applied.as_ref().map(|(launch, ..)| launch);
+                if commit && runs_in == Some(RunsIn::Substrate) {
                     let found = found_remote.as_ref().map(|(launch, _)| launch);
                     let same = match (written, found) {
                         (Some(written), Some(found)) => Arc::ptr_eq(written, found),
@@ -19178,6 +19190,9 @@ impl AgentPtyRegistry {
                 // sees every respawn that got past here.
                 if inner.closing_generations.contains(&agent_id) {
                     return Err(AgentPtyError::Spawn(GENERATION_CLOSING_REASON.into()));
+                }
+                if !commit {
+                    break Ok(Lift::Checked(found_remote));
                 }
                 let mut removed = inner
                     .agents
@@ -19234,7 +19249,13 @@ impl AgentPtyRegistry {
                 // this same lock, so an unwind with the guard still held would
                 // deadlock on it.
                 inner.respawns_in_flight += 1;
-                break Ok((removed, verified_dir, agent_id, found_remote, found_leaving));
+                break Ok(Lift::Lifted((
+                    removed,
+                    verified_dir,
+                    agent_id,
+                    found_remote,
+                    found_leaving,
+                )));
             }
         };
         // PRD #2662 M3: `remote` is the agent host an agent in Substrate runs
@@ -19245,28 +19266,103 @@ impl AgentPtyRegistry {
         // started. `leaving_substrate` is whether the predecessor ran in
         // Substrate and the role now says `Local`: its replacement starts
         // here, without what placed it there.
+        let Lift::Checked(checked) = lift(false, None)? else {
+            unreachable!("a lift that does not commit lifts nothing")
+        };
+        // PRD #2662 M5a (audit A10-2): an agent in Substrate that restarts on
+        // its host under a role that still runs there gets the role's newly
+        // read `network` and the deck's network as it now stands, written to
+        // its host's policy before anything is torn down, so a narrowed list
+        // withdraws the hosts it no longer names and a refused write leaves
+        // the running agent as it was rather than restarting it under the old
+        // grants.
+        //
+        // Review R12-1, R13-2: only once the checks above passed. The write
+        // holds the host's session and this agent's other network writes
+        // until the restart keeps it, or a refusal of the committing lift
+        // undoes it: the role network and the deck's network the running
+        // agent was started with are written back. An undo the cluster
+        // refuses is answered to the caller and shown on the agent's card.
+        // The deck's network is read without holding anything deck-wide
+        // (review R13-1): its revision is read first, and an agent that has
+        // newer deck settings by the time of the write keeps those.
+        #[cfg(unix)]
+        let mut applied: Option<(
+            Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+            crate::agent_link::remote_pty::RoleChange,
+            crate::agent_link::remote_pty::SessionHold,
+        )> = None;
+        #[cfg(unix)]
+        if runs_in == Some(RunsIn::Substrate)
+            && fresh_remote.is_none()
+            && let Some((launch, session)) = checked
+        {
+            let revision = self.deck_network().revision();
+            let path = self.deck_network().settings_path();
+            let deck = tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path).map(|settings| settings.network)
+            })
+            .await
+            .map_err(|_| AgentPtyError::Spawn("reading the deck's network did not finish".into()))?
+            .map_err(|why| {
+                AgentPtyError::Spawn(format!(
+                    "the deck's network could not be read ({why}); the agent was not restarted"
+                ))
+            })?;
+            let change = launch
+                .begin_role_network(network.to_vec(), Some((revision, deck)))
+                .await
+                .map_err(|why| {
+                    AgentPtyError::Spawn(format!(
+                        "the role's network could not be applied ({why}); the agent was not \
+                         restarted"
+                    ))
+                })?;
+            applied = Some((launch, change, session));
+        }
+        #[cfg(not(unix))]
+        let _ = checked;
+        #[cfg(test)]
+        {
+            let written = self.respawn_written.lock().unwrap().take();
+            if let Some(hook) = written {
+                hook(self);
+            }
+        }
+        #[cfg(unix)]
+        let lifted = lift(true, applied.as_ref().map(|(launch, ..)| launch));
+        #[cfg(not(unix))]
+        let lifted = lift(true, None);
         #[allow(unused_variables)]
-        let (removed, verified_dir, agent_id, remote, leaving_substrate) = match lift() {
-            Ok(lifted) => lifted,
+        let (removed, verified_dir, agent_id, remote, leaving_substrate) = match lifted {
+            Ok(Lift::Lifted(lifted)) => lifted,
+            Ok(Lift::Checked(_)) => unreachable!("a lift that commits lifts the record"),
             Err(refused) => {
-                // Review R12-1: the old generation still runs, so the role
-                // network it was started with is put back.
                 #[cfg(unix)]
-                if let Some((launch, previous, _session, _held)) = applied.take()
-                    && let Err(why) = launch.set_role_network(previous, None).await
-                {
-                    tracing::warn!(
-                        pane_id = %pane_id_env,
-                        why,
-                        "respawn: the restart was refused, and the role network the running \
-                         agent was started with could not be put back"
-                    );
+                if let Some((launch, change, _session)) = applied.take() {
+                    let undone = change.undo().await;
+                    launch.poke();
+                    if let Err(why) = undone {
+                        tracing::warn!(
+                            pane_id = %pane_id_env,
+                            why,
+                            "respawn: the restart was refused, and the network the running \
+                             agent was started with could not be put back"
+                        );
+                        return Err(AgentPtyError::Spawn(format!(
+                            "{refused}; and the network the running agent was started with \
+                             could not be put back ({why}), so it may reach what the refused \
+                             restart's role names until its role is restarted again"
+                        )));
+                    }
                 }
                 return Err(refused);
             }
         };
         #[cfg(unix)]
-        drop(applied);
+        if let Some((_, change, _session)) = applied.take() {
+            change.keep();
+        }
         // Counted in flight from the lock hold above until this function
         // returns — the replacement published, or the respawn failed — so a
         // restart's reservation waits for the pane to be refilled.
@@ -20171,48 +20267,30 @@ impl AgentPtyRegistry {
         })
     }
 
-    /// PRD #2662 M5a (audit A11-2, review R12-2): the deck's network as the
-    /// last deck allow saved it, put in force for `launch`, an agent whose
-    /// placement read the settings before that save. After any deck allow
-    /// still running, so the newest saved settings are the ones written.
+    /// PRD #2662 M5a (audit A11-2, A12-1, review R12-2): the deck's network
+    /// as the last deck allow saved it, put in force for `launch`, an agent
+    /// whose placement read the settings before that save, or that missed a
+    /// deck change. Settings no newer than the ones in force are dropped, so
+    /// a deck allow writing newer ones meanwhile wins. A write that fails is
+    /// shown on the agent's card and tried again at the next start.
     #[cfg(unix)]
     async fn catch_up_deck_network(
         self: Arc<Self>,
         launch: Arc<crate::agent_link::remote_pty::RemoteLaunch>,
     ) {
-        let _held = self.deck_network().hold().await;
-        let Some((revision, network)) = self.deck_network().latest() else {
-            return;
-        };
-        if launch.deck_revision() >= revision {
-            return;
-        }
-        match launch.set_deck_network(network).await {
-            Ok(()) => launch.note_deck_revision(revision),
-            Err(why) => tracing::warn!(
+        if let Some((revision, network)) = self.deck_network().latest()
+            && let Err(why) = launch.set_deck_network(revision, network).await
+        {
+            tracing::warn!(
                 why,
-                "an agent in Substrate started while the deck's network changed, and the new \
-                 list could not be written to its policy; it gets it when it restarts"
-            ),
+                "an agent in Substrate is behind the deck's network, and the new list could \
+                 not be written to its policy; its card says so"
+            );
         }
+        launch.end_catch_up();
     }
 
     /// PRD #2662 M3: whether the agent in `pane` runs on an agent host.
-    /// PRD #2662 M5a: the agent host the agent in `pane` runs on, if any.
-    #[cfg(unix)]
-    fn pane_remote_launch(
-        &self,
-        pane: &str,
-    ) -> Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>> {
-        self.inner
-            .lock()
-            .agents
-            .values()
-            .find(|a| a.pane_id_env.as_deref() == Some(pane))
-            .and_then(|a| a.placement.clone())
-            .and_then(|p| p.remote_launch())
-    }
-
     fn pane_runs_in_substrate(&self, pane: &str) -> bool {
         self.inner
             .lock()
@@ -43757,6 +43835,190 @@ mod deck_network_tests {
             "{refused}"
         );
         unchanged("directory removed");
+        registry.shutdown_all();
+    }
+
+    /// A registry whose deck network lives in `dir`, already holding
+    /// `deck_host` (the deck's settings now), and one agent in Substrate in
+    /// pane `pane` with work directory `dir/work`, started from the deck's
+    /// `old-deck.example.com` and the role's `old.example.com`, its policy
+    /// written by `recorder`.
+    fn restart_registry(
+        dir: &std::path::Path,
+        pane: &str,
+        recorder: &Arc<Recorder>,
+    ) -> (Arc<AgentPtyRegistry>, String) {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let settings = dir.join("substrate.toml");
+        registry.deck_network().use_settings_path(settings.clone());
+        crate::substrate::settings::allow_at(&settings, "new-deck.example.com", |_| Ok(()))
+            .unwrap();
+        let cwd = dir.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let id = spawn_remote(
+            &registry,
+            pane,
+            Some(cwd.to_str().unwrap()),
+            launch(recorder, &["old-deck.example.com"], &["old.example.com"]),
+        );
+        (registry, id)
+    }
+
+    fn started_with(recorder: &Recorder) -> crate::agent_link::remote_pty::test_policy::InForce {
+        crate::agent_link::remote_pty::test_policy::InForce {
+            deck: vec!["old-deck.example.com".to_string()],
+            role: vec!["old.example.com".to_string()],
+            agent: recorder.in_force().agent,
+        }
+    }
+
+    /// Scenario: an agent in Substrate runs under the deck's `old-deck.example.com` and the role's `old.example.com`, and the deck's settings now name `new-deck.example.com`. Its role is restarted under `new.example.com` while the daemon's admission is frozen, and again after its working directory was removed. Both restarts are refused before anything is written: its policy was not written once, and what it may reach is still what it was started with. (Review R13-2.)
+    #[spec("substrate/net/008")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn net_008_a_restart_a_check_refuses_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(
+            &["old-deck.example.com"],
+            &["old.example.com"],
+            None,
+        ));
+        let (registry, _) = restart_registry(dir.path(), "net-008-checked", &recorder);
+        let new_network = vec!["new.example.com".to_string()];
+        {
+            let _frozen = registry.freeze_admission().await.unwrap();
+            let refused = registry
+                .respawn_agent_for_pane_declared(
+                    "net-008-checked",
+                    "/bin/cat",
+                    None,
+                    Some(RunsIn::Substrate),
+                    &new_network,
+                )
+                .await
+                .expect_err("a frozen daemon refuses the restart");
+            assert!(
+                refused.to_string().contains(ADMISSION_FROZEN_REASON),
+                "{refused}"
+            );
+        }
+        std::fs::remove_dir_all(dir.path().join("work")).unwrap();
+        let refused = registry
+            .respawn_agent_for_pane_declared(
+                "net-008-checked",
+                "/bin/cat",
+                None,
+                Some(RunsIn::Substrate),
+                &new_network,
+            )
+            .await
+            .expect_err("a removed directory refuses the restart");
+        assert!(
+            matches!(refused, AgentPtyError::CwdNotADirectory(_)),
+            "{refused}"
+        );
+        assert!(
+            recorder.writes.lock().unwrap().is_empty(),
+            "nothing was written: {:?}",
+            recorder.writes.lock().unwrap()
+        );
+        assert_eq!(recorder.in_force(), started_with(&recorder));
+        registry.shutdown_all();
+    }
+
+    /// Scenario: the same agent's role is restarted under `new.example.com`, and the pane is taken for a close after the restart wrote the new policy and before it lifted the agent out, so the restart is refused there. The refusal writes back the policy the running agent was started with, the deck's `old-deck.example.com` as well as the role's `old.example.com`, and its card has no network note. (Review R13-2.)
+    #[spec("substrate/net/008")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn net_008_a_restart_refused_after_its_write_puts_the_deck_network_back_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(
+            &["old-deck.example.com"],
+            &["old.example.com"],
+            None,
+        ));
+        let (registry, id) = restart_registry(dir.path(), "net-008-late", &recorder);
+        *registry.respawn_written.lock().unwrap() = Some(Box::new(|registry| {
+            registry
+                .inner
+                .lock()
+                .cleanup_holds
+                .insert("net-008-late".to_string());
+        }));
+        let refused = registry
+            .respawn_agent_for_pane_declared(
+                "net-008-late",
+                "/bin/cat",
+                None,
+                Some(RunsIn::Substrate),
+                &["new.example.com".to_string()],
+            )
+            .await
+            .expect_err("a pane taken for a close refuses the restart");
+        assert!(matches!(refused, AgentPtyError::NotFound(_)), "{refused}");
+        let written = recorder.writes.lock().unwrap().clone();
+        assert_eq!(
+            written.len(),
+            2,
+            "the new policy, then the old one: {written:?}"
+        );
+        assert_eq!(
+            recorder.in_force(),
+            started_with(&recorder),
+            "the deck's network is put back with the role's"
+        );
+        let launch = registry.remote_launch_of(&id).expect("the old agent runs");
+        assert!(launch.network_note().is_none());
+        let list = launch.allow_list();
+        assert!(
+            list.contains(&"old.example.com".to_string())
+                && !list.contains(&"new.example.com".to_string()),
+            "{list:?}"
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: as above, but the cluster refuses the write that would put the old policy back. The restart's error says both that it was refused and that the running agent's network could not be put back, and the agent's card says `Network not updated`, with the reason in its Blocked hosts list. (Audit A12-2, review R13-2.)
+    #[spec("substrate/net/008")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn net_008_an_undo_the_cluster_refuses_is_reported() {
+        use crate::agent_link::remote_pty::test_policy::Step;
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(
+            &["old-deck.example.com"],
+            &["old.example.com"],
+            None,
+        ));
+        let (registry, id) = restart_registry(dir.path(), "net-008-undo", &recorder);
+        *registry.respawn_written.lock().unwrap() = Some(Box::new(|registry| {
+            registry
+                .inner
+                .lock()
+                .cleanup_holds
+                .insert("net-008-undo".to_string());
+        }));
+        recorder.then(Step::Write);
+        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        let refused = registry
+            .respawn_agent_for_pane_declared(
+                "net-008-undo",
+                "/bin/cat",
+                None,
+                Some(RunsIn::Substrate),
+                &["new.example.com".to_string()],
+            )
+            .await
+            .expect_err("a pane taken for a close refuses the restart");
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("could not be put back") && refused.contains("unavailable"),
+            "{refused}"
+        );
+        let launch = registry.remote_launch_of(&id).expect("the old agent runs");
+        assert_eq!(
+            launch.view().blocked_line().as_deref(),
+            Some(NETWORK_NOT_UPDATED)
+        );
+        let note = launch.network_note().unwrap();
+        assert!(note.contains("could not be put back"), "{note}");
         registry.shutdown_all();
     }
 }

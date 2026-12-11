@@ -2930,6 +2930,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       name={displayIdentity(blockedShown?.displayName ?? "", DISPLAY_LIMITS.name, "this agent")}
       target={blockedOpen}
       hosts={blockedShown?.blockedHosts ?? []}
+      {...(blockedShown?.networkNote ? { note: blockedShown.networkNote } : {})}
       voice={blockedVoice}
       {...(blockedStatus ? { status: blockedStatus } : {})}
       onClose={blockedVoice.closeBlockedHosts}

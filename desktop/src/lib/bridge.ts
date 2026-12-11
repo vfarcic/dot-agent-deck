@@ -486,6 +486,8 @@ export interface DesktopAgentDto {
   blockedHosts?: unknown;
   /** PRD #2662 M5a — the card's line for them, in the crate's words. */
   blockedLine?: string | null;
+  /** PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force for the agent's network. */
+  networkNote?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2817,6 +2819,19 @@ export function blockedHostsFromDto(hosts: unknown, line: unknown): { blockedHos
   return { blockedHosts, ...(blockedLine ? { blockedLine } : {}) };
 }
 
+/**
+ * PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force
+ * for the agent's network, for the Blocked hosts list, with the card's line,
+ * which says `Network not updated` even when no host is blocked. Both are
+ * bounded like any other daemon text; a blank or non-string note is none.
+ */
+export function networkNoteFromDto(note: unknown, line: unknown): { networkNote?: string; blockedLine?: string } {
+  if (typeof note !== "string" || note.trim() === "") return {};
+  const networkNote = displayText(note, DISPLAY_LIMITS.prompt);
+  const blockedLine = typeof line === "string" && line.trim() !== "" ? displayText(line, DISPLAY_LIMITS.prompt) : undefined;
+  return { networkNote, ...(blockedLine ? { blockedLine } : {}) };
+}
+
 /** PRD #2662 M5a — the card's line for `hosts`, as the crate words it (`PlacementView::blocked_line`). */
 export function blockedLineOf(hosts: readonly BlockedHost[]): string | undefined {
   if (hosts.length === 0) return undefined;
@@ -3463,6 +3478,7 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
       : {}),
     // PRD #2662 M5a — the blocked hosts and the card's line for them.
     ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
+    ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,

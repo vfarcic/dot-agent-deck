@@ -897,6 +897,15 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
             Ok(plan.allow_list(&change.agent))
         })
     }
+
+    fn deck_in_force(&self) -> Option<crate::substrate::settings::NetworkSettings> {
+        Some(
+            self.network
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )
+    }
 }
 
 /// PRD #2662 M4: an agent in Substrate sleeps as its suspended actor. The
