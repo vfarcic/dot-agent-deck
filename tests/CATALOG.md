@@ -21888,10 +21888,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/net/007 — A refused allow changes nothing: the host stays blocked and the grants stay as they were.
-- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, `src/substrate/actors.rs`).
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, `src/substrate/actors.rs`, `src/daemon_protocol.rs`).
 - **Agent:** none.
-- **Asserts:** an allow whose policy writer refuses (a list past the 256-rule limit, a control API that said no) answers the writer's reason and leaves the host on the card, out of the agent's own hosts and out of the list its host is told, for an agent-scoped and a deck-scoped allow alike; the deck's preflight asks the writer and hears the same refusal; an accepted allow then records only what was written. The Substrate transport refuses a change past the rule limit naming its count before the control API is reached, and keeps the deck and role networks it had both then and when the control API refuses the connection.
-- **Does not assert:** the deck-wide allow's preflight against running agents through the daemon (only its building block is unit-tested), or a client's rendering of the refusal (each client shows the daemon's sentence, `substrate/net/004` and `substrate/net/005`).
+- **Asserts:** an allow whose policy writer refuses (a list past the 256-rule limit, a control API that said no) answers the writer's reason and leaves the host on the card, out of the agent's own hosts and out of the list its host is told, for an agent-scoped and a deck-scoped allow alike; the deck's preflight asks the writer and hears the same refusal; an accepted allow then records only what was written. The Substrate transport refuses a change past the rule limit naming its count before the control API is reached, and keeps the deck and role networks it had both then and when the control API refuses the connection. Through the daemon's allow handler, an allow for one agent asked while a deck allow is between its check and its write waits for it, so the deck allow's host fits as checked and the agent's allow that no longer fits is refused, changing nothing.
+- **Does not assert:** the cluster refusing a deck allow's write after the setting was saved (the setting stays saved and the reply names the agents not updated; only the writer's refusal is unit-tested), or a client's rendering of the refusal (each client shows the daemon's sentence, `substrate/net/004` and `substrate/net/005`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/net/008 — A restart on the same actor applies the role network its newly approved config gives.
@@ -21907,6 +21907,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** each role a dispatch spawns carries its approved `network`; a prepared start's verified role carries the network the staleness and trust checks passed, and an edit of the file after the check does not reach it; a client's plain role start through the attach socket (the TUI's) is refused while the role's hosts are not part of an approved configuration, gets past that check once approved, is refused again when only the `network` is edited afterwards, and needs no approval for a role naming no hosts; a dispatch whose caller has an approved, uncommitted role network differing from the committed one starts the worker in the unit's worktree with the approved host and not the worktree's.
 - **Does not assert:** a start through the desktop's prepared verb against a live daemon (the daemon arm takes the network from the verified role, which the unit half pins), or a plain role start reaching a real actor (the unit half stops at the missing Substrate settings).
 - **Platform coverage:** mac+linux (the e2e half and the prepared start), mac+linux+windows (the spawn unit).
+
+##### substrate/net/010 — Deck allows reach running agents in the order they were saved, and an agent started meanwhile gets the new list.
+- **Layer:** fast unit (`src/daemon_protocol.rs`).
+- **Agent:** none; a launch over a transport that never connects, whose policy is written to memory.
+- **Asserts:** with one deck allow held after saving the deck's network and a second deck allow asked for meanwhile, both answer ok and the agent's policy, its allow list and the saved settings all hold both hosts; an agent whose placement read the settings before a deck allow saved them, and that is published after the allow answered, gets the allowed host in its policy and its allow list without another allow.
+- **Does not assert:** a real actor's policy (`substrate/kind/004` covers an allow's rewrite), or the host being told the added hosts (`substrate/net/005` covers the host's list after an allow).
+- **Platform coverage:** mac+linux.
 
 #### substrate/live
 

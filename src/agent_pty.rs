@@ -17993,7 +17993,33 @@ impl AgentPtyRegistry {
         if let Some(pane) = agent.pane_id_env.as_deref() {
             self.auto_restore.publishing(pane, &id);
         }
+        // PRD #2662 M5a (audit A11-2, review R12-2): an agent in Substrate
+        // whose placement read the deck's settings before a deck allow saved
+        // over them, published after that allow listed the running agents,
+        // is caught up now. Read under the lock that publishes it, which the
+        // allow's list also takes, so it is in that list or sees the
+        // allow's revision here.
+        #[cfg(unix)]
+        let deck_catch_up = agent
+            .placement
+            .clone()
+            .and_then(|placement| placement.remote_launch())
+            .filter(|launch| launch.deck_revision() < self.deck_network.revision());
         inner.agents.insert(id.clone(), agent);
+        #[cfg(unix)]
+        if let Some(launch) = deck_catch_up {
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    let registry = Arc::clone(self);
+                    runtime.spawn(async move { registry.catch_up_deck_network(launch).await });
+                }
+                Err(_) => tracing::warn!(
+                    agent_id = %id,
+                    "an agent in Substrate started while the deck's network changed, and no \
+                     runtime was there to give it the new list"
+                ),
+            }
+        }
         self.held_display.notify_one();
         // PRD #1666 part 3, round 5-wake: a respawn's successor is published,
         // so the generation it lifted out was replaced, under the lock hold
@@ -20143,6 +20169,32 @@ impl AgentPtyRegistry {
             // is an agent's, the kind that is refused rather than served.
             pane_kind: Some(crate::control_plane::PaneKind::Agent),
         })
+    }
+
+    /// PRD #2662 M5a (audit A11-2, review R12-2): the deck's network as the
+    /// last deck allow saved it, put in force for `launch`, an agent whose
+    /// placement read the settings before that save. After any deck allow
+    /// still running, so the newest saved settings are the ones written.
+    #[cfg(unix)]
+    async fn catch_up_deck_network(
+        self: Arc<Self>,
+        launch: Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+    ) {
+        let _held = self.deck_network().hold().await;
+        let Some((revision, network)) = self.deck_network().latest() else {
+            return;
+        };
+        if launch.deck_revision() >= revision {
+            return;
+        }
+        match launch.set_deck_network(network).await {
+            Ok(()) => launch.note_deck_revision(revision),
+            Err(why) => tracing::warn!(
+                why,
+                "an agent in Substrate started while the deck's network changed, and the new \
+                 list could not be written to its policy; it gets it when it restarts"
+            ),
+        }
     }
 
     /// PRD #2662 M3: whether the agent in `pane` runs on an agent host.
@@ -43630,7 +43682,7 @@ mod deck_network_tests {
             .expect("the remote pane is published without reaching a host")
     }
 
-    /// Review R12-1. Scenario: an agent in Substrate runs with the role network `old.example.com`; its role is restarted under a newly approved `new.example.com` while the daemon's admission is frozen, and again after its working directory was removed. Both restarts are refused, the running agent is the same one, and its policy, what it is allowed and what its host is told are still the old role's.
+    /// Scenario: an agent in Substrate runs with the role network `old.example.com`; its role is restarted under a newly approved `new.example.com` while the daemon's admission is frozen, and again after its working directory was removed. Both restarts are refused, the running agent is the same one, and its policy, what it is allowed and what its host is told are still the old role's. (Review R12-1.)
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_008_a_refused_restart_leaves_the_running_agents_network_as_it_was() {

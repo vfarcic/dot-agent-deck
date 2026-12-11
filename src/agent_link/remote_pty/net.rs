@@ -248,6 +248,31 @@ impl NetState {
         Ok(previous)
     }
 
+    /// Audit A11-2: put the deck's network settings `deck` in force, as a
+    /// deck allow saved them after this agent read them (an agent started
+    /// while that allow ran). The policy is rewritten from them, the role's
+    /// `network` and the agent's own hosts; a refused write changes nothing
+    /// and answers why. An agent with no writer keeps what it has.
+    pub async fn set_deck(&self, deck: NetworkSettings) -> Result<(), String> {
+        let _write = self.writes.lock().await;
+        let Some(policy) = self.policy() else {
+            return Ok(());
+        };
+        let granted = policy
+            .apply(PolicyChange {
+                agent: self.agent_hosts(),
+                deck: Some(deck),
+                role: None,
+            })
+            .await?;
+        self.lock().base = granted;
+        let allow = self.allow_list();
+        self.lock()
+            .blocked
+            .retain(|name, _| !crate::substrate::egress::allowed_by(&allow, name));
+        Ok(())
+    }
+
     /// The policy writer, when this agent has one (an actor's).
     pub fn policy(&self) -> Option<Arc<dyn NetworkPolicy>> {
         self.policy

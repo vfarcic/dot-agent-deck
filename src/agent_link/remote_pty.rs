@@ -283,6 +283,11 @@ pub struct RemoteLaunch {
     /// PRD #2662 M5a: what the agent may reach, and what its host reported
     /// its network refused ([`Self::with_network`]).
     net: Arc<NetState>,
+    /// PRD #2662 M5a (audit A11-2): the deck network's revision
+    /// ([`crate::substrate::deck_network::DeckNetwork::revision`]) its
+    /// placement read before it read the deck's settings, and raised by each
+    /// deck allow written to it since.
+    deck_revision: std::sync::atomic::AtomicU64,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -357,7 +362,28 @@ impl RemoteLaunch {
             terminal: Mutex::new(None),
             sleeper: None,
             net: Arc::new(NetState::default()),
+            deck_revision: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// PRD #2662 M5a (audit A11-2): its placement read the deck's settings
+    /// at or after deck network revision `revision`. Set before
+    /// [`Self::start`].
+    pub fn with_deck_revision(self, revision: u64) -> Self {
+        self.note_deck_revision(revision);
+        self
+    }
+
+    /// PRD #2662 M5a (audit A11-2): the deck network revision the policy in
+    /// force was written from, at least.
+    pub fn deck_revision(&self) -> u64 {
+        self.deck_revision.load(Ordering::SeqCst)
+    }
+
+    /// PRD #2662 M5a (audit A11-2): the deck's settings of revision
+    /// `revision` were written to this agent's policy.
+    pub fn note_deck_revision(&self, revision: u64) {
+        self.deck_revision.fetch_max(revision, Ordering::SeqCst);
     }
 
     /// PRD #2662 M5a: the agent may reach `allow` (its actor's policy as
@@ -406,6 +432,34 @@ impl RemoteLaunch {
                 .control(Frame::NetAllow(super::frame::NetAllow {
                     hosts: vec![host.clone()],
                 }));
+            session.core.poke_watcher();
+        }
+        Ok(())
+    }
+
+    /// PRD #2662 M5a (audit A11-2, review R12-2): the deck's network
+    /// settings `deck`, as a deck allow saved them after this agent's
+    /// placement read them, are put in force for it: its policy is rewritten
+    /// from them, and its host is told the hosts that adds. Answers why the
+    /// policy could not be written, in which case nothing changed.
+    pub async fn set_deck_network(
+        &self,
+        deck: crate::substrate::settings::NetworkSettings,
+    ) -> Result<(), String> {
+        let before = self.allow_list();
+        self.net.set_deck(deck).await?;
+        let added: Vec<String> = self
+            .allow_list()
+            .into_iter()
+            .filter(|host| !before.contains(host))
+            .collect();
+        if !added.is_empty()
+            && let Some(session) = self.live_session()
+        {
+            session
+                .core
+                .end
+                .control(Frame::NetAllow(super::frame::NetAllow { hosts: added }));
             session.core.poke_watcher();
         }
         Ok(())

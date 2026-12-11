@@ -7551,8 +7551,11 @@ fn substrate_placement_blocking(
     #[cfg(unix)]
     {
         use crate::substrate::actors;
+        // Audit A11-2: read before the settings, so an agent whose settings
+        // a deck allow saved over before it was published is caught up then.
+        let deck_revision = registry.deck_network().revision();
         let settings =
-            crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
+            crate::substrate::settings::load_from(&registry.deck_network().settings_path())
                 .map_err(|reason| {
                     format!(
                         "the Substrate settings could not be read: {reason}. Nothing was started."
@@ -7618,7 +7621,8 @@ fn substrate_placement_blocking(
         .with_session_key(session_key)
         .in_actor(atespace, actor)
         .with_sleeper(sleeper)
-        .with_network(allow, role_network.to_vec(), Some(policy));
+        .with_network(allow, role_network.to_vec(), Some(policy))
+        .with_deck_revision(deck_revision);
         Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
     }
     #[cfg(not(unix))]
@@ -7634,6 +7638,25 @@ async fn allow_substrate_host(
     id: Option<String>,
     host: String,
     scope: AllowScope,
+) -> AttachResponse {
+    allow_substrate_host_pausing(registry, id, host, scope, None).await
+}
+
+/// Unit tests' pause of a deck allow, once its settings are saved and before
+/// any running agent is written: the allow sends on the first and waits on
+/// the second.
+type DeckAllowPause = Option<(
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+)>;
+
+/// [`allow_substrate_host`], with a unit test's `pause`.
+async fn allow_substrate_host_pausing(
+    registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
+    id: Option<String>,
+    host: String,
+    scope: AllowScope,
+    pause: DeckAllowPause,
 ) -> AttachResponse {
     let host = match crate::substrate::egress::validate_pattern(&host) {
         Ok(host) => host,
@@ -7657,29 +7680,41 @@ async fn allow_substrate_host(
                 let Some(launch) = launch else {
                     return AttachResponse::err(format!("agent {id} does not run in Substrate"));
                 };
+                // Audit A11-3: not between a deck allow's check of this
+                // agent's rules and its write.
+                let _held = registry.deck_network().hold().await;
                 match launch.allow_host(&host, None).await {
                     Ok(()) => AttachResponse::ok(),
                     Err(why) => AttachResponse::err(why),
                 }
             }
             AllowScope::Deck => {
+                // Audit A11-2, A11-3: from the check to the last agent's
+                // write, no other deck allow and no other write of an agent's
+                // policy runs, so the agents get the deck's settings in the
+                // order they were saved and the room checked is the room
+                // written to.
+                let change = registry.deck_network().change().await;
+                let running_now =
+                    || -> Vec<(String, Arc<crate::agent_link::remote_pty::RemoteLaunch>)> {
+                        registry
+                            .agent_ids()
+                            .into_iter()
+                            .filter_map(|agent| {
+                                let launch = registry.remote_launch_of(&agent)?;
+                                Some((agent, launch))
+                            })
+                            .collect()
+                    };
                 // Audit A10-3: every running agent in Substrate is asked,
                 // before the setting is saved, whether its policy would still
                 // fit with the host added; one that would not refuses the
                 // allow, and nothing is saved.
-                let running: Vec<(String, Arc<crate::agent_link::remote_pty::RemoteLaunch>)> =
-                    registry
-                        .agent_ids()
-                        .into_iter()
-                        .filter_map(|agent| {
-                            let launch = registry.remote_launch_of(&agent)?;
-                            Some((agent, launch))
-                        })
-                        .collect();
+                let mut running = running_now();
                 let preflight = running.clone();
                 let edit_host = host.clone();
+                let path = registry.deck_network().settings_path();
                 let written = tokio::task::spawn_blocking(move || {
-                    let path = crate::substrate::settings::settings_path();
                     crate::substrate::settings::allow_at(&path, &edit_host, |candidate| {
                         let refused: Vec<String> = preflight
                             .iter()
@@ -7707,17 +7742,34 @@ async fn allow_substrate_host(
                     Ok(Err(why)) => return AttachResponse::err(why),
                     Err(_) => return AttachResponse::err("the deck's network was not saved"),
                 };
-                // Every running agent in Substrate gets the host now; a later
-                // start reads it from the settings.
+                let revision = registry
+                    .deck_network()
+                    .saved(&change, settings.network.clone());
+                if let Some((reached, release)) = pause {
+                    let _ = reached.send(());
+                    let _ = release.await;
+                }
+                // Every running agent in Substrate gets the host now, the
+                // ones published since the check included; a later start
+                // reads it from the settings, and one placed from the
+                // settings before they were saved and published after this
+                // list is caught up once it is (review R12-2).
+                for (agent, launch) in running_now() {
+                    if !running.iter().any(|(listed, _)| *listed == agent) {
+                        running.push((agent, launch));
+                    }
+                }
                 let mut failed = Vec::new();
                 for (agent, launch) in running {
-                    if let Err(why) = launch
+                    match launch
                         .allow_host(&host, Some(settings.network.clone()))
                         .await
                     {
-                        failed.push(format!("{agent}: {why}"));
+                        Ok(()) => launch.note_deck_revision(revision),
+                        Err(why) => failed.push(format!("{agent}: {why}")),
                     }
                 }
+                drop(change);
                 let deck = registry.inbox().deck().to_string();
                 let view = tokio::task::spawn_blocking(move || substrate_settings_view(&deck))
                     .await
@@ -7742,7 +7794,7 @@ async fn allow_substrate_host(
     }
     #[cfg(not(unix))]
     {
-        let _ = (registry, id, host, scope);
+        let _ = (registry, id, host, scope, pause);
         AttachResponse::err(crate::substrate::placement::NOT_ON_THIS_PLATFORM)
     }
 }
@@ -14486,7 +14538,7 @@ mod tests {
         server.abort();
     }
 
-    /// Audit A11-1. Scenario: A client starts a Substrate role through the daemon's attach socket, the way the TUI does after its trust check, from a config whose role names a host in its `network` and that was never approved; then the config is approved and started again; then only the role's `network` is edited and the role is started once more. The unapproved and the edited starts are refused, saying the role's network is not approved and that nothing was started; the approved one gets past that check (and is refused only because this machine has no Substrate settings), and a role naming no hosts needs no approval for its network.
+    /// Scenario: A client starts a Substrate role through the daemon's attach socket, the way the TUI does after its trust check, from a config whose role names a host in its `network` and that was never approved; then the config is approved and started again; then only the role's `network` is edited and the role is started once more. The unapproved and the edited starts are refused, saying the role's network is not approved and that nothing was started; the approved one gets past that check (and is refused only because this machine has no Substrate settings), and a role naming no hosts needs no approval for its network. (Audit A11-1.)
     #[spec("substrate/net/009")]
     #[cfg(unix)]
     #[tokio::test]
@@ -14593,6 +14645,204 @@ mod tests {
         );
         registry.shutdown_all();
         server.abort();
+    }
+
+    /// A registry whose Substrate settings live in `dir`, with one agent in
+    /// Substrate per `(pane, launch)`, each published from `launch`.
+    #[cfg(unix)]
+    fn deck_allow_registry(
+        dir: &std::path::Path,
+        agents: Vec<(&str, crate::agent_link::remote_pty::RemoteLaunch)>,
+    ) -> (Arc<AgentPtyRegistry>, Vec<String>) {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry
+            .deck_network()
+            .use_settings_path(dir.join("substrate.toml"));
+        let ids = agents
+            .into_iter()
+            .map(|(pane, launch)| publish_remote(&registry, pane, launch))
+            .collect();
+        (registry, ids)
+    }
+
+    #[cfg(unix)]
+    fn publish_remote(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+        launch: crate::agent_link::remote_pty::RemoteLaunch,
+    ) -> String {
+        registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("/bin/cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    pane.to_string(),
+                )]),
+                placement: crate::agent_pty::Placement::Remote(Arc::new(launch)),
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("the remote pane is published without reaching a host")
+    }
+
+    #[cfg(unix)]
+    fn deck_allow_paused(
+        registry: &Arc<AgentPtyRegistry>,
+        host: &str,
+    ) -> (
+        tokio::task::JoinHandle<AttachResponse>,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached_tx, reached) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let registry = Arc::clone(registry);
+        let host = host.to_string();
+        let task = tokio::spawn(async move {
+            allow_substrate_host_pausing(
+                &registry,
+                None,
+                host,
+                AllowScope::Deck,
+                Some((reached_tx, release_rx)),
+            )
+            .await
+        });
+        (task, reached, release)
+    }
+
+    /// Scenario: an agent runs in Substrate; a deck allow of `x.example.com` saves the deck's network and is held there before writing any agent, while a second deck allow of `y.example.com` is asked for; then the first is let go. Both answer ok, and the agent's policy, its allow list and the saved settings all hold both hosts: the older snapshot never overwrites the newer one. (Audit A11-2, review R12-2.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_overlapping_deck_allows_reach_an_agent_in_the_order_they_were_saved() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let (registry, ids) =
+            deck_allow_registry(dir.path(), vec![("net-010-a", launch(&recorder, &[], &[]))]);
+        let (first, reached, release) = deck_allow_paused(&registry, "x.example.com");
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .expect("the first allow saved the settings")
+            .unwrap();
+        let second = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                allow_substrate_host(&registry, None, "y.example.com".into(), AllowScope::Deck)
+                    .await
+            })
+        };
+        // Long enough for the second allow to finish, had it not waited.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = release.send(());
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        assert!(first.ok, "{:?}", first.error);
+        assert!(second.ok, "{:?}", second.error);
+        let deck = recorder.in_force().deck;
+        for host in ["x.example.com", "y.example.com"] {
+            assert!(
+                deck.contains(&host.to_string()),
+                "the policy holds {host}: {deck:?}"
+            );
+            let list = registry.remote_launch_of(&ids[0]).unwrap().allow_list();
+            assert!(
+                list.contains(&host.to_string()),
+                "the allow list holds {host}: {list:?}"
+            );
+        }
+        let saved = crate::substrate::settings::load_from(&registry.deck_network().settings_path())
+            .unwrap()
+            .network
+            .allow
+            .unwrap_or_default();
+        assert!(
+            saved.contains("x.example.com") && saved.contains("y.example.com"),
+            "{saved}"
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent's placement reads the deck's settings before a deck allow of `x.example.com` saves them, and the agent is published only after the allow answered. Once published, the agent's policy and its allow list get `x.example.com` without anyone allowing it again. (Audit A11-2, review R12-2.)
+    #[spec("substrate/net/010")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_010_an_agent_started_during_a_deck_allow_gets_the_new_list() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
+        // Placed from the settings as they stood before the allow.
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let placed =
+            launch(&recorder, &[], &[]).with_deck_revision(registry.deck_network().revision());
+        let allowed =
+            allow_substrate_host(&registry, None, "x.example.com".into(), AllowScope::Deck).await;
+        assert!(allowed.ok, "{:?}", allowed.error);
+        let id = publish_remote(&registry, "net-010-b", placed);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !recorder
+            .in_force()
+            .deck
+            .contains(&"x.example.com".to_string())
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the agent started during the allow got the deck's new list: {:?}",
+                recorder.in_force()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let list = registry.remote_launch_of(&id).unwrap().allow_list();
+        assert!(list.contains(&"x.example.com".to_string()), "{list:?}");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: an agent's policy has room for one more rule; a deck allow of `h.example.com` passes its check against the agent, saves the deck's network and is held there, while a person allows `k.example.com` for that agent alone; then the deck allow is let go. The deck allow answers ok and its host is in the agent's policy; the allow for the agent, which no longer fits, is refused and changes nothing. (Audit A11-3.)
+    #[spec("substrate/net/007")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_007_an_agent_allow_cannot_take_the_room_a_deck_allow_checked() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &["r.example.com"], Some(2)));
+        let (registry, ids) = deck_allow_registry(
+            dir.path(),
+            vec![("net-007-a", launch(&recorder, &[], &["r.example.com"]))],
+        );
+        let (deck, reached, release) = deck_allow_paused(&registry, "h.example.com");
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .expect("the deck allow passed its check and saved")
+            .unwrap();
+        let agent = {
+            let registry = Arc::clone(&registry);
+            let id = ids[0].clone();
+            tokio::spawn(async move {
+                allow_substrate_host(
+                    &registry,
+                    Some(id),
+                    "k.example.com".into(),
+                    AllowScope::Agent,
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = release.send(());
+        let (deck, agent) = (deck.await.unwrap(), agent.await.unwrap());
+        assert!(
+            deck.ok,
+            "the deck allow fits what it checked: {:?}",
+            deck.error
+        );
+        assert!(!agent.ok, "the agent's allow no longer fits");
+        let in_force = recorder.in_force();
+        assert_eq!(
+            in_force.deck,
+            vec!["h.example.com".to_string()],
+            "{in_force:?}"
+        );
+        assert!(in_force.agent.is_empty(), "{in_force:?}");
+        registry.shutdown_all();
     }
 
     fn unread_for_test() -> Result<RunsIn, String> {
