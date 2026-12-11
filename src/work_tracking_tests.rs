@@ -584,8 +584,12 @@ async fn a_spawn_is_handed_its_work_and_a_respawn_keeps_it() {
     // respawn that has not published its successor by then reads as pending
     // (an Unknown end). A loaded runner can take that long to spawn `cat`
     // (macOS runs 48707432361 and 48740405129), so the reader is held until
-    // the respawn returned, and the publication is delayed past the bound to
-    // make that case the one this test always takes.
+    // the respawn returned: its observation starts after the successor is
+    // published, and the end it records is always Replaced. The publication
+    // is delayed past the bound so that a successor slower than the bound
+    // still reads as Replaced here. This test does not take the pending
+    // branch; `status_032_a_replacement_counts_only_once_its_successor_is_published`
+    // in `agent_pty_termination_tests.rs` does (Qodo summary item 44).
     let (capture_reached, release_capture) = registry.hold_termination_capture_for_test(&first);
     let (publish_reached, release_publish) = registry.pause_next_publish_for_test();
     let delayed = std::thread::spawn(move || {

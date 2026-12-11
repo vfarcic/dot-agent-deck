@@ -577,6 +577,82 @@ fn dropping_the_child_ends_the_session_while_the_writer_is_held() {
     drop(held_writer);
 }
 
+/// A direct host's transport whose first dial leaves a blocking task on the
+/// session's runtime that does not finish until the test lets it go, and
+/// does not wait for it: as a Substrate state question abandons a token read
+/// on a stalled mount.
+#[derive(Debug)]
+struct AbandonsRead {
+    inner: DirectTransport,
+    held: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl crate::agent_link::transport::LinkTransport for AbandonsRead {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        let held = self.held.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(held) = held {
+                drop(tokio::task::spawn_blocking(move || {
+                    let _ = held.recv();
+                }));
+            }
+            self.inner.dial().await
+        })
+    }
+
+    fn describe(&self) -> String {
+        "abandons-read".into()
+    }
+}
+
+/// Scenario: Start an agent on an in-process host whose transport left a blocking read on the session's runtime that never finishes, as a token read on a stalled mount does, then stop the agent. The session's cleanup runs and the daemon's shutdown wait sees it finish, instead of the session waiting on that read for as long as it stalls (Qodo 4885862221's pattern, in the session).
+#[test]
+fn a_session_ends_though_a_read_it_abandoned_never_finishes() {
+    let served = serve_host();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let cleaned_flag = Arc::clone(&cleaned);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let launch = RemoteLaunch::new(
+        Arc::new(AbandonsRead {
+            inner: DirectTransport::Unix(served.socket.clone()),
+            held: std::sync::Mutex::new(Some(held)),
+        }),
+        false,
+        None,
+        Box::new(move || cleaned_flag.store(true, Ordering::SeqCst)),
+    );
+    let pty = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        mut child,
+        master,
+        writer,
+        mut reader,
+        process_group,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+
+    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    drop((child, master, writer, reader));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pending = super::wait_for_cleanups(deadline);
+    // Held until here: a session that waits on the read ends only now.
+    drop(release);
+    assert_eq!(
+        pending, 0,
+        "the session waited on the read it abandoned instead of finishing its cleanup"
+    );
+    assert!(cleaned.load(Ordering::SeqCst), "the cleanup ran");
+}
+
 /// Scenario: Start an agent on an in-process host, hold the launch's session, stop that generation and let go of it, then start the launch again. The second agent runs as generation 2 on the same session, and the host is stopped only once its last generation and the hold are gone (PRD #2662 M3).
 #[test]
 fn a_held_session_starts_the_next_generation_on_the_same_host() {

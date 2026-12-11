@@ -1142,8 +1142,13 @@ impl LinkSession {
                     });
                 });
                 // Whatever else the run left (a pending relay), the session
-                // is over.
-                drop(runtime);
+                // is over. Let go of without waiting for its blocking pool
+                // (Qodo 4885862221's pattern): a Substrate token read on a
+                // stalled mount, which a suspend or a state question gave up
+                // on, cannot be cancelled, and dropping the runtime would wait
+                // for it, holding the session's end from the daemon's
+                // shutdown wait for as long as the mount stalls.
+                runtime.shutdown_background();
                 // Run here if no thread could be given to it, as before the
                 // runtime it no longer has.
                 run_cleanup();

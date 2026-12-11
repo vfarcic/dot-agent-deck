@@ -513,17 +513,18 @@ impl Connection {
     ///
     /// The token file is waited on for at most [`TOKEN_READ_LIMIT`]: this is
     /// for a caller with no deadline of its own (a provision, a suspend, a
-    /// resume). A caller that bounds the whole call itself uses
-    /// [`Self::control_by_caller_deadline`].
+    /// resume), and for the state question after a failed suspend, whose
+    /// deadline a wake may be waiting behind (Qodo 4885862233). The actor's
+    /// deletion at pane close uses [`Self::control_by_caller_deadline`].
     pub async fn control(&self) -> Result<Control, String> {
         self.control_reading(TokenWait::Limited).await
     }
 
-    /// [`Self::control`] for a caller that bounds the whole call with a
-    /// deadline of its own (the actor's deletion at pane close, under
-    /// [`DELETE_LIMIT`]; the state question after a failed suspend, under
-    /// [`super::control::CALL_TIMEOUT`]): the token file is waited on for as
-    /// long as that caller waits, not cut short at [`TOKEN_READ_LIMIT`].
+    /// [`Self::control`] for the actor's deletion at pane close, which
+    /// bounds the whole call with a deadline of its own ([`DELETE_LIMIT`])
+    /// and has no second attempt: the token file is waited on for as long as
+    /// that deadline allows, not cut short at [`TOKEN_READ_LIMIT`]. The state
+    /// question after a failed suspend keeps the cap (Qodo 4885862233).
     pub async fn control_by_caller_deadline(&self) -> Result<Control, String> {
         self.control_reading(TokenWait::CallersDeadline).await
     }
@@ -701,6 +702,30 @@ async fn poll_running(
         })
 }
 
+/// The delete a pane's cleanup ([`SubstrateTransport::cleanup`]) runs, on
+/// the connection the session made (`held`) or a new one, bounded by the
+/// cleanup's deadline rather than here.
+///
+/// Qodo 4885169770: the token file is waited on for as long as that deadline
+/// allows ([`Connection::control_by_caller_deadline`]), not cut short at
+/// [`TOKEN_READ_LIMIT`]: this is the actor's only deletion attempt.
+async fn delete_actor(
+    held: Option<Arc<Connection>>,
+    plan: &Plan,
+    actor: &str,
+) -> Result<(), String> {
+    let conn = match held {
+        Some(conn) => conn,
+        None => Arc::new(Connection::open(plan).await?),
+    };
+    let atespace = conn.resolved.atespace.clone();
+    let mut control = conn.control_by_caller_deadline().await?;
+    control
+        .delete_actor(&atespace, actor)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// PRD #2662 M4: how long a woken actor has to run again.
 pub const WAKE_LIMIT: Duration = Duration::from_secs(60);
 
@@ -721,6 +746,9 @@ pub struct SubstrateTransport {
     /// Set when the router refused the identity a dial used: the next
     /// [`LinkTransport::before_dial`] gets a fresh one.
     fresh_identity: AtomicBool,
+    /// How long the cleanup's delete may take: [`DELETE_LIMIT`], shortened
+    /// by the unit tests.
+    delete_limit: Duration,
 }
 
 struct Ready {
@@ -756,6 +784,7 @@ impl SubstrateTransport {
             attempted: Arc::new(AtomicBool::new(false)),
             session_key,
             fresh_identity: AtomicBool::new(false),
+            delete_limit: DELETE_LIMIT,
         })
     }
 
@@ -781,11 +810,18 @@ impl SubstrateTransport {
     /// thread only when no thread could be spawned for it), bounded by
     /// [`DELETE_LIMIT`]. When the start failed before the actor was asked
     /// for, there is nothing to delete and it does nothing.
+    ///
+    /// Qodo 4885862221: the limit bounds the cleanup's whole wall time, not
+    /// only the delete's future. A token read on a stalled mount cannot be
+    /// cancelled, and one started here runs on this cleanup's runtime's
+    /// blocking pool, which dropping the runtime would wait on for as long
+    /// as the read takes; the runtime is let go without waiting instead.
     pub fn cleanup(&self) -> Box<dyn FnOnce() + Send> {
         let conn = Arc::clone(&self.conn);
         let plan = self.plan.clone();
         let actor = self.actor.clone();
         let attempted = Arc::clone(&self.attempted);
+        let limit = self.delete_limit;
         Box::new(move || {
             if !attempted.load(Ordering::SeqCst) {
                 tracing::debug!(%actor, "substrate: no actor was created, nothing to delete");
@@ -804,21 +840,12 @@ impl SubstrateTransport {
             let held = conn.lock().unwrap_or_else(|e| e.into_inner()).clone();
             // The timeout is built inside `block_on`: a `tokio::time::Sleep`
             // made outside a runtime panics with "no reactor running".
-            let target = actor.clone();
-            let delete = async move {
-                let conn = match held {
-                    Some(conn) => conn,
-                    None => Arc::new(Connection::open(&plan).await?),
-                };
-                let atespace = conn.resolved.atespace.clone();
-                let mut control = conn.control_by_caller_deadline().await?;
-                control
-                    .delete_actor(&atespace, &target)
-                    .await
-                    .map_err(|e| e.to_string())
-            };
-            let outcome =
-                runtime.block_on(async { tokio::time::timeout(DELETE_LIMIT, delete).await });
+            let outcome = runtime.block_on(async {
+                tokio::time::timeout(limit, delete_actor(held, &plan, &actor)).await
+            });
+            // Not dropped: a drop waits for the blocking pool, where a token
+            // read on a stalled mount may still be running.
+            runtime.shutdown_background();
             match outcome {
                 Ok(Ok(())) => tracing::info!(%actor, "substrate: deleted the agent's actor"),
                 Ok(Err(e)) => {
@@ -887,6 +914,17 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
     /// leaves a running actor as it is) wakes it; any other state read is
     /// awake, and the link dials it. A state that cannot be read in time is
     /// unknown (audit A7-1): the link does not dial it, and asks again.
+    ///
+    /// Qodo 4885862233: the token file is waited on for at most
+    /// [`TOKEN_READ_LIMIT`], inside the question's own [`CALL_TIMEOUT`]. A
+    /// question held on a stalled mount for the whole call's limit would hold
+    /// a wake asked meanwhile for as long as the link waits on the first
+    /// question; given up at the token read's limit, the state is unknown
+    /// sooner, and a wake asked after that is not held behind the question
+    /// (its resume has the same capped token wait, then the link's
+    /// fallbacks).
+    ///
+    /// [`CALL_TIMEOUT`]: super::control::CALL_TIMEOUT
     fn asleep_after_failed_suspend(
         &self,
     ) -> BoxFuture<'_, crate::agent_link::transport::AfterFailedSuspend> {
@@ -894,7 +932,7 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
         Box::pin(async move {
             let read = async {
                 let ready = self.ready().await?;
-                let mut control = ready.conn.control_by_caller_deadline().await?;
+                let mut control = ready.conn.control().await?;
                 control
                     .actor_state(&ready.conn.resolved.atespace, &self.actor)
                     .await
@@ -1102,16 +1140,6 @@ mod tests {
     async fn transport_with_stalled_token(
         limit: Duration,
     ) -> (SubstrateTransport, std::sync::mpsc::Sender<()>) {
-        transport_with_stalled_token_at(limit, "127.0.0.1:1").await
-    }
-
-    /// [`transport_with_stalled_token`], with the control API at
-    /// `control_api`; the connection is also the one the pane's cleanup
-    /// holds, and the actor counts as asked for.
-    async fn transport_with_stalled_token_at(
-        limit: Duration,
-        control_api: &str,
-    ) -> (SubstrateTransport, std::sync::mpsc::Sender<()>) {
         let (unstall, stalled) = std::sync::mpsc::channel::<()>();
         let stalled = std::sync::Mutex::new(stalled);
         let token = TokenRead::reading_with(
@@ -1125,6 +1153,45 @@ mod tests {
             }),
         )
         .limited_to(limit);
+        (transport_reading(token, "127.0.0.1:1").await, unstall)
+    }
+
+    /// A token file whose read says it started (on `entered`) from inside
+    /// the read, then is held until `release` sends or is dropped, and gives
+    /// up after `limit`: the test decides when the file answers, and knows
+    /// the read is under way, without a timer of its own.
+    struct HeldToken {
+        token: TokenRead,
+        entered: std::sync::mpsc::Receiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+    }
+
+    fn held_token(limit: Duration) -> HeldToken {
+        let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let entered_tx = std::sync::Mutex::new(entered_tx);
+        let held = std::sync::Mutex::new(held);
+        let token = TokenRead::reading_with(
+            "/token".into(),
+            Arc::new(move |_: &std::path::Path| {
+                let _ = entered_tx.lock().unwrap().send(());
+                let _ = held.lock().unwrap().recv();
+                Ok(b"token".to_vec())
+            }),
+        )
+        .limited_to(limit);
+        HeldToken {
+            token,
+            entered,
+            release,
+        }
+    }
+
+    /// A transport whose connection is made, reading the control API token
+    /// with `token` and reaching the control API at `control_api`; the
+    /// connection is also the one the pane's cleanup holds, and the actor
+    /// counts as asked for.
+    async fn transport_reading(token: TokenRead, control_api: &str) -> SubstrateTransport {
         let kube = KubeClient::connect(&kube::KubeconfigContext {
             context: "c".into(),
             server: "https://127.0.0.1:1".into(),
@@ -1172,39 +1239,151 @@ mod tests {
             identity: tokio::sync::Mutex::new(None),
         });
         assert!(transport.ready.set(Ok(ready)).is_ok());
-        (transport, unstall)
+        transport
     }
 
-    /// Scenario: A pane whose agent runs in Substrate is closed while the control API token's file is slow: it becomes readable after the token read's own limit but well inside the deletion's deadline. The deletion waits for it and goes on to reach the control API to delete the actor, instead of giving up at the token read's limit and leaving the actor allocated (Qodo 4885169770).
-    #[test]
-    fn a_pane_closed_while_the_token_file_is_slow_still_reaches_the_control_api() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (transport, unstall) = runtime.block_on(transport_with_stalled_token_at(
-            Duration::from_millis(200),
-            &address,
-        ));
-        let cleanup = transport.cleanup();
-        let (reached, reached_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // The first connection is the deletion's; dropping it fails its
-            // TLS handshake, which ends the cleanup.
-            if let Ok((conn, _)) = listener.accept() {
-                let _ = reached.send(());
-                drop(conn);
+    /// A control API endpoint that records whether anything connected to
+    /// it, accepting until a connection comes, its deadline passes or it is
+    /// dropped; dropping it (a failing test included) stops and joins it.
+    struct Endpoint {
+        address: String,
+        stop: Arc<AtomicBool>,
+        accepting: Option<std::thread::JoinHandle<bool>>,
+    }
+
+    impl Endpoint {
+        fn start(deadline: Duration) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let stop = Arc::new(AtomicBool::new(false));
+            let accepting = std::thread::spawn({
+                let stop = Arc::clone(&stop);
+                move || {
+                    let until = Instant::now() + deadline;
+                    while Instant::now() < until && !stop.load(Ordering::SeqCst) {
+                        match listener.accept() {
+                            // Dropping the connection fails the caller's TLS
+                            // handshake, which ends its call.
+                            Ok((conn, _)) => {
+                                drop(conn);
+                                return true;
+                            }
+                            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                        }
+                    }
+                    false
+                }
+            });
+            Self {
+                address,
+                stop,
+                accepting: Some(accepting),
             }
-        });
-        std::thread::spawn(move || {
-            // Readable after the token read's limit, inside DELETE_LIMIT.
-            std::thread::sleep(Duration::from_millis(800));
-            let _ = unstall.send(());
-        });
-        let started = Instant::now();
-        cleanup();
+        }
+
+        /// Whether anything connected, waiting for the endpoint's deadline.
+        fn reached(mut self) -> bool {
+            self.accepting
+                .take()
+                .map(|accepting| accepting.join().unwrap_or(false))
+                .unwrap_or(false)
+        }
+    }
+
+    impl Drop for Endpoint {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(accepting) = self.accepting.take() {
+                let _ = accepting.join();
+            }
+        }
+    }
+
+    /// Scenario: A pane whose agent runs in Substrate is closed while the control API token's file is slow. The token read is held by the test, which knows it started; a capped token wait on the same file gives up at its limit while the read is held, the deletion, well past that limit, is still waiting, and once the file answers the deletion goes on to reach the control API, instead of giving up at the token read's limit and leaving the actor allocated (Qodo 4885169770, 4885862242).
+    #[tokio::test(start_paused = true)]
+    async fn a_pane_closed_while_the_token_file_is_slow_still_reaches_the_control_api() {
+        let endpoint = Endpoint::start(Duration::from_secs(30));
+        let limit = Duration::from_millis(200);
+        let HeldToken {
+            token,
+            entered,
+            release,
+        } = held_token(limit);
+        let transport = transport_reading(token, &endpoint.address).await;
+        let conn = transport.conn.lock().unwrap().clone().unwrap();
+        let delete = delete_actor(Some(Arc::clone(&conn)), &transport.plan, &transport.actor);
+        tokio::pin!(delete);
+
+        // The deletion starts the token read, which says so from inside it.
+        assert!(futures_util::poll!(&mut delete).is_pending());
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the deletion never started the token read");
+
+        // A capped wait on the same file gives up at its limit, the read
+        // still held. The clock moves only when the test moves it: a paused
+        // clock does not advance by itself while a blocking read runs.
+        let capped = conn.control();
+        tokio::pin!(capped);
+        assert!(futures_util::poll!(&mut capped).is_pending());
+        tokio::time::advance(limit).await;
+        let why = match futures_util::poll!(&mut capped) {
+            std::task::Poll::Ready(Err(why)) => why,
+            std::task::Poll::Ready(Ok(_)) => panic!("the held token read answered"),
+            std::task::Poll::Pending => panic!("the capped wait outlived its limit"),
+        };
+        assert!(why.contains("in time"), "{why}");
+
+        // Well past the token read's limit, the deletion still waits.
+        tokio::time::advance(limit * 10).await;
         assert!(
-            reached_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
-            "the deletion gave up on the slow token file and never reached the control API (it ended after {:?})",
+            futures_util::poll!(&mut delete).is_pending(),
+            "the deletion gave up on the slow token file at the token read's limit"
+        );
+
+        // Once the file answers, the deletion reaches the control API.
+        tokio::time::resume();
+        release.send(()).expect("release the token read");
+        let ended = tokio::time::timeout(Duration::from_secs(20), delete)
+            .await
+            .is_ok();
+        let reached = endpoint.reached();
+        assert!(
+            ended,
+            "the deletion did not end once the token file answered"
+        );
+        assert!(reached, "the deletion never reached the control API");
+    }
+
+    /// Scenario: A pane whose agent runs in Substrate is closed while the control API token's file sits on a mount that never answers. The cleanup's token read starts and stays held, and the cleanup returns once its deadline passes, instead of waiting on that unfinished read for as long as the mount stalls (Qodo 4885862221).
+    #[test]
+    fn a_pane_closed_while_the_token_file_never_answers_ends_at_its_deadline() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let HeldToken {
+            token,
+            entered,
+            release,
+        } = held_token(TOKEN_READ_LIMIT);
+        let mut transport = runtime.block_on(transport_reading(token, "127.0.0.1:1"));
+        let limit = Duration::from_millis(300);
+        transport.delete_limit = limit;
+        let cleanup = transport.cleanup();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            cleanup();
+            let _ = done.send(());
+        });
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the cleanup never started the token read");
+        let started = Instant::now();
+        let ended = finished.recv_timeout(limit + Duration::from_secs(3));
+        // Held until here: a cleanup that waits on the read ends only now.
+        drop(release);
+        assert!(
+            ended.is_ok(),
+            "the cleanup waited on the held token read past its deadline ({:?})",
             started.elapsed()
         );
         drop(runtime);
@@ -1235,6 +1414,26 @@ mod tests {
         .expect("the suspend hung on the token file")
         .expect_err("the suspend succeeded");
         assert!(why.contains("token file"), "{why}");
+    }
+
+    /// Scenario: An idle agent in Substrate failed to suspend, and whether it is asleep is asked while the control API token's file sits on a stalled mount. The question gives up on the file at the token read's limit and answers that the state is unknown, instead of spending the control call's whole limit on the file, so a wake asked after that limit is not held behind the question (Qodo 4885862233).
+    #[tokio::test]
+    async fn the_state_question_after_a_failed_suspend_gives_up_on_a_stalled_token_file_at_its_limit()
+     {
+        use crate::agent_link::transport::{AfterFailedSuspend, Sleeper};
+        let limit = Duration::from_millis(200);
+        let (transport, _unstall) = transport_with_stalled_token(limit).await;
+        let asked = Instant::now();
+        let after = transport.asleep_after_failed_suspend().await;
+        let took = asked.elapsed();
+        assert_eq!(after, AfterFailedSuspend::Unknown);
+        // Far under the control call's limit (15 s), with room for a loaded
+        // runner above the token read's 200 ms.
+        assert!(
+            took < Duration::from_secs(5),
+            "the question waited {took:?} on the stalled token file, past the token read's limit of {limit:?} (the control call's limit is {:?})",
+            super::super::control::CALL_TIMEOUT
+        );
     }
 
     /// States read by a closure that returns each read's future.
