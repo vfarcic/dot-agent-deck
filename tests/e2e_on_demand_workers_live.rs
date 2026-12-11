@@ -9,13 +9,37 @@ mod inbox_view;
 use common::TuiDeck;
 use dot_agent_deck::agent_pty::{AgentRecord, TabMembership};
 use spec::spec;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ORCHESTRATION: &str = "on-demand-live";
 const SENTINEL: &str = "on-demand-012-sentinel-6e91b4.txt";
 const CONTENT: &str = "ON_DEMAND_012_REAL_WORKER_6E91B4";
 const REPORT: &str = "Created on-demand-012-sentinel-6e91b4.txt";
-const WAIT: Duration = Duration::from_secs(180);
+const WAIT: Duration = Duration::from_secs(45);
+// Leave room for failure diagnostics and teardown before nextest's 180s kill.
+const TOTAL_WAIT: Duration = Duration::from_secs(140);
+
+fn wait_for(deck: &TuiDeck, deadline: Instant, phase: &str, predicate: impl Fn() -> bool) {
+    let timeout = WAIT.min(deadline.saturating_duration_since(Instant::now()));
+    let started = Instant::now();
+    eprintln!("[on-demand-live] phase: {phase} (budget {timeout:?})");
+    assert!(
+        common::wait_until(timeout, predicate),
+        "on-demand live phase {phase:?} timed out after {timeout:?}\nInbox: {:#?}\nGrid:\n{}",
+        inbox_view::all_messages(deck.attach_socket_path()),
+        deck.snapshot_grid()
+    );
+    eprintln!(
+        "[on-demand-live] {phase} completed in {:?}",
+        started.elapsed()
+    );
+}
+
+fn wait_grid(deck: &TuiDeck, deadline: Instant, phase: &str, needle: &str) {
+    wait_for(deck, deadline, phase, || {
+        deck.snapshot_grid().contains(needle)
+    });
+}
 
 fn role(deck: &TuiDeck, wanted: &str) -> Option<AgentRecord> {
     common::agent_records_on(deck.attach_socket_path())
@@ -31,13 +55,9 @@ fn release(deck: &TuiDeck, step: &str) {
     std::fs::write(deck.workdir().join(step), "go\n").expect("release orchestrator step");
 }
 
-fn wait_step(deck: &TuiDeck, step: &str) -> String {
+fn wait_step(deck: &TuiDeck, deadline: Instant, step: &str) -> String {
     let result = deck.workdir().join(format!("{step}.rc"));
-    assert!(
-        common::wait_for_path(&result, WAIT),
-        "orchestrator step {step} never completed\n{}",
-        deck.snapshot_grid()
-    );
+    wait_for(deck, deadline, step, || result.exists());
     let output = std::fs::read_to_string(deck.workdir().join(format!("{step}.out")))
         .expect("read real CLI output");
     assert_eq!(
@@ -54,6 +74,7 @@ fn wait_step(deck: &TuiDeck, step: &str) -> String {
 #[spec("orchestration/on-demand/012")]
 fn on_demand_012_a_real_interactive_worker_reports_and_closes() {
     skip_unless!(common::check_claude_available());
+    let deadline = Instant::now() + TOTAL_WAIT;
     let deck = TuiDeck::builder()
         .with_pty_size(200, 55)
         .with_imported_claude_credentials()
@@ -61,7 +82,7 @@ fn on_demand_012_a_real_interactive_worker_reports_and_closes() {
         .with_env("PATH", common::path_with_binary_dir())
         .with_env("DOT_AGENT_DECK_WORKER_RESPONSE_TIMEOUT_MS", "0")
         .launch_with_fixture("minimal");
-    deck.wait_for_string("No active agents");
+    wait_grid(&deck, deadline, "dashboard ready", "No active agents");
     let config = format!(
         "[[orchestrations]]\nname = {ORCHESTRATION:?}\non_demand = true\n\n\
          [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh ./orchestrator-live.sh\"\nstart = true\n\n\
@@ -102,37 +123,31 @@ exec cat
     .unwrap();
     deck.approve_project_trust(deck.workdir());
     deck.send_keys(b"\x0e");
-    deck.wait_for_string("Select Directory");
+    wait_grid(&deck, deadline, "directory picker", "Select Directory");
     deck.send_keys(b" ");
-    deck.wait_for_string("No mode");
+    wait_grid(&deck, deadline, "mode picker", "No mode");
     deck.send_keys(b"\x1b[C\r\r");
-    deck.wait_for_string("ON_DEMAND_LIVE_ORCHESTRATOR_READY");
+    wait_grid(
+        &deck,
+        deadline,
+        "orchestrator ready",
+        "ON_DEMAND_LIVE_ORCHESTRATOR_READY",
+    );
     assert!(role(&deck, "worker-1").is_none());
     release(&deck, "delegate-now");
-    wait_step(&deck, "delegate-now");
-    assert!(
-        deck.wait_for_grid_predicate_within(WAIT, |grid| {
-            grid.lines().any(|line| {
-                line.contains("· worker-1")
-                    && (line.contains("Thinking") || line.contains("Working"))
-            })
-        }),
-        "a real worker must visibly work in its instance card\n{}",
-        deck.snapshot_grid()
-    );
+    wait_step(&deck, deadline, "delegate-now");
+    wait_for(&deck, deadline, "worker visibly working", || {
+        deck.snapshot_grid().lines().any(|line| {
+            line.contains("· worker-1") && (line.contains("Thinking") || line.contains("Working"))
+        })
+    });
     let worker = role(&deck, "worker-1").expect("delegated worker instance");
     let (col, row) = deck.wait_for_in_grid("worker-1");
     deck.click(col, row);
-    assert!(
-        deck.wait_for_grid_string_within("Claude Code v", WAIT),
-        "the instance must contain interactive Claude, not a print-mode command\n{}",
-        deck.snapshot_grid()
-    );
-    assert!(
-        common::wait_for_path(&deck.workdir().join(SENTINEL), WAIT),
-        "interactive Haiku did not create its sentinel\n{}",
-        deck.snapshot_grid()
-    );
+    wait_grid(&deck, deadline, "interactive Claude pane", "Claude Code v");
+    wait_for(&deck, deadline, "sentinel created", || {
+        deck.workdir().join(SENTINEL).exists()
+    });
     assert_eq!(
         std::fs::read_to_string(deck.workdir().join(SENTINEL))
             .unwrap()
@@ -141,8 +156,11 @@ exec cat
     );
     let orchestrator = role(&deck, "orchestrator").expect("live orchestrator");
     let pane = orchestrator.pane_id_env.as_deref().unwrap();
-    assert!(
-        common::wait_until(WAIT, || {
+    wait_for(
+        &deck,
+        deadline,
+        "worker report in orchestrator inbox",
+        || {
             inbox_view::messages(deck.attach_socket_path(), pane)
                 .iter()
                 .any(|message| {
@@ -152,44 +170,35 @@ exec cat
                             .as_deref()
                             .is_some_and(|text| text.contains(REPORT) && text.contains("worker-1"))
                 })
-        }),
-        "the orchestrator must receive the real worker's named report\nInbox:\n{}\nGrid:\n{}",
-        inbox_view::text(deck.attach_socket_path(), pane),
-        deck.snapshot_grid()
+        },
     );
     release(&deck, "report-now");
-    let report = wait_step(&deck, "report-now");
+    let report = wait_step(&deck, deadline, "report-now");
     assert!(
         report.contains(REPORT) && report.contains("worker-1"),
         "{report}"
     );
     release(&deck, "list-now");
-    let output = wait_step(&deck, "list-now");
+    let output = wait_step(&deck, deadline, "list-now");
     let listed: serde_json::Value = serde_json::from_str(&output).expect("JSON instance list");
     assert_eq!(listed.as_array().unwrap().len(), 1, "{output}");
     assert_eq!(listed[0]["name"], "worker-1", "{output}");
     assert_eq!(listed[0]["state"], "idle", "{output}");
-    assert!(
-        deck.wait_for_grid_predicate_within(WAIT, |grid| grid
+    wait_for(&deck, deadline, "worker visibly idle", || {
+        deck.snapshot_grid()
             .lines()
-            .any(|line| { line.contains("· worker-1") && line.contains("Idle") })),
-        "the completed interactive worker must visibly become Idle\n{}",
-        deck.snapshot_grid()
-    );
+            .any(|line| line.contains("· worker-1") && line.contains("Idle"))
+    });
     release(&deck, "close-now");
-    wait_step(&deck, "close-now");
-    assert!(
-        common::wait_until(WAIT, || {
-            !common::agent_records_on(deck.attach_socket_path())
-                .iter()
-                .any(|record| record.id == worker.id)
-                && !deck.snapshot_grid().contains("· worker-1 ")
-        }),
-        "instance close must remove the real worker and its card\n{}",
-        deck.snapshot_grid()
-    );
+    wait_step(&deck, deadline, "close-now");
+    wait_for(&deck, deadline, "worker agent and card removed", || {
+        !common::agent_records_on(deck.attach_socket_path())
+            .iter()
+            .any(|record| record.id == worker.id)
+            && !deck.snapshot_grid().contains("· worker-1 ")
+    });
     release(&deck, "final-list-now");
-    let output = wait_step(&deck, "final-list-now");
+    let output = wait_step(&deck, deadline, "final-list-now");
     let listed: serde_json::Value = serde_json::from_str(&output).unwrap();
     assert_eq!(listed, serde_json::json!([]));
     assert!(role(&deck, "orchestrator").is_some());
