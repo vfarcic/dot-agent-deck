@@ -1109,3 +1109,19 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = 'binary(e2e_antigravity_live)'
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+# PRD #2662 M5a fix 2: `tests/e2e_substrate_kind.rs`'s tests each start a real
+# Substrate actor in the KinD cluster, and `scripts/substrate-kind.sh` gives
+# that cluster a WorkerPool of two workers (`DAD_SUBSTRATE_KIND_WORKERS`). Run
+# side by side, the four tests asked for more actors than the pool holds, and
+# the cluster refused the late ones at once ("the cluster has no room for the
+# agent"), so kind_002 and kind_004 then waited out 300 s for a pane that
+# never came (2026-12-11, a QUIET machine). They passed together before only
+# when kind_001 finished in time to free its worker. The cap is the pool's
+# limit, not a mask over a test defect: one at a time fits any pool.
+[test-groups]
+substrate-kind = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(e2e_substrate_kind)'
+test-group = 'substrate-kind'
