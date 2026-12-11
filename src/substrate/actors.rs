@@ -383,6 +383,9 @@ pub struct Connection {
     anthropic_secret: Option<String>,
 }
 
+/// How long a caller waits for the control API token's file (review R10-1).
+pub const TOKEN_READ_LIMIT: Duration = Duration::from_secs(5);
+
 /// What reads a token file: [`kube::read_regular_file`], or a test's stand-in.
 type ReadFile = Arc<dyn Fn(&std::path::Path) -> std::io::Result<Vec<u8>> + Send + Sync>;
 
@@ -397,6 +400,7 @@ type ReadFile = Arc<dyn Fn(&std::path::Path) -> std::io::Result<Vec<u8>> + Send 
 struct TokenRead {
     path: std::path::PathBuf,
     read_file: ReadFile,
+    limit: Duration,
     in_flight: tokio::sync::Mutex<Option<tokio::task::JoinHandle<std::io::Result<Vec<u8>>>>>,
 }
 
@@ -414,12 +418,33 @@ impl TokenRead {
         Self {
             path,
             read_file,
+            limit: TOKEN_READ_LIMIT,
             in_flight: tokio::sync::Mutex::new(None),
         }
     }
 
-    /// The file's bytes: the read in flight's, or a new read's.
+    /// This read, giving up after `limit` instead of [`TOKEN_READ_LIMIT`].
+    #[cfg(test)]
+    fn limited_to(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// The file's bytes: the read in flight's, or a new read's, waited on for
+    /// at most the read's limit.
+    ///
+    /// Review R10-1: a caller with no deadline of its own (a suspend, a
+    /// resume) gets an ordinary error from a stalled mount instead of
+    /// waiting on it for good, so the link's own handling of a control
+    /// plane it cannot reach takes over. Giving up keeps the read in flight,
+    /// as a caller giving up does.
     async fn read(&self) -> Result<Vec<u8>, String> {
+        tokio::time::timeout(self.limit, self.read_unbounded())
+            .await
+            .map_err(|_| "the token file was not read in time".to_string())?
+    }
+
+    async fn read_unbounded(&self) -> Result<Vec<u8>, String> {
         let mut in_flight = self.in_flight.lock().await;
         let read = in_flight.get_or_insert_with(|| {
             let path = self.path.clone();
@@ -988,6 +1013,146 @@ mod tests {
         );
         assert_eq!(read.read().await.unwrap(), b"token-2", "a fresh read");
         assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// Scenario: The control API token's file sits on a mount that stalls. Each read gives up by itself at its limit, with no deadline of its caller's, and says the file was not read in time; the stalled read is still the only one started, and its answer is taken once the mount recovers (review R10-1, audit A8-1).
+    #[tokio::test]
+    async fn a_stalled_token_read_gives_up_at_its_own_limit_and_is_kept() {
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (unstall, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = Arc::new(std::sync::Mutex::new(stalled));
+        let read = TokenRead::reading_with("/token".into(), {
+            let started = Arc::clone(&started);
+            Arc::new(move |_: &std::path::Path| {
+                let n = started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if n == 1 {
+                    let _ = stalled
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(30));
+                }
+                Ok(format!("token-{n}").into_bytes())
+            })
+        })
+        .limited_to(Duration::from_millis(100));
+
+        for _ in 0..3 {
+            let why = tokio::time::timeout(Duration::from_secs(5), read.read())
+                .await
+                .expect("the read waited past its own limit")
+                .expect_err("the stalled read answered");
+            assert!(why.contains("in time"), "{why}");
+        }
+        assert_eq!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a read was started while one was still stalled"
+        );
+
+        unstall.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let kept = loop {
+            match read.read().await {
+                Ok(bytes) => break bytes,
+                Err(_) => assert!(Instant::now() < deadline, "the kept read never answered"),
+            }
+        };
+        assert_eq!(kept, b"token-1", "the kept read's answer");
+        assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A transport whose connection is made, with a control API token file
+    /// whose read stalls until the returned sender sends or is dropped, and
+    /// gives up after `limit`.
+    async fn transport_with_stalled_token(
+        limit: Duration,
+    ) -> (SubstrateTransport, std::sync::mpsc::Sender<()>) {
+        let (unstall, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = std::sync::Mutex::new(stalled);
+        let token = TokenRead::reading_with(
+            "/token".into(),
+            Arc::new(move |_: &std::path::Path| {
+                let _ = stalled
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30));
+                Ok(b"token".to_vec())
+            }),
+        )
+        .limited_to(limit);
+        let kube = KubeClient::connect(&kube::KubeconfigContext {
+            context: "c".into(),
+            server: "https://127.0.0.1:1".into(),
+            ca_pem: None,
+            credential: kube::Credential::None,
+        })
+        .await
+        .unwrap();
+        let conn = Arc::new(Connection {
+            resolved: Resolved {
+                control_api: Some("127.0.0.1:1".into()),
+                router: None,
+                kubeconfig: None,
+                context: None,
+                token_file: Some("/token".into()),
+                atespace: "deck".into(),
+                image: Some(IMAGE.into()),
+                cpu_millicores: 1000,
+                memory_bytes: 1 << 30,
+                disk_bytes: 1 << 30,
+            },
+            kube,
+            ca: Vec::new(),
+            token_file: Some(token),
+            anthropic_secret: None,
+        });
+        let transport = SubstrateTransport::new(Plan {
+            settings: SubstrateSettings {
+                image: Some(IMAGE.into()),
+                ..SubstrateSettings::default()
+            },
+            deck_id: "deck".into(),
+            env: CheckEnv {
+                home: None,
+                kubeconfig_env: None,
+            },
+            pane: "1".into(),
+            anthropic_key: false,
+        })
+        .unwrap();
+        let ready = Arc::new(Ready {
+            conn,
+            identity: tokio::sync::Mutex::new(None),
+        });
+        assert!(transport.ready.set(Ok(ready)).is_ok());
+        (transport, unstall)
+    }
+
+    /// Scenario: An agent in Substrate is woken while the control API token's file sits on a stalled mount. The resume fails within the token read's limit, saying the token file was not read in time, instead of hanging before the wake's own limit, so the link's fallbacks (an attach through the router, a retried wake) can run (review R10-1).
+    #[tokio::test]
+    async fn a_resume_with_a_stalled_token_file_fails_instead_of_hanging() {
+        use crate::agent_link::transport::Sleeper;
+        let (transport, _unstall) = transport_with_stalled_token(Duration::from_millis(200)).await;
+        let why = tokio::time::timeout(Duration::from_secs(10), transport.resume())
+            .await
+            .expect("the resume hung on the token file")
+            .expect_err("the resume succeeded");
+        assert!(why.contains("token file"), "{why}");
+    }
+
+    /// Scenario: An idle agent in Substrate is put to sleep while the control API token's file sits on a stalled mount. The suspend fails within the token read's limit, saying the token file was not read in time, instead of leaving the agent suspending for good (review R10-1).
+    #[tokio::test]
+    async fn a_suspend_with_a_stalled_token_file_fails_instead_of_hanging() {
+        use crate::agent_link::transport::{Sleeper, SuspendHint};
+        let (transport, _unstall) = transport_with_stalled_token(Duration::from_millis(200)).await;
+        let why = tokio::time::timeout(
+            Duration::from_secs(10),
+            transport.suspend(SuspendHint::default()),
+        )
+        .await
+        .expect("the suspend hung on the token file")
+        .expect_err("the suspend succeeded");
+        assert!(why.contains("token file"), "{why}");
     }
 
     /// States read by a closure that returns each read's future.

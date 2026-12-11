@@ -1753,7 +1753,17 @@ impl Core {
                                 tracing::info!(why, host = %self.transport.describe(), "agent link: the agent could not be resumed, but its host was reached");
                                 return Slept::Attached(Box::new(conn));
                             }
-                            Err(ConnectError::Retry(e) | ConnectError::Fatal(e)) => {
+                            // Review R10-2 / audit A9-1: a host that refused
+                            // for good (restarted, so the agent is gone, or
+                            // refusing this session) ends the session, as an
+                            // ordinary attach's refusal does; a wake cannot
+                            // bring it back.
+                            Err(ConnectError::Fatal(e)) => {
+                                tracing::warn!(why = e, host = %self.transport.describe(), "agent link: refused for good");
+                                self.fail_for_good(&e);
+                                return Slept::Stop;
+                            }
+                            Err(ConnectError::Retry(e)) => {
                                 tracing::debug!(why = e, host = %self.transport.describe(), "agent link: the agent's host could not be reached either");
                             }
                         }

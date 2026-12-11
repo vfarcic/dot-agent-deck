@@ -2281,6 +2281,9 @@ struct CountingDials {
     /// While set, every dial is refused, as a router that cannot reach the
     /// host would refuse it.
     refuse: AtomicBool,
+    /// While set, every dial goes to this host instead, as a router reaching
+    /// an actor whose host was replaced would.
+    elsewhere: std::sync::Mutex<Option<DirectTransport>>,
 }
 
 impl crate::agent_link::transport::LinkTransport for CountingDials {
@@ -2298,6 +2301,9 @@ impl crate::agent_link::transport::LinkTransport for CountingDials {
                     "the router cannot reach the host",
                 ))
             });
+        }
+        if let Some(other) = self.elsewhere.lock().unwrap().clone() {
+            return Box::pin(async move { other.dial().await });
         }
         self.inner.dial()
     }
@@ -2317,6 +2323,7 @@ fn sleeping_launch(
         inner: DirectTransport::Unix(served.socket.clone()),
         dials: std::sync::atomic::AtomicUsize::new(0),
         refuse: AtomicBool::new(false),
+        elsewhere: std::sync::Mutex::new(None),
     });
     let cleaned = Arc::clone(cleaned);
     let launch = RemoteLaunch::new(
@@ -3040,6 +3047,63 @@ fn a_wake_that_neither_the_control_plane_nor_the_router_can_perform_fails_and_is
     wait_link(&launch, LinkState::Connected);
     assert_eq!(launch.wake_error(), None);
     drop((child, writer, reader));
+}
+
+/// Scenario: An agent on an in-process host is put to sleep after the deck lost its control endpoint, so the suspend errs and whether the host is asleep cannot be read; meanwhile the host restarts, losing the agent. A wake's resume fails and its one attach through the router reaches the restarted host: the link reads failed with the restart as its reason, the agent's generation ends, and nothing retries the wake (review R10-2, audit A9-1).
+#[test]
+fn a_wake_that_reaches_a_restarted_host_through_the_router_fails_for_good() {
+    use super::{LinkState, WakeTrigger};
+    use crate::agent_link::transport::AfterFailedSuspend;
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        mut child,
+        writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    let gone = "Unavailable: the control endpoint cannot be reached".to_string();
+    *sleeper.fail_suspend.lock().unwrap() = Some(gone.clone());
+    *sleeper.fail_resume.lock().unwrap() = Some(gone);
+    sleeper.answer_after_failed_suspend(AfterFailedSuspend::Unknown);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+    wait_calls(&sleeper, "reconcile", 2);
+
+    // The host restarts: the router now reaches a host with another boot.
+    let restarted = serve_host();
+    *transport.elsewhere.lock().unwrap() = Some(DirectTransport::Unix(restarted.socket.clone()));
+    let dials = transport.dials.load(Ordering::SeqCst);
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::Failed);
+    assert_eq!(sleeper.count("resume"), 1);
+    assert_eq!(transport.dials.load(Ordering::SeqCst), dials + 1);
+
+    // The agent's generation ends with the restart's reason.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the generation never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).unwrap();
+    seen.push_str(&String::from_utf8_lossy(&rest));
+    assert!(seen.contains("restarted"), "{seen}");
+
+    // Nothing retries: no resume, no dial, past the wake backoff.
+    launch.wake(WakeTrigger::Person);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(sleeper.count("resume"), 1, "a failed session is not woken");
+    assert_eq!(transport.dials.load(Ordering::SeqCst), dials + 1);
+    assert_eq!(launch.link_state(), LinkState::Failed);
+    drop((child, writer, reader, restarted));
 }
 
 /// Scenario: An agent on an in-process host is put to sleep, its suspend errs, and the question that follows (whether the host is asleep anyway) hangs, as a stalled control plane's would. The link dials nothing while it hangs; a person shows the pane meanwhile, and the wake goes ahead within the bounded wait: the host is resumed and reconnected without the question's answer (Qodo finding 4884343857, review R9-4).
