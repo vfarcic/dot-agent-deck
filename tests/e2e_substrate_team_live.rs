@@ -17,14 +17,14 @@ const SENTINEL: &str = "substrate-team-haiku-2662-e4b7c9.txt";
 const NONCE: &str = "SUBSTRATE_TEAM_HAIKU_E4B7C9";
 const TURN: Duration = Duration::from_secs(180);
 
-/// Scenario: Attach the TUI to a local shell orchestrator and a configured Substrate worker hosted over the direct link, using the developer's scratch OAuth login and interactive Claude Haiku. Delegate a directive to write a unique sentinel and report work-done; the worker's pane and card show Substrate, Claude visibly works and returns to Idle, and the orchestrator reads the correlated report. No cluster or API key is used.
+/// Scenario: Attach the TUI to a local shell orchestrator and a configured Substrate worker hosted over the direct link, using the developer's scratch OAuth login and interactive Claude Haiku. Delegate a directive to write a unique sentinel and report work-done with a descriptive summary rather than the file's nonce; the worker's pane and card show Substrate, Claude visibly works and returns to Idle, and the orchestrator reads the correlated report. No cluster or API key is used.
 #[spec("substrate/live/002")]
 #[test]
 fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
     haiku_delegate(false);
 }
 
-/// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. A local orchestrator delegates a directive that wakes Haiku to write a unique sentinel and report correlated work-done. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
+/// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. A local orchestrator delegates a directive that wakes Haiku to write a unique sentinel and report correlated work-done with a descriptive summary rather than the file's nonce. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
 // Linux only, as `tests/e2e_substrate_sleep.rs` is: the stand-in host
 // reads its process table from `/proc`.
 #[cfg(target_os = "linux")]
@@ -134,7 +134,7 @@ fn haiku_delegate(sleepy: bool) {
         (SENTINEL, NONCE)
     };
     let directive = format!(
-        "Use Bash to write exactly {nonce} followed by a newline to {}/{sentinel}. Then run the dot-agent-deck work-done command with --task-id set to this deck message id and --task {nonce}. Do not edit any other file. End your turn after reporting completion.",
+        "Use Bash to write exactly {nonce} followed by a newline to {}/{sentinel}. Then run the dot-agent-deck work-done command with --task-id set to this deck message id and --task 'Completed the sentinel task'. The report summary must not contain the file's nonce. Do not edit any other file. End your turn after reporting completion.",
         deck.workdir().display()
     );
     let boundary = deck.stream_text().len();
