@@ -1,6 +1,6 @@
 # On-demand workers
 
-With `on_demand = true` on a DOT Deck (`dot-agent-deck`) orchestration, opening it starts only the orchestrator, and each task the orchestrator sends to a role starts a new worker for it, an **instance** named `<role>-<N>` such as `reviewer-2`. Two tasks for one role run side by side in two instances, and an instance stays open for follow-ups until the orchestrator closes it. The mode is off by default; turn it on with one line in `.dot-agent-deck.toml`.
+With `on_demand = true` on a DOT Deck (`dot-agent-deck`) orchestration, opening it starts only the orchestrator, and each task the orchestrator sends to a role starts a new worker for it, an **instance** named `<role>-<N>` such as `reviewer-2`. Two tasks for one role run side by side in two instances, and an instance stays open for follow-ups until it is closed, by the orchestrator or by you. The mode is off by default; turn it on with one line in `.dot-agent-deck.toml`.
 
 **On-demand workers will become the default in a later release.** To keep today's behaviour, where opening an orchestration starts every role and each role has one worker, set `on_demand = false` on the orchestration now.
 
