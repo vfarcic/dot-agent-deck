@@ -7449,12 +7449,13 @@ pub(crate) fn strip_substrate_env(env: &mut Vec<(String, String)>) {
     #[cfg(unix)]
     {
         use crate::substrate::actors;
-        let placeholder = actors::placeholder_key();
         env.retain(|(k, v)| {
             k != "DOT_AGENT_DECK_E2E_RUNS_IN"
                 && !(actors::TRUST_ENV.contains(&k.as_str()) && v == actors::TRUST_BUNDLE_FILE)
-                && !(k == "ANTHROPIC_API_KEY" && *v == placeholder)
         });
+        // PRD #2662 M5a (design finding 8): by prefix, since each placeholder
+        // is random and a fresh one never equals the one the agent was given.
+        crate::substrate::credentials::strip_placeholders(env);
     }
     #[cfg(not(unix))]
     env.retain(|(k, _)| k != "DOT_AGENT_DECK_E2E_RUNS_IN");
@@ -7494,17 +7495,18 @@ fn substrate_placement_blocking(
             .find(|(k, _)| k == "DOT_AGENT_DECK_PANE_ID")
             .map(|(_, v)| v.clone())
             .unwrap_or_else(|| "agent".to_string());
-        // Only Claude Code gets the key, and only through the gateway: the
-        // agent holds a placeholder the gateway replaces.
+        // PRD #2662 M5a: each credential the agent reads reaches it only
+        // through the gateway; the agent holds placeholders the gateway
+        // replaces ([`crate::substrate::credentials`]).
         let agent_type = agent_type.or_else(|| crate::event::AgentType::from_command(command));
-        let anthropic_key = agent_type == Some(crate::event::AgentType::ClaudeCode)
-            && settings.anthropic_key_secret.is_some();
+        let credentials = crate::substrate::credentials::granted(agent_type.as_ref(), &settings);
+        let placeholders_for = settings.clone();
         let plan = actors::Plan {
             settings,
             deck_id: registry.inbox().deck().to_string(),
             env: crate::substrate::check::CheckEnv::from_process(),
             pane,
-            anthropic_key,
+            credentials,
         };
         let transport = Arc::new(
             actors::SubstrateTransport::new(plan)
@@ -7515,9 +7517,11 @@ fn substrate_placement_blocking(
         for name in actors::TRUST_ENV {
             env.push((name.to_string(), actors::TRUST_BUNDLE_FILE.to_string()));
         }
-        if anthropic_key {
-            env.push(("ANTHROPIC_API_KEY".to_string(), actors::placeholder_key()));
-        }
+        crate::substrate::credentials::add_placeholders(
+            env,
+            agent_type.as_ref(),
+            &placeholders_for,
+        );
         let (atespace, actor) = (
             transport.atespace().to_string(),
             transport.actor().to_string(),

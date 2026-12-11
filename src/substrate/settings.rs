@@ -54,6 +54,9 @@ pub const KEYS: &[&str] = &[
     "atespace",
     "image",
     "anthropic_key_secret",
+    "openai_key_secret",
+    "git_token_secret",
+    "git_hosts",
     "size.cpu",
     "size.memory",
     "size.disk",
@@ -88,7 +91,16 @@ pub fn describe(key: &str) -> &'static str {
             "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."
         }
         "anthropic_key_secret" => {
-            "The Kubernetes Secret holding the Anthropic API key for Claude Code agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
+            "The Kubernetes Secret holding the Anthropic API key for Claude Code and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
+        }
+        "openai_key_secret" => {
+            "The Kubernetes Secret holding the OpenAI API key for Codex and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to OpenAI; the agent itself never holds it."
+        }
+        "git_token_secret" => {
+            "The Kubernetes Secret holding a git token for every agent's git and gh, as namespace/secret. It holds two keys: basic, the value git sends (base64 of x-access-token:<token> for GitHub), and token, the token itself for gh. Substrate's gateway adds them to the agent's requests; the agent itself never holds them."
+        }
+        "git_hosts" => {
+            "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."
         }
         "size.cpu" => "The CPU of each agent by default, in cores (2) or millicores (500m).",
         "size.memory" => "The memory of each agent by default (4Gi).",
@@ -122,6 +134,16 @@ pub struct SubstrateSettings {
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anthropic_key_secret: Option<String>,
+    /// PRD #2662 M5a: the OpenAI key's Secret, `namespace/secret/key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_key_secret: Option<String>,
+    /// PRD #2662 M5a: the git token's Secret, `namespace/secret`, with the
+    /// keys `basic` and `token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_token_secret: Option<String>,
+    /// PRD #2662 M5a: the hosts git's token is sent to, comma-separated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_hosts: Option<String>,
     #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
     pub size: SizeSettings,
     /// PRD #2662 M4: how long an idle agent waits before it sleeps, or `off`.
@@ -158,6 +180,9 @@ impl SubstrateSettings {
             "atespace" => self.atespace.as_deref(),
             "image" => self.image.as_deref(),
             "anthropic_key_secret" => self.anthropic_key_secret.as_deref(),
+            "openai_key_secret" => self.openai_key_secret.as_deref(),
+            "git_token_secret" => self.git_token_secret.as_deref(),
+            "git_hosts" => self.git_hosts.as_deref(),
             "size.cpu" => self.size.cpu.as_deref(),
             "size.memory" => self.size.memory.as_deref(),
             "size.disk" => self.size.disk.as_deref(),
@@ -176,6 +201,9 @@ impl SubstrateSettings {
             "atespace" => &mut self.atespace,
             "image" => &mut self.image,
             "anthropic_key_secret" => &mut self.anthropic_key_secret,
+            "openai_key_secret" => &mut self.openai_key_secret,
+            "git_token_secret" => &mut self.git_token_secret,
+            "git_hosts" => &mut self.git_hosts,
             "size.cpu" => &mut self.size.cpu,
             "size.memory" => &mut self.size.memory,
             "size.disk" => &mut self.size.disk,
@@ -246,7 +274,11 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "context" => Ok(value.to_string()),
         "atespace" => validate_atespace(value).map(|()| value.to_string()),
         "image" => validate_image(value).map(|()| value.to_string()),
-        "anthropic_key_secret" => validate_secret_ref(value).map(|()| value.to_string()),
+        "anthropic_key_secret" | "openai_key_secret" => {
+            validate_secret_ref(value).map(|()| value.to_string())
+        }
+        "git_token_secret" => validate_secret_name(value).map(|()| value.to_string()),
+        "git_hosts" => validate_hosts(value),
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
         "size.memory" | "size.disk" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
@@ -275,6 +307,73 @@ pub fn validate_secret_ref(value: &str) -> Result<(), String> {
     } else {
         Err("give it as namespace/secret/key, for example dad-secrets/anthropic/api-key".into())
     }
+}
+
+/// PRD #2662 M5a: `namespace/secret`, a Kubernetes Secret whose keys the deck
+/// knows (the git token's `basic` and `token`). Never a token itself.
+pub fn validate_secret_name(value: &str) -> Result<(), String> {
+    const TOKEN_PREFIXES: &[&str] = &["ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "glpat-"];
+    if TOKEN_PREFIXES.iter().any(|p| value.starts_with(p)) {
+        return Err(
+            "give the Secret that holds the token (namespace/secret), never the token itself"
+                .into(),
+        );
+    }
+    let parts: Vec<&str> = value.split('/').collect();
+    if parts.len() == 2 && parts.iter().all(|p| k8s_name(p)) {
+        Ok(())
+    } else {
+        Err("give it as namespace/secret, for example dad-secrets/github; the Secret holds the keys basic and token".into())
+    }
+}
+
+/// A Kubernetes object name or Secret key, as the deck accepts one.
+fn k8s_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
+/// PRD #2662 M5a: a comma-separated list of host names, lowercased, with
+/// empty items dropped.
+pub fn parse_hosts(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// Whether `host` is a plain DNS host name: labels of letters, digits and
+/// `-`, joined by dots, no port, scheme, path or wildcard.
+pub fn is_host_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+/// PRD #2662 M5a: `git_hosts` as stored: host names, comma-separated, no
+/// spaces, lowercase.
+pub fn validate_hosts(value: &str) -> Result<String, String> {
+    let hosts = parse_hosts(value);
+    if hosts.is_empty() {
+        return Err("give at least one host name, for example github.com".into());
+    }
+    if let Some(bad) = hosts.iter().find(|h| !is_host_name(h)) {
+        return Err(format!(
+            "{bad:?} is not a host name: give names only, such as github.com, without a scheme, port, path or wildcard"
+        ));
+    }
+    Ok(hosts.join(","))
 }
 
 /// `host:port`, with an IPv6 host in brackets. A scheme is refused rather
@@ -491,6 +590,7 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
         "size.memory" => Some(DEFAULT_MEMORY.into()),
         "size.disk" => Some(DEFAULT_DISK.into()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
+        "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         _ => None,
     }
 }
@@ -509,6 +609,7 @@ fn has_default(key: &str) -> bool {
             | "size.memory"
             | "size.disk"
             | "sleep_after"
+            | "git_hosts"
     )
 }
 
@@ -890,6 +991,94 @@ mod sleep_tests {
         assert!(
             bad.problems().iter().any(|p| p.starts_with("sleep_after:")),
             "and is reported"
+        );
+    }
+}
+
+#[cfg(test)]
+mod credential_settings_tests {
+    use super::*;
+    use spec::spec;
+
+    /// Scenario: Set the credential settings a person types into the Substrate form: an OpenAI key's Secret, a git token's Secret and the git hosts. Each takes a Secret's name, never a value, each refusal says what to give instead, `git_hosts` defaults to github.com and parses a comma-separated list, and every key is listed with a description.
+    #[spec("substrate/creds/003")]
+    #[test]
+    fn creds_003_credential_settings_validate_and_describe() {
+        for key in ["openai_key_secret", "git_token_secret", "git_hosts"] {
+            assert!(KEYS.contains(&key), "{key} is a key clients list");
+            assert!(!describe(key).is_empty(), "{key} is described");
+            assert!(!REQUIRED.contains(&key), "{key} is optional");
+        }
+        assert_eq!(
+            validate_value("openai_key_secret", "dad-secrets/openai/api-key").as_deref(),
+            Ok("dad-secrets/openai/api-key")
+        );
+        let why = validate_value("openai_key_secret", "sk-proj-abc").unwrap_err();
+        assert!(why.contains("never the key itself"), "{why}");
+        assert!(validate_value("openai_key_secret", "dad-secrets/openai").is_err());
+
+        // A git token's Secret is namespace/secret: the deck reads its two keys.
+        assert_eq!(
+            validate_value("git_token_secret", "dad-secrets/github").as_deref(),
+            Ok("dad-secrets/github")
+        );
+        for refused in [
+            "dad-secrets/github/token",
+            "github",
+            "ghp_abc123",
+            "github_pat_abc",
+            "a//b",
+        ] {
+            let why = validate_value("git_token_secret", refused).unwrap_err();
+            assert!(!why.is_empty(), "{refused}");
+        }
+        assert!(describe("git_token_secret").contains("basic"));
+        assert!(describe("git_token_secret").contains("token"));
+
+        assert_eq!(
+            validate_value("git_hosts", "github.com, gitlab.example.com").as_deref(),
+            Ok("github.com,gitlab.example.com"),
+            "stored normalized"
+        );
+        for refused in [
+            "https://github.com",
+            "github.com:443",
+            "*.github.com",
+            "git hub.com",
+            ",",
+            "github.com/x",
+        ] {
+            assert!(validate_value("git_hosts", refused).is_err(), "{refused}");
+        }
+        assert_eq!(
+            parse_hosts("GitHub.com, ,gitlab.example.com"),
+            vec!["github.com".to_string(), "gitlab.example.com".to_string()]
+        );
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let file = dir.path().join(SETTINGS_FILE);
+        let empty = SubstrateSettings::default();
+        let shown = view(&empty, &file, "deck", Vec::new());
+        let hosts = shown.entry("git_hosts").expect("listed");
+        assert_eq!(hosts.value.as_deref(), Some("github.com"));
+        assert_eq!(hosts.source, SettingSource::Default);
+        assert_eq!(
+            shown.entry("openai_key_secret").map(|e| e.source),
+            Some(SettingSource::Unset)
+        );
+
+        let set = edit_at(
+            &file,
+            &SubstrateSettingEdit {
+                key: "git_token_secret".into(),
+                value: "dad-secrets/github".into(),
+            },
+        )
+        .expect("set");
+        assert_eq!(set.get("git_token_secret"), Some("dad-secrets/github"));
+        assert_eq!(
+            load_from(&file).unwrap().get("git_token_secret"),
+            Some("dad-secrets/github")
         );
     }
 }

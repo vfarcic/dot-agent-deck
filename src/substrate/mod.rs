@@ -24,6 +24,7 @@ pub mod check;
 pub mod cli;
 pub mod cluster;
 pub mod control;
+pub mod credentials;
 pub mod kube;
 pub mod placement;
 pub mod router;

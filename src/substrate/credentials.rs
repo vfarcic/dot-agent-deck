@@ -1,0 +1,577 @@
+//! PRD #2662 M5a: the credentials an agent in Substrate is given, as data.
+//!
+//! An agent in an actor never holds a credential. It holds a **placeholder**
+//! in the variable its CLI reads, sends it in the header its provider
+//! expects, and Substrate's egress gateway replaces that header with the
+//! value of a Kubernetes Secret the deck's settings name. So a snapshot of
+//! the actor holds no credential either.
+//!
+//! | Setting | Hosts | Header | Agents and variables |
+//! | --- | --- | --- | --- |
+//! | `anthropic_key_secret` | `api.anthropic.com` | `x-api-key` | Claude Code, OpenCode: `ANTHROPIC_API_KEY` |
+//! | `openai_key_secret` | `api.openai.com` | `authorization: Bearer` | Codex: `CODEX_API_KEY`; OpenCode: `OPENAI_API_KEY` |
+//! | `git_token_secret` (key `basic`) | each of `git_hosts` | `authorization: Basic` | every agent, through `GIT_CONFIG_*` |
+//! | `git_token_secret` (key `token`) | `api.github.com` | `authorization: token` | every agent: `GH_TOKEN` |
+//!
+//! Each placeholder starts with its kind's prefix ([`ANTHROPIC_PLACEHOLDER`],
+//! [`OPENAI_PLACEHOLDER`], [`GIT_PLACEHOLDER`]), which is how
+//! [`strip_placeholders`] takes them out of an environment again when a role
+//! moves back to this machine (design finding 8: a fresh random value never
+//! equals the one the agent was given, so matching the value missed).
+//!
+//! Pure: nothing here reads a Secret, the cluster or the process.
+
+use super::settings::SubstrateSettings;
+use crate::event::AgentType;
+
+/// The prefix of every placeholder Anthropic key.
+pub const ANTHROPIC_PLACEHOLDER: &str = "sk-ant-dad-placeholder-";
+/// The prefix of every placeholder OpenAI key.
+pub const OPENAI_PLACEHOLDER: &str = "sk-dad-placeholder-";
+/// The prefix of every placeholder git or `gh` token.
+pub const GIT_PLACEHOLDER: &str = "dad-placeholder-";
+
+/// Anthropic's API, where the Anthropic key is injected.
+pub const ANTHROPIC_HOST: &str = "api.anthropic.com";
+/// OpenAI's API, where the OpenAI key is injected.
+pub const OPENAI_HOST: &str = "api.openai.com";
+/// GitHub's API, where `gh`'s token is injected.
+pub const GITHUB_API_HOST: &str = "api.github.com";
+/// The git host when `git_hosts` is unset.
+pub const DEFAULT_GIT_HOST: &str = "github.com";
+
+/// The key in `git_token_secret`'s Secret holding the ready-made HTTP Basic
+/// value git sends (`base64("x-access-token:<token>")` for GitHub).
+pub const GIT_BASIC_KEY: &str = "basic";
+/// The key in `git_token_secret`'s Secret holding the raw token `gh` sends.
+pub const GIT_TOKEN_KEY: &str = "token";
+
+/// The variables a placeholder may sit in, for [`strip_placeholders`].
+const PLACEHOLDER_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "GH_TOKEN",
+];
+
+/// A credential the deck can give an agent through the gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Credential {
+    /// The Anthropic API key (`anthropic_key_secret`).
+    AnthropicKey,
+    /// The OpenAI API key (`openai_key_secret`).
+    OpenAiKey,
+    /// git's HTTP Basic value (`git_token_secret`, key `basic`).
+    GitBasic,
+    /// `gh`'s token (`git_token_secret`, key `token`).
+    GitToken,
+}
+
+impl Credential {
+    /// Every credential, in the order rules and placeholders are written.
+    pub const ALL: [Credential; 4] = [
+        Credential::AnthropicKey,
+        Credential::OpenAiKey,
+        Credential::GitToken,
+        Credential::GitBasic,
+    ];
+
+    /// The setting that names its Secret.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Credential::AnthropicKey => "anthropic_key_secret",
+            Credential::OpenAiKey => "openai_key_secret",
+            Credential::GitBasic | Credential::GitToken => "git_token_secret",
+        }
+    }
+
+    /// The header the gateway replaces, lowercase.
+    pub fn header(self) -> &'static str {
+        match self {
+            Credential::AnthropicKey => "x-api-key",
+            Credential::OpenAiKey | Credential::GitBasic | Credential::GitToken => "authorization",
+        }
+    }
+
+    /// What the gateway writes before the Secret's value.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Credential::AnthropicKey => "",
+            Credential::OpenAiKey => "Bearer ",
+            Credential::GitBasic => "Basic ",
+            Credential::GitToken => "token ",
+        }
+    }
+
+    /// Its placeholders' prefix.
+    pub fn placeholder_prefix(self) -> &'static str {
+        match self {
+            Credential::AnthropicKey => ANTHROPIC_PLACEHOLDER,
+            Credential::OpenAiKey => OPENAI_PLACEHOLDER,
+            Credential::GitBasic | Credential::GitToken => GIT_PLACEHOLDER,
+        }
+    }
+
+    /// The hosts it is injected on, for `settings`.
+    pub fn hosts(self, settings: &SubstrateSettings) -> Vec<String> {
+        match self {
+            Credential::AnthropicKey => vec![ANTHROPIC_HOST.to_string()],
+            Credential::OpenAiKey => vec![OPENAI_HOST.to_string()],
+            Credential::GitBasic => git_hosts(settings),
+            Credential::GitToken => vec![GITHUB_API_HOST.to_string()],
+        }
+    }
+
+    /// The Secret it is read from, as `namespace/secret/key`, when the
+    /// settings name one.
+    pub fn secret(self, settings: &SubstrateSettings) -> Option<String> {
+        let value = settings.get(self.setting())?;
+        match self {
+            Credential::AnthropicKey | Credential::OpenAiKey => Some(value.to_string()),
+            Credential::GitBasic => Some(format!("{value}/{GIT_BASIC_KEY}")),
+            Credential::GitToken => Some(format!("{value}/{GIT_TOKEN_KEY}")),
+        }
+    }
+
+    /// The variables `agent` reads this credential from; empty when the
+    /// agent does not use it (git's goes through `GIT_CONFIG_*`, written by
+    /// [`placeholders`]).
+    pub fn vars(self, agent: Option<&AgentType>) -> &'static [&'static str] {
+        match (self, agent) {
+            (Credential::AnthropicKey, Some(AgentType::ClaudeCode | AgentType::OpenCode)) => {
+                &["ANTHROPIC_API_KEY"]
+            }
+            (Credential::OpenAiKey, Some(AgentType::Codex)) => &["CODEX_API_KEY"],
+            (Credential::OpenAiKey, Some(AgentType::OpenCode)) => &["OPENAI_API_KEY"],
+            (Credential::GitToken, _) => &["GH_TOKEN"],
+            _ => &[],
+        }
+    }
+}
+
+/// The git hosts in `settings` (`git_hosts`), or [`DEFAULT_GIT_HOST`].
+pub fn git_hosts(settings: &SubstrateSettings) -> Vec<String> {
+    let hosts = settings
+        .git_hosts
+        .as_deref()
+        .and_then(|v| super::settings::validate_hosts(v).ok())
+        .map(|v| super::settings::parse_hosts(&v))
+        .unwrap_or_default();
+    if hosts.is_empty() {
+        vec![DEFAULT_GIT_HOST.to_string()]
+    } else {
+        hosts
+    }
+}
+
+/// The credentials `agent` gets with `settings`: each whose Secret is named
+/// and that the agent reads.
+pub fn granted(agent: Option<&AgentType>, settings: &SubstrateSettings) -> Vec<Credential> {
+    Credential::ALL
+        .into_iter()
+        .filter(|c| {
+            let named = settings
+                .get(c.setting())
+                .is_some_and(|v| super::settings::validate_value(c.setting(), v).is_ok());
+            // git's Basic header is every agent's, through GIT_CONFIG_*.
+            named && (*c == Credential::GitBasic || !c.vars(agent).is_empty())
+        })
+        .collect()
+}
+
+/// A fresh placeholder of `credential`'s kind. Not a secret.
+pub fn placeholder(credential: Credential) -> String {
+    format!("{}{}", credential.placeholder_prefix(), random_suffix(16))
+}
+
+/// `bytes` random bytes as hex, from the OS; the clock's nanoseconds and
+/// this process's id when the OS has none to give.
+fn random_suffix(bytes: usize) -> String {
+    crate::agent_link::random_hex(bytes).unwrap_or_else(|_| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let text = format!("{:x}{:08x}", nanos, std::process::id());
+        text.chars().rev().take(bytes * 2).collect()
+    })
+}
+
+/// The `GIT_CONFIG_KEY_n` that sets git's extra header for `host`.
+fn git_header_key(host: &str) -> String {
+    format!("http.https://{host}/.extraheader")
+}
+
+/// The value git's extra header carries: the header line with a
+/// placeholder, which the gateway replaces.
+const GIT_HEADER_VALUE_PREFIX: &str = "Authorization: Basic ";
+
+/// The variables `agent` is started with for `settings`, each holding a
+/// placeholder; git's header comes as `GIT_CONFIG_*` entries numbered from
+/// `git_config_base` (the count already in the environment).
+pub fn placeholders(
+    agent: Option<&AgentType>,
+    settings: &SubstrateSettings,
+    git_config_base: usize,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    for credential in granted(agent, settings) {
+        for var in credential.vars(agent) {
+            env.push((var.to_string(), placeholder(credential)));
+        }
+        if credential == Credential::GitBasic {
+            let hosts = credential.hosts(settings);
+            for (i, host) in hosts.iter().enumerate() {
+                let n = git_config_base + i;
+                env.push((format!("GIT_CONFIG_KEY_{n}"), git_header_key(host)));
+                env.push((
+                    format!("GIT_CONFIG_VALUE_{n}"),
+                    format!("{GIT_HEADER_VALUE_PREFIX}{}", placeholder(credential)),
+                ));
+            }
+            env.push((
+                "GIT_CONFIG_COUNT".to_string(),
+                (git_config_base + hosts.len()).to_string(),
+            ));
+        }
+    }
+    env
+}
+
+/// Set every `GIT_CONFIG_COUNT` in `env` to `count`, in place.
+fn set_git_config_count(env: &mut [(String, String)], count: &str) {
+    for (k, v) in env.iter_mut() {
+        if k == "GIT_CONFIG_COUNT" {
+            *v = count.to_string();
+        }
+    }
+}
+
+/// The `GIT_CONFIG_COUNT` in `env`, or 0.
+fn git_config_count(env: &[(String, String)]) -> usize {
+    env.iter()
+        .rev()
+        .find(|(k, _)| k == "GIT_CONFIG_COUNT")
+        .and_then(|(_, v)| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Add [`placeholders`] to `env`, after any `GIT_CONFIG_*` entries it holds.
+pub fn add_placeholders(
+    env: &mut Vec<(String, String)>,
+    agent: Option<&AgentType>,
+    settings: &SubstrateSettings,
+) {
+    let mut added = placeholders(agent, settings, git_config_count(env));
+    // The count replaces the one already there, in its place.
+    if let Some(at) = added.iter().position(|(k, _)| k == "GIT_CONFIG_COUNT")
+        && env.iter().any(|(k, _)| k == "GIT_CONFIG_COUNT")
+    {
+        let (_, count) = added.remove(at);
+        set_git_config_count(env, &count);
+    }
+    env.extend(added);
+}
+
+/// Whether `value` is a placeholder this deck writes.
+pub fn is_placeholder(value: &str) -> bool {
+    [ANTHROPIC_PLACEHOLDER, OPENAI_PLACEHOLDER, GIT_PLACEHOLDER]
+        .iter()
+        .any(|prefix| value.starts_with(prefix))
+}
+
+/// Take every placeholder [`add_placeholders`] wrote out of `env`, by its
+/// prefix, keeping a person's own values.
+pub fn strip_placeholders(env: &mut Vec<(String, String)>) {
+    // git's header entries the deck wrote: their value is the header line
+    // with a placeholder.
+    let ours: Vec<String> = env
+        .iter()
+        .filter_map(|(k, v)| {
+            let n = k.strip_prefix("GIT_CONFIG_VALUE_")?;
+            v.strip_prefix(GIT_HEADER_VALUE_PREFIX)
+                .is_some_and(is_placeholder)
+                .then(|| n.to_string())
+        })
+        .collect();
+    if !ours.is_empty() {
+        let count = git_config_count(env).saturating_sub(ours.len());
+        env.retain(|(k, _)| {
+            let numbered = k
+                .strip_prefix("GIT_CONFIG_VALUE_")
+                .or_else(|| k.strip_prefix("GIT_CONFIG_KEY_"));
+            !numbered.is_some_and(|n| ours.iter().any(|o| o == n))
+                && !(k == "GIT_CONFIG_COUNT" && count == 0)
+        });
+        if count > 0 {
+            set_git_config_count(env, &count.to_string());
+        }
+    }
+    env.retain(|(k, v)| !(PLACEHOLDER_VARS.contains(&k.as_str()) && is_placeholder(v)));
+}
+
+/// Which agents a credential serves, in words, for the connection check.
+pub fn serves(credential: Credential) -> &'static str {
+    match credential {
+        Credential::AnthropicKey => "Claude Code and OpenCode (Anthropic)",
+        Credential::OpenAiKey => "Codex and OpenCode (OpenAI)",
+        Credential::GitBasic => "every agent's git",
+        Credential::GitToken => "every agent's gh",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spec::spec;
+
+    fn settings(pairs: &[(&str, &str)]) -> SubstrateSettings {
+        let mut s = SubstrateSettings::default();
+        for (k, v) in pairs {
+            s.apply(k, v).unwrap_or_else(|e| panic!("{k}={v}: {e}"));
+        }
+        s
+    }
+
+    fn get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Scenario: Work out the variables each agent is started with in Substrate for different settings. Claude Code gets a placeholder Anthropic key, Codex a placeholder `CODEX_API_KEY`, OpenCode both providers' placeholders, every agent a placeholder `GH_TOKEN` and a `GIT_CONFIG_*` header per git host when a git Secret is named, and nobody gets anything the settings do not name.
+    #[spec("substrate/creds/001")]
+    #[test]
+    fn creds_001_each_agent_gets_the_placeholders_it_reads() {
+        let all = settings(&[
+            ("anthropic_key_secret", "s/anthropic/api-key"),
+            ("openai_key_secret", "s/openai/api-key"),
+        ]);
+        let none = SubstrateSettings::default();
+
+        let claude = placeholders(Some(&AgentType::ClaudeCode), &all, 0);
+        assert!(
+            get(&claude, "ANTHROPIC_API_KEY").is_some_and(|v| v.starts_with(ANTHROPIC_PLACEHOLDER))
+        );
+        assert_eq!(get(&claude, "OPENAI_API_KEY"), None);
+        assert_eq!(get(&claude, "CODEX_API_KEY"), None);
+        assert_eq!(
+            get(&claude, "CLAUDE_CODE_OAUTH_TOKEN"),
+            None,
+            "no subscription path yet"
+        );
+        assert_eq!(
+            granted(Some(&AgentType::ClaudeCode), &all),
+            vec![Credential::AnthropicKey]
+        );
+
+        let codex = placeholders(Some(&AgentType::Codex), &all, 0);
+        assert!(get(&codex, "CODEX_API_KEY").is_some_and(|v| v.starts_with(OPENAI_PLACEHOLDER)));
+        assert_eq!(get(&codex, "ANTHROPIC_API_KEY"), None);
+        assert_eq!(
+            get(&codex, "OPENAI_API_KEY"),
+            None,
+            "Codex reads CODEX_API_KEY"
+        );
+        assert_eq!(
+            granted(Some(&AgentType::Codex), &all),
+            vec![Credential::OpenAiKey]
+        );
+
+        let opencode = placeholders(Some(&AgentType::OpenCode), &all, 0);
+        assert!(
+            get(&opencode, "ANTHROPIC_API_KEY")
+                .is_some_and(|v| v.starts_with(ANTHROPIC_PLACEHOLDER))
+        );
+        assert!(
+            get(&opencode, "OPENAI_API_KEY").is_some_and(|v| v.starts_with(OPENAI_PLACEHOLDER))
+        );
+        assert_eq!(
+            granted(Some(&AgentType::OpenCode), &all),
+            vec![Credential::AnthropicKey, Credential::OpenAiKey]
+        );
+
+        // An agent the deck has not checked, and a shell, get no model key.
+        for agent in [
+            Some(&AgentType::Pi),
+            Some(&AgentType::Devin),
+            Some(&AgentType::Antigravity),
+            None::<&AgentType>,
+        ] {
+            assert!(placeholders(agent, &all, 0).is_empty(), "{agent:?}");
+            assert!(granted(agent, &all).is_empty(), "{agent:?}");
+        }
+        // No setting, no variable.
+        for agent in [
+            Some(&AgentType::ClaudeCode),
+            Some(&AgentType::Codex),
+            Some(&AgentType::OpenCode),
+            None::<&AgentType>,
+        ] {
+            assert!(placeholders(agent, &none, 0).is_empty(), "{agent:?}");
+            assert!(granted(agent, &none).is_empty(), "{agent:?}");
+        }
+        let only_anthropic = settings(&[("anthropic_key_secret", "s/a/k")]);
+        assert!(placeholders(Some(&AgentType::Codex), &only_anthropic, 0).is_empty());
+        assert_eq!(
+            placeholders(Some(&AgentType::OpenCode), &only_anthropic, 0).len(),
+            1
+        );
+
+        // git: every agent, a shell included, gets GH_TOKEN and one header per host.
+        let git = settings(&[
+            ("git_token_secret", "s/github"),
+            ("git_hosts", "github.com, gitlab.example.com"),
+        ]);
+        for agent in [
+            Some(&AgentType::ClaudeCode),
+            Some(&AgentType::Pi),
+            None::<&AgentType>,
+        ] {
+            let env = placeholders(agent, &git, 0);
+            assert!(
+                get(&env, "GH_TOKEN").is_some_and(|v| v.starts_with(GIT_PLACEHOLDER)),
+                "{agent:?}"
+            );
+            assert_eq!(get(&env, "GIT_CONFIG_COUNT"), Some("2"), "{agent:?}");
+            assert_eq!(
+                get(&env, "GIT_CONFIG_KEY_0"),
+                Some("http.https://github.com/.extraheader")
+            );
+            assert_eq!(
+                get(&env, "GIT_CONFIG_KEY_1"),
+                Some("http.https://gitlab.example.com/.extraheader")
+            );
+            for i in 0..2 {
+                let value = get(&env, &format!("GIT_CONFIG_VALUE_{i}")).unwrap();
+                let token = value.strip_prefix("Authorization: Basic ").expect(value);
+                assert!(token.starts_with(GIT_PLACEHOLDER), "{value}");
+            }
+            assert_eq!(
+                granted(agent, &git),
+                vec![Credential::GitToken, Credential::GitBasic],
+                "{agent:?}"
+            );
+        }
+        // Numbered after the entries the environment already holds.
+        let based = placeholders(None, &git, 3);
+        assert_eq!(get(&based, "GIT_CONFIG_COUNT"), Some("5"));
+        assert!(get(&based, "GIT_CONFIG_KEY_3").is_some());
+        assert!(get(&based, "GIT_CONFIG_KEY_0").is_none());
+        let mut env = vec![
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "core.editor".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "vi".to_string()),
+        ];
+        add_placeholders(&mut env, Some(&AgentType::ClaudeCode), &git);
+        assert_eq!(get(&env, "GIT_CONFIG_COUNT"), Some("3"));
+        assert_eq!(get(&env, "GIT_CONFIG_KEY_0"), Some("core.editor"));
+        assert_eq!(
+            get(&env, "GIT_CONFIG_KEY_2"),
+            Some("http.https://gitlab.example.com/.extraheader")
+        );
+        assert_eq!(
+            env.iter().filter(|(k, _)| k == "GIT_CONFIG_COUNT").count(),
+            1,
+            "the count is replaced, not added twice"
+        );
+
+        // The default git host, and where each credential is injected.
+        let git_default = settings(&[("git_token_secret", "s/github")]);
+        assert_eq!(git_hosts(&git_default), vec!["github.com".to_string()]);
+        assert_eq!(
+            Credential::GitBasic.hosts(&git),
+            vec!["github.com".to_string(), "gitlab.example.com".to_string()]
+        );
+        assert_eq!(
+            Credential::GitToken.hosts(&git),
+            vec!["api.github.com".to_string()]
+        );
+        assert_eq!(
+            Credential::GitBasic.secret(&git).as_deref(),
+            Some("s/github/basic")
+        );
+        assert_eq!(
+            Credential::GitToken.secret(&git).as_deref(),
+            Some("s/github/token")
+        );
+        assert_eq!(
+            Credential::OpenAiKey.secret(&all).as_deref(),
+            Some("s/openai/api-key")
+        );
+        assert_eq!(
+            (
+                Credential::OpenAiKey.header(),
+                Credential::OpenAiKey.prefix()
+            ),
+            ("authorization", "Bearer ")
+        );
+        assert_eq!(
+            (
+                Credential::AnthropicKey.header(),
+                Credential::AnthropicKey.prefix()
+            ),
+            ("x-api-key", "")
+        );
+
+        // Placeholders are fresh each time and say what they are.
+        let a = placeholder(Credential::AnthropicKey);
+        assert!(a.starts_with(ANTHROPIC_PLACEHOLDER) && a.len() > ANTHROPIC_PLACEHOLDER.len());
+        assert_ne!(a, placeholder(Credential::AnthropicKey));
+        assert!(is_placeholder(&a));
+        assert!(is_placeholder(&placeholder(Credential::OpenAiKey)));
+        assert!(is_placeholder(&placeholder(Credential::GitToken)));
+        assert!(!is_placeholder("sk-ant-api03-real"));
+        assert!(!is_placeholder("sk-proj-real"));
+    }
+
+    /// Scenario: Start from an environment Substrate placement filled with placeholders, beside a person's own values, and strip it as the deck does when a role moves back to this machine. Every placeholder, the `GIT_CONFIG_*` header entries among them, is removed by its prefix, and the person's real key and their own git config stay.
+    #[spec("substrate/creds/002")]
+    #[test]
+    fn creds_002_strip_removes_every_placeholder_by_prefix() {
+        let all = settings(&[
+            ("anthropic_key_secret", "s/anthropic/api-key"),
+            ("openai_key_secret", "s/openai/api-key"),
+            ("git_token_secret", "s/github"),
+        ]);
+        // The bug this fixes: a placeholder written once, then stripped with
+        // a second, freshly generated placeholder to compare against.
+        let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
+        add_placeholders(&mut env, Some(&AgentType::OpenCode), &all);
+        assert!(get(&env, "ANTHROPIC_API_KEY").is_some());
+        strip_placeholders(&mut env);
+        assert_eq!(env, vec![("PATH".to_string(), "/usr/bin".to_string())]);
+
+        // A person's own values stay, their git config included.
+        let mut env = vec![
+            (
+                "ANTHROPIC_API_KEY".to_string(),
+                "sk-ant-api03-mine".to_string(),
+            ),
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "core.editor".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "vi".to_string()),
+        ];
+        let before = env.clone();
+        add_placeholders(&mut env, Some(&AgentType::Codex), &all);
+        assert_ne!(env, before);
+        strip_placeholders(&mut env);
+        assert_eq!(env, before);
+
+        // Codex's and gh's variables, each on its own.
+        for (key, value) in [
+            ("CODEX_API_KEY", placeholder(Credential::OpenAiKey)),
+            ("OPENAI_API_KEY", placeholder(Credential::OpenAiKey)),
+            ("GH_TOKEN", placeholder(Credential::GitToken)),
+            ("ANTHROPIC_API_KEY", placeholder(Credential::AnthropicKey)),
+        ] {
+            let mut env = vec![(key.to_string(), value)];
+            strip_placeholders(&mut env);
+            assert!(env.is_empty(), "{key}");
+        }
+        let mut real = vec![("GH_TOKEN".to_string(), "ghp_real".to_string())];
+        strip_placeholders(&mut real);
+        assert_eq!(real.len(), 1, "a real token stays");
+    }
+}

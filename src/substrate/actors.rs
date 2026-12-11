@@ -18,11 +18,10 @@
 //!   Substrate projects into the actor ([`ACTOR_NAME_FILE`]) and checks the
 //!   first attach against, so only the daemon that created the actor can
 //!   claim it.
-//! - **Egress**: when the settings name a Secret for the Anthropic key and
-//!   the agent is Claude Code, the actor gets an egress policy whose one rule
-//!   lets the gateway replace the `x-api-key` header on requests to
-//!   `api.anthropic.com` with the Secret's value. The agent itself holds only
-//!   a placeholder ([`placeholder_key`]).
+//! - **Egress**: the actor gets an egress policy whose rules let the gateway
+//!   replace each credential's header on requests to its hosts with the
+//!   Secret's value ([`super::credentials`], PRD #2662 M5a). The agent
+//!   itself holds only placeholders.
 //! - **The transport**: [`SubstrateTransport`] creates the actor in its
 //!   `prepare` step (so the pane starts at once, its badge reading
 //!   `starting`) and dials the agent host through the router's CONNECT
@@ -37,6 +36,7 @@ use super::ateapi_v1 as api;
 use super::check::CheckEnv;
 use super::cluster::{self, RouterIdentity};
 use super::control::Control;
+use super::credentials::Credential;
 use super::kube::{self, KubeClient};
 use super::settings::{Resolved, SubstrateSettings};
 use crate::agent_link::transport::{BoxFuture, LinkIo, LinkTransport};
@@ -66,12 +66,6 @@ pub const ACTOR_NAME_FILE: &str = "/run/ate/actor/name";
 
 /// The trust bundles the actor trusts for outbound TLS through the gateway.
 pub const TRUST_BUNDLES: &[&str] = &["egress-mitm.ate.dev", "system-roots.ate.dev"];
-
-/// The host the egress rule lets the agent reach with its key replaced.
-pub const ANTHROPIC_HOST: &str = "api.anthropic.com";
-
-/// The header the gateway replaces with the Secret's value.
-pub const ANTHROPIC_KEY_HEADER: &str = "x-api-key";
 
 /// The name of the actor's egress policy.
 pub const EGRESS_POLICY: &str = "default";
@@ -160,25 +154,6 @@ pub fn actor_name(deck_id: &str, pane: &str, claim: &str) -> String {
     key.truncate(room);
     let key = key.trim_matches('-');
     format!("{prefix}p{key}-{claim}")
-}
-
-/// A placeholder Anthropic key: what the agent holds and sends, which the
-/// egress gateway replaces with the real one. Not a secret.
-pub fn placeholder_key() -> String {
-    format!("sk-ant-dad-placeholder-{}", random_suffix(16))
-}
-
-/// `bytes` random bytes as hex, from the OS; the clock's nanoseconds and
-/// this process's id when the OS has none to give.
-fn random_suffix(bytes: usize) -> String {
-    crate::agent_link::random_hex(bytes).unwrap_or_else(|_| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let text = format!("{:x}{:08x}", nanos, std::process::id());
-        text.chars().rev().take(bytes * 2).collect()
-    })
 }
 
 /// The template an agent's actor is created from.
@@ -333,30 +308,55 @@ pub fn credential_uri(secret: &str) -> Option<String> {
         .then(|| format!("ate-secret://k8s.io/default/{namespace}/{name}/{key}"))
 }
 
-/// The egress policy that lets the agent reach Anthropic's API, its key
-/// replaced by the Secret `secret` names.
-pub fn anthropic_egress(atespace: &str, credential_uri: &str) -> api::EgressPolicy {
+/// The egress policy that lets the agent reach each host of `credentials`,
+/// each credential's header replaced by its Secret's value: one `https` rule
+/// per host, carrying every header injected there. A credential whose Secret
+/// is not a usable `ate-secret://` URI is left out.
+pub fn credential_egress(
+    atespace: &str,
+    settings: &SubstrateSettings,
+    credentials: &[Credential],
+) -> api::EgressPolicy {
+    let mut by_host: std::collections::BTreeMap<String, Vec<api::CredentialHeader>> =
+        std::collections::BTreeMap::new();
+    for credential in credentials {
+        let Some(uri) = credential
+            .secret(settings)
+            .as_deref()
+            .and_then(credential_uri)
+        else {
+            continue;
+        };
+        for host in credential.hosts(settings) {
+            let headers = by_host.entry(host).or_default();
+            // One header per host: the first credential to claim it wins.
+            if !headers.iter().any(|h| h.header == credential.header()) {
+                headers.push(api::CredentialHeader {
+                    header: credential.header().to_string(),
+                    prefix: credential.prefix().to_string(),
+                    credential_uri: uri.clone(),
+                    actor_jwt: None,
+                });
+            }
+        }
+    }
     api::EgressPolicy {
         metadata: Some(api::ResourceMetadata {
             atespace: atespace.to_string(),
             name: EGRESS_POLICY.to_string(),
             ..Default::default()
         }),
-        rules: vec![api::EgressRule {
-            https: Some(api::HttpsRule {
-                hostnames: vec![ANTHROPIC_HOST.to_string()],
-                ports: None,
-                effects: Some(api::HttpRuleEffects {
-                    replace_headers: vec![api::CredentialHeader {
-                        header: ANTHROPIC_KEY_HEADER.to_string(),
-                        prefix: String::new(),
-                        credential_uri: credential_uri.to_string(),
-                        actor_jwt: None,
-                    }],
+        rules: by_host
+            .into_iter()
+            .map(|(host, replace_headers)| api::EgressRule {
+                https: Some(api::HttpsRule {
+                    hostnames: vec![host],
+                    ports: None,
+                    effects: Some(api::HttpRuleEffects { replace_headers }),
                 }),
-            }),
-            ..Default::default()
-        }],
+                ..Default::default()
+            })
+            .collect(),
     }
 }
 
@@ -369,8 +369,8 @@ pub struct Plan {
     pub env: CheckEnv,
     /// The pane's key (its `DOT_AGENT_DECK_PANE_ID`), for the actor's name.
     pub pane: String,
-    /// Whether the agent gets the Anthropic key through the gateway.
-    pub anthropic_key: bool,
+    /// The credentials the agent gets through the gateway (PRD #2662 M5a).
+    pub credentials: Vec<Credential>,
 }
 
 /// A connection to the cluster and its control API, with the settings
@@ -380,7 +380,6 @@ pub struct Connection {
     kube: KubeClient,
     ca: Vec<u8>,
     token_file: Option<TokenRead>,
-    anthropic_secret: Option<String>,
 }
 
 /// How long a caller waits for the control API token's file (review R10-1).
@@ -498,13 +497,11 @@ impl Connection {
         let ca = cluster::serving_ca(&kube)
             .await
             .map_err(|e| format!("the cluster's CA for Substrate could not be read: {e}"))?;
-        let anthropic_secret = plan.settings.anthropic_key_secret.clone();
         Ok(Self {
             token_file: resolved.token_file.clone().map(TokenRead::new),
             resolved,
             kube,
             ca,
-            anthropic_secret,
         })
     }
 
@@ -559,12 +556,6 @@ impl Connection {
             .result
             .map_err(|e| super::check::identity_failure(&e).message)
     }
-
-    /// The `ate-secret://` URI of the Anthropic key, when the settings name
-    /// one.
-    pub fn anthropic_credential(&self) -> Option<String> {
-        self.anthropic_secret.as_deref().and_then(credential_uri)
-    }
 }
 
 /// Create the actor `actor` for `plan`, from its template (created first if
@@ -606,11 +597,10 @@ pub async fn provision(
         .create_actor(&r.atespace, actor, &name)
         .await
         .map_err(|e| e.to_string())?;
-    if plan.anthropic_key
-        && let Some(uri) = conn.anthropic_credential()
-    {
+    let policy = credential_egress(&r.atespace, &plan.settings, &plan.credentials);
+    if !policy.rules.is_empty() {
         control
-            .create_actor_egress_policy(&r.atespace, actor, anthropic_egress(&r.atespace, &uri))
+            .create_actor_egress_policy(&r.atespace, actor, policy)
             .await
             .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
     }
@@ -1216,7 +1206,6 @@ mod tests {
             kube,
             ca: Vec::new(),
             token_file: Some(token),
-            anthropic_secret: None,
         });
         let transport = SubstrateTransport::new(Plan {
             settings: SubstrateSettings {
@@ -1229,7 +1218,7 @@ mod tests {
                 kubeconfig_env: None,
             },
             pane: "1".into(),
-            anthropic_key: false,
+            credentials: Vec::new(),
         })
         .unwrap();
         *transport.conn.lock().unwrap() = Some(Arc::clone(&conn));
@@ -1550,7 +1539,7 @@ mod tests {
                 kubeconfig_env: None,
             },
             pane: "1".into(),
-            anthropic_key: false,
+            credentials: Vec::new(),
         })
         .unwrap();
         let started = Instant::now();
@@ -1604,7 +1593,7 @@ mod tests {
                     kubeconfig_env: None,
                 },
                 pane: pane.into(),
-                anthropic_key: false,
+                credentials: Vec::new(),
             })
             .unwrap()
         };
@@ -1682,19 +1671,15 @@ mod tests {
         );
         assert_eq!(credential_uri("only/two"), None);
         assert_eq!(credential_uri("a/b/c?x"), None);
-        let policy = anthropic_egress("space", "ate-secret://k8s.io/default/n/s/k");
+        let settings = SubstrateSettings {
+            anthropic_key_secret: Some("n/s/k".into()),
+            ..SubstrateSettings::default()
+        };
+        let policy = credential_egress("space", &settings, &[Credential::AnthropicKey]);
         let rule = policy.rules[0].https.as_ref().unwrap();
         assert_eq!(rule.hostnames, ["api.anthropic.com"]);
-        assert_eq!(
-            rule.effects.as_ref().unwrap().replace_headers[0].header,
-            "x-api-key"
-        );
-    }
-
-    #[test]
-    fn a_placeholder_key_is_fresh_and_says_what_it_is() {
-        let key = placeholder_key();
-        assert!(key.starts_with("sk-ant-dad-placeholder-"));
-        assert_ne!(key, placeholder_key());
+        let header = &rule.effects.as_ref().unwrap().replace_headers[0];
+        assert_eq!(header.header, "x-api-key");
+        assert_eq!(header.credential_uri, "ate-secret://k8s.io/default/n/s/k");
     }
 }

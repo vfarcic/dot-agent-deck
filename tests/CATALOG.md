@@ -21813,6 +21813,29 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real cluster's discovery (`substrate/live/001` deletes the namespace on a real KinD cluster).
 - **Platform coverage:** linux.
 
+#### substrate/creds
+
+##### substrate/creds/001 — Each agent in Substrate is started with placeholders for exactly the credentials it reads.
+- **Layer:** fast unit (`src/substrate/credentials.rs`).
+- **Agent:** none (the agent types as data).
+- **Asserts:** with the Anthropic and OpenAI Secrets named, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Pi, Devin, Antigravity and a shell no model key; with a git Secret every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git host, numbered after the entries its environment already holds, with the count replaced in place; nothing is added for a Secret the settings do not name; each placeholder is fresh and carries its kind's prefix; each credential's hosts, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the Secret's `basic` on each git host, `token` from its `token` on `api.github.com`).
+- **Does not assert:** the gateway replacing a header (`substrate/kind/004`), the subscription token (not offered yet), or the daemon's placement adding them to a real start (`substrate/kind/004`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/002 — Moving a role back to this machine strips every placeholder by its prefix and keeps a person's own values.
+- **Layer:** fast unit (`src/substrate/credentials.rs`).
+- **Agent:** none.
+- **Asserts:** an environment filled with every kind of placeholder, then stripped, is the environment it started as (the bug this fixes: the old strip compared the agent's placeholder with a freshly generated one, which never matched, so a role leaving Substrate kept a fake Anthropic key); a person's real `ANTHROPIC_API_KEY`, `GH_TOKEN` and their own `GIT_CONFIG_*` entries stay, with their count restored.
+- **Does not assert:** the respawn path that calls the strip (`agent_pty`'s leaving-Substrate branch), or the trust-bundle variables it also removes.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/003 — The credential settings take a Secret's name, never a value, and `git_hosts` defaults to github.com.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** `openai_key_secret` takes `namespace/secret/key` and refuses a key; `git_token_secret` takes `namespace/secret` and refuses a GitHub or GitLab token, a three-part name and a malformed one; `git_hosts` stores a normalized comma-separated list and refuses a scheme, a port, a wildcard, a path or an empty list; each is listed with a description, none is required, `git_hosts` reads `github.com` from its default, and an edit round-trips through the file.
+- **Does not assert:** either client's form (they render the daemon's entries; `substrate/tui/002`'s snapshots show the rows).
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

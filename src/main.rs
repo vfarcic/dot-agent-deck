@@ -1180,9 +1180,10 @@ enum SubstrateAction {
     },
     /// Set one setting; an empty value clears it. Keys: control_api, router,
     /// kubeconfig, context, token_file, atespace, image,
-    /// anthropic_key_secret, size.cpu, size.memory, size.disk, sleep_after
-    /// (90s, 5m, 1h or off). Paths are on the daemon's machine; no key holds
-    /// a secret (anthropic_key_secret names one).
+    /// anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts,
+    /// size.cpu, size.memory, size.disk, sleep_after (90s, 5m, 1h or off).
+    /// Paths are on the daemon's machine; no key holds a secret (the
+    /// *_secret keys name a Kubernetes Secret).
     Set {
         /// The setting to change.
         key: String,
