@@ -834,6 +834,20 @@ slow-timeout = { period = "60s", terminate-after = 9 }
 filter = 'test(voice_desktop_phrases_006_a_named_start_target_is_read_by_the_real_judge)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# `voice_desktop_phrases_009_contextual_and_whole_controls_are_refused_by_the_production_pipeline`
+# (same file) forces 33 cases x 5 repetitions through the production pipeline,
+# each repetition casting 1-2 meaning votes on the real backend: 165-330
+# requests, two in flight. The count is the same as at `e9e12ecaa` (the test
+# and its fixtures are unchanged; PRD #2662 M5a only added a commands-table
+# row). Measured 2026-12-11 on `gpt-6-luna`: one run killed at the default
+# 3 x 60s about 20 cases in, every vote so far correct, and the next passing
+# in 123s, so backend latency alone moves it across the default window, as it
+# did 006's. Reaches a model only with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` and a
+# key. The filter tracks the TEST FUNCTION name.
+[[profile.default.overrides]]
+filter = 'test(voice_desktop_phrases_009_contextual_and_whole_controls_are_refused_by_the_production_pipeline)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # `codex/worker/001` drives a REAL Codex orchestration worker through a
 # delegated task and its `work-done`. Alone it takes 26-110s; beside other
 # real-agent tests it was killed at the default 3 x 60s with no diagnostics (met
