@@ -207,8 +207,9 @@ fn text(out: &std::process::Output) -> String {
 /// Scenario: start an isolated daemon, read its empty Substrate settings,
 /// point it at the KinD cluster with `substrate set` (addresses, kubeconfig,
 /// context, the test atespace, an image), then run `substrate test --json`:
-/// every piece passes, the router's reach is reported as information, and
-/// the settings file holds no key material; the same router probe without
+/// every piece passes, the router's reach, the credentials (none named) and
+/// the snapshot note are reported as information, and the settings file
+/// holds no key material; the same router probe without
 /// a client certificate is refused. Prints SKIP without the cluster.
 #[spec("substrate/check/003")]
 #[test]
@@ -280,14 +281,21 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
             "cluster",
             "control_api",
             "atespace",
+            "credentials",
             "router_identity",
             "router",
-            "router_scope"
+            "router_scope",
+            "snapshots"
         ],
         "{report:#}"
     );
     for piece in pieces {
-        let want = if piece["id"] == "router_scope" {
+        // No credential Secret is named here, so the Credentials line is a
+        // note, like the two lines that always are.
+        let want = if ["router_scope", "credentials", "snapshots"]
+            .iter()
+            .any(|id| piece["id"] == *id)
+        {
             "info"
         } else {
             "pass"

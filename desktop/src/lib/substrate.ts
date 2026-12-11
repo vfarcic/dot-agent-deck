@@ -250,6 +250,9 @@ const PIECE_LABELS: Readonly<Record<string, string>> = {
   router_identity: "Router identity",
   router: "Router",
   router_scope: "Router identity's reach",
+  credentials: "Credentials",
+  snapshots: "Snapshots",
+  unknown: "Other",
 };
 const PIECE_MARKS: Readonly<Record<SubstratePieceState, string>> = { pass: "ok  ", fail: "FAIL", skipped: "skip", info: "note" };
 const VERDICT_OK = "The deck can reach Substrate.";

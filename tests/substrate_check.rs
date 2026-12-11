@@ -263,9 +263,11 @@ fn check_002_report_order_totals_and_router_classification() {
             "cluster",
             "control_api",
             "atespace",
+            "credentials",
             "router_identity",
             "router",
-            "router_scope"
+            "router_scope",
+            "snapshots"
         ]
     );
 
@@ -418,4 +420,121 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(got, want, "{name} is not what the daemon answers");
     }
+}
+
+/// Scenario: run the connection check's Credentials verdict for a deck with no credential Secret named, then with the Anthropic key and the git token named, against a namespace policy that grants the deck's atespace their namespace, one that grants it nothing, one the kubeconfig could not read, and a check that never reached the cluster; read the snapshot note; and decode a report holding a piece a later daemon added. The line names each setting, its Secret's place and the agents it serves, never a value; a granted namespace passes, a missing grant fails naming the ConfigMap and the namespace to add, and an unread policy or an unreached cluster is a note saying the deck cannot tell. The snapshot note points at the docs. The later piece decodes as an unknown piece, after the others, and the rest of the report is intact.
+#[spec("substrate/check/006")]
+#[test]
+fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
+    use dot_agent_deck::substrate::check::{
+        GrantFinding, NAMESPACE_POLICY, credentials_piece, granted_namespaces, snapshots_piece,
+    };
+    let atespace = "dot-agent-deck-k7m2q4xa";
+    let none = credentials_piece(
+        &SubstrateSettings::default(),
+        atespace,
+        &GrantFinding::Allowed(vec![]),
+    );
+    assert_eq!(none.id, PieceId::Credentials);
+    assert_eq!(none.state, PieceState::Info, "{none:?}");
+    assert!(
+        none.message.contains("No credential Secret is set"),
+        "{none:?}"
+    );
+
+    let mut named = SubstrateSettings::default();
+    named
+        .apply("anthropic_key_secret", "agent-secrets/anthropic/api-key")
+        .unwrap();
+    named
+        .apply("git_token_secret", "agent-secrets/github")
+        .unwrap();
+    let granted = credentials_piece(
+        &named,
+        atespace,
+        &GrantFinding::Allowed(vec!["agent-secrets".into()]),
+    );
+    assert_eq!(granted.state, PieceState::Pass, "{granted:?}");
+    for part in [
+        "anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode",
+        "git_token_secret (agent-secrets/github) serves every agent's git and gh",
+        "may use Secrets in agent-secrets",
+    ] {
+        assert!(granted.message.contains(part), "{part:?} in {granted:?}");
+    }
+    assert!(!granted.message.contains("openai"), "{granted:?}");
+
+    let refused = credentials_piece(
+        &named,
+        atespace,
+        &GrantFinding::Allowed(vec!["other".into()]),
+    );
+    failed(
+        &refused,
+        PieceId::Credentials,
+        "may not use Secrets in agent-secrets",
+        NAMESPACE_POLICY,
+    );
+    assert!(
+        refused.remedy.as_deref().unwrap().contains("agent-secrets"),
+        "{refused:?}"
+    );
+
+    for (grant, why) in [
+        (
+            GrantFinding::Unreadable("forbidden".into()),
+            "cannot tell whether",
+        ),
+        (
+            GrantFinding::NotChecked("the cluster did not answer".into()),
+            "cannot tell whether",
+        ),
+    ] {
+        let note = credentials_piece(&named, atespace, &grant);
+        assert_eq!(note.state, PieceState::Info, "{note:?}");
+        assert!(note.message.contains(why), "{note:?}");
+        assert!(note.message.contains("serves Claude Code"), "{note:?}");
+    }
+
+    let policy = format!(
+        "policies:\n- atespace: someone-else\n  allowedNamespaces:\n  - elsewhere\n- atespace: {atespace}\n  allowedNamespaces:\n  - agent-secrets\n  - more\n"
+    );
+    assert_eq!(
+        granted_namespaces(&policy, atespace).unwrap(),
+        vec!["agent-secrets".to_string(), "more".to_string()]
+    );
+    assert_eq!(
+        granted_namespaces("policies: []\n", atespace).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(granted_namespaces("policies: [", atespace).is_err());
+
+    let snapshots = snapshots_piece();
+    assert_eq!(snapshots.id, PieceId::Snapshots);
+    assert_eq!(snapshots.state, PieceState::Info);
+    assert!(
+        snapshots
+            .message
+            .contains("dot-agent-deck docs substrate-credentials"),
+        "{snapshots:?}"
+    );
+    assert!(snapshots.remedy.is_none());
+
+    let later: SubstrateTestReport = serde_json::from_value(serde_json::json!({
+        "ok": true,
+        "atespace": atespace,
+        "pieces": [
+            {"id": "a_piece_a_later_daemon_added", "state": "info", "message": "later"},
+            {"id": "settings", "state": "pass", "message": "Every required setting is set."}
+        ]
+    }))
+    .expect("a report with a later piece decodes");
+    assert_eq!(later.pieces[0].id, PieceId::Unknown);
+    assert_eq!(later.pieces[1].id, PieceId::Settings);
+    let sorted = SubstrateTestReport::from_pieces(atespace.into(), later.pieces);
+    assert_eq!(
+        sorted.pieces.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![PieceId::Settings, PieceId::Unknown],
+        "an unknown piece goes after the known ones"
+    );
 }

@@ -21,6 +21,14 @@
 //! 8. `router_scope`: always reported, as information: that identity reaches
 //!    every actor in the cluster, not only this deck's.
 //!
+//! PRD #2662 M5a adds two, reported where [`PieceId::ALL`] places them:
+//! `credentials` (after `atespace`: which agents each named credential
+//! Secret serves, and whether the credential provider's namespace policy
+//! lets the deck's atespace use the Secrets' namespaces, read from the
+//! ConfigMap and never from a Secret; a note when it cannot tell) and
+//! `snapshots` (last, always a note: what a sleeping agent's snapshot
+//! holds).
+//!
 //! A piece whose input is missing, or whose earlier piece failed, is
 //! `skipped` and says why. The report is built from names, addresses, paths,
 //! the check's own sentences and the messages the cluster and Substrate
@@ -76,6 +84,10 @@ pub const FILE_WORKERS: usize = 2;
 pub const CHECK_BUDGET: Duration = Duration::from_secs(100);
 
 /// One piece of the connection.
+///
+/// Review R12-4: a piece this build does not know, added by a later daemon,
+/// reads as [`PieceId::Unknown`] rather than failing the whole report, so a
+/// new piece is additive on the wire. No build answers `unknown` itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PieceId {
@@ -87,19 +99,29 @@ pub enum PieceId {
     RouterIdentity,
     Router,
     RouterScope,
+    /// PRD #2662 M5a: which agents each named credential Secret serves, and
+    /// whether the deck's atespace may use the Secrets' namespaces.
+    Credentials,
+    /// PRD #2662 M5a: a note on what a sleeping agent's snapshot holds.
+    Snapshots,
+    /// A piece a later daemon added.
+    #[serde(other)]
+    Unknown,
 }
 
 impl PieceId {
     /// Every piece, in report order.
-    pub const ALL: [PieceId; 8] = [
+    pub const ALL: [PieceId; 10] = [
         Self::Settings,
         Self::Kubeconfig,
         Self::Cluster,
         Self::ControlApi,
         Self::Atespace,
+        Self::Credentials,
         Self::RouterIdentity,
         Self::Router,
         Self::RouterScope,
+        Self::Snapshots,
     ];
 
     /// Its id as the JSON and the CLI write it.
@@ -113,6 +135,9 @@ impl PieceId {
             Self::RouterIdentity => "router_identity",
             Self::Router => "router",
             Self::RouterScope => "router_scope",
+            Self::Credentials => "credentials",
+            Self::Snapshots => "snapshots",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -127,6 +152,9 @@ impl PieceId {
             Self::RouterIdentity => "Router identity",
             Self::Router => "Router",
             Self::RouterScope => "Router identity's reach",
+            Self::Credentials => "Credentials",
+            Self::Snapshots => "Snapshots",
+            Self::Unknown => "Other",
         }
     }
 }
@@ -197,9 +225,15 @@ pub struct SubstrateTestReport {
 }
 
 impl SubstrateTestReport {
-    /// The report for `pieces`, in [`PieceId::ALL`]'s order.
+    /// The report for `pieces`, in [`PieceId::ALL`]'s order; a piece this
+    /// build does not know goes after the others.
     pub fn from_pieces(atespace: String, mut pieces: Vec<CheckPiece>) -> Self {
-        pieces.sort_by_key(|p| PieceId::ALL.iter().position(|id| *id == p.id));
+        pieces.sort_by_key(|p| {
+            PieceId::ALL
+                .iter()
+                .position(|id| *id == p.id)
+                .unwrap_or(PieceId::ALL.len())
+        });
         let ok = pieces
             .iter()
             .all(|p| matches!(p.state, PieceState::Pass | PieceState::Info));
@@ -590,6 +624,195 @@ pub fn scope_piece(atespace: &str) -> CheckPiece {
     )
 }
 
+/// The credential provider's namespace policy: the ConfigMap in
+/// `ate-system` that says which namespaces' Secrets each atespace may use.
+pub const NAMESPACE_POLICY: &str = "k8s-credential-provider-namespace-policy";
+
+/// The key of [`NAMESPACE_POLICY`] that holds the policy.
+pub const NAMESPACE_POLICY_KEY: &str = "namespace-policy.yaml";
+
+/// What the check learned of the namespaces the deck's atespace may use
+/// Secrets from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantFinding {
+    /// The policy was read: these namespaces (none when the atespace is not
+    /// listed, or there is no policy).
+    Allowed(Vec<String>),
+    /// The policy could not be read, for this reason.
+    Unreadable(String),
+    /// The check did not get as far as reading it, for this reason.
+    NotChecked(String),
+}
+
+/// The namespaces `atespace` may use Secrets from in the policy text
+/// `policy` ([`NAMESPACE_POLICY_KEY`]'s value): `policies`, each with an
+/// `atespace` and its `allowedNamespaces`.
+pub fn granted_namespaces(policy: &str, atespace: &str) -> Result<Vec<String>, String> {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let docs = YamlLoader::load_from_str(policy)
+        .map_err(|e| format!("its {NAMESPACE_POLICY_KEY} is not YAML: {e}"))?;
+    let mut allowed = Vec::new();
+    let Some(doc) = docs.first() else {
+        return Ok(allowed);
+    };
+    let policies = match &doc["policies"] {
+        Yaml::Array(policies) => policies.as_slice(),
+        Yaml::BadValue | Yaml::Null => &[],
+        _ => {
+            return Err(format!(
+                "its {NAMESPACE_POLICY_KEY} holds no list of policies"
+            ));
+        }
+    };
+    for entry in policies {
+        if entry["atespace"].as_str() != Some(atespace) {
+            continue;
+        }
+        if let Yaml::Array(namespaces) = &entry["allowedNamespaces"] {
+            for namespace in namespaces.iter().filter_map(Yaml::as_str) {
+                if !allowed.iter().any(|n| n == namespace) {
+                    allowed.push(namespace.to_string());
+                }
+            }
+        }
+    }
+    Ok(allowed)
+}
+
+/// Who a credential serves, as the check says it.
+fn serves(credential: super::credentials::Credential) -> &'static str {
+    use super::credentials::Credential;
+    match credential {
+        Credential::AnthropicKey => "Claude Code and OpenCode",
+        Credential::OpenAiKey => "Codex and OpenCode",
+        Credential::GitBasic | Credential::GitToken => "every agent's git and gh",
+    }
+}
+
+/// The `credentials` piece: each credential setting that names a Secret,
+/// where that Secret is and which agents it serves, and whether the deck's
+/// atespace may use Secrets in its namespace, as `grant` found. No Secret is
+/// read: the line is built from the settings and the policy.
+pub fn credentials_piece(
+    settings: &SubstrateSettings,
+    atespace: &str,
+    grant: &GrantFinding,
+) -> CheckPiece {
+    use super::credentials::Credential;
+    let id = PieceId::Credentials;
+    let mut named: Vec<(&str, String, Credential)> = Vec::new();
+    for credential in Credential::ALL {
+        let setting = credential.setting();
+        if named.iter().any(|(s, ..)| *s == setting) {
+            continue;
+        }
+        let Some(value) = settings
+            .get(setting)
+            .filter(|v| super::settings::validate_value(setting, v).is_ok())
+        else {
+            continue;
+        };
+        named.push((setting, value.to_string(), credential));
+    }
+    if named.is_empty() {
+        return CheckPiece::new(
+            id,
+            PieceState::Info,
+            format!(
+                "No credential Secret is set, so agents in Substrate get no model key or git token from the deck. Name one with `{SET} anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret)."
+            ),
+        );
+    }
+    let lines: Vec<String> = named
+        .iter()
+        .map(|(setting, secret, credential)| {
+            format!("{setting} ({secret}) serves {}", serves(*credential))
+        })
+        .collect();
+    let mut namespaces: Vec<&str> = Vec::new();
+    for (_, secret, _) in &named {
+        let namespace = secret.split('/').next().unwrap_or_default();
+        if !namespaces.contains(&namespace) {
+            namespaces.push(namespace);
+        }
+    }
+    let serving = format!("{}.", lines.join("; "));
+    let wanted = namespaces.join(", ");
+    match grant {
+        GrantFinding::Allowed(allowed) => {
+            let missing: Vec<&str> = namespaces
+                .iter()
+                .copied()
+                .filter(|n| !allowed.iter().any(|a| a == n))
+                .collect();
+            if missing.is_empty() {
+                CheckPiece::pass(
+                    id,
+                    format!("{serving} Atespace {atespace} may use Secrets in {wanted}."),
+                )
+            } else {
+                let missing = missing.join(", ");
+                CheckPiece::fail(
+                    id,
+                    format!(
+                        "{serving} Atespace {atespace} may not use Secrets in {missing}, so the credentials kept there are not given to its agents."
+                    ),
+                    format!(
+                        "Ask the cluster's admin to list {missing} under atespace {atespace}'s allowedNamespaces in the {NAMESPACE_POLICY_KEY} of ConfigMap {}/{NAMESPACE_POLICY}, then restart deployment/k8s-credential-provider there.",
+                        cluster::SYSTEM_NAMESPACE
+                    ),
+                )
+            }
+        }
+        GrantFinding::Unreadable(why) | GrantFinding::NotChecked(why) => CheckPiece::new(
+            id,
+            PieceState::Info,
+            format!(
+                "{serving} The deck cannot tell whether atespace {atespace} may use Secrets in {wanted}: {why}."
+            ),
+        ),
+    }
+}
+
+/// The `snapshots` piece: always a note.
+pub fn snapshots_piece() -> CheckPiece {
+    CheckPiece::new(
+        PieceId::Snapshots,
+        PieceState::Info,
+        "A sleeping agent's snapshot holds its conversation, its files and its terminal, but no credential the deck gives through Secrets; whoever can read this cluster's snapshot storage can read it, and Substrate 1.0.1 does not encrypt it per agent. `dot-agent-deck docs substrate-credentials` says more.",
+    )
+}
+
+/// The `credentials` piece's grant: the namespaces the deck's atespace may
+/// use Secrets from, read from [`NAMESPACE_POLICY`] through `kube`. A policy
+/// that does not exist grants nothing.
+async fn read_grant(kube: &KubeClient, atespace: &str) -> GrantFinding {
+    let path = format!(
+        "/api/v1/namespaces/{}/configmaps/{NAMESPACE_POLICY}",
+        cluster::SYSTEM_NAMESPACE
+    );
+    match kube
+        .get(&path, "the credential provider's namespace policy")
+        .await
+    {
+        Ok(map) => {
+            let text = map["data"][NAMESPACE_POLICY_KEY].as_str().unwrap_or("");
+            match granted_namespaces(text, atespace) {
+                Ok(allowed) => GrantFinding::Allowed(allowed),
+                Err(why) => GrantFinding::Unreadable(format!(
+                    "{}/{NAMESPACE_POLICY} could not be read: {why}",
+                    cluster::SYSTEM_NAMESPACE
+                )),
+            }
+        }
+        Err(KubeError::NotFound(_)) => GrantFinding::Allowed(Vec::new()),
+        Err(e) => GrantFinding::Unreadable(format!(
+            "{}/{NAMESPACE_POLICY} could not be read: {e}",
+            cluster::SYSTEM_NAMESPACE
+        )),
+    }
+}
+
 /// Where the check reads the daemon's environment from.
 #[derive(Debug, Clone, Default)]
 pub struct CheckEnv {
@@ -617,8 +840,17 @@ pub async fn run(
 ) -> SubstrateTestReport {
     let resolved = super::settings::resolve(settings, deck_id, env.home.as_deref());
     let atespace = resolved.atespace.clone();
-    let mut pieces = vec![settings_piece(settings), scope_piece(&atespace)];
-    run_within(CHECK_BUDGET, &resolved, env, &mut pieces).await;
+    let mut pieces = vec![
+        settings_piece(settings),
+        scope_piece(&atespace),
+        snapshots_piece(),
+    ];
+    let grant = std::sync::Mutex::new(GrantFinding::NotChecked(
+        "the check did not reach the cluster".into(),
+    ));
+    run_within(CHECK_BUDGET, &resolved, env, &grant, &mut pieces).await;
+    let grant = grant.into_inner().unwrap_or_else(|e| e.into_inner());
+    pieces.push(credentials_piece(settings, &atespace, &grant));
     SubstrateTestReport::from_pieces(atespace, pieces)
 }
 
@@ -627,9 +859,15 @@ pub async fn run(
 /// cleanup (the router identity's request is deleted on drop, in the
 /// background), and a request whose delete had not answered is named in
 /// the report with how to delete it by hand.
-async fn run_within(budget: Duration, r: &Resolved, env: &CheckEnv, pieces: &mut Vec<CheckPiece>) {
+async fn run_within(
+    budget: Duration,
+    r: &Resolved,
+    env: &CheckEnv,
+    grant: &std::sync::Mutex<GrantFinding>,
+    pieces: &mut Vec<CheckPiece>,
+) {
     let outstanding = cluster::OutstandingRequest::default();
-    if tokio::time::timeout(budget, run_connection(r, env, &outstanding, pieces))
+    if tokio::time::timeout(budget, run_connection(r, env, &outstanding, grant, pieces))
         .await
         .is_ok()
     {
@@ -770,6 +1008,7 @@ async fn run_connection(
     r: &Resolved,
     env: &CheckEnv,
     outstanding: &cluster::OutstandingRequest,
+    grant: &std::sync::Mutex<GrantFinding>,
     pieces: &mut Vec<CheckPiece>,
 ) {
     use PieceId::*;
@@ -855,6 +1094,10 @@ async fn run_connection(
             return;
         }
     }
+
+    // PRD #2662 M5a: the namespaces the atespace may use Secrets from.
+    let found = read_grant(&kube, &r.atespace).await;
+    *grant.lock().unwrap_or_else(|e| e.into_inner()) = found;
 
     // The serving CA both endpoints are verified against.
     let ca = match cluster::serving_ca(&kube).await {
@@ -1214,6 +1457,7 @@ mod tests {
                 Duration::from_secs(3),
                 &resolved,
                 &env_with(None),
+                &std::sync::Mutex::new(GrantFinding::NotChecked("not reached".into())),
                 &mut pieces,
             ),
         )
