@@ -21839,7 +21839,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/003 — The credential settings take a Secret's name, never a value, and `git_hosts` defaults to github.com.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** `openai_key_secret` takes `namespace/secret/key` and refuses a key; `git_token_secret` takes `namespace/secret` and refuses a GitHub or GitLab token, a three-part name and a malformed one; `git_hosts` stores a normalized comma-separated list and refuses a scheme, a port, a wildcard, a path or an empty list; each is listed with a description, none is required, `git_hosts` reads `github.com` from its default, and an edit round-trips through the file.
+- **Asserts:** `openai_key_secret` takes `namespace/secret/key` and refuses a key; `git_token_secret` takes `namespace/secret` and refuses a GitHub or GitLab token, a three-part name and a malformed one; `git_hosts` stores a normalized comma-separated list and refuses a scheme, a port, a wildcard, a path, an empty list, an IP address and a single-label name (`localhost`), naming the address in its reason, and a hand-edited list holding such a name reaches no policy (the default github.com is used); each is listed with a description, none is required, `git_hosts` reads `github.com` from its default, and an edit round-trips through the file.
 - **Does not assert:** either client's form (they render the daemon's entries; `substrate/tui/002`'s snapshots show the rows).
 - **Platform coverage:** mac+linux+windows.
 

@@ -403,9 +403,16 @@ pub fn validate_hosts(value: &str) -> Result<String, String> {
     if hosts.is_empty() {
         return Err("give at least one host name, for example github.com".into());
     }
-    if let Some(bad) = hosts.iter().find(|h| !is_host_name(h)) {
+    // Review R11-6: each host becomes a rule of the agent's egress policy,
+    // which matches DNS names with at least one dot, so an address or a
+    // single-label name is refused here rather than by Substrate later.
+    if let Some(bad) = hosts.iter().find(|h| {
+        !is_host_name(h)
+            || !h.contains('.')
+            || h.split('.').all(|l| l.bytes().all(|b| b.is_ascii_digit()))
+    }) {
         return Err(format!(
-            "{bad:?} is not a host name: give names only, such as github.com, without a scheme, port, path or wildcard"
+            "{bad:?} is not a host name: give names only, such as github.com or gitlab.example.com, without a scheme, port, path, wildcard or address"
         ));
     }
     Ok(hosts.join(","))
@@ -1133,9 +1140,24 @@ mod credential_settings_tests {
             "git hub.com",
             ",",
             "github.com/x",
+            // Review R11-6: Substrate's egress policy matches names, so an
+            // address or a single-label name would be a rule it refuses.
+            "1.2.3.4",
+            "github.com,10.0.0.1",
+            "localhost",
+            "gitlab",
         ] {
             assert!(validate_value("git_hosts", refused).is_err(), "{refused}");
         }
+        let why = validate_value("git_hosts", "1.2.3.4").unwrap_err();
+        assert!(why.contains("not a host name") && why.contains("address"), "{why}");
+        let mut hand_edited = SubstrateSettings::default();
+        hand_edited.git_hosts = Some("gitlab.example.com,localhost".into());
+        assert_eq!(
+            super::super::credentials::git_hosts(&hand_edited),
+            vec![super::super::credentials::DEFAULT_GIT_HOST.to_string()],
+            "a hand-edited list Substrate would refuse never reaches a policy"
+        );
         assert_eq!(
             parse_hosts("GitHub.com, ,gitlab.example.com"),
             vec!["github.com".to_string(), "gitlab.example.com".to_string()]
