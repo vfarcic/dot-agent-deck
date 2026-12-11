@@ -791,6 +791,13 @@ struct SleepState {
     retry_at: Option<std::time::Instant>,
     /// The wait the next failed wake sets.
     retry_wait: Duration,
+    /// Qodo finding 2: a [`WakeTrigger::Delivery`] arrived while the host
+    /// was falling asleep, asleep or failing to wake, and it has not woken
+    /// since. Mail handed to the agent's inbox waiter asks for its wake
+    /// once and is no longer queued, so nothing else would ask again: while
+    /// this is set, a failed wake is retried by the link itself once its
+    /// backoff ends.
+    delivery_pending: bool,
 }
 
 impl Default for SleepState {
@@ -801,6 +808,7 @@ impl Default for SleepState {
             wake_asked: false,
             retry_at: None,
             retry_wait: WAKE_RETRY_FIRST,
+            delivery_pending: false,
         }
     }
 }
@@ -1335,6 +1343,14 @@ impl Core {
             }
         }
         let mut sleep = self.lock_sleep();
+        if trigger == WakeTrigger::Delivery
+            && matches!(
+                sleep.phase,
+                SleepPhase::Suspending | SleepPhase::Asleep | SleepPhase::WakeFailed(_)
+            )
+        {
+            sleep.delivery_pending = true;
+        }
         match sleep.phase {
             SleepPhase::Awake | SleepPhase::Waking => {}
             SleepPhase::Asked => {
@@ -1414,6 +1430,7 @@ impl Core {
                     sleep.phase = SleepPhase::Awake;
                     sleep.asked_epoch = None;
                     sleep.wake_asked = false;
+                    sleep.delivery_pending = false;
                     return Slept::Awake;
                 }
             }
@@ -1440,6 +1457,7 @@ impl Core {
                 sleep.phase = SleepPhase::Awake;
                 sleep.asked_epoch = None;
                 sleep.wake_asked = false;
+                sleep.delivery_pending = false;
                 return Slept::Awake;
             }
         }
@@ -1456,16 +1474,32 @@ impl Core {
             // Wait for a wake: no dial meanwhile.
             loop {
                 let notified = self.wake.notified();
-                {
+                let retry_at = {
                     let mut sleep = self.lock_sleep();
                     if sleep.wake_asked {
                         sleep.wake_asked = false;
                         sleep.phase = SleepPhase::Waking;
                         break;
                     }
-                }
+                    // Qodo finding 2: mail that asked for a wake which
+                    // failed is retried once the backoff ends, as its
+                    // doorbell would retry it were it still queued.
+                    match (&sleep.phase, sleep.delivery_pending, sleep.retry_at) {
+                        (SleepPhase::WakeFailed(_), true, Some(at)) => {
+                            Some(tokio::time::Instant::from_std(at))
+                        }
+                        _ => None,
+                    }
+                };
+                let retry = async {
+                    match retry_at {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                };
                 tokio::select! {
                     () = notified => {}
+                    () = retry => self.lock_sleep().wake_asked = true,
                     () = self.stop.notified() => return Slept::Stop,
                 }
             }

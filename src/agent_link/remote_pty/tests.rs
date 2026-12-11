@@ -2419,6 +2419,54 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     drop((child, writer, reader));
 }
 
+/// Scenario: Mail is handed to a sleeping agent's inbox waiter, which wakes it once, and that wake fails; a second batch arrives while the wake waits out its backoff. Nothing else asks for a wake, as the batches are no longer queued, yet once the backoff ends the link tries again by itself and, the cluster having room now, the agent wakes and reconnects (Qodo finding 2).
+#[test]
+fn a_failed_delivery_wake_is_retried_after_its_backoff_without_another_ask() {
+    use super::{LinkState, WakeTrigger};
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let (launch, _transport) = sleeping_launch(&served, &sleeper, &cleaned);
+    let crate::agent_pty::AgentPty {
+        child,
+        writer,
+        mut reader,
+        ..
+    } = launch
+        .start(start_command("echo ready; exec cat"))
+        .expect("starts");
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    assert!(launch.try_sleep());
+    wait_link(&launch, LinkState::Asleep);
+
+    // The batch's one wake fails.
+    *sleeper.fail_resume.lock().unwrap() = Some("the cluster has no room for the agent".into());
+    launch.wake(WakeTrigger::Delivery);
+    wait_link(&launch, LinkState::WakeFailed);
+    assert_eq!(sleeper.count("resume"), 1);
+    // A second batch inside the backoff is held back, as before.
+    launch.wake(WakeTrigger::Delivery);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sleeper.count("resume"), 1, "mail waits out the backoff");
+
+    // Past the backoff the link retries with no further ask.
+    *sleeper.fail_resume.lock().unwrap() = None;
+    let deadline = Instant::now() + super::WAKE_RETRY_FIRST + Duration::from_secs(5);
+    while launch.link_state() != LinkState::Connected {
+        assert!(
+            Instant::now() < deadline,
+            "the delivery's wake was never retried: {:?}, {:?}",
+            launch.link_state(),
+            sleeper.calls()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(sleeper.count("resume"), 2);
+    drop((child, writer, reader));
+}
+
 /// Scenario: An agent on an in-process host is put to sleep, and the suspend's answer is lost (it errs) although the host did go to sleep. The link asks whether the host is asleep anyway; told it is, it shows the agent asleep and does not dial it, and the next wake resumes it. When a wake was asked while that suspend ran, it is kept: the host is resumed as soon as the suspend returns (Qodo finding 9).
 #[test]
 fn a_suspend_whose_answer_was_lost_but_committed_is_asleep_and_keeps_its_wake() {
