@@ -287,6 +287,26 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "on-demand-open",
+        description: "An on_demand orchestration just opened in the TUI (PRD #929): its tab shows only the orchestrator, not the declared reviewer and coder roles.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "on-demand-instances",
+        description: "The on_demand orchestration's tab after two delegates to `reviewer` (PRD #929): the reviewer-1 card idle and the reviewer-2 card working.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "on-demand-close-confirm",
+        description: "Ctrl+W on the reviewer-1 instance's card (PRD #929): the confirmation asks Close this instance only?",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "on-demand-closed",
+        description: "The on_demand orchestration's tab after reviewer-1 is closed (PRD #929): the orchestrator and reviewer-2 stay open.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "generate-config",
         description: "The Generate .dot-agent-deck.toml confirmation, Yes and No, opened on one agent: in the TUI with `g` on its card beside its pane, on the desktop from the Generate config button in its pane's header.",
         clients: &[Client::Tui, Client::Desktop],

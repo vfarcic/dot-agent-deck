@@ -4024,3 +4024,299 @@ fn docs_screenshot_agent_permission_allowed() {
             && grid.contains(AGENT_PERMISSION_PANE)
     });
 }
+
+/// The on-demand scenes' orchestration (PRD #929): the `on-demand-workers`
+/// fixture's `on-demand` orchestration, whose `reviewer` and `coder` roles
+/// start only when the orchestrator delegates to them.
+const ON_DEMAND_ORCHESTRATION: &str = "on-demand";
+/// The name the scenes give the opened orchestration, its tab's title.
+const ON_DEMAND_TAB: &str = "checkout-review";
+/// The line the stand-in orchestrator prints in its pane.
+const ON_DEMAND_ORCHESTRATOR_LINE: &str = "Orchestrator ready: splitting the checkout review";
+/// The tasks the orchestrator delegates to `reviewer`, one per instance.
+const ON_DEMAND_TASKS: [&str; 2] = [
+    "Review the checkout retry flow.",
+    "Review the payment API error handling.",
+];
+
+/// Whether a card for the orchestration role or instance `name` is on screen,
+/// such as `reviewer-1`: its title reads `· <name> `.
+fn on_demand_card(grid: &str, name: &str) -> bool {
+    let label = format!("· {name} ");
+    grid.lines().any(|line| line.contains(&label))
+}
+
+/// What every on-demand frame holds: the tab under its fixed name, and no
+/// card warning that belongs to the stand-ins rather than to the scene.
+fn on_demand_frame(grid: &str) -> bool {
+    grid.contains(&format!("{ON_DEMAND_TAB} [×]")) && !grid.contains("Won't come back")
+}
+
+/// The card title line for `name`, when one is on screen.
+fn on_demand_card_line<'a>(grid: &'a str, name: &str) -> Option<&'a str> {
+    let label = format!("· {name} ");
+    grid.lines().find(|line| line.contains(&label))
+}
+
+/// The stand-in every on-demand pane runs, the orchestrator and each
+/// instance alike: it runs each command script the capture publishes for its
+/// agent, in order, so the orchestrator's `delegate` runs from its own pane
+/// and carries the provenance a real orchestrator's has. It reports no status
+/// itself: the capture addresses each card's events to its pane
+/// ([`on_demand_status`]). No real agent and no credential.
+fn write_on_demand_stand_ins(deck: &TuiDeck) {
+    std::fs::write(
+        deck.workdir().join("worker.sh"),
+        r#"#!/bin/sh
+n=1
+while :; do
+    base="actor-${DOT_AGENT_DECK_AGENT_ID}-$n"
+    while [ ! -f "$base.sh" ]; do sleep 0.05; done
+    sh "$base.sh" > "$base.out" 2>&1
+    result=$?
+    printf '%s\n' "$result" > "$base.rc.tmp"
+    mv "$base.rc.tmp" "$base.rc"
+    n=$((n + 1))
+done
+"#,
+    )
+    .expect("write the on-demand stand-in");
+    std::fs::write(
+        deck.workdir().join("orchestrator.sh"),
+        format!("#!/bin/sh\nprintf '{ON_DEMAND_ORCHESTRATOR_LINE}\\n'\nexec sh ./worker.sh\n"),
+    )
+    .expect("write the on-demand stand-in orchestrator");
+}
+
+/// Give the card of the agent named `name` the Claude Code session and then
+/// the status `event` (with `extra` fields), through hook events addressed to
+/// its pane, each confirmed by the daemon before the next.
+fn on_demand_status(deck: &TuiDeck, name: &str, event: &str, extra: serde_json::Value) {
+    let record = wait_for_record(deck, name, |_| true);
+    let pane_id = record
+        .pane_id_env
+        .clone()
+        .unwrap_or_else(|| panic!("{name}'s pane has no pane id"));
+    let session = format!("docs-on-demand-{name}");
+    let mut base = serde_json::json!({
+        "session_id": session,
+        "agent_type": "claude_code",
+        "cwd": "/home/dev/storefront",
+        "pane_id": pane_id,
+        "agent_id": record.id,
+    });
+    let mut start = base.clone();
+    start["event_type"] = "session_start".into();
+    start["timestamp"] = Utc::now().to_rfc3339().into();
+    start["metadata"] = serde_json::json!({ "display_name": name });
+    send(deck, start);
+    wait_for_record(deck, name, |r| {
+        r.live
+            .as_ref()
+            .is_some_and(|live| live.agent_type.is_some())
+    });
+    base["event_type"] = event.into();
+    base["timestamp"] = Utc::now().to_rfc3339().into();
+    if let (Some(fields), Some(more)) = (base.as_object_mut(), extra.as_object()) {
+        fields.extend(more.clone());
+    }
+    send(deck, base);
+}
+
+/// Run the deck CLI with `args` from inside `actor`'s pane, through the
+/// stand-in's command queue, and require it to succeed.
+fn on_demand_cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) {
+    let workdir = actor
+        .cwd
+        .as_deref()
+        .map(Path::new)
+        .unwrap_or_else(|| deck.workdir());
+    let mut number = 1;
+    while workdir
+        .join(format!("actor-{}-{number}.sh", actor.id))
+        .exists()
+    {
+        number += 1;
+    }
+    let base = format!("actor-{}-{number}", actor.id);
+    let mut command = shell_quote(&common::contained_deck_binary().to_string_lossy());
+    for arg in args {
+        command.push(' ');
+        command.push_str(&shell_quote(arg));
+    }
+    let script = workdir.join(format!("{base}.sh"));
+    let temporary = script.with_extension("tmp");
+    std::fs::write(&temporary, format!("#!/bin/sh\n{command}\n")).expect("write the pane command");
+    std::fs::rename(&temporary, &script).expect("publish the pane command");
+    let rc = workdir.join(format!("{base}.rc"));
+    assert!(
+        common::wait_until(Duration::from_secs(30), || rc.exists()),
+        "the pane command {args:?} never finished; grid:\n{}",
+        deck.snapshot_grid()
+    );
+    let code = std::fs::read_to_string(&rc).expect("read the pane command's status");
+    assert_eq!(
+        code.trim(),
+        "0",
+        "the pane command {args:?} failed: {}",
+        std::fs::read_to_string(workdir.join(format!("{base}.out"))).unwrap_or_default()
+    );
+}
+
+/// How far an on-demand scene goes before its capture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnDemandStep {
+    Opened,
+    TwoInstances,
+    CloseAsked,
+    Closed,
+}
+
+/// Stage an on-demand scene: open the orchestration through the New Agent
+/// form, then, as far as `step` asks, have the orchestrator delegate two
+/// tasks to `reviewer`, mark reviewer-2 working, select reviewer-1's card and
+/// press Ctrl+W, and confirm Close.
+fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
+    let deck = launch_fixture_with("on-demand-workers", |builder| {
+        builder.impersonating_pane_signals()
+    });
+    write_on_demand_stand_ins(&deck);
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e"); // Ctrl+N -> directory picker
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" "); // confirm the launch directory -> the form
+    deck.wait_for_string("No mode");
+    deck.send_keys(b"\x1b[C"); // Mode -> the orchestration
+    deck.wait_for_string(&format!("Orch: {ON_DEMAND_ORCHESTRATION}"));
+    deck.send_keys(b"\r"); // -> Name
+    // The suggested name carries the sandbox directory's random name.
+    deck.send_keys(&[0x7f; 80]);
+    deck.send_keys(ON_DEMAND_TAB.as_bytes());
+    deck.send_keys(b"\r"); // open it
+    deck.wait_for_string(ON_DEMAND_ORCHESTRATOR_LINE);
+    let orchestrator = wait_for_record(&deck, "orchestrator", |_| true);
+    on_demand_status(&deck, "orchestrator", "idle", serde_json::json!({}));
+    deck.wait_until_grid("the orchestrator is idle", |grid| {
+        on_demand_card_line(grid, "orchestrator").is_some_and(|line| line.contains("Idle"))
+    });
+    if step == OnDemandStep::Opened {
+        return deck;
+    }
+
+    for (number, task) in ON_DEMAND_TASKS.iter().enumerate() {
+        on_demand_cli(
+            &deck,
+            &orchestrator,
+            &["delegate", "--to", "reviewer", "--task", task],
+        );
+        wait_for_record(&deck, &format!("reviewer-{}", number + 1), |_| true);
+    }
+    // reviewer-1 has finished its task; reviewer-2 is mid-task.
+    on_demand_status(&deck, "reviewer-1", "idle", serde_json::json!({}));
+    on_demand_status(
+        &deck,
+        "reviewer-2",
+        "tool_start",
+        serde_json::json!({
+            "user_prompt": ON_DEMAND_TASKS[1],
+            "tool_name": "Read",
+            "tool_detail": "src/payments/errors.ts",
+        }),
+    );
+    deck.wait_until_grid("reviewer-1 idle and reviewer-2 working", |grid| {
+        on_demand_card_line(grid, "reviewer-1").is_some_and(|line| line.contains("Idle"))
+            && on_demand_card_line(grid, "reviewer-2").is_some_and(|line| line.contains("Working"))
+    });
+    if step == OnDemandStep::TwoInstances {
+        return deck;
+    }
+
+    let (col, row) = deck.wait_for_in_grid("· reviewer-1 ");
+    deck.click(col, row);
+    if !deck.snapshot_grid().contains("COMMAND") {
+        deck.send_keys(b"\x04"); // Ctrl+D: leave the pane for the dashboard.
+        deck.wait_for_string("COMMAND");
+    }
+    deck.send_keys(b"\x17"); // Ctrl+W: close the selected instance.
+    deck.wait_for_string("Close this instance only?");
+    if step == OnDemandStep::CloseAsked {
+        return deck;
+    }
+
+    deck.send_keys(b"\x1b[B\r"); // Cancel -> Close, and confirm.
+    deck.wait_until_grid("reviewer-1 is gone", |grid| {
+        !on_demand_card(grid, "reviewer-1") && on_demand_card(grid, "reviewer-2")
+    });
+    deck
+}
+
+/// Scenario: Open the on_demand orchestration `on-demand` from the New Agent
+/// form. Its tab shows only the orchestrator's card, none for the declared
+/// reviewer and coder roles, beside the orchestrator's pane.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_on_demand_open() {
+    html_dir();
+    let deck = stage_on_demand(OnDemandStep::Opened);
+    capture(&deck, "on-demand-open", |grid| {
+        on_demand_frame(grid)
+            && grid.contains(ON_DEMAND_ORCHESTRATOR_LINE)
+            && on_demand_card(grid, "orchestrator")
+            && !on_demand_card(grid, "reviewer")
+            && !on_demand_card(grid, "coder")
+    });
+}
+
+/// Scenario: Open the on_demand orchestration, and have its stand-in
+/// orchestrator delegate two tasks to `reviewer` through the real CLI. The tab
+/// shows the reviewer-1 card Idle and the reviewer-2 card Working on its tool.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_on_demand_instances() {
+    html_dir();
+    let deck = stage_on_demand(OnDemandStep::TwoInstances);
+    capture(&deck, "on-demand-instances", |grid| {
+        on_demand_frame(grid)
+            && on_demand_card(grid, "orchestrator")
+            && on_demand_card_line(grid, "reviewer-1").is_some_and(|line| line.contains("Idle"))
+            && on_demand_card_line(grid, "reviewer-2").is_some_and(|line| line.contains("Working"))
+    });
+}
+
+/// Scenario: With reviewer-1 and reviewer-2 open, click reviewer-1's card and
+/// press Ctrl+W. The confirmation asks "Close this instance only?".
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_on_demand_close_confirm() {
+    html_dir();
+    let deck = stage_on_demand(OnDemandStep::CloseAsked);
+    capture(&deck, "on-demand-close-confirm", |grid| {
+        on_demand_frame(grid)
+            && grid.contains("Close this instance only?")
+            && grid.contains("> Cancel  — keep it open")
+            && grid.contains("stop this instance; the rest of the tab stays")
+            && grid.contains("Esc: cancel")
+            // The selected card, drawn heavy, and the dialog's bottom edge:
+            // a frame caught mid-redraw has the dialog without them.
+            && grid.contains("┏ ▸ 2 ClaudeCode · reviewer-1")
+            && grid.lines().any(|line| line.contains("└──────────────"))
+            && on_demand_card(grid, "reviewer-2")
+    });
+}
+
+/// Scenario: Confirm Close on reviewer-1's "Close this instance only?"
+/// question. Its card leaves the tab, and the orchestrator and reviewer-2
+/// stay open.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_on_demand_closed() {
+    html_dir();
+    let deck = stage_on_demand(OnDemandStep::Closed);
+    capture(&deck, "on-demand-closed", |grid| {
+        on_demand_frame(grid)
+            && !grid.contains("Close this instance only?")
+            && !on_demand_card(grid, "reviewer-1")
+            && on_demand_card(grid, "orchestrator")
+            && on_demand_card(grid, "reviewer-2")
+    });
+}
