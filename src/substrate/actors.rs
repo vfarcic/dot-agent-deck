@@ -525,32 +525,79 @@ pub async fn wait_running(
     limit: Duration,
     verb: &str,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + limit;
-    loop {
-        match control.actor_state(atespace, actor).await {
-            Ok((state, _)) if state == api::ActorState::Running as i32 => return Ok(()),
-            Ok((state, crash)) if state == api::ActorState::Crashed as i32 => {
-                let doing = if verb == "start" {
-                    "starting"
-                } else {
-                    "waking"
-                };
-                return Err(format!(
-                    "the agent's actor crashed while {doing}: {}",
-                    crash.unwrap_or_else(|| "no reason given".into())
-                ));
-            }
-            Ok(_) => {}
-            Err(e) => tracing::debug!(error = %e, "substrate: reading the actor's state"),
+    let states = ControlStates {
+        control,
+        atespace,
+        actor,
+    };
+    poll_running(states, limit, verb).await
+}
+
+/// Where [`poll_running`] reads an actor's state and crash reason.
+trait ActorStates {
+    fn state(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<(i32, Option<String>), String>> + Send;
+}
+
+/// The control plane's answer for one actor.
+struct ControlStates<'a> {
+    control: &'a mut Control,
+    atespace: &'a str,
+    actor: &'a str,
+}
+
+impl ActorStates for ControlStates<'_> {
+    fn state(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<(i32, Option<String>), String>> + Send {
+        async move {
+            self.control
+                .actor_state(self.atespace, self.actor)
+                .await
+                .map_err(|e| e.to_string())
         }
-        if Instant::now() >= deadline {
-            return Err(format!(
+    }
+}
+
+/// [`wait_running`]'s loop, with the state read from `states`. The limit
+/// is an absolute deadline around the whole loop (Qodo finding 10): a read
+/// still in flight when it passes is abandoned, so a Running answered after
+/// it is not taken as a start or a wake.
+async fn poll_running(
+    mut states: impl ActorStates,
+    limit: Duration,
+    verb: &str,
+) -> Result<(), String> {
+    let polled = async {
+        loop {
+            match states.state().await {
+                Ok((state, _)) if state == api::ActorState::Running as i32 => return Ok(()),
+                Ok((state, crash)) if state == api::ActorState::Crashed as i32 => {
+                    let doing = if verb == "start" {
+                        "starting"
+                    } else {
+                        "waking"
+                    };
+                    return Err(format!(
+                        "the agent's actor crashed while {doing}: {}",
+                        crash.unwrap_or_else(|| "no reason given".into())
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!(error = %e, "substrate: reading the actor's state"),
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    tokio::time::timeout(limit, polled)
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
                 "the agent's actor did not {verb} within {}s",
                 limit.as_secs()
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+            ))
+        })
 }
 
 /// PRD #2662 M4: how long a woken actor has to run again.
@@ -819,6 +866,89 @@ impl LinkTransport for SubstrateTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// States read by a closure that returns each read's future.
+    struct Scripted<F>(F);
+
+    impl<F> ActorStates for Scripted<F>
+    where
+        F: FnMut() -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<(i32, Option<String>), String>> + Send>,
+            > + Send,
+    {
+        fn state(
+            &mut self,
+        ) -> impl std::future::Future<Output = Result<(i32, Option<String>), String>> + Send
+        {
+            (self.0)()
+        }
+    }
+
+    /// Scenario: A woken actor's state is read while the wake has a minute to finish. A read that starts in time but answers Running only after the minute is up is a timeout, not a wake; a crash read in time still carries its reason, and Running read in time is a wake (Qodo finding 10).
+    #[tokio::test(start_paused = true)]
+    async fn a_state_answered_after_the_wake_limit_is_a_timeout() {
+        let running = api::ActorState::Running as i32;
+        let resuming = api::ActorState::Resuming as i32;
+        let crashed = api::ActorState::Crashed as i32;
+        let started = tokio::time::Instant::now();
+        // Resuming until 59 s in; the read started then answers Running 5 s
+        // later, past the limit.
+        let late = poll_running(
+            Scripted(move || {
+                Box::pin(async move {
+                    if started.elapsed() < Duration::from_secs(59) {
+                        Ok((resuming, None))
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        Ok((running, None))
+                    }
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+            }),
+            WAKE_LIMIT,
+            "wake",
+        )
+        .await;
+        assert_eq!(
+            late,
+            Err("the agent's actor did not wake within 60s".to_string())
+        );
+        assert!(
+            started.elapsed() <= WAKE_LIMIT,
+            "it gave up at the limit, not after the read: {:?}",
+            started.elapsed()
+        );
+
+        let crash = poll_running(
+            Scripted(move || {
+                Box::pin(async move { Ok((crashed, Some("out of memory".to_string()))) })
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+            }),
+            WAKE_LIMIT,
+            "wake",
+        )
+        .await;
+        assert_eq!(
+            crash,
+            Err("the agent's actor crashed while waking: out of memory".to_string())
+        );
+
+        let at = tokio::time::Instant::now();
+        let in_time = poll_running(
+            Scripted(move || {
+                Box::pin(async move {
+                    if at.elapsed() < Duration::from_secs(3) {
+                        Ok((resuming, None))
+                    } else {
+                        Ok((running, None))
+                    }
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+            }),
+            WAKE_LIMIT,
+            "wake",
+        )
+        .await;
+        assert_eq!(in_time, Ok(()));
+    }
 
     const IMAGE: &str = "localhost:5001/dot-agent-deck-agent@sha256:3f9a1c2b7e10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
