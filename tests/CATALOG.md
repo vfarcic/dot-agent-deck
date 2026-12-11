@@ -21902,10 +21902,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux (the e2e half), mac+linux+windows (the unit half).
 
 ##### substrate/net/009 — A role's network comes from the configuration its start was approved with, never from a second read.
-- **Layer:** fast unit (`src/spawn.rs`, `tests/prepared_start_dir_handle.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
+- **Layer:** fast unit (`src/spawn.rs`, `src/daemon_protocol.rs`, `tests/prepared_start_dir_handle.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
 - **Agent:** none in the unit half; synthetic Python roles on a direct host in the e2e half.
-- **Asserts:** each role a dispatch spawns carries its approved `network`; a prepared start's verified role carries the network the staleness and trust checks passed, and an edit of the file after the check does not reach it; a dispatch whose caller has an approved, uncommitted role network differing from the committed one starts the worker in the unit's worktree with the approved host and not the worktree's.
-- **Does not assert:** a start through the desktop's prepared verb against a live daemon (the daemon arm takes the network from the verified role, which the unit half pins), or the TUI's own role start, which reads the role's place and network in one read of the config.
+- **Asserts:** each role a dispatch spawns carries its approved `network`; a prepared start's verified role carries the network the staleness and trust checks passed, and an edit of the file after the check does not reach it; a client's plain role start through the attach socket (the TUI's) is refused while the role's hosts are not part of an approved configuration, gets past that check once approved, is refused again when only the `network` is edited afterwards, and needs no approval for a role naming no hosts; a dispatch whose caller has an approved, uncommitted role network differing from the committed one starts the worker in the unit's worktree with the approved host and not the worktree's.
+- **Does not assert:** a start through the desktop's prepared verb against a live daemon (the daemon arm takes the network from the verified role, which the unit half pins), or a plain role start reaching a real actor (the unit half stops at the missing Substrate settings).
 - **Platform coverage:** mac+linux (the e2e half and the prepared start), mac+linux+windows (the spawn unit).
 
 #### substrate/live

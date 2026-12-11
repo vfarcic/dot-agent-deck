@@ -7383,13 +7383,36 @@ fn configured_role_config(membership: &TabMembership) -> Result<(RunsIn, Vec<Str
             "the project config declares no orchestration named {name:?}"
         ));
     }
-    declared
-        .flat_map(|o| o.roles.iter())
-        .find(|r| r.name == *role_name)
-        .map(|r| (r.runs_in, r.network.clone()))
+    let (orchestration, role) = declared
+        .find_map(|o| {
+            o.roles
+                .iter()
+                .find(|r| r.name == *role_name)
+                .map(|r| (o, r))
+        })
         .ok_or_else(|| {
             format!("the project config's orchestration {name:?} declares no role {role_name:?}")
-        })
+        })?;
+    // Audit A11-1: a role's hosts widen its agent's network, so they are
+    // taken only from a config whose orchestration is approved as it reads
+    // now: an edit after the client's trust check is refused, never
+    // consumed. A role naming no hosts grants nothing, and its start is not
+    // held to an approval here (a client gates its own starts).
+    if !role.network.is_empty()
+        && !crate::project_trust::check_blocking(
+            &crate::project_trust::TrustStore::default_location(),
+            dir,
+            orchestration,
+        )
+        .verdict
+        .is_approved()
+    {
+        return Err(format!(
+            "the role's network is not part of an approved configuration of orchestration \
+             {name:?}; approve the orchestration again"
+        ));
+    }
+    Ok((role.runs_in, role.network.clone()))
 }
 
 /// PRD #2662 M3: where a role start runs, from `resolved` (the verified
@@ -14459,6 +14482,115 @@ mod tests {
             assert!(refused.contains("Nothing was started"), "{refused}");
         }
         assert_eq!(running(&registry), before, "a refused start holds no agent");
+        registry.shutdown_all();
+        server.abort();
+    }
+
+    /// Audit A11-1. Scenario: A client starts a Substrate role through the daemon's attach socket, the way the TUI does after its trust check, from a config whose role names a host in its `network` and that was never approved; then the config is approved and started again; then only the role's `network` is edited and the role is started once more. The unapproved and the edited starts are refused, saying the role's network is not approved and that nothing was started; the approved one gets past that check (and is refused only because this machine has no Substrate settings), and a role naming no hosts needs no approval for its network.
+    #[spec("substrate/net/009")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn net_009_a_client_role_start_takes_its_network_only_from_an_approved_config() {
+        use crate::daemon_client::{DaemonClient, StartAgentOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("attach.sock");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = {
+            let sock = sock.clone();
+            let registry = registry.clone();
+            tokio::spawn(async move {
+                let _ = run_attach_server_with_counter(
+                    &sock,
+                    registry,
+                    event_tx,
+                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    state,
+                )
+                .await;
+            })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::net::UnixStream::connect(&sock).await.is_err() {
+            assert!(tokio::time::Instant::now() < deadline, "the socket came up");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let start = |n: usize| {
+            let membership = TabMembership::Orchestration {
+                name: "team".into(),
+                role_index: 1,
+                role_name: "worker".into(),
+                is_start_role: false,
+                orchestration_cwd: Some(project.display().to_string()),
+                display_title: None,
+                orchestration_id: Some("orch-net-009".into()),
+            };
+            let client = DaemonClient::new(sock.clone());
+            let cwd = project.display().to_string();
+            async move {
+                client
+                    .start_agent(StartAgentOptions {
+                        command: Some("cat".into()),
+                        cwd: Some(cwd),
+                        env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                            DOT_AGENT_DECK_PANE_ID.to_string(),
+                            format!("net-009-{n}"),
+                        )]),
+                        tab_membership: Some(membership),
+                        ..StartAgentOptions::default()
+                    })
+                    .await
+                    .expect_err("no start reaches Substrate here")
+                    .to_string()
+            }
+        };
+        let config = |network: &str| {
+            std::fs::write(
+                project.join(".dot-agent-deck.toml"),
+                format!(
+                    "[[orchestrations]]\nname='team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\ncommand='sh'\n[[orchestrations.roles]]\nname='worker'\nruns_in='substrate'\ncommand='sh'\nnetwork=[{network}]\n"
+                ),
+            )
+            .unwrap();
+        };
+        let not_approved = "network is not part of an approved configuration";
+
+        config("'approved.example.com'");
+        let refused = start(1).await;
+        assert!(refused.contains(not_approved), "{refused}");
+        assert!(refused.contains("Nothing was started"), "{refused}");
+
+        let store = crate::project_trust::TrustStore::default_location();
+        let check = crate::project_trust::inspect(&store, &project, "team").expect("the config");
+        crate::project_trust::approve_if_unchanged(&store, &project, "team", &check.digest())
+            .expect("approved");
+        let past_trust = start(2).await;
+        assert!(
+            !past_trust.contains(not_approved),
+            "an approved network gets past the check: {past_trust}"
+        );
+
+        config("'approved.example.com','added.example.com'");
+        let refused = start(3).await;
+        assert!(
+            refused.contains(not_approved),
+            "a network edited after the approval is not consumed: {refused}"
+        );
+
+        config("");
+        let empty = start(4).await;
+        assert!(
+            !empty.contains(not_approved),
+            "a role naming no hosts grants nothing to approve: {empty}"
+        );
+        assert!(
+            registry.agent_records().is_empty(),
+            "a refused start holds no agent"
+        );
         registry.shutdown_all();
         server.abort();
     }
