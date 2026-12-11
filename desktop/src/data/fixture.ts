@@ -831,7 +831,7 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  * work and the reviewer, idle with nobody viewing it, sleeps. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
  * `tests/e2e_docs_screenshots.rs`); change the two together.
  */
-export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep";
+export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked";
 
 /** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
 export function substrateTeamScene(): SubstrateTeamScene | undefined {
@@ -839,6 +839,7 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "starting")) return "starting";
   if (sceneParam("substrate-team", "link-lost")) return "link-lost";
   if (sceneParam("substrate-team", "asleep")) return "asleep";
+  if (sceneParam("substrate-team", "blocked")) return "blocked";
   return undefined;
 }
 
@@ -870,17 +871,24 @@ const SUBSTRATE_TEAM_ROLES = [
   { id: "3", name: "reviewer", role: "Reviewer", cli: "claude", agentType: "claude_code", prompt: "Review the checkout retry flow.", tool: "Read", detail: "tests/checkout_retry_test.rs", transcript: "Reviewing the checkout retry\r\n" },
 ] as const;
 
+/** PRD #2662 M5a — the hosts the coder's network refused in the `blocked` scene, the most recent first. */
+const SUBSTRATE_TEAM_BLOCKED = [
+  { host: "pypi.org", count: 3, last: Math.floor(Date.now() / 1000) - 40 },
+  { host: "docs.example.com", count: 1, last: Math.floor(Date.now() / 1000) - 300 },
+];
+
 /** Each role's badge in the scene: none for the local orchestrator. */
 function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string | undefined {
   if (role === "orchestrator" || scene === "link-lost") return undefined;
   if (scene === "starting") return "Substrate · starting";
   if (scene === "asleep") return role === "reviewer" ? "Substrate · asleep" : "Substrate";
+  if (scene === "blocked") return role === "coder" ? "Substrate · blocked" : "Substrate";
   return role === "coder" ? "Substrate · reconnecting" : "Substrate";
 }
 
 /** Whether `role` has an agent at work in the scene: a Substrate role has none before the deck reaches its sandbox. */
 function substrateTeamRoleStarted(scene: SubstrateTeamScene, role: string): boolean {
-  return scene === "reconnecting" || scene === "asleep" || role === "orchestrator";
+  return scene === "reconnecting" || scene === "asleep" || scene === "blocked" || role === "orchestrator";
 }
 
 /** Whether `role` is idle at its prompt in the scene: the sleeping reviewer. */
@@ -900,7 +908,9 @@ function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
       ...(started ? { lastUserPrompt: seat.prompt } : {}),
       tab: orchestrationTab("checkout-team-instance", "checkout-team", "checkout-team", seat.name, index, index === 0, DOCS_CWD),
     });
-    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), ...(placement ? { placement } : {}) };
+    /* PRD #2662 M5a — in `blocked`, the coder's network refused PyPI and a docs site. */
+    const blocked = scene === "blocked" && seat.name === "coder" ? { blockedHosts: SUBSTRATE_TEAM_BLOCKED, blockedLine: "Blocked: pypi.org (+1 more)" } : {};
+    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), ...(placement ? { placement } : {}), ...blocked };
   });
 }
 
@@ -912,7 +922,7 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
     const idle = substrateTeamRoleIdle(scene, seat.name);
     /* With the link lost, the Substrate roles' cards are kept, stopped, as the daemon keeps an ended role's card. */
     const ended = scene === "link-lost" && index > 0;
-    const counts: Record<string, number> = scene === "reconnecting" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
+    const counts: Record<string, number> = scene === "reconnecting" || scene === "blocked" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
     return docsCard(seat.id, seat.name, {
       agent_type: started || ended ? seat.agentType : null,
       status: ended ? "stopped" : started && !idle ? "working" : "idle",

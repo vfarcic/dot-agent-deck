@@ -855,6 +855,7 @@ mod tests {
                 "previous_interrupted_reports",
                 "restore_interrupted",
                 "send_saved_task",
+                "allow_blocked_host",
                 "switch_deck",
                 "voice_off",
                 "list_commands",

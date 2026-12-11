@@ -809,6 +809,71 @@ mod tests {
         assert_eq!(tile["inputHeld"]["cause"], "checking", "{tile}");
     }
 
+    /// Scenario: install a Substrate agent, then receive the daemon's placement notice that its network refused hosts (PRD #2662 M5a). The notice makes the next refresh fetch, and the record from that fetch gives the tile `blockedHosts` and the TUI card's line `Blocked: pypi.org (+1 more)`; a name that is not a host name is dropped and takes the line with it; a record with none gives the tile neither.
+    #[spec("substrate/net/005")]
+    #[test]
+    fn net_005_blocked_hosts_reach_the_tile_through_the_next_fetch() {
+        use dot_agent_deck::agent_pty::{BlockedView, LinkView, PlacementView};
+        let now = Instant::now();
+        let mut view = AgentView::default();
+        view.install(listing(vec![record("7", "pane-7")]), now);
+        let blocked = |hosts: &[&str]| PlacementView {
+            link: LinkView::Connected,
+            blocked: Some(
+                hosts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, host)| BlockedView {
+                        host: host.to_string(),
+                        count: 3,
+                        last: 100 - i as u64,
+                    })
+                    .collect(),
+            ),
+            ..PlacementView::starting_in_substrate()
+        };
+        view.apply(&BroadcastMsg::Placement(
+            dot_agent_deck::agent_pty::PlacementNotice {
+                agent_id: "7".into(),
+                pane_id: Some("pane-7".into()),
+                placement: blocked(&["pypi.org", "docs.example.com"]),
+            },
+        ));
+        assert_eq!(view.needs_fetch(now), Some(FetchReason::Placement));
+        let tile_of = |placement: Option<PlacementView>| {
+            let mut fetched = record("7", "pane-7");
+            fetched.placement = placement;
+            serde_json::to_value(crate::dto::map_agent(fetched)).unwrap()
+        };
+        let tile = tile_of(Some(blocked(&["pypi.org", "docs.example.com"])));
+        assert_eq!(tile["placement"], "Substrate · blocked", "{tile}");
+        assert_eq!(tile["blockedLine"], "Blocked: pypi.org (+1 more)", "{tile}");
+        assert_eq!(tile["blockedHosts"][0]["host"], "pypi.org", "{tile}");
+        assert_eq!(tile["blockedHosts"][0]["count"], 3, "{tile}");
+        assert_eq!(
+            tile["blockedHosts"][1]["host"], "docs.example.com",
+            "{tile}"
+        );
+
+        let odd = tile_of(Some(blocked(&["pypi.org", "evil\u{202e}.com"])));
+        assert_eq!(
+            odd["blockedHosts"].as_array().map(Vec::len),
+            Some(1),
+            "{odd}"
+        );
+        assert!(odd.get("blockedLine").is_none(), "{odd}");
+
+        let none = tile_of(Some(PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::starting_in_substrate()
+        }));
+        assert!(
+            none.get("blockedHosts").is_none() && none.get("blockedLine").is_none(),
+            "{none}"
+        );
+        assert_eq!(none["placement"], "Substrate", "{none}");
+    }
+
     /// Scenario: install one agent, then receive the daemon's decision that it was started outside the deck's launcher (PRD #1790 PR C). The notice makes the next refresh fetch, and the record from that fetch carries the reason to the tile as `restoreWarning`; a record without it gives the tile none.
     #[test]
     fn a_restore_warning_reaches_the_tile_through_the_next_fetch() {

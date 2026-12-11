@@ -1,4 +1,4 @@
-import type { CardTabSection, DeckView, SavedTaskTarget } from "../types";
+import type { BlockedHostTarget, CardTabSection, DeckView, SavedTaskTarget } from "../types";
 import type { VoiceDeckIdentityDto } from "./bridge";
 import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "./dashboardFilter";
 import type { CardStep, OverviewMode } from "./agentCards";
@@ -445,6 +445,22 @@ export type VoiceActionContext = {
    * button.
    */
   sendSavedTask: (target?: SavedTaskTarget) => string | undefined | Promise<string | undefined>;
+  /**
+   * PRD #2662 M5a — open the blocked hosts list of agent `target` (the
+   * tile's or row's Blocked line).
+   */
+  openBlockedHosts: (target: BlockedHostTarget) => void;
+  /**
+   * PRD #2662 M5a — allow `target.host` for that agent alone; with no host,
+   * the agent's only blocked host, and with several the list opens instead
+   * (host names are not dictated). With no agent, the one agent on screen
+   * with blocked hosts. Answers why nothing was allowed.
+   */
+  allowBlockedHost: (target?: Partial<BlockedHostTarget>) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — allow `target.host` for every agent on the agent's deck (`network.allow`). */
+  allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — close the blocked hosts list. */
+  closeBlockedHosts: () => void;
   /**
    * PRD #1790 stage 2 — the open "Interrupted work" dialog's calls: reclaim,
    * dismiss and dismiss all by every route, and its own buttons. Published by
@@ -1587,6 +1603,45 @@ export const VOICE_ACTIONS = {
       if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
       else if (refused !== undefined) context.reportRefused?.(refused);
     },
+  },
+
+  /* PRD #2662 M5a — the blocked hosts of an agent in Substrate: the tile's
+     and the dashboard row's Blocked line opens the list, whose buttons allow
+     a host for the agent or the deck; `b` does the same in the TUI. */
+  openBlockedHosts: {
+    label: "Show the hosts an agent's network blocked",
+    no_voice: "reached by voice through `allow_blocked_host`, which opens this list when the agent has more than one blocked host, since host names are not dictated",
+    needs: ["openBlockedHosts"],
+    run: (context: Pick<VoiceActionContext, "openBlockedHosts">, target: BlockedHostTarget) => context.openBlockedHosts(target),
+  },
+
+  allowBlockedHost: {
+    label: "Allow the host an agent's network blocked, for that agent",
+    voice: true,
+    needs: ["allowBlockedHost"],
+    run: (context: Pick<VoiceActionContext, "allowBlockedHost"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Partial<BlockedHostTarget>) => {
+      const refused = context.allowBlockedHost(target);
+      if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
+      else if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  allowBlockedHostOnDeck: {
+    label: "Allow a blocked host for every agent on the deck",
+    no_voice: "widens what every agent on the deck may reach, now and later; voice allows a host for the one agent that asked for it (`allow_blocked_host`), and the deck-wide allow is the person's own press in the list",
+    needs: ["allowBlockedHostOnDeck"],
+    run: (context: Pick<VoiceActionContext, "allowBlockedHostOnDeck"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: BlockedHostTarget & { host: string }) => {
+      const refused = context.allowBlockedHostOnDeck(target);
+      if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
+      else if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  closeBlockedHosts: {
+    label: "Close the blocked hosts list",
+    no_voice: "a dismissal of a list the person opened by hand or that voice opened for them to pick a host; closing it changes nothing",
+    needs: ["closeBlockedHosts"],
+    run: (context: Pick<VoiceActionContext, "closeBlockedHosts">) => context.closeBlockedHosts(),
   },
 
   hideInterruptedWork: {
@@ -3164,7 +3219,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
  * dialog, which lives on that screen because its deck step lists the fleet the
  * overview shows, and — while it is open — closing it (U5).
  */
-export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | AgentCardMember>;
+export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | "openBlockedHosts" | "allowBlockedHost" | "allowBlockedHostOnDeck" | "closeBlockedHosts" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
 type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pressFleetPageAction" | "openFleetPageLink" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;

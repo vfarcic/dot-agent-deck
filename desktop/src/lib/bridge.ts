@@ -84,6 +84,7 @@ import type { HandoffEdge,
   TypedPressStatus,
   WakeHold,
   WorkflowStage,
+  BlockedHost,
 } from "../types";
 import { FLEET_LIMITS } from "./fleetLimits";
 
@@ -481,6 +482,10 @@ export interface DesktopAgentDto {
    * agent and from a deck predating it.
    */
   placement?: string | null;
+  /** PRD #2662 M5a — the hosts the agent's network refused (`DesktopBlockedHost`). */
+  blockedHosts?: unknown;
+  /** PRD #2662 M5a — the card's line for them, in the crate's words. */
+  blockedLine?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2787,7 +2792,35 @@ export interface DeckBridge {
   interruptedWorkStartOver?(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>>;
   /** PRD #1790 decision D4 — send agent `agentId` on deck `deckId` its held saved task (`send_saved_task`), bound to daemon process `instanceId`, the one whose row offered it (review R6): `undefined` once sent, else the sentence saying why not. */
   sendSavedTask?(deckId: string, instanceId: string, agentId: string): Promise<string | undefined>;
+  /**
+   * PRD #2662 M5a — allow `host` through the network of agent `agent` (bound
+   * to the daemon process that listed it), or of every agent on deck
+   * `deckId` when `agent` is absent (`substrate_allow`): `undefined` once
+   * allowed, else the sentence saying why not.
+   */
+  allowSubstrateHost?(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined>;
   dispose(): Promise<void>;
+}
+
+/** PRD #2662 M5a — the blocked hosts a DTO carries, each checked: a host name and two numbers. */
+export function blockedHostsFromDto(hosts: unknown, line: unknown): { blockedHosts?: BlockedHost[]; blockedLine?: string } {
+  if (!Array.isArray(hosts)) return {};
+  const blockedHosts = hosts.flatMap((value): BlockedHost[] => {
+    if (typeof value !== "object" || value === null) return [];
+    const { host, count, last } = value as Record<string, unknown>;
+    if (typeof host !== "string" || !/^[A-Za-z0-9._-]{1,253}$/.test(host)) return [];
+    if (typeof count !== "number" || typeof last !== "number") return [];
+    return [{ host, count, last }];
+  });
+  if (blockedHosts.length === 0) return {};
+  const blockedLine = typeof line === "string" && line.trim() !== "" ? displayText(line, DISPLAY_LIMITS.prompt) : undefined;
+  return { blockedHosts, ...(blockedLine ? { blockedLine } : {}) };
+}
+
+/** PRD #2662 M5a — the card's line for `hosts`, as the crate words it (`PlacementView::blocked_line`). */
+export function blockedLineOf(hosts: readonly BlockedHost[]): string | undefined {
+  if (hosts.length === 0) return undefined;
+  return hosts.length === 1 ? `Blocked: ${hosts[0].host}` : `Blocked: ${hosts[0].host} (+${hosts.length - 1} more)`;
 }
 
 /** PRD #2557 — why a deck's fleet views cannot be listed: its daemon predates them. */
@@ -3428,6 +3461,8 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.placement === "string" && agent.placement.trim() !== ""
       ? { placement: displayText(agent.placement, DISPLAY_LIMITS.prompt) }
       : {}),
+    // PRD #2662 M5a — the blocked hosts and the card's line for them.
+    ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -3967,6 +4002,25 @@ class FixtureDeckBridge implements DeckBridge {
   }
   async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
     return this.interrupted.startOver(target, id, agent, dryRun);
+  }
+  /**
+   * PRD #2662 M5a — the preview's allow: the host leaves the agent's blocked
+   * list, or every agent's on the deck, as the daemon clears it.
+   */
+  async allowSubstrateHost(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined> {
+    const deck = this.fleet.find((candidate) => candidate.connection.deckId === deckId);
+    if (!deck) return "This deck is not shown here.";
+    const covers = (name: string) => name === host || (host.startsWith("*.") && name.endsWith(host.slice(1)) && !name.slice(0, -(host.length - 1)).includes("."));
+    deck.agents = deck.agents.map((one) => {
+      if (agent !== undefined && one.id !== agent.agentId) return one;
+      if (!one.blockedHosts) return one;
+      const blockedHosts = one.blockedHosts.filter((blocked) => !covers(blocked.host));
+      const placement = blockedHosts.length === 0 && one.placement === "Substrate · blocked" ? "Substrate" : one.placement;
+      const { blockedHosts: _hosts, blockedLine: _line, ...rest } = one;
+      return { ...rest, ...(placement ? { placement } : {}), ...(blockedHosts.length > 0 ? { blockedHosts, blockedLine: blockedLineOf(blockedHosts) } : {}) };
+    });
+    this.emitSnapshot();
+    return undefined;
   }
   /** PRD #1790 decision D4 — the preview's Send saved task: once per agent the `interrupted=auto-started-over` scene holds a task for. */
   async sendSavedTask(deckId: string, instanceId: string, agentId: string): Promise<string | undefined> {
@@ -7183,6 +7237,18 @@ export class TauriDeckBridge implements DeckBridge {
     const invoke = await this.getInvoke();
     const refused = await invoke<unknown>("send_saved_task", { deckId, instanceId, agentId });
     return typeof refused === "string" ? refused : undefined;
+  }
+
+  async allowSubstrateHost(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    try {
+      const reply = await invoke<unknown>("substrate_allow", { deckId, host, agentId: agent?.agentId ?? null, incarnation: agent?.incarnation ?? null });
+      if (typeof reply === "object" && reply !== null && (reply as { state?: unknown }).state === "answered") return undefined;
+      const message = typeof reply === "object" && reply !== null ? (reply as { message?: unknown }).message : undefined;
+      return typeof message === "string" && message.trim() !== "" ? message : "The deck did not allow the host.";
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
   }
 
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {

@@ -21859,6 +21859,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a released host or client (the cross-version job covers the TUI and daemon pairing).
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/net/004 — The TUI shows a blocked host on the card and in `daemon status`, and `b` then `d` allows it on the deck.
+- **Layer:** L2 PTY (`tests/e2e_substrate_net.rs`), direct host, Linux.
+- **Agent:** shell stand-in.
+- **Asserts:** with the host reporting pypi.org refused (the e2e file `e2e-net-blocked`), the card shows `Blocked: pypi.org` and the badge `Substrate · blocked`, and `daemon status` names it under `BLOCKED`; `b` opens the list with the host's count and both allows; `d` reports the deck-wide allow, empties the list, clears the card, tells the host (its allow list holds the host) and `substrate show` lists it in `network.allow` and the resolved list; the same host refused again is not shown, and `substrate allow <host> --pane` clears a second host without touching the deck's network.
+- **Does not assert:** the DNS stub in a real actor or Substrate applying the rewritten policy (`substrate/kind/004`), or the desktop's list (`substrate/net/005`).
+- **Platform coverage:** linux.
+
+##### substrate/net/005 — The desktop shows a blocked host on the dashboard row and tile, and allows it for the agent, the deck, or by voice.
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, the table both clients read), desktop unit (`desktop/src-tauri/src/agent_view.rs`) and vitest (`desktop/src/components/BlockedHosts.test.tsx`).
+- **Agent:** none.
+- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count, the role hint and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; voice's `allowBlockedHost` allows the only blocked host for the agent alone and opens the list when there are several; the registry entry speaks and the deck allow, open and close carry `no_voice` reasons.
+- **Does not assert:** the Tauri command against a live daemon (`substrate/net/004` drives the same request from the TUI and the CLI).
+- **Platform coverage:** mac+linux+windows.
+
 ##### substrate/net/006 — A role's `network` parses, inherits through `extends`, and changing it asks for approval again.
 - **Layer:** fast unit (`src/project_trust.rs`).
 - **Agent:** none.

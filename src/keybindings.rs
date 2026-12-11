@@ -99,6 +99,9 @@ pub enum Action {
     /// PRD #1258 M3: open the overlay showing the attached deck's host — disk
     /// per watched role, load per core, memory and the sample's age.
     HostMetrics,
+    /// PRD #2662 M5a: open the list of hosts the selected Substrate agent's
+    /// network refused, with its allows.
+    BlockedHosts,
     /// PRD #1666 §6.4: open the picker of the selected card's deck messages
     /// that wait on the user's Retry or Cancel.
     InboxAttention,
@@ -476,6 +479,16 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "substrate_connection",
         default: ",",
         description: "Substrate connection",
+    },
+    // PRD #2662 M5a: the selected Substrate agent's blocked hosts. `b` is
+    // free in command mode. Last in canonical order, for the reason
+    // `host_metrics` is.
+    ActionSpec {
+        action: Action::BlockedHosts,
+        section: Section::Dashboard,
+        name: "blocked_hosts",
+        default: "b",
+        description: "Blocked hosts",
     },
 ];
 

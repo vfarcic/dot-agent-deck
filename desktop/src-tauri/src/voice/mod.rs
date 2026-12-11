@@ -725,6 +725,8 @@ pub mod test_support {
     pub fn agent(id: &str, display_name: Option<&str>, agent_type: &str) -> DesktopAgent {
         DesktopAgent {
             placement: None,
+            blocked_hosts: None,
+            blocked_line: None,
             id: id.to_string(),
             pane_id: None,
             display_name: display_name.map(str::to_string),

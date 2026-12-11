@@ -522,6 +522,13 @@ export function AgentTile({
             {restoreWarningRow && !held && (
               <p className="agent-delivery-notice" data-testid={`restore-warning-${agent.id}`}>{restoreWarningRow}</p>
             )}
+            {/* PRD #2662 M5a: hosts the agent's network refused, the TUI
+                card's line. Display here; the dashboard row's line opens the
+                list with the allows, and voice's allow_blocked_host reaches
+                it too. */}
+            {agent.blockedLine && (
+              <p className="agent-delivery-notice" data-testid={`blocked-line-${agent.id}`}>{agent.blockedLine}</p>
+            )}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}
             {backgroundText && (

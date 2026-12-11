@@ -7634,7 +7634,15 @@ async fn allow_substrate_host(
                 let Some(id) = id else {
                     return AttachResponse::err("name the agent to allow the host for");
                 };
-                let Some(launch) = registry.remote_launch_of(&id) else {
+                // A pane id names its agent too (`substrate allow --pane`).
+                let launch = registry.remote_launch_of(&id).or_else(|| {
+                    registry
+                        .agent_records()
+                        .into_iter()
+                        .find(|r| r.pane_id_env.as_deref() == Some(id.as_str()))
+                        .and_then(|r| registry.remote_launch_of(&r.id))
+                });
+                let Some(launch) = launch else {
                     return AttachResponse::err(format!("agent {id} does not run in Substrate"));
                 };
                 match launch.allow_host(&host, None).await {

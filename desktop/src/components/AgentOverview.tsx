@@ -2,7 +2,8 @@ import { Children, cloneElement, createContext, isValidElement, useCallback, use
 import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
-import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
+import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget, type BlockedHostTarget } from "../types";
+import { BlockedHostsDialog } from "./BlockedHostsDialog";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
@@ -94,6 +95,8 @@ export type OverviewAgent = Pick<
   | "restoreWarning"
   /* PRD #2662 M2 — the row's Substrate badge. */
   | "placement"
+  /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
+  | "blockedHosts" | "blockedLine"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -151,6 +154,8 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(agent.savedTaskHeld ? { savedTaskHeld: true } : {}),
     ...(agent.restoreWarning ? { restoreWarning: agent.restoreWarning } : {}),
     ...(agent.placement ? { placement: agent.placement } : {}),
+    ...(agent.blockedHosts ? { blockedHosts: agent.blockedHosts } : {}),
+    ...(agent.blockedLine ? { blockedLine: agent.blockedLine } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -811,6 +816,14 @@ interface SavedTaskControls {
 /** What a row says of its agent that Send saved task reads. */
 type SavedTaskRow = Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld" | "incarnation">;
 const SavedTaskContext = createContext<SavedTaskControls | undefined>(undefined);
+
+/** PRD #2662 M5a — what a row's Blocked line opens: the agent's blocked hosts list. */
+const BlockedHostsContext = createContext<Pick<VoiceActionContext, "openBlockedHosts"> | undefined>(undefined);
+
+/** PRD #2662 M5a — what voice says when no agent on screen has a blocked host, or several do. */
+export const BLOCKED_NONE = "No agent on screen has a blocked host.";
+export const BLOCKED_SEVERAL = "More than one agent has blocked hosts: say which agent.";
+export const BLOCKED_COVERED = "Close the dialog that is open first.";
 
 /**
  * PR #1451 round 3, change 3 — the number each row shows while voice is on,
@@ -1628,6 +1641,54 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       return SAVED_TASK_FAILED;
     });
   }, [runtime.fleet, runtime.sendSavedTask, savedTaskTarget, savedTasks]);
+  /* PRD #2662 M5a — the blocked hosts list: which agent's is open, and what
+     its last allow came to. */
+  const [blockedOpen, setBlockedOpen] = useState<BlockedHostTarget>(); // voice-registry-exempt: which agent's blocked hosts list is open, set by `openBlockedHosts` and `allowBlockedHost`
+  const [blockedStatus, setBlockedStatus] = useState<{ text: string; failed: boolean; pending?: boolean }>(); // voice-registry-exempt: what the list's last allow came to, reporting a press
+  const blockedAgent = useCallback((target: Pick<BlockedHostTarget, "deckId" | "agentId" | "incarnation">) => runtime.fleet
+    .find((deck) => deck.connection.deckId === target.deckId)
+    ?.agents.find((one) => one.id === target.agentId && (target.incarnation === undefined || one.incarnation === undefined || one.incarnation === target.incarnation)), [runtime.fleet]);
+  const openBlockedHosts = useCallback((target: BlockedHostTarget) => {
+    setBlockedStatus(undefined);
+    setBlockedOpen(target);
+  }, []);
+  const allowHost = useCallback((target: BlockedHostTarget & { host: string }, deck: boolean): string | undefined | Promise<string | undefined> => {
+    const allow = runtime.allowSubstrateHost;
+    if (!allow) return "This deck cannot allow hosts.";
+    setBlockedStatus({ text: `Allowing ${target.host}…`, failed: false, pending: true });
+    return allow(target, deck).then((refused) => {
+      setBlockedStatus(refused === undefined
+        ? { text: deck ? `${target.host} is allowed on this deck.` : `${target.host} is allowed for this agent.`, failed: false }
+        : { text: `${target.host} was not allowed: ${refused}`, failed: true });
+      return refused;
+    }, (error: unknown) => {
+      const why = error instanceof Error ? error.message : String(error);
+      setBlockedStatus({ text: `${target.host} was not allowed: ${why}`, failed: true });
+      return why;
+    });
+  }, [runtime.allowSubstrateHost]);
+  const allowBlockedHost = useCallback((target?: Partial<BlockedHostTarget>): string | undefined | Promise<string | undefined> => {
+    const withHosts = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => (one.blockedHosts?.length ?? 0) > 0).map((one) => ({ deckId: deck.connection.deckId ?? one.daemonId, agent: one })));
+    const named = target?.agentId ? withHosts.find((one) => one.agent.id === target.agentId && (target.deckId === undefined || one.deckId === target.deckId)) : undefined;
+    const picked = named ?? (target?.agentId ? undefined : withHosts.length === 1 ? withHosts[0] : undefined);
+    if (!picked) return target?.agentId ? BLOCKED_NONE : withHosts.length > 1 ? BLOCKED_SEVERAL : BLOCKED_NONE;
+    const agentTarget: BlockedHostTarget = { deckId: picked.deckId, agentId: picked.agent.id, ...(picked.agent.incarnation ? { incarnation: picked.agent.incarnation } : {}) };
+    const hosts = picked.agent.blockedHosts ?? [];
+    const host = target?.host ?? (hosts.length === 1 ? hosts[0].host : undefined);
+    /* Host names are not dictated: with several, the list opens to pick one. */
+    if (host === undefined) {
+      openBlockedHosts(agentTarget);
+      return undefined;
+    }
+    return allowHost({ ...agentTarget, host }, false);
+  }, [allowHost, openBlockedHosts, runtime.fleet]);
+  const blockedVoice = useMemo(() => ({
+    allowBlockedHost,
+    allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => allowHost(target, true),
+    closeBlockedHosts: () => { setBlockedOpen(undefined); setBlockedStatus(undefined); },
+    reportRefused: (refused: string) => setBlockedStatus({ text: refused, failed: true }),
+  }), [allowBlockedHost, allowHost]);
+  const blockedRowContext = useMemo(() => ({ openBlockedHosts }), [openBlockedHosts]);
   const savedTaskControls = useMemo<SavedTaskControls>(() => ({
     target: savedTaskTarget,
     state: (agent) => {
@@ -1860,6 +1921,14 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
          worked out before a stop or upgrade confirmation opened sends
          nothing behind it. */
       ...(runtime.sendSavedTask && !newAgent ? { sendSavedTask: (target?: SavedTaskTarget) => (modalOtherThanVoiceChoiceOpen() ? SAVED_TASK_COVERED : sendSavedTask(target)) } : {}),
+      /* PRD #2662 M5a — the blocked hosts list and the allow for one agent,
+         while the runtime offers allows; the list's close only while it is
+         open. Refused under another dialog, as Send saved task is. */
+      ...(runtime.allowSubstrateHost && !newAgent ? {
+        openBlockedHosts,
+        allowBlockedHost: (target?: Partial<BlockedHostTarget>) => (modalOtherThanVoiceChoiceOpen() && blockedOpen === undefined ? BLOCKED_COVERED : allowBlockedHost(target)),
+      } : {}),
+      ...(blockedOpen !== undefined ? { closeBlockedHosts: blockedVoice.closeBlockedHosts } : {}),
       /* PRD #2374 — the cards' members, only while the runtime offers cards;
          `closeCardReview` only while a review is open. */
       ...(cards.shown ? cards.voice : {}),
@@ -2847,7 +2916,18 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       )}
     </div>
   );
-  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
+  const blockedShown = blockedOpen === undefined ? undefined : blockedAgent(blockedOpen);
+  const blockedDialog = blockedOpen !== undefined && (
+    <BlockedHostsDialog
+      name={displayIdentity(blockedShown?.displayName ?? "", DISPLAY_LIMITS.name, "this agent")}
+      target={blockedOpen}
+      hosts={blockedShown?.blockedHosts ?? []}
+      voice={blockedVoice}
+      {...(blockedStatus ? { status: blockedStatus } : {})}
+      onClose={blockedVoice.closeBlockedHosts}
+    />
+  );
+  return <BlockedHostsContext.Provider value={runtime.allowSubstrateHost ? blockedRowContext : undefined}><SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}{blockedDialog}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider></BlockedHostsContext.Provider>;
 }
 
 /** One deck of the fleet, as {@link AgentOverview} prepares it for rendering. */
@@ -3850,6 +3930,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const stopControls = useContext(StopControlsContext);
   const openPullRequest = useContext(OpenPullRequest);
   const savedTask = useContext(SavedTaskContext);
+  const blockedHosts = useContext(BlockedHostsContext);
   /* A row keeps its button, disabled, and its sentence once pressed, after its daemon stops listing the task as held. */
   const savedTaskTarget = savedTask?.target(agent);
   const savedTaskState = savedTask ? (savedTask.state(agent) ?? (savedTaskTarget ? { pending: false, sent: false } : undefined)) : undefined;
@@ -3928,6 +4009,14 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               so it opens the agent like the rest of the row.
             */}
             {restoreWarningRow && <span className="overview-restore-warning" data-testid="overview-restore-warning" title={restoreWarningRow}>{restoreWarningRow}</span>}
+            {/*
+              PRD #2662 M5a — the TUI card's Blocked line, in its words: hosts
+              the agent's network refused. It opens the list with the allows,
+              as `b` does on the TUI's card.
+            */}
+            {agent.blockedLine && (blockedHosts
+              ? <button type="button" className="overview-blocked-line button secondary compact" data-testid="overview-blocked-line" onClick={() => VOICE_ACTIONS.openBlockedHosts.run(blockedHosts, { deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) })}>{agent.blockedLine}</button>
+              : <span className="overview-blocked-line" data-testid="overview-blocked-line">{agent.blockedLine}</span>)}
             {/*
               PRD #1790 decision D4 — the deck started this unit over after a
               restart and holds its saved task: Send saved task posts it once,

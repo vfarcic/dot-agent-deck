@@ -1181,7 +1181,8 @@ enum SubstrateAction {
     /// Set one setting; an empty value clears it. Keys: control_api, router,
     /// kubeconfig, context, token_file, atespace, image,
     /// anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts,
-    /// size.cpu, size.memory, size.disk, sleep_after (90s, 5m, 1h or off).
+    /// network.allow, network.defaults (on or off), size.cpu, size.memory,
+    /// size.disk, sleep_after (90s, 5m, 1h or off).
     /// Paths are on the daemon's machine; no key holds a secret (the
     /// *_secret keys name a Kubernetes Secret).
     Set {
@@ -1192,6 +1193,20 @@ enum SubstrateAction {
         /// Print the settings after the change as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Allow a host (a name such as pypi.org, or *.example.com) through the
+    /// network of the agent in one pane (--pane, until it ends) or of every
+    /// agent on the deck (--deck, added to network.allow). The host leaves
+    /// the agents' blocked lists. Refused from an agent's pane.
+    Allow {
+        /// The host to allow.
+        host: String,
+        /// The pane (or agent id) whose agent may reach it.
+        #[arg(long, conflicts_with = "deck", required_unless_present = "deck")]
+        pane: Option<String>,
+        /// Every agent on the deck may reach it.
+        #[arg(long)]
+        deck: bool,
     },
     /// Check the connection from the daemon's machine: settings, kubeconfig,
     /// cluster, control API, atespace, router identity and router, each with
@@ -5386,6 +5401,11 @@ fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
                 cli::run_set(&client, &key, &value, json).await
             }
             SubstrateAction::Test { json } => cli::run_test(&client, json).await,
+            SubstrateAction::Allow {
+                host,
+                pane,
+                deck: _,
+            } => cli::run_allow(&client, &host, pane.as_deref()).await,
         }
     });
     print_cli_output(output)

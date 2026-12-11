@@ -369,6 +369,10 @@ pub enum UiMode {
     /// host sample (disk per watched role, load per core, memory).
     /// Read-only; Escape closes it.
     HostMetrics,
+    /// PRD #2662 M5a: the selected Substrate agent's blocked hosts, opened
+    /// by the `blocked_hosts` key (default `b`). Its state lives in
+    /// `UiState::blocked`.
+    BlockedHosts,
     /// Issue #1635: the upgrade dialog, opened by the `open_upgrade` key
     /// (default `u`) or a click on the footer's update badge. Its state lives
     /// in `UiState::upgrade_dialog`.
@@ -2137,6 +2141,8 @@ struct UiState {
     interrupted: interrupted_work_view::InterruptedWork,
     /// PRD #2662: the Substrate connection form ([`substrate_view`]).
     substrate: substrate_view::SubstrateForm,
+    /// PRD #2662 M5a: the blocked hosts list, while it is open.
+    blocked: Option<blocked_view::BlockedDialog>,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1886 part B: the open "Let agents stop the deck?" prompt.
@@ -3102,6 +3108,7 @@ impl UiState {
             restart_notice: None,
             interrupted: Default::default(),
             substrate: Default::default(),
+            blocked: None,
             trust_prompt: None,
             agent_permission_prompt: None,
             agent_permission_dismissed: None,
@@ -6951,6 +6958,10 @@ pub enum Action {
     OpenSubstrateConnection,
     /// PRD #2662: a key or click in the Substrate connection form.
     Substrate(substrate_view::Press),
+    /// PRD #2662 M5a: open the selected card's blocked hosts (default `b`).
+    OpenBlockedHosts,
+    /// PRD #2662 M5a: a key or click in the blocked hosts list.
+    Blocked(blocked_view::Press),
     /// PRD #1790 decision D4: send the selected card's agent its held saved
     /// task (default `T`).
     SendSavedTask,
@@ -10903,6 +10914,11 @@ fn handle_normal_key(
     if kb.matches(KbAction::SubstrateConnection, &key) {
         return Action::OpenSubstrateConnection;
     }
+    // PRD #2662 M5a: the selected card's blocked hosts (default `b`). The
+    // dispatcher resolves the card.
+    if kb.matches(KbAction::BlockedHosts, &key) && total > 0 {
+        return Action::OpenBlockedHosts;
+    }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
     if kb.matches(KbAction::InboxAttention, &key) && total > 0 {
@@ -12848,6 +12864,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             | UiMode::HostMetrics
             // PRD #2662: and the Substrate connection form's.
             | UiMode::SubstrateConnection
+            // PRD #2662 M5a: and the blocked hosts list's.
+            | UiMode::BlockedHosts
             // PRD #1666 §6.4: so do the deck-messages picker's.
             | UiMode::InboxAttention
             // PRD #1666 part 2 (G-fix7d): and the restart
@@ -12902,6 +12920,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::HostMetrics
         // PRD #2662: so does the Substrate connection form.
         | UiMode::SubstrateConnection
+        // PRD #2662 M5a: and the blocked hosts list.
+        | UiMode::BlockedHosts
         // Issue #142: the Schedules manager is a topmost modal as well.
         // The wheel over it belongs to ITS list (handled before this guard),
         // never to whatever pane the centered dialog happens to cover.
@@ -14852,6 +14872,19 @@ fn dispatch_action(
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
         Action::OpenSubstrateConnection => substrate_view::open(ui),
         Action::Substrate(press) => substrate_view::press(ui, press),
+        Action::OpenBlockedHosts => {
+            let pane = selected_id
+                .and_then(|sid| snapshot.sessions.get(sid))
+                .and_then(|session| session.pane_id.clone());
+            if !pane.is_some_and(|pane| blocked_view::open(ui, snapshot, &pane)) {
+                ui.status_message = Some((
+                    "This agent does not run in Substrate, so nothing it reaches is blocked."
+                        .to_string(),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
+        Action::Blocked(press) => blocked_view::press(ui, press),
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
                 // The overlay clamps it to the last screenful when it draws.
@@ -19805,6 +19838,7 @@ fn handle_key_event(
             UiMode::RestartNotice => handle_restart_notice_key(key, ui, &kb),
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
             UiMode::SubstrateConnection => substrate_view::handle_key(key, ui),
+            UiMode::BlockedHosts => blocked_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
             // while an upgrade runs; the running upgrade's dialog is kept so the
             // upgrade key reopens it on the same run.
@@ -21351,6 +21385,9 @@ pub fn run_tui(
             // arrived.
             interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
             interrupted_work_view::drain(&mut ui);
+            // PRD #2662 M5a: the blocked hosts list follows the agent's
+            // placement, and takes its allows' answers.
+            blocked_view::drain(&mut ui, &snapshot);
 
             // PR #2660 fix24: names another client (or this one) set through the
             // daemon, onto those agents' cards. fix26: each onto that agent's
@@ -24107,6 +24144,11 @@ fn render_card_grid(
                     .as_deref()
                     .and_then(|pane_id| placements.and_then(|p| p.pane_placement_badge(pane_id)))
                     .as_deref(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_blocked_line(pane_id)))
+                    .as_deref(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -24761,6 +24803,11 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     }
     if ui.mode == UiMode::SubstrateConnection {
         ui.modal_button_rects = substrate_view::render(frame, area, &ui.substrate);
+    }
+    if ui.mode == UiMode::BlockedHosts
+        && let Some(dialog) = ui.blocked.as_ref()
+    {
+        ui.modal_button_rects = blocked_view::render(frame, area, dialog);
     }
     if ui.mode == UiMode::InboxAttention
         && let Some(dialog) = ui.inbox_attention.as_ref()
@@ -28671,6 +28718,8 @@ fn render_help_overlay(
             "  {:<16}Substrate connection",
             n(KbAction::SubstrateConnection)
         )),
+        // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
+        Line::from(format!("  {:<16}Blocked hosts", n(KbAction::BlockedHosts))),
     ];
 
     let column_width: u16 = 50;
@@ -31303,6 +31352,10 @@ fn render_session_card(
     // the badge reads (`Substrate`, `Substrate · starting`, …): the words
     // the desktop's tile shows. Only the live card grid sets it.
     placement: Option<&str>,
+    // PRD #2662 M5a: `Blocked: pypi.org (+2 more)` while the agent's network
+    // refused a host ([`crate::agent_pty::PlacementView::blocked_line`]), the
+    // line the desktop's tile shows. Only the live card grid sets it.
+    blocked: Option<&str>,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -31727,6 +31780,14 @@ fn render_session_card(
         wrapped_warning = Some(attention.len());
         attention.push((
             crate::launch_mark::restore_warning_text(&reason),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
+    // PRD #2662 M5a: hosts the agent's network refused; `b` lists them.
+    if !is_placeholder && let Some(blocked) = blocked {
+        attention.push((
+            blocked.to_string(),
             Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
         ));
     }
@@ -33045,6 +33106,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 now,
                 false,
                 None,
+                None,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -33120,6 +33182,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
+                    None,
                     None,
                 );
             }
@@ -46944,6 +47007,7 @@ mod tests {
                         Utc::now(),
                         is_orchestrator,
                         None,
+                        None,
                     );
                 })
                 .unwrap();
@@ -47058,6 +47122,7 @@ mod tests {
                         None,
                         now,
                         false,
+                        None,
                         None,
                     );
                 })
@@ -47216,6 +47281,7 @@ mod tests {
                     Utc::now(),
                     is_orchestrator,
                     None,
+                    None,
                 );
             })
             .unwrap();
@@ -47253,6 +47319,7 @@ mod tests {
                     Utc::now(),
                     false,
                     Some(placement),
+                    None,
                 );
             })
             .unwrap();
@@ -47702,6 +47769,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    None,
                     None,
                 );
             })
@@ -62478,6 +62546,10 @@ mod interrupted_work_view;
 // PRD #2662: the Substrate connection form.
 #[path = "ui_substrate.rs"]
 mod substrate_view;
+
+// PRD #2662 M5a: the selected Substrate agent's blocked hosts.
+#[path = "ui_blocked.rs"]
+mod blocked_view;
 
 /// Issue #1913: a deck restart that reuses an orchestration tab's pane ids.
 #[cfg(all(test, unix))]

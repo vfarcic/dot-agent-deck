@@ -116,6 +116,11 @@ pub struct StatusAgent {
     /// placement reads `wake failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_error: Option<String>,
+    /// PRD #2662 M5a: the hosts the agent's network refused, the most recent
+    /// first; absent when there are none. Additive, so [`SCHEMA_VERSION`]
+    /// stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Vec<crate::agent_pty::BlockedView>>,
 }
 
 /// Top-level `--json` document: a [`SCHEMA_VERSION`] and the `agents` array,
@@ -176,6 +181,11 @@ pub fn build_status_agents(records: Vec<AgentRecord>) -> Vec<StatusAgent> {
             let live = record.live;
             let inbox = record.inbox;
             let placement = record.placement.as_ref().map(|p| p.badge());
+            let blocked = record
+                .placement
+                .as_ref()
+                .and_then(|p| p.blocked.clone())
+                .filter(|b| !b.is_empty());
             let wake_error = record.placement.and_then(|p| p.wake_error);
             StatusAgent {
                 agent_id: record.id,
@@ -193,6 +203,7 @@ pub fn build_status_agents(records: Vec<AgentRecord>) -> Vec<StatusAgent> {
                 inbox,
                 placement,
                 wake_error,
+                blocked,
             }
         })
         .collect()
@@ -228,7 +239,7 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
         return "no managed agents\n".to_string();
     }
     let mut out = String::new();
-    out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tPLACE\tLABEL\tCWD\n");
+    out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tPLACE\tBLOCKED\tLABEL\tCWD\n");
     for a in agents {
         let status = a
             .status
@@ -247,8 +258,15 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             (Some(badge), None) => badge.clone(),
             (None, _) => DASH.to_string(),
         };
+        // PRD #2662 M5a: the hosts the network refused, as the card's line
+        // names them.
+        let blocked = match a.blocked.as_deref() {
+            Some([first]) => first.host.clone(),
+            Some([first, rest @ ..]) => format!("{} (+{} more)", first.host, rest.len()),
+            _ => DASH.to_string(),
+        };
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             cell(&a.pane_id),
             a.agent_id,
             cell(&a.role),
@@ -257,6 +275,7 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             inbox_cell(a.inbox.as_ref()),
             wake,
             place,
+            blocked,
             cell(&a.label),
             cell(&a.cwd),
         ));

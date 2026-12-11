@@ -215,6 +215,45 @@ fn set_outcome(
     }
 }
 
+/// PRD #2662 M5a: how long an allow may take: the daemon rewrites the
+/// agents' network policies in the cluster.
+const ALLOW_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// PRD #2662 M5a: allow `host` through agent `agent`'s network, or every
+/// agent's on the deck when `agent` is `None`. `Unsupported` when the
+/// daemon does not advertise `substrate-network`.
+pub(crate) async fn allow(
+    client: &DaemonClient,
+    host: &str,
+    agent: Option<&str>,
+) -> Result<SubstrateReply<bool>, String> {
+    use dot_agent_deck::daemon_protocol::AllowScope;
+    let scope = if agent.is_some() {
+        AllowScope::Agent
+    } else {
+        AllowScope::Deck
+    };
+    match tokio::time::timeout(
+        ALLOW_TIMEOUT,
+        client.allow_substrate_host(agent, host, scope),
+    )
+    .await
+    {
+        Ok(Ok(GatedQuery::Answered(_))) => Ok(SubstrateReply::Answered { answer: true }),
+        Ok(Ok(GatedQuery::Unsupported)) => Ok(SubstrateReply::Unsupported {
+            message: ALLOW_OLDER_DAEMON.to_string(),
+        }),
+        Ok(Err(error)) => Err(reason(error)),
+        Err(_) => Err(format!(
+            "the deck did not answer the allow within {}s",
+            ALLOW_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// PRD #2662 M5a: what an allow says to a daemon too old to take one.
+pub(crate) const ALLOW_OLDER_DAEMON: &str = "This deck's daemon cannot allow hosts: it is older than this app. Restart it on this version (dot-agent-deck daemon restart), then try again.";
+
 /// Run the connection check on the deck's daemon.
 pub(crate) async fn test(
     client: &DaemonClient,

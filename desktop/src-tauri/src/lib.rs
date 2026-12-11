@@ -2236,6 +2236,37 @@ async fn substrate_set(
     crate::substrate::set(&daemon.client, &key, &value).await
 }
 
+/// PRD #2662 M5a: allow `host` through the network of agent `agent_id` of
+/// deck `deck_id` (bound to the daemon process `incarnation` that listed
+/// it), or of every agent on that deck when `agent_id` is absent. The host
+/// leaves the agents' blocked lists.
+#[tauri::command]
+async fn substrate_allow(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    host: String,
+    agent_id: Option<String>,
+    incarnation: Option<Incarnation>,
+) -> Result<crate::substrate::SubstrateReply<bool>, String> {
+    ensure_main_webview(&webview)?;
+    dot_agent_deck::substrate::egress::validate_pattern(&host).map_err(safe_message)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match agent_id {
+        Some(agent_id) => {
+            validate_agent_id(&agent_id)?;
+            // Bound to the daemon process that listed the agent, as a stop
+            // is: a successor that numbered another agent with this id is
+            // sent nothing.
+            let client = daemon.client.bound_to(incarnation.unwrap_or_default());
+            crate::substrate::allow(&client, &host, Some(&agent_id)).await
+        }
+        None => crate::substrate::allow(&daemon.client, &host, None).await,
+    }
+}
+
 /// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
 #[tauri::command]
 async fn substrate_test(
@@ -8796,6 +8827,7 @@ pub fn run() {
             interrupted_work_list,
             substrate_settings,
             substrate_set,
+            substrate_allow,
             substrate_test,
             interrupted_work_show,
             interrupted_work_reclaim,

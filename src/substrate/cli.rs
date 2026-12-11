@@ -238,6 +238,43 @@ pub async fn run_test(client: &DaemonClient, as_json: bool) -> CliOutput {
     run_test_within(client, as_json, super::TEST_TIMEOUT).await
 }
 
+/// PRD #2662 M5a: `substrate allow <host> [--pane <id> | --deck]`: allow a
+/// host through one agent's network (`pane`: its pane or agent id) or every
+/// agent's on the deck. Refused from an agent's pane.
+pub async fn run_allow(client: &DaemonClient, host: &str, pane: Option<&str>) -> CliOutput {
+    use crate::daemon_protocol::AllowScope;
+    let scope = if pane.is_some() {
+        AllowScope::Agent
+    } else {
+        AllowScope::Deck
+    };
+    match within(
+        ALLOW_TIMEOUT,
+        client.allow_substrate_host(pane, host, scope),
+    )
+    .await
+    {
+        Ok(GatedQuery::Answered(_)) => out(
+            match pane {
+                Some(pane) => format!("Allowed {host} for agent {pane}.\n"),
+                None => format!("Allowed {host} on this deck: every agent may reach it.\n"),
+            },
+            0,
+        ),
+        Ok(GatedQuery::Unsupported) => err(
+            "The running daemon cannot allow hosts: it is older than this command. Restart it on \
+             this version (`dot-agent-deck daemon restart`), then try again."
+                .into(),
+            2,
+        ),
+        Err(e) => client_error(e, true),
+    }
+}
+
+/// How long `substrate allow` waits: the daemon rewrites agents' network
+/// policies in the cluster.
+const ALLOW_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// `substrate test`, waiting at most `timeout` for the daemon.
 pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Duration) -> CliOutput {
     match within(timeout, client.test_substrate_connection()).await {

@@ -1197,6 +1197,21 @@ export interface CardActionOptions {
  * it is on, its per-daemon id, and the daemon process (`incarnation`) that
  * listed it, carried from the row or card the person pressed.
  */
+/** PRD #2662 M5a — one host an agent's network refused: how many lookups, and when last (Unix seconds). */
+export interface BlockedHost {
+  host: string;
+  count: number;
+  last: number;
+}
+
+/** PRD #2662 M5a — the agent whose blocked host to allow, and the host; no host means the only one listed. */
+export interface BlockedHostTarget {
+  deckId: string;
+  agentId: string;
+  incarnation?: string;
+  host?: string;
+}
+
 export interface SavedTaskTarget {
   deckId: string;
   agentId: string;
@@ -1639,6 +1654,17 @@ export interface AgentSession {
    * this app.
    */
   placement?: string;
+  /**
+   * HONEST. PRD #2662 M5a — the hosts this agent's network refused, the most
+   * recent first, as its deck reported them. Absent when there are none.
+   */
+  blockedHosts?: BlockedHost[];
+  /**
+   * HONEST. PRD #2662 M5a — the line the TUI's card shows for them,
+   * `Blocked: pypi.org (+2 more)`, in the crate's words. Absent when there
+   * are none.
+   */
+  blockedLine?: string;
   /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
@@ -2260,6 +2286,8 @@ export interface DeckRuntimeState {
    * not. Absent where the bridge offers none.
    */
   sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
+  /** PRD #2662 M5a — allow a blocked host for the agent, or with `deck` for every agent on its deck: `undefined` once allowed, else why not. */
+  allowSubstrateHost?: (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**

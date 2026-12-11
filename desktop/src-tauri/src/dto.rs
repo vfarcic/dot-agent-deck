@@ -830,6 +830,26 @@ pub enum ConnectionStatus {
     Incompatible,
 }
 
+/// PRD #2662 M5a: one host an agent's network refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DesktopBlockedHost {
+    pub host: String,
+    pub count: u32,
+    /// Unix seconds, the agent host's clock.
+    pub last: u64,
+}
+
+/// PRD #2662 M5a: whether `name` reads as a DNS name (letters, digits,
+/// hyphens and dots, at most 253 characters), so a host that reported
+/// anything else shows nothing rather than text of its choosing.
+pub fn is_host_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAgent {
@@ -1044,6 +1064,15 @@ pub struct DesktopAgent {
     /// local agent, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<String>,
+    /// PRD #2662 M5a: the hosts the agent's network refused, the most recent
+    /// first, for the blocked hosts list; absent when there are none, and
+    /// from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_hosts: Option<Vec<DesktopBlockedHost>>,
+    /// PRD #2662 M5a: the card's line, `Blocked: pypi.org (+2 more)`, in the
+    /// TUI card's words ([`dot_agent_deck::agent_pty::PlacementView::blocked_line`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_line: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -2812,6 +2841,27 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         .and_then(dot_agent_deck::launch_mark::display_reason),
         // PRD #2662 M2: the badge words the TUI's card shows.
         placement: record.placement.as_ref().map(|p| p.badge()),
+        // PRD #2662 M5a: the names come from the agent's network, through its
+        // host; they are bounded and checked like any other daemon text.
+        blocked_hosts: record.placement.as_ref().and_then(|p| {
+            let hosts: Vec<DesktopBlockedHost> = p
+                .blocked
+                .iter()
+                .flatten()
+                .filter(|b| is_host_name(&b.host))
+                .map(|b| DesktopBlockedHost {
+                    host: b.host.clone(),
+                    count: b.count,
+                    last: b.last,
+                })
+                .collect();
+            (!hosts.is_empty()).then_some(hosts)
+        }),
+        blocked_line: record
+            .placement
+            .as_ref()
+            .filter(|p| p.blocked.iter().flatten().all(|b| is_host_name(&b.host)))
+            .and_then(|p| p.blocked_line()),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).

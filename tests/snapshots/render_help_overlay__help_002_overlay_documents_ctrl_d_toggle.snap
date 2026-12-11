@@ -44,7 +44,7 @@ expression: buf
    │  i                  deck messages: retry or cancel  deck settings (command mode)                    │    
    │  o                  open pull request                                                               │    
    │  u / ctrl+u         upgrade (update badge)          ,               substrate connection            │    
-   │  u                  upgrade all daemons                                                             │    
+   │  u                  upgrade all daemons             b               blocked hosts                   │    
    │  a / c              restart notice: list / dismiss                                                  │    
    │  i / x              interrupted work: list / hide                                                   │    
    │  pageup / pagedown  scroll focused pane                                                             │    

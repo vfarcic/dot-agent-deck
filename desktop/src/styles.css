@@ -2138,6 +2138,15 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 /* PRD #1790 PR C: the cell wraps for the warning alone, which takes a line of its own under the name, so the name keeps its width and the sentence is read whole. */
 .overview-agent-name:has(.overview-restore-warning) { flex-wrap: wrap; }
 .overview-restore-warning { order: 1; flex: 1 0 100%; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+/* PRD #2662 M5a — the row's Blocked line, which opens the blocked hosts list. */
+.overview-agent-name:has(.overview-blocked-line) { flex-wrap: wrap; }
+.overview-blocked-line { order: 1; flex: 0 1 auto; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+.blocked-hosts-dialog { width: min(560px, 100%); }
+.blocked-hosts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
+.blocked-hosts-list label { display: flex; gap: 8px; align-items: center; font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
+.blocked-hosts-hint { margin: 0; color: var(--muted); font-size: var(--text-xs); }
+.blocked-hosts-status { margin: 0; font-size: var(--text-sm); }
+.blocked-hosts-status.failed { color: var(--red); }
 .overview-card-menu { position: relative; flex: 0 0 auto; }
 .overview-card-menu-button { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 4px; color: var(--faint); background: transparent; cursor: pointer; }
 .overview-card-menu-button:hover, .overview-card-menu-button:focus-visible, .overview-card-menu-button[aria-expanded="true"] { color: var(--teal); border-color: var(--teal-focus); background: var(--teal-soft); }

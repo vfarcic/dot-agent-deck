@@ -10611,6 +10611,18 @@ impl AppState {
         self.pane_placements.get(pane_id).map(|(_, p)| p.badge())
     }
 
+    /// PRD #2662 M5a: `pane_id`'s agent's placement, when it runs in
+    /// Substrate.
+    pub fn pane_placement(&self, pane_id: &str) -> Option<&crate::agent_pty::PlacementView> {
+        self.pane_placements.get(pane_id).map(|(_, p)| p)
+    }
+
+    /// PRD #2662 M5a: the card line for the hosts `pane_id`'s agent's
+    /// network refused.
+    pub fn pane_blocked_line(&self, pane_id: &str) -> Option<String> {
+        self.pane_placement(pane_id)?.blocked_line()
+    }
+
     pub fn apply_restore_warning(&mut self, notice: &crate::launch_mark::RestoreWarningNotice) {
         self.note_restore_warning_decision(
             &notice.pane_id,

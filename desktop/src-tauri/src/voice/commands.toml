@@ -1062,6 +1062,33 @@ try_saying  = "send saved task"
   kind     = "agent_ref"
   optional = true
 
+# PRD #2662 M5a — the blocked hosts of an agent in Substrate: the dashboard
+# row's Blocked line opens the list, whose Allow for this agent dispatches
+# through the same registry entry (`allowBlockedHost`). Host names are not
+# dictated: with one blocked host it is allowed, with several the list opens
+# for the person to pick. The deck-wide allow is the person's own press.
+[[commands]]
+id          = "allow_blocked_host"
+description = """Allow the host an agent's network blocked, for that agent: an agent running in Substrate
+tried to reach a site its network does not allow, and its dashboard row says Blocked: <host>. This
+is the Allow for this agent button of that agent's blocked hosts list. Use for allow the blocked
+site, allow the blocked host, let it reach that site, unblock it. When the user names the agent,
+set `agent` the way `open_agent` does; otherwise leave `agent` out, and the one agent on screen
+with blocked hosts is used. With more than one blocked host it opens the list instead, since host
+names are not dictated. It never allows a host for the whole deck."""
+invoke      = "allowBlockedHost"
+screens     = ["overview"]
+requires    = ["new_agent_dialog_closed"]
+unavailable_hint = "a blocked host is allowed from the agent dashboard, once the agent's pane and the New agent dialog are closed"
+report      = "Allowing the blocked host."
+asks_to     = "allow the host an agent's network blocked"
+try_saying  = "allow the blocked site"
+
+  [[commands.params]]
+  name     = "agent"
+  kind     = "agent_ref"
+  optional = true
+
 # PRD #1195 M3 — the Deck selector at the top of the overview, by
 # voice. The drop-down dispatches through the same registry entry
 # (`switchDeck`), so this row exposes the click rather than a second route to
