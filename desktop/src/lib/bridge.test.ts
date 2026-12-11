@@ -327,6 +327,38 @@ describe("TauriDeckBridge", () => {
     await bridge.dispose();
   });
 
+  /** Scenario: switch away from agent-1's terminal while the daemon keeps failing the call that hides it, so the desktop app is waiting out a growing backoff before trying the hide again; then switch back to agent-1 (review R8-5). The show is sent at once rather than after the backoff, and switching back resolves without waiting it out. */
+  it("sends a show at once when it arrives during a failed hide's backoff", async () => {
+    const { TauriDeckBridge, SHOWN_RETRY_FIRST_MS } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown" && args?.sessionId === "session-agent-1" && args?.shown === false) {
+        throw new Error("the daemon did not answer");
+      }
+      return { ok: true };
+    });
+    const agentOneCalls = () => invoke.mock.calls.filter(([command, args]) => command === "desktop_terminal_set_shown" && args.sessionId === "session-agent-1").map(([, args]) => args.shown);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+    await bridge.setShownTerminals([on("agent-2")]);
+    // Three failed hides: the worker now waits 4 × the first wait.
+    await vi.waitFor(() => expect(agentOneCalls().filter((shown) => shown === false)).toHaveLength(3), { timeout: 5000 });
+    const asked = Date.now();
+    await bridge.setShownTerminals([on("agent-1")]);
+    const took = Date.now() - asked;
+    expect(agentOneCalls().at(-1)).toBe(true);
+    expect(took).toBeLessThan(SHOWN_RETRY_FIRST_MS * 2);
+    await bridge.dispose();
+  });
+
   // Issue #953's driver tier caught this in the real window: typing
   // `echo dad-driver-…` reached bash as `echo dadd-river-…`. Every keystroke is
   // its own `desktop_terminal_write` command, and Tauri runs each async command

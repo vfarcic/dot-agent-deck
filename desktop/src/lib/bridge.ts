@@ -5146,6 +5146,20 @@ export const SHOWN_RETRY_FIRST_MS = 250;
 /** The longest wait between retries of a failed shown update. */
 export const SHOWN_RETRY_MAX_MS = 5_000;
 
+/** One session's {@link DesktopBridge}-side visibility worker state (Qodo findings 11 and 12). */
+interface ShownUpdate {
+  /** The value the daemon should hold. */
+  wanted: boolean;
+  running: boolean;
+  /** Resolved once {@link wanted}, or a newer value, has been sent once. */
+  waiters: Array<() => void>;
+  /**
+   * Set while the worker waits out a failed send's backoff: ends the wait at
+   * once (review R8-5), for a newer value or a session that is gone.
+   */
+  cutBackoff?: () => void;
+}
+
 export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
   /** PRD #2662: the deck's daemon verbs, over `substrate_settings`, `substrate_set` and `substrate_test`. */
@@ -5183,7 +5197,7 @@ export class TauriDeckBridge implements DeckBridge {
    * sends a failed update again until it lands, the session is replaced or a
    * newer one replaces it.
    */
-  private readonly shownUpdates = new Map<string, { wanted: boolean; running: boolean; waiters: Array<() => void> }>();
+  private readonly shownUpdates = new Map<string, ShownUpdate>();
   /** PRD #1487 M5 — decks with an upgrade this bridge started still running. */
   private upgradingDecks = new Set<string>();
   /**
@@ -5608,8 +5622,11 @@ export class TauriDeckBridge implements DeckBridge {
       update = { wanted: shown, running: false, waiters: [] };
       this.shownUpdates.set(sessionId, update);
     }
+    const changed = update.wanted !== shown;
     update.wanted = shown;
     const attempted = new Promise<void>((resolve) => update.waiters.push(resolve));
+    // Review R8-5: a newer value is not held behind an older one's backoff.
+    if (changed) update.cutBackoff?.();
     if (!update.running) {
       update.running = true;
       void this.sendShownUpdates(key, sessionId, update);
@@ -5618,7 +5635,7 @@ export class TauriDeckBridge implements DeckBridge {
   }
 
   /** {@link setTerminalShown}'s worker for one session (Qodo finding 12). */
-  private async sendShownUpdates(key: string, sessionId: string, update: { wanted: boolean; running: boolean; waiters: Array<() => void> }): Promise<void> {
+  private async sendShownUpdates(key: string, sessionId: string, update: ShownUpdate): Promise<void> {
     let wait = SHOWN_RETRY_FIRST_MS;
     try {
       // Only while the session is still this terminal's: a replaced or
@@ -5639,14 +5656,33 @@ export class TauriDeckBridge implements DeckBridge {
           wait = SHOWN_RETRY_FIRST_MS;
           continue;
         }
-        await new Promise<void>((resolve) => setTimeout(resolve, wait));
-        wait = Math.min(wait * 2, SHOWN_RETRY_MAX_MS);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            update.cutBackoff = undefined;
+            resolve();
+          }, wait);
+          update.cutBackoff = () => {
+            clearTimeout(timer);
+            update.cutBackoff = undefined;
+            resolve();
+          };
+        });
+        // A newer value is a new send: its retries start from the first wait.
+        wait = update.wanted === shown ? Math.min(wait * 2, SHOWN_RETRY_MAX_MS) : SHOWN_RETRY_FIRST_MS;
       }
     } finally {
       update.running = false;
       for (const resolve of update.waiters.splice(0)) resolve();
       if (this.shownUpdates.get(sessionId) === update) this.shownUpdates.delete(sessionId);
     }
+  }
+
+  /**
+   * Review R8-5: session `sessionId` is no longer a terminal's, so its
+   * visibility worker stops now rather than once a backoff ends.
+   */
+  private stopShownUpdates(sessionId: string): void {
+    this.shownUpdates.get(sessionId)?.cutBackoff?.();
   }
 
   /**
@@ -5677,7 +5713,10 @@ export class TauriDeckBridge implements DeckBridge {
     this.shown.delete(key);
     this.warm.delete(key);
     this.sessions.delete(key);
-    if (session) this.sessionKeys.delete(session.result.sessionId);
+    if (session) {
+      this.sessionKeys.delete(session.result.sessionId);
+      this.stopShownUpdates(session.result.sessionId);
+    }
     this.attached.delete(key);
     /*
       `appliedGeometry` is deliberately NOT dropped here, and the composite key
@@ -5873,7 +5912,9 @@ export class TauriDeckBridge implements DeckBridge {
           discard here and nothing to reattribute: the pane that asked for this
           stream is still showing it.
         */
+        const replaced = this.sessions.get(key);
         this.sessions.set(key, { target, result: session });
+        if (replaced && replaced.result.sessionId !== session.sessionId) this.stopShownUpdates(replaced.result.sessionId);
         this.sessionKeys.set(session.sessionId, key);
         this.pendingAttachments.delete(key);
         // PRD #2662 M4 (review R5-6): a terminal that moved to warm while its
@@ -5999,6 +6040,7 @@ export class TauriDeckBridge implements DeckBridge {
 
     this.sessions.delete(key);
     this.sessionKeys.delete(event.sessionId);
+    this.stopShownUpdates(event.sessionId);
     this.attached.delete(key);
     this.terminalChannels.delete(key);
     this.deliverTerminal(session.target, {
@@ -7406,6 +7448,7 @@ export class TauriDeckBridge implements DeckBridge {
       if (session.target.deckId !== deckId) continue;
       this.sessions.delete(key);
       this.sessionKeys.delete(session.result.sessionId);
+      this.stopShownUpdates(session.result.sessionId);
       this.attached.delete(key);
       this.terminalChannels.delete(key);
       this.warm.delete(key);
@@ -7509,6 +7552,7 @@ export class TauriDeckBridge implements DeckBridge {
     this.resizeFrames.forEach((frame) => window.cancelAnimationFrame(frame));
     this.attached.clear();
     this.sessions.clear();
+    for (const update of Array.from(this.shownUpdates.values())) update.cutBackoff?.();
     this.sessionKeys.clear();
     this.terminalChannels.clear();
     this.pendingAttachments.clear();
