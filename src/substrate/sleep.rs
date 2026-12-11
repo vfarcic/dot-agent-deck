@@ -181,16 +181,37 @@ pub fn baseline(reply: &ProcsReply) -> Option<Baseline> {
 /// The live descendants of the host in `reply` that are not in `baseline`:
 /// what keeps the agent awake. A zombie is not live.
 pub fn blocking(baseline: &Baseline, reply: &ProcsReply) -> Vec<ProcInfo> {
+    blocking_except(baseline, reply, &[])
+}
+
+/// [`blocking`], not counting the processes `deck_waiters` names: the
+/// deck's own inbox waiter for the pane and the processes between it and
+/// the agent, which wait for the agent's mail rather than do its work.
+fn blocking_except(baseline: &Baseline, reply: &ProcsReply, deck_waiters: &[u32]) -> Vec<ProcInfo> {
     descendants(reply, baseline.host_pid)
         .into_iter()
         .filter(|p| p.state != "Z")
         .filter(|p| !baseline.members.contains(&(p.pid, p.start_ticks)))
+        .filter(|p| !deck_waiters.contains(&p.pid))
         .cloned()
         .collect()
 }
 
 /// The process check: `reply` (or no answer) against `baseline`.
 pub fn check(baseline: Option<&Baseline>, reply: Option<&ProcsReply>) -> Result<(), Awake> {
+    check_except(baseline, reply, &[])
+}
+
+/// [`check`], not counting the deck's own inbox waiter for the pane
+/// (`deck_waiters`: the pids the host attested for the waiter's connection,
+/// [`crate::agent_link::remote_pty::RemoteLaunch::deck_waiter_pids`]). Claude
+/// Code runs its waiter as a hook command after every turn, so without this
+/// every idle Claude would hold a process the baseline does not know.
+pub fn check_except(
+    baseline: Option<&Baseline>,
+    reply: Option<&ProcsReply>,
+    deck_waiters: &[u32],
+) -> Result<(), Awake> {
     let Some(reply) = reply else {
         return Err(Awake::Unknown("the agent host did not answer"));
     };
@@ -207,7 +228,7 @@ pub fn check(baseline: Option<&Baseline>, reply: Option<&ProcsReply>) -> Result<
     if reply.agent_pgid.is_none() {
         return Err(Awake::Unknown("no agent is running"));
     }
-    let blocking = blocking(baseline, reply);
+    let blocking = blocking_except(baseline, reply, deck_waiters);
     if blocking.is_empty() {
         Ok(())
     } else {
@@ -425,5 +446,42 @@ mod tests {
             baseline(&no_leader).is_none(),
             "the agent's leader is missing from the table"
         );
+    }
+
+    /// Scenario: The daemon checks an idle Claude agent whose native inbox waiter (a hook command, here under a `sh -c` wrapper) is running beside a command the agent started, with the waiter and its wrapper named as the deck's own. The waiter and its wrapper do not keep the agent awake, and once the command has ended it may sleep; the command, even one sharing the wrapper as its parent, still keeps it awake.
+    #[spec("substrate/sleep/016")]
+    #[test]
+    fn sleep_016_the_decks_own_waiter_is_not_counted_but_a_command_is() {
+        let base = baseline(&table(vec![])).expect("a baseline");
+        // Claude's Stop hook: `sh -c '… inbox wait --agent claude-code'`,
+        // started after the baseline, in the agent's own session.
+        let wrapper = proc(60, 10, 10, 10, "S", "sh");
+        let waiter = proc(61, 60, 10, 10, "S", "dot-agent-deck");
+        let idle = table(vec![wrapper.clone(), waiter.clone()]);
+        assert!(
+            matches!(check(Some(&base), Some(&idle)), Err(Awake::Processes(_))),
+            "unnamed, the waiter keeps it awake"
+        );
+        assert_eq!(check_except(Some(&base), Some(&idle), &[61, 60]), Ok(()));
+        // A command beside it, in its own session.
+        let command = proc(70, 10, 70, 70, "S", "npm");
+        let busy = table(vec![wrapper.clone(), waiter.clone(), command]);
+        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&busy), &[61, 60]) else {
+            panic!("the command keeps it awake");
+        };
+        assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![70]);
+        // A command the wrapper itself started is not the waiter.
+        let sibling = proc(62, 60, 62, 62, "S", "server");
+        let shared = table(vec![wrapper, waiter, sibling]);
+        let Err(Awake::Processes(found)) = check_except(Some(&base), Some(&shared), &[61, 60])
+        else {
+            panic!("the wrapper's other child keeps it awake");
+        };
+        assert_eq!(found.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![62]);
+        // Naming does not stand in for an answer.
+        assert!(matches!(
+            check_except(Some(&base), None, &[61, 60]),
+            Err(Awake::Unknown(_))
+        ));
     }
 }

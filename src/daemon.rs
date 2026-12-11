@@ -5142,6 +5142,18 @@ fn install_delivery_notice_sink(
                 registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
             })
         }));
+    // PRD #2662 M4: a batch handed to an agent's waiter reaches it only once
+    // its host is awake, so a batch on its way wakes a sleeping agent.
+    let wake_registry = Arc::downgrade(registry);
+    registry
+        .inbox()
+        .set_delivery_waker(std::sync::Arc::new(move |pane_id, agent_id| {
+            if let Some(registry) = wake_registry.upgrade()
+                && registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
+            {
+                registry.wake_agent(agent_id, crate::agent_pty::WakeReason::Delivery);
+            }
+        }));
     let weak_registry = Arc::downgrade(registry);
     // Issue #2246: a notice saying how a pane ended is published from that
     // pane's reader thread, which is no runtime thread, so the task is spawned

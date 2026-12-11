@@ -2481,3 +2481,127 @@ fn sleep_004_a_stop_while_asleep_does_not_wake_and_a_restart_does() {
     drop(hold);
     drop((child, reader));
 }
+
+/// Wait until `cond` holds, or fail with `what`.
+fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !cond() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Scenario: Start an agent on an in-process host whose launch can sleep, and from inside it open a hook connection that asks the deck for an inbox waiter (`inbox_receipt_wait`), as Claude Code's native waiter does after every turn, and leave it parked. The link does not read busy, and it names the waiter's process (as the host attested it) as the deck's own; a second connection carrying an ordinary command and held open does make the link busy, and its process is not named.
+#[spec("substrate/sleep/015")]
+#[test]
+fn sleep_015_the_decks_own_inbox_waiter_does_not_keep_the_agent_awake() {
+    use super::LinkState;
+    let served = serve_host();
+    // The daemon's hook socket: it reads what it is sent and never
+    // answers, as the hub holds a once-waiter until mail comes.
+    let daemon_hooks = served.dir.path().join("daemon-hook.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&daemon_hooks).unwrap();
+    let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let held_by = Arc::clone(&held);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            held_by.lock().unwrap().push(stream);
+        }
+    });
+    let sleeper = FakeSleeper::new();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        Some(daemon_hooks),
+        Box::new(|| {}),
+    )
+    .with_sleeper(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>);
+    // Two relays inside the generation, so each connection has its own
+    // opener: the waiter's and the command's.
+    let waiter_relay = served.dir.path().join("waiter-hook.sock");
+    let command_relay = served.dir.path().join("command-hook.sock");
+    let hook = served.dir.path().join("run").join("h.sock");
+    let command = format!(
+        "{}w=$!; {}c=$!; echo \"waiter=$w command=$c\"; echo ready; exec cat",
+        crate::agent_host::test_support::relays(&[(&waiter_relay, &hook)]),
+        crate::agent_host::test_support::relays(&[(&command_relay, &hook)]),
+    );
+    let pty = launch
+        .start(RemoteStart {
+            agent_type: Some("claude_code".into()),
+            command: Some(command),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: vec![
+                ("DOT_AGENT_DECK_PANE_ID".into(), "remote-1".into()),
+                ("DOT_AGENT_DECK_PANE_CAPABILITY".into(), "t".into()),
+            ],
+            rows: 24,
+            cols: 80,
+            role: None,
+            receipt_spool: None,
+        })
+        .expect("starts");
+    let crate::agent_pty::AgentPty {
+        child,
+        mut reader,
+        writer,
+        ..
+    } = pty;
+    let mut seen = String::new();
+    read_until(&mut *reader, &mut seen, "ready");
+    wait_link(&launch, LinkState::Connected);
+    let pid_of = |name: &str| -> u32 {
+        let at = seen.find(&format!("{name}=")).expect("the relay pids") + name.len() + 1;
+        seen[at..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (waiter_pid, command_pid) = (pid_of("waiter"), pid_of("command"));
+    assert!(!launch.link_busy(), "nothing open yet");
+
+    // The waiter parks: it is the agent waiting for mail, not its work.
+    let mut waiter = crate::agent_host::test_support::connect_blocking(&waiter_relay);
+    waiter
+        .write_all(b"{\"message_type\":\"inbox_receipt_wait\",\"mode\":\"once\",\"component\":\"claude_waiter\"}\n")
+        .unwrap();
+    wait_for("the waiter reaches the daemon's socket", || {
+        held.lock().unwrap().len() == 1
+    });
+    // The daemon's socket took the connection, so the link holds it open.
+    wait_for("a parked waiter does not keep the link busy", || {
+        !launch.link_busy()
+    });
+    wait_for("the link names the waiter", || {
+        launch.deck_waiter_pids().contains(&waiter_pid)
+    });
+    assert!(
+        !launch.deck_waiter_pids().contains(&command_pid),
+        "only the waiter is named: {:?}",
+        launch.deck_waiter_pids()
+    );
+
+    // A command in flight still does, and is not the deck's waiter.
+    let mut busy = crate::agent_host::test_support::connect_blocking(&command_relay);
+    busy.write_all(b"{\"message_type\":\"list_targets\"}\n")
+        .unwrap();
+    wait_for("the command reaches the daemon's socket", || {
+        held.lock().unwrap().len() == 2
+    });
+    wait_for("a command in flight makes the link busy", || {
+        launch.link_busy()
+    });
+    assert!(
+        !launch.deck_waiter_pids().contains(&command_pid),
+        "a command's opener is never the waiter: {:?}",
+        launch.deck_waiter_pids()
+    );
+    drop(busy);
+    held.lock().unwrap().remove(1);
+    wait_for("the command's end frees the link", || !launch.link_busy());
+    drop((waiter, child, writer, reader));
+}

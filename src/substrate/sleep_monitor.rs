@@ -67,6 +67,9 @@ fn sleep_after() -> Option<Duration> {
 #[derive(Debug, Default)]
 pub struct Monitor {
     baselines: HashMap<String, Baseline>,
+    /// The last reason each agent stayed awake, so the log names a reason
+    /// once when it changes rather than every tick.
+    reasons: HashMap<String, String>,
 }
 
 struct Candidate {
@@ -97,6 +100,8 @@ impl Monitor {
             .collect();
         self.baselines
             .retain(|agent, _| candidates.iter().any(|c| &c.agent_id == agent));
+        self.reasons
+            .retain(|agent, _| candidates.iter().any(|c| &c.agent_id == agent));
         if candidates.is_empty() {
             return Vec::new();
         }
@@ -107,22 +112,39 @@ impl Monitor {
             let outcome = self
                 .consider(registry, state, &candidate, after, &queued)
                 .await;
-            match &outcome {
-                Ok(()) => tracing::debug!(
-                    pane = %candidate.pane_id,
-                    agent = %candidate.agent_id,
-                    "sleep: putting the agent to sleep"
-                ),
-                Err(why) => tracing::trace!(
-                    pane = %candidate.pane_id,
-                    agent = %candidate.agent_id,
-                    ?why,
-                    "sleep: the agent stays awake"
-                ),
-            }
+            self.log_outcome(&candidate, &outcome);
             decided.push((candidate.agent_id, outcome));
         }
         decided
+    }
+
+    /// Log why an agent stays awake when the reason changes, at `info`, so a
+    /// person reading the deck's log can tell which clause keeps an idle
+    /// agent awake (and, for the process check, which processes) without a
+    /// debug build or a line every tick.
+    fn log_outcome(&mut self, candidate: &Candidate, outcome: &Result<(), Awake>) {
+        let reason = match outcome {
+            Ok(()) => {
+                self.reasons.remove(&candidate.agent_id);
+                tracing::info!(
+                    pane = %candidate.pane_id,
+                    agent = %candidate.agent_id,
+                    "sleep: putting the agent to sleep"
+                );
+                return;
+            }
+            Err(why) => describe(why),
+        };
+        if self.reasons.get(&candidate.agent_id) == Some(&reason) {
+            return;
+        }
+        tracing::info!(
+            pane = %candidate.pane_id,
+            agent = %candidate.agent_id,
+            why = %reason,
+            "sleep: the agent stays awake"
+        );
+        self.reasons.insert(candidate.agent_id.clone(), reason);
     }
 
     async fn consider(
@@ -173,21 +195,18 @@ impl Monitor {
         };
         sleep::may_sleep(&inputs)?;
         let reply = launch.procs().await;
-        let checked = sleep::check(self.baselines.get(&candidate.agent_id), reply.as_ref());
+        // Read after the answer: a waiter that connected meanwhile is in the
+        // table, and its connection says it is the deck's.
+        let deck_waiters = launch.deck_waiter_pids();
+        let checked = sleep::check_except(
+            self.baselines.get(&candidate.agent_id),
+            reply.as_ref(),
+            &deck_waiters,
+        );
         if let Err(Awake::Unknown("the agent host is not the one baselined")) = &checked {
             // The host was replaced under the same generation (a reattach to
             // a new pod): baseline again at the next look.
             self.baselines.remove(&candidate.agent_id);
-        }
-        if let Err(Awake::Processes(blocking)) = &checked {
-            tracing::debug!(
-                pane = %candidate.pane_id,
-                blocking = ?blocking
-                    .iter()
-                    .map(|p| (p.pid, p.comm.clone()))
-                    .collect::<Vec<_>>(),
-                "sleep: processes outside the agent keep it awake"
-            );
         }
         checked?;
         if launch.try_sleep() {
@@ -195,6 +214,21 @@ impl Monitor {
         } else {
             Err(Awake::Unknown("the link would not sleep"))
         }
+    }
+}
+
+/// A reason to stay awake as one line: the clause, and for the process check
+/// each blocking process's pid, parent, session and command name.
+pub fn describe(why: &Awake) -> String {
+    match why {
+        Awake::Processes(procs) => {
+            let listed: Vec<String> = procs
+                .iter()
+                .map(|p| format!("pid {} ({}, ppid {}, sid {})", p.pid, p.comm, p.ppid, p.sid))
+                .collect();
+            format!("processes outside the agent: {}", listed.join(", "))
+        }
+        other => format!("{other:?}"),
     }
 }
 

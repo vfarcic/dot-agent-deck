@@ -21632,6 +21632,27 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** that the daemon's records carry the placement (`substrate/sleep/005`, `substrate/sleep/008`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/sleep/015 — The deck's own inbox waiter neither holds the link busy nor counts as the agent's work.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper against an agent host served in-process, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` relaying two hook connections from inside the generation).
+- **Asserts:** a hook connection whose first request is `inbox_receipt_wait` (Claude Code's native waiter), held open by the daemon's socket, leaves `link_busy` false, and the link names its opener's host pid (as the host attested it) as the deck's waiter; a second connection carrying an ordinary command and held open makes the link busy, its opener is never named, and its end frees the link.
+- **Does not assert:** the process check that uses the names (`substrate/sleep/016`), the wake of a sleeping agent for its waiter's batch (`substrate/sleep/017`), or a real Claude Code (`substrate/live/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/016 — The process check does not count the deck's own waiter, but still counts a command.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built `ProcsReply` tables, as `substrate/sleep/002`.
+- **Agent:** none.
+- **Asserts:** a waiter and its `sh -c` wrapper in the agent's session, started after the baseline, keep the agent awake when unnamed and not when named; a command beside them in its own session, or a second child of the named wrapper, still keeps it awake; naming the waiter does not stand in for a missing answer.
+- **Does not assert:** where the names come from (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/017 — A batch on its way to a waiter wakes its agent.
+- **Layer:** fast unit (`src/inbox_hub.rs`), a once-waiter on an in-memory connection with the hub's delivery waker installed.
+- **Agent:** none.
+- **Asserts:** arming a once-waiter tells the waker nothing; a message posted for its agent goes to the waiter as a batch and the waker is told that pane and agent once.
+- **Does not assert:** the daemon's waker waking the link (`substrate/sleep/003` covers `RemoteLaunch::wake`; `substrate/live/003` the whole path with a real Claude Code).
+- **Platform coverage:** mac+linux.
+
 #### substrate/kind
 
 ##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.

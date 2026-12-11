@@ -382,6 +382,16 @@ impl RemoteLaunch {
         self.live_session().is_some_and(|s| !s.core.link_quiet())
     }
 
+    /// PRD #2662 M4: the pids, on the host, of the deck's own inbox waiter
+    /// for this pane and of its ancestors below the agent, as the host
+    /// attested them when the waiter connected
+    /// ([`conns::waiter_pids`]). The sleep check does not count them.
+    pub fn deck_waiter_pids(&self) -> Vec<u32> {
+        self.live_session()
+            .map(|s| s.core.deck_waiter_pids())
+            .unwrap_or_default()
+    }
+
     fn live_session(&self) -> Option<Arc<LinkSession>> {
         self.session
             .lock()
@@ -1150,12 +1160,9 @@ impl Core {
     /// No command from the agent is in flight and every keystroke was
     /// written.
     fn link_quiet(&self) -> bool {
-        if !self
-            .conns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-        {
+        // The deck's own inbox waiter waits for the agent's mail for as long
+        // as the agent is idle: it is not a command in flight.
+        if self.commands_open() {
             return false;
         }
         // A host on link version 1 does not report what it wrote; its

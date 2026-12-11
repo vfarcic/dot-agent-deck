@@ -883,6 +883,9 @@ pub struct InboxHub {
     /// never take the bodies out at once. Never held with a ranked lock
     /// already held.
     fallback_retry_pass: std::sync::Mutex<()>,
+    /// PRD #2662 M4: called, with no lock of this hub held, as a batch of
+    /// messages goes to an agent's waiter ([`Self::set_delivery_waker`]).
+    delivery_waker: std::sync::Mutex<Option<DeliveryWaker>>,
     /// Test seam: while set, each once batch's caps-file writes tell the
     /// first end they started and wait for the second before going on.
     #[cfg(test)]
@@ -1100,6 +1103,7 @@ impl InboxHub {
             write_deadline: DEFAULT_WAITER_WRITE_DEADLINE,
             fallback_retry: std::sync::Mutex::new(None),
             fallback_retry_pass: std::sync::Mutex::new(()),
+            delivery_waker: std::sync::Mutex::new(None),
             #[cfg(test)]
             hold_caps: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -1293,6 +1297,31 @@ impl InboxHub {
     /// [`Self::post_delegate`]'s check already takes.
     pub fn set_live_agent_check(&self, check: LiveAgentCheck) {
         self.lock().live_agent = Some(check);
+    }
+
+    /// PRD #2662 M4: install the daemon's "a batch is on its way to agent
+    /// `agent` in pane `pane`": it wakes that agent when it sleeps in
+    /// Substrate. A batch handed to a waiter is never queued, so the
+    /// doorbell's backstop for queued mail does not see it, and the waiter's
+    /// connection carries it only once the agent's host is awake.
+    pub fn set_delivery_waker(&self, waker: DeliveryWaker) {
+        *self
+            .delivery_waker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(waker);
+    }
+
+    /// PRD #2662 M4: tell the daemon a batch is going to `key`'s waiter.
+    /// Called with no lock of this hub held.
+    fn delivering(&self, key: &AgentKey) {
+        let waker = self
+            .delivery_waker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(waker) = waker {
+            waker(&key.0, &key.1);
+        }
     }
 
     pub fn deck(&self) -> DeckId {
@@ -4603,6 +4632,9 @@ async fn serve_receipt<R, W, P>(
         tokio::select! {
             signal = signals.recv() => match signal {
                 Some(WaiterSignal::Line(reply)) => {
+                    if reply.messages.as_ref().is_some_and(|batch| !batch.is_empty()) {
+                        hub.delivering(&key);
+                    }
                     if write_line_within(deadline, &mut writer, &*reply).await.is_err() {
                         debug!(conn_id, "inbox: a receipt stream stopped reading");
                         break;
@@ -4770,6 +4802,7 @@ async fn serve_once<R, W>(
                 }
                 Some(WaiterSignal::Once(reply)) => {
                     let attempts = attempts_of(&reply);
+                    hub.delivering(&key);
                     match write_counted_line(deadline, &mut writer, &*reply).await {
                         crate::inbox_oneshot::Output::Written => {
                             info!(conn_id, count = attempts.len(), "inbox: a batch went to a once-waiter");
@@ -5295,6 +5328,10 @@ const OWED_NOTICE_RETRY: Duration = Duration::from_secs(1);
 /// The daemon's "does this agent still hold this pane?", by pane and agent
 /// ([`InboxHub::set_live_agent_check`]).
 pub type LiveAgentCheck = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// The daemon's "a batch is on its way to this agent", by pane and agent
+/// ([`InboxHub::set_delivery_waker`]).
+pub type DeliveryWaker = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The separator every hand-over puts before each block.
 pub const BLOCK_SEPARATOR: &str = "\n\n";
@@ -8401,6 +8438,36 @@ mod tests {
         );
         older.close().await;
         newer.close().await;
+    }
+
+    /// Scenario: Arm a once-waiter for an agent, as Claude Code's native waiter arms after every turn, with the daemon's delivery waker installed, then post the agent a message. The waker is told the batch is going to that pane and agent, so a sleeping agent in Substrate wakes for it, and arming the waiter alone tells it nothing.
+    #[spec("substrate/sleep/017")]
+    #[tokio::test]
+    async fn sleep_017_a_batch_for_a_waiter_wakes_its_agent() {
+        let hub = Arc::new(hub());
+        let woken = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen = Arc::clone(&woken);
+        hub.set_delivery_waker(Arc::new(move |pane: &str, agent: &str| {
+            seen.lock()
+                .unwrap()
+                .push((pane.to_string(), agent.to_string()));
+        }));
+        let (mut waiter, armed) = OnceWaiter::open(&hub, "p", "a", None).await;
+        assert!(armed.registered.is_some());
+        assert!(
+            woken.lock().unwrap().is_empty(),
+            "an armed waiter with nothing to take wakes nobody"
+        );
+        hub.post_direct(Recipient::bound("p", "a"), content("hello"))
+            .unwrap();
+        let batch = waiter.next().await.and_then(|reply| reply.messages);
+        assert_eq!(batch.expect("the waiter gets the batch").len(), 1);
+        assert_eq!(
+            *woken.lock().unwrap(),
+            vec![("p".to_string(), "a".to_string())],
+            "the batch on its way wakes its agent"
+        );
+        waiter.close().await;
     }
 
     /// Issue #2133: a once waiter armed at the last Idle is not handed a

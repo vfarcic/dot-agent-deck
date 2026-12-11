@@ -116,6 +116,39 @@ pub(super) struct ConnHandle {
     cancel: Notify,
     /// The host ended it: the relay does not tell it so.
     by_host: AtomicBool,
+    /// PRD #2662 M4: set once the connection carries the deck's own inbox
+    /// waiter for the pane (its first request was `inbox_receipt_wait`, and
+    /// the host said who opened it): the pids, on the host, of the process
+    /// that opened it and of its ancestors below the agent, nearest first.
+    /// A waiter is the agent waiting for its mail, not a command it runs, so
+    /// neither its connection nor these processes keep the agent awake
+    /// ([`Core::deck_waiter_pids`]).
+    waiter: std::sync::Mutex<Option<Vec<u32>>>,
+}
+
+impl ConnHandle {
+    fn waiter(&self) -> Option<Vec<u32>> {
+        self.waiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+/// PRD #2662 M4: the processes a waiter's connection vouches for: `peer`'s
+/// opener and its ancestors, nearest first, up to and not including the
+/// agent's own process (`root`). Empty when the host named no agent or the
+/// opener does not descend from it: then nothing is vouched for, the
+/// connection counts as a command in flight, and the sleep check counts the
+/// processes as any other.
+pub(crate) fn waiter_pids(peer: &RemotePeer) -> Vec<u32> {
+    let Some(root) = peer.root else {
+        return Vec::new();
+    };
+    let Some(at) = peer.chain.iter().position(|p| p.pid == root) else {
+        return Vec::new();
+    };
+    peer.chain[..at].iter().map(|p| p.pid).collect()
 }
 
 impl Core {
@@ -281,6 +314,24 @@ impl Core {
         }
     }
 
+    /// PRD #2662 M4: whether any open connection is not the deck's own
+    /// inbox waiter: a `dot-agent-deck` command from the agent in flight.
+    pub(super) fn commands_open(&self) -> bool {
+        self.lock_conns()
+            .values()
+            .any(|open| open.handle.waiter().is_none())
+    }
+
+    /// PRD #2662 M4: the host pids of the deck's own inbox waiters on this
+    /// link's open connections ([`ConnHandle::waiter`]).
+    pub(super) fn deck_waiter_pids(&self) -> Vec<u32> {
+        self.lock_conns()
+            .values()
+            .filter_map(|open| open.handle.waiter())
+            .flatten()
+            .collect()
+    }
+
     /// End every connection of `generation`: it has exited.
     pub(super) fn close_conns_of(&self, generation: u32) {
         for open in self.lock_conns().values() {
@@ -354,7 +405,7 @@ async fn relay(
         tokio::select! {
             biased;
             ended = cancelled => ended,
-            ran = relay_until_done(&core, conn, local, &mut filter, &mut rx, deadline) => ran,
+            ran = relay_until_done(&core, conn, local, &mut filter, &mut rx, &handle, deadline) => ran,
         }
     })
     .await;
@@ -384,6 +435,7 @@ async fn relay_until_done(
     local: Local,
     filter: &mut Option<LineFilter>,
     rx: &mut mpsc::Receiver<FromHost>,
+    handle: &ConnHandle,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
     let mut local = Some(local);
@@ -401,6 +453,9 @@ async fn relay_until_done(
     // Who opened the connection, when the host said: the first line the
     // daemon's hook socket reads.
     let mut peer: Option<Vec<u8>> = None;
+    // The same, kept for the sleep check once the connection turns out to
+    // be the deck's own waiter.
+    let mut opener: Option<RemotePeer> = None;
     let mut buf = vec![0u8; CONN_CHUNK];
     while !(host_done && local_done) {
         let reading = async {
@@ -419,6 +474,7 @@ async fn relay_until_done(
                         // only on a hook connection.
                         if halves.is_none() && filter.is_some() {
                             peer = remote.line();
+                            opener = Some(remote);
                         }
                         continue;
                     }
@@ -446,6 +502,15 @@ async fn relay_until_done(
                         }
                         let (_, write) = halves.as_mut().expect("connected");
                         write.write_all(&out.forward).await.map_err(|e| e.to_string())?;
+                        // A waiter the host's word does not tie to the
+                        // agent stays a command: when unsure, stay awake.
+                        if let Some(remote) = opener.take_if(|_| {
+                            filter.as_ref().is_some_and(LineFilter::is_waiter)
+                        }) && let pids = waiter_pids(&remote)
+                            && !pids.is_empty()
+                        {
+                            *handle.waiter.lock().unwrap_or_else(|e| e.into_inner()) = Some(pids);
+                        }
                     }
                     if let Some(reply) = out.refusal {
                         refused = true;
@@ -549,6 +614,9 @@ pub(crate) struct LineFilter {
     /// `inbox_receipt_fetch`), never on a connection opened by another line,
     /// where the daemon would read it without that word.
     opened_with_mail: Option<bool>,
+    /// PRD #2662 M4: the receiver's request that went was a waiter's
+    /// (`inbox_receipt_wait`), not a fetch's.
+    waiter: bool,
 }
 
 impl LineFilter {
@@ -560,7 +628,14 @@ impl LineFilter {
             mail: false,
             controls: false,
             opened_with_mail: None,
+            waiter: false,
         }
+    }
+
+    /// PRD #2662 M4: whether the connection carries an inbox waiter: its
+    /// receiver's request that went was `inbox_receipt_wait`.
+    pub(crate) fn is_waiter(&self) -> bool {
+        self.waiter
     }
 
     /// Let [`MAIL_COMMANDS`] through too.
@@ -617,6 +692,7 @@ impl LineFilter {
                 Line::Forward(bytes) => {
                     if !self.controls && opens_receiver(&bytes) {
                         self.controls = true;
+                        self.waiter = message_type_is(&bytes, "inbox_receipt_wait");
                     }
                     if self.opened_with_mail.is_none() {
                         self.opened_with_mail = Some(opens_with_mail(&bytes));
@@ -663,6 +739,12 @@ fn opens_receiver(bytes: &[u8]) -> bool {
             Some("inbox_receipt_wait" | "inbox_receipt_fetch")
         )
     })
+}
+
+/// Whether the line `bytes` is a message of type `kind`.
+fn message_type_is(bytes: &[u8], kind: &str) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .is_ok_and(|value| value.get("message_type").and_then(|t| t.as_str()) == Some(kind))
 }
 
 /// One line of a receiver's controls: forwarded as the control it parses
@@ -1021,5 +1103,35 @@ mod tests {
         exact.push(b'\n');
         let out = filter.feed(&exact, false);
         assert!(out.refusal.is_none(), "a line at the limit is read");
+    }
+
+    /// Scenario: Work out which processes a waiter's connection vouches for from the host's word on who opened it. They are the opener and its ancestors below the agent; an opener that does not descend from the agent, or a host that names no agent, vouches for nothing.
+    #[test]
+    fn a_waiter_vouches_for_itself_and_its_ancestors_below_the_agent() {
+        use crate::agent_link::frame::PeerProc;
+        let chain = |pids: &[(u32, u32)]| {
+            pids.iter()
+                .map(|&(pid, ppid)| PeerProc {
+                    pid,
+                    ppid,
+                    exe: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let peer = RemotePeer {
+            root: Some(10),
+            chain: chain(&[(61, 60), (60, 10), (10, 1)]),
+        };
+        assert_eq!(waiter_pids(&peer), vec![61, 60]);
+        let foreign = RemotePeer {
+            root: Some(10),
+            chain: chain(&[(61, 60), (60, 1)]),
+        };
+        assert!(waiter_pids(&foreign).is_empty());
+        let unnamed = RemotePeer {
+            root: None,
+            chain: chain(&[(61, 60), (60, 10)]),
+        };
+        assert!(waiter_pids(&unnamed).is_empty());
     }
 }
