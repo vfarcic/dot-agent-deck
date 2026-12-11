@@ -548,15 +548,11 @@ struct ControlStates<'a> {
 }
 
 impl ActorStates for ControlStates<'_> {
-    fn state(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<(i32, Option<String>), String>> + Send {
-        async move {
-            self.control
-                .actor_state(self.atespace, self.actor)
-                .await
-                .map_err(|e| e.to_string())
-        }
+    async fn state(&mut self) -> Result<(i32, Option<String>), String> {
+        self.control
+            .actor_state(self.atespace, self.actor)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

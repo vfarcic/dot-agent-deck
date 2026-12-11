@@ -9595,13 +9595,10 @@ mod shown_worker_tests {
             let failures = Arc::clone(&failures);
             send_shown_until_current(rx, move |shown| {
                 sends.lock().unwrap().push(shown);
-                let fail = failures
-                    .fetch_update(
-                        std::sync::atomic::Ordering::SeqCst,
-                        std::sync::atomic::Ordering::SeqCst,
-                        |n| n.checked_sub(1),
-                    )
-                    .is_ok();
+                let fail = failures.load(std::sync::atomic::Ordering::SeqCst) > 0;
+                if fail {
+                    failures.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 async move {
                     if fail {
                         ShownSend::Failed
