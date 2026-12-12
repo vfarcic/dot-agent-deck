@@ -2120,6 +2120,7 @@ fn identity_spec(generation: u32, pane: &str, agent: &str, token: &str) -> super
         cols: 80,
         role: None,
         allow: Vec::new(),
+        allow_revision: 0,
     }
 }
 

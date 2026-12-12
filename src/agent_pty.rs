@@ -19267,12 +19267,15 @@ impl AgentPtyRegistry {
         // is held until the restart keeps it, or a refusal of the committing
         // lift undoes it: the agent's network is written again from the role
         // network the running agent was started with and the newest deck
-        // settings asked of it (audit A14-1). A put-back the cluster refuses
+        // settings that fit it (audit A14-1). A put-back the cluster refuses
         // is answered to the caller and shown on the agent's card. While the
         // restart is unsettled, other changes to the agent are checked
-        // against what that put-back would write too. The deck's network is read without holding anything
-        // deck-wide (review R13-1): its revision is read first, and an agent
-        // with newer deck settings in force or queued keeps those.
+        // against what that put-back would write too. The deck's network is
+        // read without holding anything deck-wide (review R13-1): its
+        // revision is read first, and an agent with newer deck settings in
+        // force or queued keeps those. Deck settings the agent missed and
+        // that do not fit the new role do not refuse the restart: it goes
+        // ahead without them, and the card says so (review R16-1).
         #[cfg(unix)]
         let mut applied: Option<(
             Arc<crate::agent_link::remote_pty::RemoteLaunch>,

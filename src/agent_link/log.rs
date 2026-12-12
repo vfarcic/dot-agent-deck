@@ -381,6 +381,7 @@ mod tests {
                 cols: 80,
                 role: None,
                 allow: Vec::new(),
+                allow_revision: 0,
             })
         };
         // Six bytes of JSON for each control character.
@@ -426,6 +427,7 @@ mod tests {
             cols: 80,
             role: None,
             allow: Vec::new(),
+            allow_revision: 0,
         }))
         .expect("a start fits");
         // Once acked, keystrokes fit again.

@@ -400,7 +400,7 @@ impl RemoteLaunch {
         self.net.blocked()
     }
 
-    /// PRD #2662 M5a: the list a start hands the host.
+    /// PRD #2662 M5a: what the agent's network allows.
     pub fn allow_list(&self) -> Vec<String> {
         self.net.allow_list()
     }
@@ -454,7 +454,8 @@ impl RemoteLaunch {
     /// agent on this host, under the role `network` its newly approved config
     /// gives and the deck's network settings `deck` as they now stand (read
     /// at deck network revision `revision`; superseded when newer ones are in
-    /// force or queued): the policy is rewritten from them and the hosts
+    /// force or queued, and left out when the agent missed them and they do
+    /// not fit the role): the policy is rewritten from them and the hosts
     /// allowed for this agent alone, before the next generation starts.
     /// Answers why it could not be, in which case the old policy stays and
     /// the restart is to be refused; otherwise the change, which a restart
@@ -755,6 +756,7 @@ impl RemoteLaunch {
         // Counted before anything can fail, so the child's drop (on any
         // path below) is what lets the session go.
         let child = RemoteChild::new(Arc::clone(&session), generation);
+        let allow = self.net.start_list(generation);
         let spec = StartSpec {
             generation,
             agent_type: start.agent_type,
@@ -765,7 +767,8 @@ impl RemoteLaunch {
             rows: start.rows,
             cols: start.cols,
             role: start.role,
-            allow: self.net.allow_list(),
+            allow: allow.hosts,
+            allow_revision: allow.stamp.revision,
         };
         let reader = session.start_generation(spec, start.receipt_spool)?;
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
@@ -1226,9 +1229,8 @@ impl LinkSession {
         let told = Arc::downgrade(&core);
         core.net.set_notifier(Arc::new(move |list| {
             if let Some(core) = told.upgrade() {
-                if let Some(hosts) = list {
-                    core.end
-                        .control(Frame::NetAllow(super::frame::NetAllow { hosts }));
+                if let Some(list) = list {
+                    core.end.control(Frame::NetAllow(list));
                 }
                 core.poke_watcher();
             }

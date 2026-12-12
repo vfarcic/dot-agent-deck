@@ -519,6 +519,7 @@ mod tests {
             cols: 80,
             role: None,
             allow: Vec::new(),
+            allow_revision: 0,
         }
     }
 

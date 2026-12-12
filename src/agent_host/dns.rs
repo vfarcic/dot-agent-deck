@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
-use crate::agent_link::frame::{BlockedHost, NetBlocked};
+use crate::agent_link::frame::{BlockedHost, ListStamp, NetAllow, NetBlocked};
 
 /// Where the stub listens.
 pub const STUB_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 53);
@@ -55,6 +55,8 @@ pub struct NetWatch {
 #[derive(Default)]
 struct Watch {
     allow: Vec<String>,
+    /// Where `allow` stands among the lists the daemon gave.
+    stamp: ListStamp,
     table: BTreeMap<String, (u32, u64)>,
 }
 
@@ -65,10 +67,17 @@ impl NetWatch {
 
     /// The allow list a start or a network change since gave; replaces the
     /// one before. A counted name it covers is no longer counted, and one it
-    /// no longer covers is counted again from its next refusal.
-    pub fn set_allow(&self, allow: Vec<String>) {
+    /// no longer covers is counted again from its next refusal. A list older
+    /// than the one here is dropped: a change sent before a restart can
+    /// arrive after the restart's start (audit A15-1).
+    pub fn set_allow(&self, allow: NetAllow) {
         let mut watch = self.lock();
-        watch.allow = allow;
+        if allow.stamp < watch.stamp {
+            tracing::debug!(stamp = ?allow.stamp, "agent host: dropped an older allow list");
+            return;
+        }
+        watch.stamp = allow.stamp;
+        watch.allow = allow.hosts;
         let allow = watch.allow.clone();
         let before = watch.table.len();
         watch
@@ -426,10 +435,10 @@ mod tests {
             }
         });
         let watch = Arc::new(NetWatch::default());
-        watch.set_allow(vec![
-            "*.allowed-blocked.test".to_string(),
-            "pypi.org".to_string(),
-        ]);
+        watch.set_allow(NetAllow {
+            hosts: vec!["*.allowed-blocked.test".to_string(), "pypi.org".to_string()],
+            ..NetAllow::default()
+        });
         let upstream: Upstream = Arc::new(Mutex::new(Some(upstream_addr)));
         // An unused port on loopback for the stub.
         let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -488,7 +497,10 @@ mod tests {
         );
         let mut list = watch.allow_list();
         list.push("files.example.org".to_string());
-        watch.set_allow(list);
+        watch.set_allow(NetAllow {
+            hosts: list,
+            ..NetAllow::default()
+        });
         assert!(
             watch
                 .snapshot()

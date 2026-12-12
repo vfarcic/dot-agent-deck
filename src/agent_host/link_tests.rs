@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 
 use super::{HostOptions, LISTEN_ADDR_FILE, Listen};
 use crate::agent_link::frame::{
-    Attach, Event, Frame, HostState, LINK_VERSION, LinkError, MIN_LINK_VERSION, Sequenced,
-    StartSpec,
+    Attach, Event, Frame, HostState, LINK_VERSION, LinkError, ListStamp, MIN_LINK_VERSION,
+    NetAllow, Sequenced, StartSpec,
 };
 use crate::agent_link::log::Bound;
 use crate::agent_link::session::{self, Inbound, LinkEnd, PumpOptions};
@@ -119,6 +119,7 @@ fn start(generation: u32, command: &str) -> Sequenced {
         cols: 80,
         role: None,
         allow: Vec::new(),
+        allow_revision: 0,
     })
 }
 
@@ -1033,7 +1034,7 @@ async fn procs_is_answered_with_the_hosts_pid_and_the_agents_group() {
     }
 }
 
-/// Scenario: the daemon tells a running agent's host the list its agent may reach now, which names `new.example.com` and no longer names `old.example.com` (PRD #2662 M5a, review R15-1). The host's list is the one it was told, not both added up: a refused lookup of `old.example.com` is counted, and one of `new.example.com` is not.
+/// Scenario: the daemon tells a running agent's host the list its agent may reach now, which names `new.example.com` and no longer names `old.example.com` (PRD #2662 M5a, review R15-1). The host's list is the one it was told, not both added up: a refused lookup of `old.example.com` is counted, and one of `new.example.com` is not. A start that comes after a list newer than its own leaves that list, and so does a list from before the start. (Audit A15-1.)
 #[spec::spec("substrate/net/002")]
 #[tokio::test]
 async fn net_002_the_host_counts_against_the_list_it_was_last_told() {
@@ -1049,13 +1050,20 @@ async fn net_002_the_host_counts_against_the_list_it_was_last_told() {
         exit_with_parent: false,
         claim_file: None,
     });
-    host.net.set_allow(vec!["old.example.com".into()]);
+    let list = |name: &str, generation, revision| NetAllow {
+        hosts: vec![name.into()],
+        stamp: ListStamp {
+            generation,
+            revision,
+        },
+    };
+    host.net.set_allow(list("old.example.com", 1, 1));
     host.inbound
-        .send(Inbound::Control(Frame::NetAllow(
-            crate::agent_link::frame::NetAllow {
-                hosts: vec!["new.example.com".into()],
-            },
-        )))
+        .send(Inbound::Control(Frame::NetAllow(list(
+            "new.example.com",
+            1,
+            2,
+        ))))
         .await
         .unwrap();
     let consumer = tokio::spawn(Arc::clone(&host).run_inbound(inbound_rx));
@@ -1068,5 +1076,160 @@ async fn net_002_the_host_counts_against_the_list_it_was_last_told() {
     assert_eq!(host.net.allow_list(), ["new.example.com"]);
     assert!(host.net.refused("old.example.com", 10));
     assert!(!host.net.refused("new.example.com", 10));
+
+    // Generation 2's list at revision 4 overtakes its start, which has the
+    // list at revision 3; then a list from generation 1 arrives late, and
+    // one that is newer.
+    let Sequenced::Start(mut spec) = start(2, "true") else {
+        unreachable!("a start")
+    };
+    spec.allow = vec!["start.example.com".into()];
+    spec.allow_revision = 3;
+    let expected = [
+        (
+            Inbound::Control(Frame::NetAllow(list("newer.example.com", 2, 4))),
+            "newer.example.com",
+        ),
+        (Inbound::Seq(Sequenced::Start(spec)), "newer.example.com"),
+        (
+            Inbound::Control(Frame::NetAllow(list("late.example.com", 1, 2))),
+            "newer.example.com",
+        ),
+        (
+            Inbound::Control(Frame::NetAllow(list("last.example.com", 2, 5))),
+            "last.example.com",
+        ),
+    ];
     consumer.abort();
+    let _ = consumer.await;
+    for (item, name) in expected {
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(item).await.unwrap();
+        drop(tx);
+        Arc::clone(&host).run_inbound(rx).await;
+        assert_eq!(host.net.allow_list(), [name]);
+    }
+}
+
+/// A transport to a host that cannot be reached until `open`.
+#[derive(Debug)]
+struct Gated {
+    inner: DirectTransport,
+    open: std::sync::atomic::AtomicBool,
+}
+
+impl LinkTransport for Gated {
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(async move {
+            while !self.open.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            self.inner.dial().await
+        })
+    }
+
+    fn describe(&self) -> String {
+        "gated".into()
+    }
+}
+
+/// Scenario: while an agent's link is down, a person allows `mine.example.com` for it, so its host is to be told the list, and its role is then restarted under `new.example.com` in place of `old.example.com`. Once the link is up, the host gets the restarted agent's start and then the older list that was waiting. It keeps the restarted agent's list: a refused lookup of `old.example.com` is counted. A host allowed after that still reaches it. (Audit A15-1.)
+#[spec::spec("substrate/net/002")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn net_002_a_list_from_before_a_restart_never_replaces_the_restarts() {
+    use crate::agent_link::remote_pty::test_policy::Recorder;
+    use crate::agent_link::remote_pty::{NetworkPolicy, RemoteLaunch, RemoteStart};
+    let dir = crate::test_temp::tempdir().unwrap();
+    let socket = dir.path().join("l.sock");
+    let (host, inbound) = super::Host::new(HostOptions {
+        listen: Listen::Unix(socket.clone()),
+        state: dir.path().join("state"),
+        hook_socket: dir.path().join("h.sock"),
+        home: dir.path().join("home"),
+        work: dir.path().join("work"),
+        agent_uid: None,
+        exe: std::env::current_exe().unwrap(),
+        exit_with_parent: false,
+        claim_file: None,
+    });
+    std::fs::create_dir_all(dir.path().join("state")).unwrap();
+    tokio::spawn(Arc::clone(&host).run_inbound(inbound));
+    tokio::spawn(super::server::serve_http(Arc::clone(&host)));
+
+    let gate = Arc::new(Gated {
+        inner: DirectTransport::Unix(socket),
+        open: std::sync::atomic::AtomicBool::new(false),
+    });
+    let recorder = Arc::new(Recorder::new(&[], &["old.example.com"], None));
+    let launch = RemoteLaunch::new(
+        Arc::clone(&gate) as Arc<dyn LinkTransport>,
+        false,
+        None,
+        Box::new(|| {}),
+    )
+    .with_network(
+        vec!["old.example.com".into()],
+        vec!["old.example.com".into()],
+        Some(Arc::clone(&recorder) as Arc<dyn NetworkPolicy>),
+    );
+    let start = || RemoteStart {
+        agent_type: None,
+        command: Some("exec cat".into()),
+        shell: Some("/bin/sh".into()),
+        cwd: None,
+        env: Vec::new(),
+        rows: 24,
+        cols: 80,
+        role: None,
+        receipt_spool: None,
+    };
+    let mut first = launch.start(start()).expect("the first generation starts");
+    let allowed = launch.allow_host("mine.example.com", &|| None).unwrap();
+    assert_eq!(allowed.outcome().await, Some(Ok(())));
+
+    let hold = launch.hold().expect("a live session can be held");
+    launch
+        .begin_role_network(vec!["new.example.com".into()], None, &|| None)
+        .await
+        .expect("the restart's network is written")
+        .keep();
+    crate::platform::proc::force_kill_child_and_wait(&mut first.child, &first.process_group);
+    drop(first);
+    let mut second = launch.start(start()).expect("the next generation starts");
+    drop(hold);
+
+    gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Answered in order with the other control frames, so once it is, the
+    // host has taken the list that waited for the link.
+    let mut answered = false;
+    for _ in 0..200 {
+        if launch.procs().await.is_some() {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(answered, "the host answers");
+    assert_eq!(
+        host.net.allow_list(),
+        ["mine.example.com", "new.example.com"],
+        "the restarted agent's list"
+    );
+    assert!(host.net.refused("old.example.com", 10), "counted");
+
+    let allowed = launch.allow_host("later.example.com", &|| None).unwrap();
+    assert_eq!(allowed.outcome().await, Some(Ok(())));
+    for _ in 0..200 {
+        if host.net.allow_list().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(host.net.allow_list(), launch.allow_list());
+    crate::platform::proc::force_kill_child_and_wait(&mut second.child, &second.process_group);
 }

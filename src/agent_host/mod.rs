@@ -536,7 +536,10 @@ impl Host {
                 }
                 Inbound::Seq(Sequenced::Start(mut spec)) => {
                     // PRD #2662 M5a: what the agent's network allows.
-                    self.net.set_allow(std::mem::take(&mut spec.allow));
+                    self.net.set_allow(crate::agent_link::frame::NetAllow {
+                        stamp: spec.allow_stamp(),
+                        hosts: std::mem::take(&mut spec.allow),
+                    });
                     // A spool for the generation's receivers, when the daemon
                     // takes their receipts from here.
                     if self.carries_mail() {
@@ -624,7 +627,7 @@ impl Host {
                         });
                     }
                 }
-                Inbound::Control(Frame::NetAllow(allow)) => self.net.set_allow(allow.hosts),
+                Inbound::Control(Frame::NetAllow(allow)) => self.net.set_allow(allow),
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent host: the daemon reported an error");
                 }

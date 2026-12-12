@@ -187,7 +187,7 @@ pub enum Frame {
     NetBlocked(NetBlocked),
     /// Daemon→host, optional (PRD #2662 M5a): what the agent may reach now,
     /// the whole list each time, in place of the one the start or an earlier
-    /// frame gave. The host counts refusals against it; a host that does not
+    /// frame gave, unless that one is newer ([`ListStamp`]). The host counts refusals against it; a host that does not
     /// know it drops it.
     NetAllow(NetAllow),
 }
@@ -207,10 +207,26 @@ pub struct BlockedHost {
     pub last: u64,
 }
 
-/// PRD #2662 M5a: the agent's allow list ([`Frame::NetAllow`]).
+/// PRD #2662 M5a: the agent's allow list ([`Frame::NetAllow`]), and where it
+/// stands among the lists the host is given.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetAllow {
     pub hosts: Vec<String>,
+    #[serde(default)]
+    pub stamp: ListStamp,
+}
+
+/// The order of the allow lists a session gives its host (audit A15-1). A
+/// [`Frame::NetAllow`] is not sequenced with the log, so it can reach the
+/// host on the other side of a [`Sequenced::Start`] than it was sent on; the
+/// host keeps the list with the later stamp. Compared by generation, then by
+/// revision, which goes on counting across generations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ListStamp {
+    /// The generation of the last start given a list when this one was made.
+    pub generation: u32,
+    /// How many times the session's list in force had been set.
+    pub revision: u64,
 }
 
 /// PRD #2662 M3: the daemon's question for the doorbell's input-mode
@@ -521,6 +537,24 @@ pub struct StartSpec {
     /// host ignores it and reports no blocked names; empty off a cluster.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    /// The revision of `allow` ([`Self::allow_stamp`]); as optional and
+    /// additive as the list.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub allow_revision: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+impl StartSpec {
+    /// Where `allow` stands among the lists the host is given.
+    pub fn allow_stamp(&self) -> ListStamp {
+        ListStamp {
+            generation: self.generation,
+            revision: self.allow_revision,
+        }
+    }
 }
 
 /// The host's reports, in the outbound log beside the output.
@@ -993,6 +1027,7 @@ mod tests {
                     cols: 80,
                     role: None,
                     allow: Vec::new(),
+                    allow_revision: 0,
                 }),
             ),
             Frame::Seq(2, Sequenced::In(b"ls\r".to_vec())),
@@ -1235,6 +1270,10 @@ mod tests {
         });
         let allow = Frame::NetAllow(NetAllow {
             hosts: vec!["pypi.org".into()],
+            stamp: ListStamp {
+                generation: 2,
+                revision: 7,
+            },
         });
         for (frame, ty) in [(table, T_NET_BLOCKED), (allow, T_NET_ALLOW)] {
             let bytes = frame.encode();
@@ -1263,9 +1302,11 @@ mod tests {
             cols: 80,
             role: None,
             allow: vec!["registry.npmjs.org".into()],
+            allow_revision: 3,
         };
         let json = serde_json::to_value(&spec).unwrap();
         assert_eq!(json["allow"][0], "registry.npmjs.org");
+        assert_eq!(json["allow_revision"], 3);
         #[derive(serde::Deserialize)]
         #[allow(dead_code)]
         struct OlderStart {
@@ -1282,6 +1323,7 @@ mod tests {
         assert!(read.allow.is_empty());
         let empty = StartSpec {
             allow: Vec::new(),
+            allow_revision: 0,
             ..spec
         };
         assert!(serde_json::to_value(&empty).unwrap().get("allow").is_none());
