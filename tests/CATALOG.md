@@ -2648,6 +2648,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the restore itself starting the agent, a role's seat, or more interrupted agents than one start brings back (`MAX_AUTO_RESTORE`).
 - **Platform coverage:** mac+linux.
 
+##### journal/restore/287 — A dismissal or reclaim sent while the restart's restore brings a team back does not drop the team.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-plan-committed` pause between the plan being published and the first start; L1 over a real work journal with a set automatic-restore status (`src/interrupted_work_daemon_tests.rs`); L1 over the status alone (`src/auto_restore.rs`, `tests`); desktop vitest for the copied sentences (`desktop/src/lib/autoRestoreSentences.test.ts`, `desktop/src/lib/interruptedWork.test.ts`).
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
+- **Asserts:** with the restore's plan claiming both members and neither started, a person's `interrupted dismiss <id>`, `dismiss --all --yes` and `reclaim <id> --dry-run` are each refused with `Refused: the deck is bringing this item's agents back after its restart. …` (issue #2780: the dismissal went through and the restore then left every member out as "No interrupted item has that id, name or branch"); the orchestrator and the worker then each come back once in their conversations with one restart note, in the team, and the item leaves the list. In the daemon unit test a dismissal by id or with all leaves only the claimed item, dismisses the rest, and dismisses it too once the restore has an outcome for its agent. While planning every item is held, and nothing is once the restore settled, held or was switched off. A member the restore left because its item was no longer listed reads `no-longer-listed`, with the sentence saying why and what to do, in both clients.
+- **Does not assert:** a dismissal while the plan is still being made (the 10-second plan wait); a request in the moment before the daemon starts its restore; which client sent the second dismissal in the issue's journal; the TUI's or the desktop's dialog drawing the refusal (both show the daemon's refusal through `refusal_sentence` and its desktop copy).
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

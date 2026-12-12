@@ -512,6 +512,9 @@ pub enum RefusalReason {
     InUseUnknown,
     /// The journal could not record the close.
     NotRecorded,
+    /// Issue #2780: the deck is still bringing an agent of the item back
+    /// after its restart ([`crate::auto_restore::AutoRestore::still_bringing_back`]).
+    BeingRestored,
     #[serde(other)]
     Unknown,
 }
@@ -884,6 +887,9 @@ pub const REFUSED_STILL_IN_USE: &str = "Refused: an agent is still running in it
 pub const REFUSED_IN_USE_UNKNOWN: &str =
     "Refused: the deck could not tell whether an agent is still running in its worktree.";
 pub const REFUSED_NOT_RECORDED: &str = "Refused: the deck could not record the dismissal.";
+/// Issue #2780: a dismissal or reclaim of an item whose agents the deck is
+/// still bringing back after its restart.
+pub const REFUSED_BEING_RESTORED: &str = "Refused: the deck is bringing this item's agents back after its restart. Once they are back, close any you do not want.";
 pub const REFUSED_UNKNOWN: &str = "Refused.";
 
 /// What an empty list says.
@@ -1217,6 +1223,7 @@ pub fn refusal_sentence(reason: RefusalReason) -> &'static str {
         RefusalReason::StillInUse => REFUSED_STILL_IN_USE,
         RefusalReason::InUseUnknown => REFUSED_IN_USE_UNKNOWN,
         RefusalReason::NotRecorded => REFUSED_NOT_RECORDED,
+        RefusalReason::BeingRestored => REFUSED_BEING_RESTORED,
         RefusalReason::Unknown => REFUSED_UNKNOWN,
     }
 }
@@ -2025,6 +2032,11 @@ pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck's l
 pub const AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN: &str = "old-process-unknown";
 /// Audit A4: why such an agent was not started over on its own.
 pub const AUTO_RESTORE_OLD_PROCESS_UNKNOWN: &str = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
+/// Issue #2780: the reason code of an agent whose item was no longer listed
+/// in Interrupted work when the automatic restore came to it.
+pub const AUTO_RESTORE_REASON_NO_LONGER_LISTED: &str = "no-longer-listed";
+/// Issue #2780: why such an agent was not brought back, and what to do.
+pub const AUTO_RESTORE_NO_LONGER_LISTED: &str = "It was no longer listed in Interrupted work when the deck came to bring it back, because it was dismissed, reclaimed or restored by hand in the meantime. If it is not running, start it again yourself in its folder.";
 /// A restart's forecast for an agent that comes back with its conversation.
 pub const FORECAST_CONVERSATION: &str = "back with its conversation, waiting for you";
 /// A restart's forecast for an agent that starts over.
@@ -2209,12 +2221,14 @@ pub fn forecast_line(label: &str, comes_back: Option<&ComesBack>) -> String {
 /// The automatic restore's own sentence for an outcome code, where it says
 /// more than the manual action's sentence for the same code would: the
 /// computer restarted, a command that gives its agent a task (review R1), an
-/// old process the deck cannot account for (audit A4).
+/// old process the deck cannot account for (audit A4), an item that left the
+/// list before the restore came to it (issue #2780).
 fn auto_code_sentence(code: &str) -> Option<&'static str> {
     match code {
         AUTO_RESTORE_REASON_COMPUTER_RESTARTED => Some(AUTO_RESTORE_COMPUTER_RESTARTED),
         AUTO_RESTORE_REASON_COMMAND_PROMPT => Some(AUTO_RESTORE_COMMAND_PROMPT),
         AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN => Some(AUTO_RESTORE_OLD_PROCESS_UNKNOWN),
+        AUTO_RESTORE_REASON_NO_LONGER_LISTED => Some(AUTO_RESTORE_NO_LONGER_LISTED),
         _ => None,
     }
 }

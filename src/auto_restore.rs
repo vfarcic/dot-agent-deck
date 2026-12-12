@@ -53,6 +53,14 @@
 //! ([`snapshot_refusal`]): in every phase, a saved workspace's start of an
 //! agent that is listed as interrupted and was not brought back is refused
 //! ([`crate::interrupted_work::AUTO_RESTORE_LISTED`]).
+//!
+//! **Not dismissed from under it** (issue #2780,
+//! [`AutoRestore::still_bringing_back`]). While planning, and while running
+//! for the agents it claimed and has no outcome for yet, a person's dismissal
+//! or reclaim of their item is refused `being-restored`: the restore reads
+//! the list again before it starts each item, and an item dismissed
+//! meanwhile would leave its agents out. An agent left out that way all the
+//! same reads `no-longer-listed`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -542,6 +550,80 @@ impl AutoRestore {
         self.lock().status.as_ref().map(|status| status.phase)
     }
 
+    /// A test's own status, as a start in that phase would publish it.
+    #[cfg(test)]
+    pub(crate) fn set_status_for_test(&self, status: AutoRestoreStatus) {
+        self.lock().status = Some(status);
+    }
+
+    /// Issue #2780: what this start's automatic restore may still bring
+    /// back, so a person's dismissal or reclaim does not take an item from
+    /// under it. Waits while it plans, at most [`PLAN_WAIT`], as a client's
+    /// start does ([`Self::admit`]).
+    pub async fn still_bringing_back(&self) -> BringingBack {
+        let deadline = tokio::time::Instant::now() + PLAN_WAIT;
+        while self.phase() == Some(AutoRestorePhase::Planning)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let inner = self.lock();
+        bringing_back(inner.status.as_ref())
+    }
+}
+
+/// Issue #2780: the attempts an automatic restore may still bring back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BringingBack {
+    /// Its plan is not known yet: it may bring back any item.
+    Unknown,
+    /// The attempts its plan claimed that have no outcome yet; none once it
+    /// settled, held or was switched off.
+    These(HashSet<String>),
+}
+
+impl BringingBack {
+    /// Whether the restore may still bring back an agent of `item`.
+    pub fn holds(&self, item: &crate::interrupted_work::InterruptedItem) -> bool {
+        match self {
+            BringingBack::Unknown => true,
+            BringingBack::These(attempts) => item
+                .agents
+                .iter()
+                .any(|agent| attempts.contains(agent.attempt.as_str())),
+        }
+    }
+}
+
+/// [`AutoRestore::still_bringing_back`] from its status. A daemon that has
+/// not started its automatic restore (`None`: no work journal, or a request
+/// in the moment before it starts) holds nothing.
+fn bringing_back(status: Option<&AutoRestoreStatus>) -> BringingBack {
+    let Some(status) = status else {
+        return BringingBack::These(HashSet::new());
+    };
+    match status.phase {
+        AutoRestorePhase::Planning => BringingBack::Unknown,
+        AutoRestorePhase::Running => {
+            let handled: HashSet<&str> = status
+                .outcomes
+                .iter()
+                .map(|outcome| outcome.attempt.as_str())
+                .collect();
+            BringingBack::These(
+                status
+                    .claimed
+                    .iter()
+                    .filter(|attempt| !handled.contains(attempt.as_str()))
+                    .cloned()
+                    .collect(),
+            )
+        }
+        _ => BringingBack::These(HashSet::new()),
+    }
+}
+
+impl AutoRestore {
     /// PRD #1790 §1.5: admit a client's start of `command` in `cwd`, or answer
     /// the sentence it is refused with ([`Self::refusal`]).
     ///
@@ -2178,12 +2260,26 @@ fn restored(agent: &Planned, successor: String) -> AutoRestoreOutcome {
 
 fn not_restored(agent: &Planned, refusal: Option<RestoreRefusal>) -> AutoRestoreOutcome {
     let refusal = refusal.unwrap_or(RestoreRefusal::Unknown);
+    // Issue #2780: `not-listed` answers a person's restore that named no
+    // listed item; for the deck's own restore it means the item left the
+    // list after the plan claimed it, which its own code says.
+    let (reason, message) = if refusal == RestoreRefusal::NotListed {
+        (
+            crate::interrupted_work::AUTO_RESTORE_REASON_NO_LONGER_LISTED.to_string(),
+            crate::interrupted_work::AUTO_RESTORE_NO_LONGER_LISTED,
+        )
+    } else {
+        (
+            code(refusal),
+            crate::interrupted_work::restore_refusal_sentence(refusal),
+        )
+    };
     AutoRestoreOutcome {
         attempt: agent.attempt.to_string(),
         name: agent.name.clone(),
         outcome: AutoRestoreOutcomeKind::NotRestored,
-        reason: Some(code(refusal)),
-        message: Some(crate::interrupted_work::restore_refusal_sentence(refusal).to_string()),
+        reason: Some(reason),
+        message: Some(message.to_string()),
         successor_agent: None,
         saved_task_held: false,
     }
@@ -2894,6 +2990,66 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
 mod tests {
     use super::*;
     use spec::spec;
+
+    fn status_in(phase: AutoRestorePhase, claimed: &[&str], handled: &[&str]) -> AutoRestoreStatus {
+        AutoRestoreStatus {
+            process: "p".into(),
+            phase,
+            claimed: claimed.iter().map(|a| a.to_string()).collect(),
+            outcomes: handled
+                .iter()
+                .map(|a| AutoRestoreOutcome {
+                    attempt: a.to_string(),
+                    name: None,
+                    outcome: AutoRestoreOutcomeKind::NotRestored,
+                    reason: None,
+                    message: None,
+                    successor_agent: None,
+                    saved_task_held: false,
+                })
+                .collect(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+        }
+    }
+
+    /// Scenario: issue #2780. While the restart's restore plans, any item may
+    /// be brought back; while it runs, the agents it claimed and has not
+    /// handled yet are; once it settled, held or was switched off, and in a
+    /// daemon that never started one, none is.
+    #[spec("journal/restore/287")]
+    #[test]
+    fn journal_restore_287_what_the_restart_restore_is_still_bringing_back() {
+        let these = |attempts: &[&str]| {
+            BringingBack::These(attempts.iter().map(|a| a.to_string()).collect())
+        };
+        assert_eq!(bringing_back(None), these(&[]));
+        assert_eq!(
+            bringing_back(Some(&status_in(AutoRestorePhase::Planning, &[], &[]))),
+            BringingBack::Unknown
+        );
+        assert_eq!(
+            bringing_back(Some(&status_in(
+                AutoRestorePhase::Running,
+                &["r/1", "r/2", "r/3"],
+                &["r/2"]
+            ))),
+            these(&["r/1", "r/3"])
+        );
+        for phase in [
+            AutoRestorePhase::Settled,
+            AutoRestorePhase::Held,
+            AutoRestorePhase::Off,
+        ] {
+            assert_eq!(
+                bringing_back(Some(&status_in(phase, &["r/1"], &[]))),
+                these(&[]),
+                "{phase:?}"
+            );
+        }
+    }
 
     fn file(phase: AutoRestorePhase) -> RunFile {
         RunFile {

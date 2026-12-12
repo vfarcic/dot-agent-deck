@@ -258,6 +258,82 @@ fn dismiss_writes_closed_dismissed_on_every_work_of_the_item_and_hides_it() {
     });
 }
 
+/// Scenario: issue #2780. While the restart's restore runs and has not yet
+/// handled an agent it claimed, a dismissal of that agent's item, by id or
+/// with all, is refused `being-restored` and writes nothing for it, while the
+/// other items are dismissed; once the restore handled the agent, its item
+/// can be dismissed.
+#[spec::spec("journal/restore/287")]
+#[test]
+fn journal_restore_287_a_dismissal_leaves_what_the_restart_restore_is_bringing_back() {
+    use crate::interrupted_work::{
+        AutoRestoreOutcome, AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus,
+    };
+    rt().block_on(async {
+        let state = crate::test_temp::tempdir().unwrap();
+        let registry = registry_with_journal(state.path(), JournalOptions::default());
+        let (unit_root, _) = unit(&registry, "agent/dispatch-x", None);
+        let pane = interrupted_work(&registry, 3, Launch::Pane, None, None, None);
+        let claimed = AttemptId::new(RUN, 3).unwrap().to_string();
+        let mut status = AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Running,
+            claimed: vec![claimed.clone()],
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+        };
+        registry.auto_restore().set_status_for_test(status.clone());
+
+        let by_id = dismiss(&registry, vec![pane.to_string()], false, false).await;
+        assert!(by_id.dismissed.is_empty(), "{by_id:?}");
+        assert_eq!(by_id.refused.len(), 1, "{by_id:?}");
+        assert_eq!(by_id.refused[0].id, pane.to_string());
+        assert_eq!(
+            by_id.refused[0].refusal.reason,
+            RefusalReason::BeingRestored
+        );
+        assert_eq!(
+            by_id.refused[0].refusal.message,
+            crate::interrupted_work::REFUSED_BEING_RESTORED
+        );
+        let all = dismiss(&registry, Vec::new(), true, false).await;
+        assert_eq!(
+            all.dismissed.iter().map(|d| &d.id).collect::<Vec<_>>(),
+            vec![&unit_root.to_string()],
+            "{all:?}"
+        );
+        assert_eq!(all.refused.len(), 1, "{all:?}");
+        assert_eq!(all.refused[0].refusal.reason, RefusalReason::BeingRestored);
+        assert!(closes(&registry).iter().all(|(work, _)| *work != pane));
+        assert_eq!(
+            listed(&registry)
+                .await
+                .items
+                .iter()
+                .map(|i| &i.id)
+                .collect::<Vec<_>>(),
+            vec![&pane]
+        );
+
+        status.outcomes.push(AutoRestoreOutcome {
+            attempt: claimed,
+            name: None,
+            outcome: AutoRestoreOutcomeKind::NotRestored,
+            reason: None,
+            message: None,
+            successor_agent: None,
+            saved_task_held: false,
+        });
+        registry.auto_restore().set_status_for_test(status);
+        let after = dismiss(&registry, vec![pane.to_string()], false, false).await;
+        assert_eq!(after.dismissed.len(), 1, "{after:?}");
+        assert!(listed(&registry).await.items.is_empty());
+    });
+}
+
 #[test]
 fn dismiss_all_hides_every_item_and_a_bad_or_agent_request_writes_nothing() {
     rt().block_on(async {

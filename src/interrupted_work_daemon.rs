@@ -794,6 +794,16 @@ async fn reclaim_with(
         outcome.branch = item.branch.clone();
         outcome
     };
+    // Issue #2780: nor is a worktree the restart's own restore is about to
+    // start agents in.
+    if registry
+        .auto_restore()
+        .still_bringing_back()
+        .await
+        .holds(&item)
+    {
+        return refuse(RefusalReason::BeingRestored);
+    }
 
     // The Git checks, each child bounded.
     let deadline = Deadline::after(RECLAIM_CHECK_TIMEOUT);
@@ -980,6 +990,9 @@ pub async fn dismiss(
     if !selector_fits(&ids) {
         return refused(RefusalReason::TooLarge);
     }
+    // Issue #2780: an item the restart's own restore is still bringing back
+    // is not the person's to dismiss yet; its agents come back first.
+    let bringing = registry.auto_restore().still_bringing_back().await;
     let answer = blocking(registry, move |journal, retained| {
         let Ok(snap) = snapshot(&journal, retained.as_deref()) else {
             return refused(RefusalReason::Unreadable);
@@ -1017,6 +1030,10 @@ pub async fn dismiss(
         }
         let sets = CloseSets::build(&snap.read);
         for item in targets {
+            if bringing.holds(item) {
+                outcome.push_refused(item.id.to_string(), RefusalReason::BeingRestored);
+                continue;
+            }
             if close_all(&journal, &sets.works_under(&item.id), CloseHow::Dismissed) {
                 outcome.push_dismissed(DismissedItem {
                     id: item.id.to_string(),
