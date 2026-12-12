@@ -262,7 +262,7 @@ type DaemonPiece = { id: string; state: SubstratePieceState; message: string; re
 type DaemonReport = { ok: boolean; atespace: string; pieces: DaemonPiece[] };
 
 /** Names of the check reports the fixture can answer instead of its own (`substrate-check=<name>`). */
-export type FixtureCheckReport = "router-pass" | "router-fail" | "disk-not-applied";
+export type FixtureCheckReport = "router-pass" | "router-fail" | "disk-not-applied" | "credentials-granted" | "credentials-refused";
 
 const FIXTURE_ROUTER_IDENTITY = "spiffe://cluster.local/ns/ate-system/sa/atenet-client";
 const FIXTURE_PRINCIPAL = "system:serviceaccount:ate-system:ate-client";
@@ -276,6 +276,25 @@ const FIXTURE_DISK_NOT_APPLIED: DaemonPiece = {
   id: "settings",
   state: "pass",
   message: "Every required setting is set. size.disk is not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default.",
+};
+/** The note every check ends with (`snapshots_piece` in src/substrate/check.rs). */
+const FIXTURE_SNAPSHOTS: DaemonPiece = {
+  id: "snapshots",
+  state: "info",
+  message: `A sleeping agent's snapshot holds its conversation, its files and its terminal, but no credential the deck gives through Secrets; whoever can read this cluster's snapshot storage can read it, and Substrate 1.0.1 does not encrypt it per agent. \`dot-agent-deck docs substrate-credentials\` says more.`,
+};
+/** The credentials piece with the Anthropic key and the git token named, their namespace granted to the deck's atespace (`credentials_piece`). */
+const FIXTURE_CREDENTIALS_GRANTED: DaemonPiece = {
+  id: "credentials",
+  state: "pass",
+  message: `anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git_token_secret (agent-secrets/github) serves every agent's git and gh. Atespace ${FIXTURE_ATESPACE} may use Secrets in agent-secrets.`,
+};
+/** The same piece when the namespace is not granted. */
+const FIXTURE_CREDENTIALS_REFUSED: DaemonPiece = {
+  id: "credentials",
+  state: "fail",
+  message: `anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git_token_secret (agent-secrets/github) serves every agent's git and gh. Atespace ${FIXTURE_ATESPACE} may not use Secrets in agent-secrets, so the credentials kept there are not given to its agents.`,
+  remedy: `Ask the cluster's admin to list agent-secrets under atespace ${FIXTURE_ATESPACE}'s allowedNamespaces in the namespace-policy.yaml of ConfigMap ate-system/k8s-credential-provider-namespace-policy, then restart deployment/k8s-credential-provider there.`,
 };
 /** Every piece before the router, passing: the daemon's words for the docs' cluster. */
 const FIXTURE_REACHED_ROUTER: DaemonPiece[] = [
@@ -297,6 +316,12 @@ const FIXTURE_ROUTER_PASS: DaemonPiece = {
   state: "pass",
   message: "The router at router.example.test:443 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable.",
 };
+
+/** A whole check that reached the router, with `credentials` after the atespace, where the daemon puts it. */
+function fixtureReached(credentials: DaemonPiece): DaemonPiece[] {
+  const [settings, kubeconfig, cluster, control, atespace, identity] = FIXTURE_REACHED_ROUTER;
+  return [settings!, kubeconfig!, cluster!, control!, atespace!, credentials, identity!, FIXTURE_ROUTER_PASS, FIXTURE_SCOPE, FIXTURE_SNAPSHOTS];
+}
 
 /**
  * The connection check reports the docs screenshots show, in the daemon's
@@ -330,7 +355,31 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
       FIXTURE_SCOPE,
     ],
   },
+  // PRD #2662 M5a: the Anthropic key and the git token named, the namespace holding them granted to the deck's atespace or not.
+  "credentials-granted": {
+    ok: true,
+    atespace: FIXTURE_ATESPACE,
+    pieces: fixtureReached(FIXTURE_CREDENTIALS_GRANTED),
+  },
+  "credentials-refused": {
+    ok: false,
+    atespace: FIXTURE_ATESPACE,
+    pieces: fixtureReached(FIXTURE_CREDENTIALS_REFUSED),
+  },
 };
+
+/**
+ * PRD #2662 M5a: what the daemon answers an allow with, and says of a network
+ * it could not update, in the docs screenshots. The TUI captures wait for the
+ * same sentences from the real daemon; `substrate.test.ts` pins this copy to
+ * `tests/fixtures/substrate-network-words.json`, which holds them.
+ */
+export const FIXTURE_NETWORK_WORDS = {
+  full: "the agent's network names 257 hosts, more than the 256 Substrate takes in one policy; shorten network.allow or the role's network",
+  stillAllowing: "docs.rs is still being allowed for agent 2: it is starting, or another change to its network is being written, and the allow goes on once that is done.",
+  deckMissed: "docs.example.com was added to the deck's network, but these running agents were not updated, and their cards say so: 2: the agent's network was not updated: tcp connect error: Connection refused (os error 111)",
+  note: "The deck's network changed (change 1) and this agent's network was not updated (the agent's network was not updated: tcp connect error: Connection refused (os error 111)). The deck tries again when a site is next allowed on the deck, when another agent starts and when this agent restarts; allow a host for this agent to reach it now.",
+} as const;
 
 /**
  * Why a change is unconfirmed when the daemon wrote it and closed the
@@ -465,6 +514,14 @@ export function fixtureSubstrateApi(
         skipped("cluster", "Cluster", "Not checked: the kubeconfig is not usable."),
         skipped("control_api", "Control API", "Not checked: the kubeconfig is not usable."),
         skipped("atespace", "Atespace", "Not checked: the kubeconfig is not usable."),
+        // The preview's settings name no credential Secret when this check runs.
+        {
+          id: "credentials",
+          label: "Credentials",
+          mark: "note",
+          state: "info",
+          message: "No credential Secret is set, so agents in Substrate get no model key or git token from the deck. Name one with `dot-agent-deck substrate set anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).",
+        },
         skipped("router_identity", "Router identity", "Not checked: the kubeconfig is not usable."),
         skipped("router", "Router", "Not checked: the kubeconfig is not usable."),
         {
@@ -474,6 +531,7 @@ export function fixtureSubstrateApi(
           state: "info",
           message: `The router identity (spiffe://cluster.local/ns/ate-system/sa/atenet-client) reaches every actor in the cluster, in every atespace, not only this deck's (${FIXTURE_ATESPACE}): Substrate's router checks the identity, not the atespace. Whoever can use this deck's kubeconfig can obtain the same identity.`,
         },
+        { ...FIXTURE_SNAPSHOTS, label: "Snapshots", mark: "note" },
       ];
       return {
         state: "answered",

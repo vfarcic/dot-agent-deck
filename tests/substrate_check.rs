@@ -4,9 +4,10 @@
 //! failures are classified. No cluster is involved.
 
 use dot_agent_deck::substrate::check::{
-    AtespaceFinding, CheckPiece, PieceId, PieceState, SubstrateTestReport, atespace_piece,
-    cluster_pass_message, control_failure, control_pass_message, identity_failure, identity_piece,
-    kube_failure, kubeconfig_pass_message, router_piece, scope_piece, settings_piece,
+    AtespaceFinding, CheckPiece, GrantFinding, PieceId, PieceState, SubstrateTestReport,
+    atespace_piece, cluster_pass_message, control_failure, control_pass_message, credentials_piece,
+    identity_failure, identity_piece, kube_failure, kubeconfig_pass_message, router_piece,
+    scope_piece, settings_piece, snapshots_piece,
 };
 use dot_agent_deck::substrate::cluster::minted_token_principal;
 use dot_agent_deck::substrate::cluster::{IdentityError, NotDeleted};
@@ -333,8 +334,9 @@ fn check_002_report_order_totals_and_router_classification() {
 
 /// Scenario: read the connection check reports the docs screenshots show
 /// (`tests/fixtures/substrate-check-reports.json`: every piece passing, the
-/// same with an unexpected router answer, and every piece passing with
-/// size.disk set, which the settings piece says is not applied yet) and
+/// same with an unexpected router answer, every piece passing with
+/// size.disk set, which the settings piece says is not applied yet, and the
+/// Credentials line passing and failing beside the Snapshots note) and
 /// rebuild each piece from the
 /// daemon's own verdict functions for the same inputs: each sentence, state
 /// and remedy is the one the daemon would answer, so neither client's image
@@ -414,6 +416,41 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
             "router.example.test:443",
             &classify_response(router_answer),
         ));
+        let want = SubstrateTestReport::from_pieces(atespace.into(), pieces);
+        assert_eq!(want.ok, ok, "{name}");
+        let got: SubstrateTestReport = serde_json::from_value(fixtures[name].clone())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got, want, "{name} is not what the daemon answers");
+    }
+
+    // PRD #2662 M5a: the Anthropic key and the git token named, with their
+    // namespace granted to the deck's atespace and not.
+    let mut named = complete.clone();
+    for (key, value) in [
+        ("anthropic_key_secret", "agent-secrets/anthropic/api-key"),
+        ("git_token_secret", "agent-secrets/github"),
+    ] {
+        named.apply(key, value).unwrap();
+    }
+    for (name, granted, ok) in [
+        (
+            "credentials-granted",
+            vec!["agent-secrets".to_string()],
+            true,
+        ),
+        ("credentials-refused", vec![], false),
+    ] {
+        let mut pieces = common(&named);
+        pieces.push(router_piece(
+            "router.example.test:443",
+            &classify_response("HTTP/1.1 200 OK\r\n\r\n"),
+        ));
+        pieces.push(credentials_piece(
+            &named,
+            atespace,
+            &GrantFinding::Allowed(granted),
+        ));
+        pieces.push(snapshots_piece());
         let want = SubstrateTestReport::from_pieces(atespace.into(), pieces);
         assert_eq!(want.ok, ok, "{name}");
         let got: SubstrateTestReport = serde_json::from_value(fixtures[name].clone())

@@ -2057,3 +2057,199 @@ desktopScenario("substrate-team-link-lost", async (page) => {
   for (const row of await ended.all()) await expect(row.getByTestId("overview-ended-placement")).toHaveText("Substrate · link lost");
   await expect(page.locator(".overview-row").filter({ hasText: "orchestrator" }).getByTestId("overview-placement-badge")).toHaveCount(0);
 });
+
+// PRD #2662 M5a — the blocked hosts of an agent in Substrate, and the
+// credential and network settings. `substrate-team=blocked` is the TUI
+// captures' team with the coder's network refusing docs.rs and
+// docs.example.com; `substrate-allow` picks what an allow comes to
+// (`allowSubstrateHost` in the fixture bridge).
+async function blockedTeam(page: Page, query = ""): Promise<Locator> {
+  await overview(page, "docs", `&substrate-team=blocked${query}`);
+  await expect(page.locator(".overview-row")).toHaveCount(3);
+  const line = page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-blocked-line");
+  await expect(line).toHaveText("Blocked: docs.rs (+1 more)");
+  return line;
+}
+
+/** Open the coder's Blocked hosts list by clicking its row's line. */
+async function blockedList(page: Page, query = ""): Promise<Locator> {
+  await (await blockedTeam(page, query)).click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  await expect(dialog).toContainText("docs.rs 3 times, last 40s ago");
+  return dialog;
+}
+
+// The entry point in the Table view: the coder's row names a blocked site.
+desktopScenario("substrate-blocked", async (page) => {
+  await blockedTeam(page);
+  await expect(page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-placement-badge")).toHaveText("Substrate · blocked");
+});
+
+// The same line at the foot of the coder's card.
+desktopScenario("substrate-blocked-cards", async (page) => {
+  await blockedTeam(page);
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+  await expect(card.getByTestId("agent-card-blocked-line")).toHaveText("Blocked: docs.rs (+1 more)");
+});
+
+// The same line in the coder's open pane, where it is for reading only.
+desktopScenario("substrate-blocked-pane", async (page) => {
+  await useDomTerminal(page);
+  await blockedTeam(page);
+  await page.getByRole("row", { name: "Open coder" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("blocked-line-2")).toHaveText("Blocked: docs.rs (+1 more)");
+  await expect(pane.locator(".xterm-rows")).toContainText("Implementing the checkout retry");
+});
+
+// The list, with its second site chosen and both allows.
+desktopScenario("substrate-blocked-list", async (page) => {
+  const dialog = await blockedList(page);
+  await dialog.getByTestId("blocked-host-docs.example.com").check();
+  await expect(dialog).toContainText("docs.example.com 1 time, last 5m ago");
+  await expect(dialog.getByTestId("blocked-hosts-allow-agent")).toBeEnabled();
+  await expect(dialog.getByTestId("blocked-hosts-allow-deck")).toBeEnabled();
+});
+
+// Allow for this agent pressed, the deck not answered yet: both allows wait.
+desktopScenario("substrate-allow-pending", async (page) => {
+  const dialog = await blockedList(page, "&substrate-allow=hold");
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("Allowing docs.rs…");
+  await expect(dialog.getByTestId("blocked-hosts-allow-agent")).toBeDisabled();
+  await expect(dialog.getByTestId("blocked-hosts-allow-deck")).toBeDisabled();
+});
+
+desktopScenario("substrate-allow-agent", async (page) => {
+  const dialog = await blockedList(page);
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("docs.rs is allowed for this agent.");
+  await expect(dialog.getByTestId("blocked-host-docs.rs")).toHaveCount(0);
+  await expect(dialog.getByTestId("blocked-host-docs.example.com")).toBeChecked();
+});
+
+desktopScenario("substrate-allow-deck", async (page) => {
+  const dialog = await blockedList(page);
+  await dialog.getByTestId("blocked-host-docs.example.com").check();
+  await dialog.getByTestId("blocked-hosts-allow-deck").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toHaveText("docs.example.com is allowed on this deck.");
+  await expect(dialog.getByTestId("blocked-host-docs.example.com")).toHaveCount(0);
+  await expect(dialog.getByTestId("blocked-host-docs.rs")).toBeChecked();
+});
+
+// The agent's list is full: the deck says why, and the site stays listed.
+desktopScenario("substrate-allow-refused", async (page) => {
+  const dialog = await blockedList(page, "&substrate-allow=full");
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("the agent's network names 257 hosts");
+  await expect(dialog.getByTestId("blocked-host-docs.rs")).toBeChecked();
+});
+
+// The cluster has not written the agent's network yet.
+desktopScenario("substrate-allow-still-updating", async (page) => {
+  const dialog = await blockedList(page, "&substrate-allow=still");
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("docs.rs is still being allowed for agent 2");
+});
+
+/**
+ * Allow docs.example.com on the deck from the reviewer's list while the
+ * cluster refuses the coder's update (`substrate-allow=missed`); the list is
+ * still open.
+ */
+async function deckAllowMissed(page: Page): Promise<Locator> {
+  await overview(page, "docs", "&substrate-team=missed&substrate-allow=missed");
+  await page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-blocked-line").click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  await dialog.getByTestId("blocked-hosts-allow-deck").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("these running agents were not updated");
+  return dialog;
+}
+
+/** That list closed; answers the coder's row's line. */
+async function coderNotUpdated(page: Page): Promise<Locator> {
+  const dialog = await deckAllowMissed(page);
+  await dialog.getByTestId("blocked-hosts-close").click();
+  await expect(dialog).toHaveCount(0);
+  const line = page.getByTestId("overview-blocked-line");
+  await expect(line).toHaveCount(1);
+  await expect(line).toHaveText("Network not updated");
+  return line;
+}
+
+desktopScenario("substrate-allow-deck-missed", async (page) => {
+  await deckAllowMissed(page);
+});
+
+desktopScenario("substrate-network-not-updated", async (page) => {
+  await coderNotUpdated(page);
+});
+
+desktopScenario("substrate-network-not-updated-cards", async (page) => {
+  await coderNotUpdated(page);
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+  await expect(card.getByTestId("agent-card-blocked-line")).toHaveText("Network not updated");
+});
+
+desktopScenario("substrate-network-note", async (page) => {
+  await (await coderNotUpdated(page)).click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  await expect(dialog.getByTestId("blocked-hosts-note")).toContainText("this agent's network was not updated");
+  await expect(dialog.getByTestId("blocked-hosts-none")).toBeVisible();
+});
+
+// The Secrets and hosts the TUI captures set (`SUBSTRATE_CREDENTIALS`).
+const SUBSTRATE_CREDENTIALS: ReadonlyArray<readonly [string, string]> = [
+  ["anthropic_key_secret", "agent-secrets/anthropic/api-key"],
+  ["openai_key_secret", "agent-secrets/openai/api-key"],
+  ["git_token_secret", "agent-secrets/github"],
+  ["git_hosts", "github.com,gitlab.example.com"],
+  ["network.allow", "docs.example.com,*.example.org"],
+];
+
+desktopScenario("substrate-credentials-edit", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await fillSubstrate(panel);
+  const [key, value] = SUBSTRATE_CREDENTIALS[0]!;
+  await panel.getByRole("button", { name: `Edit ${key}`, exact: true }).click();
+  await panel.getByLabel(`New value for ${key}`).fill(value);
+  const row = panel.getByTestId(`substrate-row-${key}`);
+  await expect(row.getByTestId("substrate-description")).toContainText("the agent itself never holds it");
+  await row.scrollIntoViewIfNeeded();
+});
+
+desktopScenario("substrate-credentials", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await fillSubstrate(panel);
+  for (const [key, value] of SUBSTRATE_CREDENTIALS) await setSubstrate(panel, key, value);
+  for (const [key, value] of SUBSTRATE_CREDENTIALS) await expect(panel.getByTestId(`substrate-row-${key}`)).toContainText(value);
+  await panel.getByTestId("substrate-row-network.defaults").scrollIntoViewIfNeeded();
+});
+
+/** Every required setting, the Anthropic key and the git token set, then Test connection against `report`. */
+async function checkCredentials(page: Page, report: string): Promise<Locator> {
+  const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
+  await fillSubstrate(panel);
+  await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
+  for (const index of [0, 2]) await setSubstrate(panel, ...SUBSTRATE_CREDENTIALS[index]!);
+  await panel.getByRole("button", { name: "Test connection", exact: true }).click();
+  return panel.getByTestId("substrate-report");
+}
+
+desktopScenario("substrate-check-credentials", async (page) => {
+  const report = await checkCredentials(page, "credentials-granted");
+  await expect(report.getByTestId("substrate-piece-credentials")).toContainText("may use Secrets in agent-secrets");
+  await expect(report.getByTestId("substrate-piece-snapshots")).toContainText("A sleeping agent's snapshot holds");
+  await report.getByTestId("substrate-piece-credentials").evaluate((el) => el.scrollIntoView({ block: "start" }));
+});
+
+desktopScenario("substrate-check-credentials-fail", async (page) => {
+  const report = await checkCredentials(page, "credentials-refused");
+  await expect(report.getByTestId("substrate-piece-credentials")).toContainText("may not use Secrets in agent-secrets");
+  await report.getByTestId("substrate-piece-credentials").evaluate((el) => el.scrollIntoView({ block: "start" }));
+});

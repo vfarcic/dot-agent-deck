@@ -1,5 +1,5 @@
 import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
-import { fixtureSubstrateApi, tauriSubstrateApi, type SubstrateApi } from "./substrate";
+import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -3782,7 +3782,7 @@ function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubst
   const unsent = params.get("substrate-unsent");
   return {
     older: params.get("substrate") === "older",
-    checkReport: check === "router-pass" || check === "router-fail" || check === "disk-not-applied" ? check : undefined,
+    checkReport: check !== null && Object.hasOwn(FIXTURE_CHECK_REPORTS, check) ? check as FixtureCheckReport : undefined,
     heldSaves: hold ? new Set([hold]) : undefined,
     unansweredSaves: unanswered ? new Set([unanswered]) : undefined,
     unsentSaves: unsent ? new Set([unsent]) : undefined,
@@ -4024,10 +4024,20 @@ class FixtureDeckBridge implements DeckBridge {
   /**
    * PRD #2662 M5a — the preview's allow: the host leaves the agent's blocked
    * list, or every agent's on the deck, as the daemon clears it.
+   * `substrate-allow=hold` leaves it unanswered, `full` and `still` answer as
+   * a daemon whose agent has no room for the host or whose cluster has not
+   * written it yet, and `missed` saves a deck-wide allow the cluster refuses
+   * to give the coder (`FIXTURE_NETWORK_WORDS`).
    */
   async allowSubstrateHost(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined> {
     const deck = this.fleet.find((candidate) => candidate.connection.deckId === deckId);
     if (!deck) return "This deck is not shown here.";
+    const outcome = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate-allow");
+    if (outcome === "hold") return new Promise<never>(() => {});
+    if (outcome === "full") return FIXTURE_NETWORK_WORDS.full;
+    if (outcome === "still") return FIXTURE_NETWORK_WORDS.stillAllowing;
+    const missed = outcome === "missed" && agent === undefined;
+    if (missed) deck.agents = deck.agents.map((one) => one.displayName === "coder" ? { ...one, networkNote: FIXTURE_NETWORK_WORDS.note, blockedLine: "Network not updated" } : one);
     const covers = (name: string) => name === host || (host.startsWith("*.") && name.endsWith(host.slice(1)) && !name.slice(0, -(host.length - 1)).includes("."));
     deck.agents = deck.agents.map((one) => {
       if (agent !== undefined && one.id !== agent.agentId) return one;
@@ -4042,6 +4052,7 @@ class FixtureDeckBridge implements DeckBridge {
       return { ...rest, ...(placement ? { placement } : {}), ...(blockedHosts.length > 0 ? { blockedHosts } : {}), ...(blockedLine ? { blockedLine } : {}) };
     });
     this.emitSnapshot();
+    if (missed) return FIXTURE_NETWORK_WORDS.deckMissed;
     return undefined;
   }
   /** PRD #1790 decision D4 — the preview's Send saved task: once per agent the `interrupted=auto-started-over` scene holds a task for. */

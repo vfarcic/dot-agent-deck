@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import reports from "../../../tests/fixtures/substrate-check-reports.json";
-import { FIXTURE_CHECK_REPORTS, FIXTURE_NOT_SENT, FIXTURE_UNREADABLE, fixtureSubstrateApi, fixtureUnconfirmed, normalizeSetReply, substrateDeckChoices } from "./substrate";
+import networkWords from "../../../tests/fixtures/substrate-network-words.json";
+import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, FIXTURE_NOT_SENT, FIXTURE_UNREADABLE, fixtureSubstrateApi, fixtureUnconfirmed, normalizeSetReply, substrateDeckChoices } from "./substrate";
 
 const DIGEST = "sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
 
@@ -33,6 +34,15 @@ describe("the Substrate fixture (PRD #2662)", () => {
     expect(FIXTURE_CHECK_REPORTS["router-pass"]).toEqual(reports["router-pass"]);
     expect(FIXTURE_CHECK_REPORTS["router-fail"]).toEqual(reports["router-fail"]);
     expect(FIXTURE_CHECK_REPORTS["disk-not-applied"]).toEqual(reports["disk-not-applied"]);
+    expect(FIXTURE_CHECK_REPORTS["credentials-granted"]).toEqual(reports["credentials-granted"]);
+    expect(FIXTURE_CHECK_REPORTS["credentials-refused"]).toEqual(reports["credentials-refused"]);
+  });
+
+  /** Scenario: what the preview answers a refused, unfinished or partly applied allow with, and the note it gives a network it could not update, are the sentences in tests/fixtures/substrate-network-words.json, which the TUI's docs captures wait for from the real daemon (PRD #2662 M5a). */
+  it("answers allows in the words the TUI's docs captures read", () => {
+    const { _comment, ...words } = networkWords;
+    expect(_comment).toContain("docs screenshots");
+    expect(FIXTURE_NETWORK_WORDS).toEqual(words);
   });
 
   /** Scenario: with substrate-check=router-pass the check answers every piece passing, with the daemon's labels, marks and verdict; router-fail fails only the router, with its remedy. */

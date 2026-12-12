@@ -417,6 +417,96 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-blocked",
+        description: "The substrate-team coder after its network refused two sites: its card or row reads Blocked: docs.rs (+1 more) and Substrate · blocked.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-help",
+        description: "The TUI help naming b for the Blocked hosts list.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "substrate-blocked-cards",
+        description: "The same coder on the desktop's Cards view, the Blocked line at the foot of its card.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-pane",
+        description: "The same coder's pane in the desktop app, whose tile carries the Blocked line.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-list",
+        description: "The coder's Blocked hosts list with its second site chosen, how often and when each was blocked, and both allows.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-pending",
+        description: "Allow for this agent just pressed in that list: the site is being allowed, and both allows wait for the answer.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-agent",
+        description: "The list after Allow for this agent: docs.rs is allowed for this agent and no longer listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-deck",
+        description: "The list after Allow on this deck: docs.example.com is allowed on this deck and no longer listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-refused",
+        description: "The list after an allow the agent has no room for: why docs.rs was not allowed, the site still listed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-still-updating",
+        description: "The list after an allow the cluster has not finished writing: docs.rs is still being allowed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-allow-deck-missed",
+        description: "The reviewer's list after Allow on this deck while the cluster refused the coder's update: the site was added and the coder was not updated.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-not-updated",
+        description: "The dashboard after that allow: the coder's card or row reads Network not updated.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-not-updated-cards",
+        description: "The same coder on the desktop's Cards view, Network not updated at the foot of its card.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-network-note",
+        description: "The coder's Blocked hosts list opened from Network not updated: why, and when the deck tries again.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-credentials-edit",
+        description: "Editing anthropic_key_secret in the Substrate connection settings.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-credentials",
+        description: "The Substrate connection settings with the credential Secrets, git_hosts and network.allow saved.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-credentials",
+        description: "The Substrate connection check with its Credentials line passing and its Snapshots note.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-credentials-fail",
+        description: "The Substrate connection check failing its Credentials line, with what to ask the cluster's admin.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],

@@ -828,10 +828,13 @@ function launcherBypassedDocsAgents(): AgentSession[] {
  * role's sandbox yet, so neither has an agent to report; with `link-lost`, the
  * deck gave up reaching them, so both ended and only the orchestrator is at
  * work; with `asleep` (PRD #2662 M4), the orchestrator and the coder are at
- * work and the reviewer, idle with nobody viewing it, sleeps. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
+ * work and the reviewer, idle with nobody viewing it, sleeps; with `blocked`
+ * (PRD #2662 M5a), all three are at work and the coder's network refused two
+ * sites; with `missed`, the reviewer's refused one, and a deck-wide allow of
+ * it does not reach the coder. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
  * `tests/e2e_docs_screenshots.rs`); change the two together.
  */
-export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked";
+export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked" | "missed";
 
 /** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
 export function substrateTeamScene(): SubstrateTeamScene | undefined {
@@ -840,6 +843,7 @@ export function substrateTeamScene(): SubstrateTeamScene | undefined {
   if (sceneParam("substrate-team", "link-lost")) return "link-lost";
   if (sceneParam("substrate-team", "asleep")) return "asleep";
   if (sceneParam("substrate-team", "blocked")) return "blocked";
+  if (sceneParam("substrate-team", "missed")) return "missed";
   return undefined;
 }
 
@@ -871,24 +875,31 @@ const SUBSTRATE_TEAM_ROLES = [
   { id: "3", name: "reviewer", role: "Reviewer", cli: "claude", agentType: "claude_code", prompt: "Review the checkout retry flow.", tool: "Read", detail: "tests/checkout_retry_test.rs", transcript: "Reviewing the checkout retry\r\n" },
 ] as const;
 
-/** PRD #2662 M5a — the hosts the coder's network refused in the `blocked` scene, the most recent first. */
+/** PRD #2662 M5a — the hosts the coder's network refused in the `blocked` scene, the most recent first; the reviewer's refused the second alone in `missed`. */
 const SUBSTRATE_TEAM_BLOCKED = [
-  { host: "pypi.org", count: 3, last: Math.floor(Date.now() / 1000) - 40 },
+  { host: "docs.rs", count: 3, last: Math.floor(Date.now() / 1000) - 40 },
   { host: "docs.example.com", count: 1, last: Math.floor(Date.now() / 1000) - 300 },
 ];
+
+/** PRD #2662 M5a — what `role`'s row says about its network in the scene. */
+function substrateTeamBlocked(scene: SubstrateTeamScene, role: string): Pick<AgentSession, "blockedHosts" | "blockedLine"> {
+  if (scene === "blocked" && role === "coder") return { blockedHosts: SUBSTRATE_TEAM_BLOCKED, blockedLine: "Blocked: docs.rs (+1 more)" };
+  if (scene === "missed" && role === "reviewer") return { blockedHosts: SUBSTRATE_TEAM_BLOCKED.slice(1), blockedLine: "Blocked: docs.example.com" };
+  return {};
+}
 
 /** Each role's badge in the scene: none for the local orchestrator. */
 function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string | undefined {
   if (role === "orchestrator" || scene === "link-lost") return undefined;
   if (scene === "starting") return "Substrate · starting";
   if (scene === "asleep") return role === "reviewer" ? "Substrate · asleep" : "Substrate";
-  if (scene === "blocked") return role === "coder" ? "Substrate · blocked" : "Substrate";
+  if (scene === "blocked" || scene === "missed") return substrateTeamBlocked(scene, role).blockedHosts ? "Substrate · blocked" : "Substrate";
   return role === "coder" ? "Substrate · reconnecting" : "Substrate";
 }
 
 /** Whether `role` has an agent at work in the scene: a Substrate role has none before the deck reaches its sandbox. */
 function substrateTeamRoleStarted(scene: SubstrateTeamScene, role: string): boolean {
-  return scene === "reconnecting" || scene === "asleep" || scene === "blocked" || role === "orchestrator";
+  return scene === "reconnecting" || scene === "asleep" || scene === "blocked" || scene === "missed" || role === "orchestrator";
 }
 
 /** Whether `role` is idle at its prompt in the scene: the sleeping reviewer. */
@@ -908,9 +919,7 @@ function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
       ...(started ? { lastUserPrompt: seat.prompt } : {}),
       tab: orchestrationTab("checkout-team-instance", "checkout-team", "checkout-team", seat.name, index, index === 0, DOCS_CWD),
     });
-    /* PRD #2662 M5a — in `blocked`, the coder's network refused PyPI and a docs site. */
-    const blocked = scene === "blocked" && seat.name === "coder" ? { blockedHosts: SUBSTRATE_TEAM_BLOCKED, blockedLine: "Blocked: pypi.org (+1 more)" } : {};
-    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), ...(placement ? { placement } : {}), ...blocked };
+    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), ...(placement ? { placement } : {}), ...substrateTeamBlocked(scene, seat.name) };
   });
 }
 
@@ -922,7 +931,7 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
     const idle = substrateTeamRoleIdle(scene, seat.name);
     /* With the link lost, the Substrate roles' cards are kept, stopped, as the daemon keeps an ended role's card. */
     const ended = scene === "link-lost" && index > 0;
-    const counts: Record<string, number> = scene === "reconnecting" || scene === "blocked" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
+    const counts: Record<string, number> = scene === "reconnecting" || scene === "blocked" || scene === "missed" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
     return docsCard(seat.id, seat.name, {
       agent_type: started || ended ? seat.agentType : null,
       status: ended ? "stopped" : started && !idle ? "working" : "idle",
