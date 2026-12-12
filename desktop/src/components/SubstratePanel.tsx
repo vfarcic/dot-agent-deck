@@ -301,13 +301,15 @@ export function SubstratePanel(_props: SettingsPanelProps) {
             <tbody>
               {loaded.view.entries.map((entry) => {
                 const editing = edit?.key === entry.key ? edit : undefined;
+                const source = <span className={`substrate-source is-${entry.source}${entry.required && entry.source === "unset" ? " is-required" : ""}`}>{sourceWords(entry)}</span>;
                 return (
                   <tr key={entry.key} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
                     <th scope="row" title={entry.description}>
                       <code>{entry.key}</code>
                       <span id={`substrate-description-${entry.key}`} className="overview-sr-only">{entry.description}</span>
                     </th>
-                    <td>
+                    {/* The row being edited gives the form the Source and Edit columns too, or a Secret's path would not fit in the drawer. */}
+                    <td colSpan={editing ? 3 : undefined}>
                       {editing ? (
                         <form
                           className="substrate-edit"
@@ -332,9 +334,10 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                               }
                             }}
                           />
-                          <button type="submit" className="button" disabled={editing.saving}>{editing.saving ? "Saving…" : "Save"}</button>
+                          <button type="submit" className="button primary" disabled={editing.saving}>{editing.saving ? "Saving…" : "Save"}</button>
                           {/* Not once Save is sent: the daemon may already have written it. */}
                           <button type="button" className="button secondary" disabled={editing.saving} onClick={() => setEdit(undefined)}>Cancel</button>
+                          {source}
                           {/* The TUI shows the selected setting's description; this shows the one being edited. */}
                           <p className="substrate-description" data-testid="substrate-description">{entry.description}</p>
                         </form>
@@ -348,11 +351,9 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                         </p>
                       )}
                     </td>
-                    <td>
-                      <span className={`substrate-source is-${entry.source}${entry.required && entry.source === "unset" ? " is-required" : ""}`}>{sourceWords(entry)}</span>
-                    </td>
-                    <td>
-                      {!editing && (
+                    {!editing && <td>{source}</td>}
+                    {!editing && (
+                      <td>
                         <button
                           type="button"
                           className="icon-button"
@@ -363,8 +364,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                         >
                           <Pencil size={13} />
                         </button>
-                      )}
-                    </td>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -388,7 +389,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
           <div className="substrate-check-head">
             <button
               type="button"
-              className="button"
+              className="button secondary"
               disabled={check.state === "running" || edit !== undefined}
               onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({})}
             >

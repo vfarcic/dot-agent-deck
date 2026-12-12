@@ -2145,6 +2145,7 @@ span.agent-card-blocked-line { cursor: default; }
 /* PRD #2662 M5a — the row's Blocked line, which opens the blocked hosts list. */
 .overview-agent-name:has(.overview-blocked-line) { flex-wrap: wrap; }
 .overview-blocked-line { order: 1; flex: 0 1 auto; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+.overview-blocked-line.button.secondary { color: var(--red); }
 .blocked-hosts-dialog { width: min(560px, 100%); }
 .blocked-hosts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
 .blocked-hosts-list label { display: flex; gap: 8px; align-items: center; font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
@@ -2502,10 +2503,11 @@ span.agent-card-blocked-line { cursor: default; }
 .substrate-source { color: var(--muted); font-size: var(--text-sm); }
 .substrate-source.is-set { color: var(--teal); }
 .substrate-source.is-required { color: var(--red-ink); font-weight: 650; }
-/* The field takes the whole Value column, so a long address or image is
-   shown whole; Save and Cancel sit under it. */
+/* The edited row spans the Value, Source and Edit columns, and the field takes
+   its whole width, so a long address or image is shown whole; Save, Cancel
+   and the source sit under it. */
 .substrate-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.substrate-edit .settings-input { flex: 1 1 100%; min-width: 16rem; }
+.substrate-edit .settings-input { flex: 1 1 100%; min-width: 0; }
 .substrate-refusal { margin-top: 6px; }
 .substrate-check-head { display: flex; align-items: center; gap: 10px; }
 .substrate-report ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }

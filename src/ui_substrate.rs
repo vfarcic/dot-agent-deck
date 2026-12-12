@@ -731,7 +731,12 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
                 let pad = value_width.saturating_sub(shown.chars().count() + 1);
                 spans.push(Span::styled(
                     format!("{shown}▏"),
-                    Style::default().fg(Color::Black).bg(Color::Cyan),
+                    // Reversed, so the typed text takes the terminal's own
+                    // background colour: black on cyan is hard to read in a
+                    // light theme, whose cyan is dark.
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::REVERSED),
                 ));
                 spans.push(Span::raw(" ".repeat(pad)));
             }

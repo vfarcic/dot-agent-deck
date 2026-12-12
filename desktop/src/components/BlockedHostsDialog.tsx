@@ -11,6 +11,16 @@ export const ALLOW_DECK = "Allow on this deck";
 export const ROLE_HINT = "To allow it for the role, add it to the role's network in .dot-agent-deck.toml.";
 export const NOTHING_BLOCKED = "Nothing this agent looked up was blocked.";
 
+/**
+ * The sentence after an allow that did not simply succeed, as the TUI's list
+ * words it (`refused_words`). The deck's own sentence about the host stands
+ * alone: it may say the host is still being allowed, or was added to the deck's
+ * network and missed an agent, which "was not allowed" would contradict.
+ */
+export function refusedWords(host: string, why: string): string {
+  return why.startsWith(`${host} `) ? why : `${host} was not allowed: ${why}`;
+}
+
 /** How long ago `last` (Unix seconds) was, as the TUI's list words it. */
 export function ago(last: number, now: number): string {
   const secs = Math.max(0, Math.floor(now - last));

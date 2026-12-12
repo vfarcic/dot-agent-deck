@@ -86,6 +86,19 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
     expect(screen.queryByTestId("blocked-hosts-dialog")).toBeNull();
   });
 
+  /** Scenario: Allow for this agent is refused because the agent's list is full, then answered that the host is still being allowed (PRD #2662 M5a). The list says the host was not allowed and why, then shows the deck's own sentence about the host as it is, as the TUI's list does. */
+  it("says why an allow was refused, and shows the deck's own sentence alone", async () => {
+    const { allow } = await shown([PYPI]);
+    await act(async () => { fireEvent.click(screen.getByTestId("overview-blocked-line")); });
+    const press = async () => { await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-agent")); }); };
+    allow.mockResolvedValueOnce("the agent's network names 257 hosts");
+    await press();
+    await waitFor(() => expect(screen.getByTestId("blocked-hosts-status").textContent).toBe("pypi.org was not allowed: the agent's network names 257 hosts"));
+    allow.mockResolvedValueOnce("pypi.org is still being allowed for agent 1: it is starting.");
+    await press();
+    await waitFor(() => expect(screen.getByTestId("blocked-hosts-status").textContent).toBe("pypi.org is still being allowed for agent 1: it is starting."));
+  });
+
   /** Scenario: the deck says a Substrate agent's network was not updated and no host is blocked (PRD #2662 M5a, audit A12-1). The app reads the note and the crate's line from the deck; the row shows "Network not updated", and clicking it opens the list with the deck's sentence above "Nothing this agent looked up was blocked." */
   it("shows a network the deck could not update, with its reason in the list", async () => {
     const note = "The deck's network changed (change 3) and this agent's network was not updated (the cluster refused it).";

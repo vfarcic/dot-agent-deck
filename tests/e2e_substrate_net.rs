@@ -154,3 +154,85 @@ fn net_004_the_tui_shows_a_blocked_host_and_allows_it_on_the_deck() {
     );
     rt.block_on(client.stop_agent(&agent)).unwrap();
 }
+
+/// Scenario: Start the TUI with a shell agent placed in Substrate (the direct host stand-in, with the stand-in egress policy), have its network refuse docs.rs, and allow docs.rs on the deck with `d` while the stand-in cluster refuses to write the agent's network. The list says the site was added to the deck's network and the agent was not updated; with the list closed, the running TUI's card says `network not updated` after the blocked site, and `b` shows why. Once the cluster answers again, allowing another site on the deck updates the agent and the card says neither any more.
+#[spec("substrate/net/011")]
+#[test]
+fn net_011_a_running_tui_shows_and_clears_network_not_updated() {
+    use dot_agent_deck::agent_link::direct::{NET_REFUSE_FILE, NETWORK_ENV};
+    const PANE: &str = "net-011";
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .with_env(NETWORK_ENV, "1")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let script = deck.workdir().join("net-011.sh");
+    std::fs::write(&script, STAND_IN).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    let agent = rt
+        .block_on(client.start_agent(StartAgentOptions {
+            command: Some(format!(
+                "sh {}",
+                shlex::try_quote(&script.to_string_lossy()).unwrap()
+            )),
+            cwd: Some(deck.workdir().to_string_lossy().into()),
+            agent_type: Some(AgentType::Pi),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), PANE.into())],
+            ..Default::default()
+        }))
+        .expect("start the direct-host agent");
+    let pointer = deck.workdir().join(format!("state/sd/{PANE}.current"));
+    assert!(
+        common::wait_for_path(&pointer, LIMIT),
+        "host pointer: {}",
+        pointer.display()
+    );
+    let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap().trim());
+    std::fs::write(host.join(E2E_NET_BLOCKED_FILE), "docs.rs\n").unwrap();
+    deck.wait_until_grid("the card shows the blocked host", |grid| {
+        grid.contains("Blocked: docs.rs")
+    });
+    // Control: the card says nothing of the network before the refusal.
+    assert!(!deck.snapshot_grid().contains("network not updated"));
+
+    let refuse = host.join(NET_REFUSE_FILE);
+    std::fs::write(&refuse, "tcp connect error: Connection refused").unwrap();
+    deck.send_keys(b"b");
+    deck.wait_until_grid("b opens the list", |grid| {
+        grid.contains("docs.rs  1 time") && grid.contains("Allow on this deck")
+    });
+    deck.send_keys(b"d");
+    deck.wait_until_grid("the allow says the agent was not updated", |grid| {
+        grid.contains("docs.rs was added to the deck's network, but these running")
+            && !grid.contains("was not allowed")
+    });
+    deck.send_keys(b"\x1b");
+    deck.wait_until_grid("the running TUI's card says so", |grid| {
+        grid.contains("Blocked: docs.rs · network not updated")
+    });
+    deck.send_keys(b"b");
+    deck.wait_until_grid("the list says why", |grid| {
+        grid.contains("The deck's network changed (change 1)")
+            && grid.contains("Connection refused")
+    });
+    deck.send_keys(b"\x1b");
+
+    std::fs::remove_file(&refuse).unwrap();
+    let allowed = deck.run_deck_cli(
+        deck.workdir(),
+        &["substrate", "allow", "docs.example.com", "--deck"],
+    );
+    assert!(allowed.status.success(), "{allowed:?}");
+    deck.wait_until_grid("the card's line clears", |grid| {
+        grid.contains("Substrate")
+            && !grid.contains("Blocked: docs.rs")
+            && !grid.contains("etwork not updated")
+    });
+    rt.block_on(client.stop_agent(&agent)).unwrap();
+}

@@ -21881,9 +21881,9 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** linux.
 
 ##### substrate/net/005 — The desktop shows a blocked host on the dashboard row, the card and the tile, and allows it for the agent, the deck, or by voice.
-- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, the table both clients read), desktop unit (`desktop/src-tauri/src/agent_view.rs`) and vitest (`desktop/src/components/BlockedHosts.test.tsx`).
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, the table both clients read; `src/ui_blocked.rs`, the TUI's list), desktop unit (`desktop/src-tauri/src/agent_view.rs`) and vitest (`desktop/src/components/BlockedHosts.test.tsx`).
 - **Agent:** none.
-- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count, the role hint and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; voice's `allowBlockedHost` allows the only blocked host for the agent alone and opens the list when there are several; the Cards view's card carries the same line and opens the same list with the row's target, a card of another daemon process's agent carries none, and the line opens nothing on a deck that cannot allow; a named voice allow whose deck is `""` still finds its agent, and one bound to a daemon process that is gone allows nothing; the registry entry speaks and the deck allow, open and close carry `no_voice` reasons.
+- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count, the role hint and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; voice's `allowBlockedHost` allows the only blocked host for the agent alone and opens the list when there are several; the Cards view's card carries the same line and opens the same list with the row's target, a card of another daemon process's agent carries none, and the line opens nothing on a deck that cannot allow; a named voice allow whose deck is `""` still finds its agent, and one bound to a daemon process that is gone allows nothing; the registry entry speaks and the deck allow, open and close carry `no_voice` reasons; both clients' lists show a refused allow's reason whole, and a deck's sentence that already names the host stands alone.
 - **Does not assert:** the Tauri command against a live daemon (`substrate/net/004` drives the same request from the TUI and the CLI).
 - **Platform coverage:** mac+linux+windows.
 
@@ -21920,6 +21920,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none; a launch over a transport that never connects, whose policy is written to memory.
 - **Asserts:** with one deck allow held after saving the deck's network and a second deck allow asked for meanwhile, both answer ok and the agent's policy, its allow list and the saved settings all hold both hosts; an agent whose placement read the settings before a deck allow saved them, and that is published after the allow answered, gets the allowed host in its policy and its allow list without another allow; a deck change queued for an agent it does not fit is refused alone, and an allow queued with it is written.
 - **Does not assert:** a real actor's policy (`substrate/kind/004` covers an allow's rewrite), or the host being told the added hosts (`substrate/net/005` covers the host's list after an allow).
+- **Platform coverage:** mac+linux.
+
+##### substrate/net/011 — A running TUI shows and clears `Network not updated` as an agent's network falls behind the deck's.
+- **Layer:** L2 (`tests/e2e_substrate_net.rs`).
+- **Agent:** none; a shell script on the direct host stand-in, with its stand-in egress policy (`DOT_AGENT_DECK_E2E_DIRECT_NETWORK`).
+- **Asserts:** with the stand-in cluster refusing the agent's update, `d` in the list says the site was added to the deck's network and the agent was not updated, without calling it refused; the card of the TUI that was already running then reads `Blocked: docs.rs · network not updated`, and `b` shows why; once the cluster answers, the next deck allow updates the agent and the card says neither.
+- **Does not assert:** a real actor's policy (`substrate/kind/004`), or the desktop's row (`substrate/net/005`).
 - **Platform coverage:** mac+linux.
 
 #### substrate/live

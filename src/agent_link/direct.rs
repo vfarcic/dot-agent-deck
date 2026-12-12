@@ -33,6 +33,15 @@
 //!   direct host never sleeps. What it does not emulate: the frozen
 //!   monotonic clock, and freezing a command the agent started in a session
 //!   of its own (the deck's process check keeps such an agent awake).
+//! - PRD #2662 M5a: [`NETWORK_ENV`] in the DAEMON's environment gives each
+//!   direct host a stand-in for its actor's egress policy ([`DirectPolicy`]),
+//!   so an allow can be refused or wait without a cluster: the list is the
+//!   one the deck's settings and the role's `network` make
+//!   ([`crate::substrate::egress`]), and one over Substrate's limit is
+//!   refused. While [`NET_REFUSE_FILE`] is in the host's directory every
+//!   write is refused, as a cluster that does not answer refuses it, and
+//!   while [`NET_HOLD_FILE`] is there a write waits. Without the variable a
+//!   direct host has no policy and every change is in force at once.
 //! - On Linux each direct host is a child subreaper, so a command the agent
 //!   leaves with no parent is re-parented to the host, as it is in an actor,
 //!   where the host is the sandbox's first process.
@@ -59,6 +68,19 @@ pub const RUNS_IN_ENV: &str = "DOT_AGENT_DECK_E2E_RUNS_IN";
 /// file shows them). The last one in the environment counts, as a respawn's
 /// placement appends its own after the predecessor's.
 pub const ROLE_NETWORK_ENV: &str = "DOT_AGENT_DECK_E2E_ROLE_NETWORK";
+
+/// In the daemon's environment: any value gives each direct host the stand-in
+/// egress policy (see the module docs).
+pub const NETWORK_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_NETWORK";
+
+/// In a host's directory, written by a test: every write of the agent's
+/// egress policy is refused, its text the transport error Substrate's
+/// control API would have answered with.
+pub const NET_REFUSE_FILE: &str = "e2e-net-refuse";
+
+/// In a host's directory, written by a test: a write of the agent's egress
+/// policy waits while the file exists.
+pub const NET_HOLD_FILE: &str = "e2e-net-hold";
 
 /// The role `network` [`ROLE_NETWORK_ENV`] names in `env`.
 pub fn role_network(env: &[(String, String)]) -> Vec<String> {
@@ -267,6 +289,123 @@ pub fn provision(
     } else {
         launch
     })
+}
+
+/// `launch`, the direct host started for the pane `key`, with its role's
+/// `network` and, under [`NETWORK_ENV`], the stand-in egress policy.
+pub fn with_network(launch: RemoteLaunch, key: &str, role: Vec<String>) -> RemoteLaunch {
+    let pointer = crate::config::state_dir()
+        .join(HOSTS_DIR)
+        .join(format!("{}.current", host_key(key)));
+    let dir = std::env::var_os(NETWORK_ENV)
+        .and_then(|_| std::fs::read_to_string(pointer).ok())
+        .map(|dir| PathBuf::from(dir.trim()));
+    let Some(dir) = dir else {
+        return launch.with_network(Vec::new(), role, None);
+    };
+    let settings =
+        crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
+            .unwrap_or_default();
+    let policy = DirectPolicy {
+        dir,
+        network: std::sync::Mutex::new((settings.network.clone(), role.clone())),
+        settings,
+    };
+    let allow = crate::substrate::egress::allow_list(crate::substrate::egress::Inputs {
+        settings: &policy.settings,
+        credentials: &[],
+        role: &role,
+        agent: &[],
+    });
+    launch.with_network(allow, role, Some(Arc::new(policy)))
+}
+
+/// PRD #2662 M5a: the direct host's stand-in for its actor's egress policy
+/// (see the module docs). Nothing enforces it: a direct host's agent runs on
+/// this machine's own network.
+#[derive(Debug)]
+pub struct DirectPolicy {
+    dir: PathBuf,
+    /// The deck's settings as they were when the host started.
+    settings: crate::substrate::settings::SubstrateSettings,
+    /// The deck and role networks in force.
+    network: std::sync::Mutex<(crate::substrate::settings::NetworkSettings, Vec<String>)>,
+}
+
+impl DirectPolicy {
+    /// The deck and role networks `change` makes from what is in force.
+    fn candidate(
+        &self,
+        change: &super::remote_pty::PolicyChange,
+    ) -> (crate::substrate::settings::NetworkSettings, Vec<String>) {
+        let (deck, role) = self
+            .network
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        (
+            change.deck.clone().unwrap_or(deck),
+            change.role.clone().unwrap_or(role),
+        )
+    }
+
+    /// The list `change` makes, refused when Substrate would not take it.
+    fn list(&self, change: &super::remote_pty::PolicyChange) -> Result<Vec<String>, String> {
+        let (network, role) = self.candidate(change);
+        let settings = crate::substrate::settings::SubstrateSettings {
+            network,
+            ..self.settings.clone()
+        };
+        let inputs = crate::substrate::egress::Inputs {
+            settings: &settings,
+            credentials: &[],
+            role: &role,
+            agent: &change.agent,
+        };
+        crate::substrate::egress::policy("e2e", inputs)?;
+        Ok(crate::substrate::egress::allow_list(inputs))
+    }
+}
+
+impl super::remote_pty::NetworkPolicy for DirectPolicy {
+    fn check(&self, change: &super::remote_pty::PolicyChange) -> Result<(), String> {
+        self.list(change).map(|_| ())
+    }
+
+    fn apply(
+        &self,
+        change: super::remote_pty::PolicyChange,
+    ) -> super::transport::BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let list = self.list(&change)?;
+            while self.dir.join(NET_HOLD_FILE).exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if let Ok(why) = std::fs::read_to_string(self.dir.join(NET_REFUSE_FILE)) {
+                // The words the actor's own policy writer answers with.
+                return Err(format!(
+                    "the agent's network was not updated: {}",
+                    crate::substrate::control::classify_status(
+                        tonic::Code::Unavailable,
+                        why.trim()
+                    )
+                ));
+            }
+            let next = self.candidate(&change);
+            *self.network.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            Ok(list)
+        })
+    }
+
+    fn deck_in_force(&self) -> Option<crate::substrate::settings::NetworkSettings> {
+        Some(
+            self.network
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+                .clone(),
+        )
+    }
 }
 
 /// PRD #2662 M4: the direct host's stand-in for Substrate's suspend and

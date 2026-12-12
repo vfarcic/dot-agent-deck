@@ -3,7 +3,7 @@ import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, L
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget, type BlockedHostTarget } from "../types";
-import { BlockedHostsDialog } from "./BlockedHostsDialog";
+import { BlockedHostsDialog, refusedWords } from "./BlockedHostsDialog";
 import type { CardBlocked } from "./AgentCard";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
@@ -1660,16 +1660,18 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const allow = runtime.allowSubstrateHost;
     if (!allow) return "This deck cannot allow hosts.";
     setBlockedStatus({ text: `Allowing ${target.host}…`, failed: false, pending: true });
+    /* The answer is the whole sentence: `reportRefused` puts it in the list
+       again after Allow for this agent. */
+    const refusedWith = (why: string) => {
+      const text = refusedWords(target.host, why);
+      setBlockedStatus({ text, failed: true });
+      return text;
+    };
     return allow(target, deck).then((refused) => {
-      setBlockedStatus(refused === undefined
-        ? { text: deck ? `${target.host} is allowed on this deck.` : `${target.host} is allowed for this agent.`, failed: false }
-        : { text: `${target.host} was not allowed: ${refused}`, failed: true });
-      return refused;
-    }, (error: unknown) => {
-      const why = error instanceof Error ? error.message : String(error);
-      setBlockedStatus({ text: `${target.host} was not allowed: ${why}`, failed: true });
-      return why;
-    });
+      if (refused !== undefined) return refusedWith(refused);
+      setBlockedStatus({ text: deck ? `${target.host} is allowed on this deck.` : `${target.host} is allowed for this agent.`, failed: false });
+      return undefined;
+    }, (error: unknown) => refusedWith(error instanceof Error ? error.message : String(error)));
   }, [runtime.allowSubstrateHost]);
   const allowBlockedHost = useCallback((target?: Partial<BlockedHostTarget>): string | undefined | Promise<string | undefined> => {
     /* Audit A13-5: an agent whose network the deck could not update has a

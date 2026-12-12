@@ -988,6 +988,91 @@ impl crate::agent_link::transport::LinkTransport for SlowIdentity {
     }
 }
 
+/// A transport that dials only once `open` is notified.
+#[derive(Debug)]
+struct Gated {
+    inner: DirectTransport,
+    open: tokio::sync::Notify,
+}
+
+impl crate::agent_link::transport::LinkTransport for Gated {
+    fn before_dial(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.open.notified().await;
+            Ok(())
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        self.inner.dial()
+    }
+
+    fn describe(&self) -> String {
+        "gated".into()
+    }
+}
+
+/// Scenario: Start an agent whose link cannot connect yet, and watch its link, letting the link connect while the watcher is still being told that it is starting. The watcher is told that the link connected, so a card does not stay at `Substrate · starting` for an agent that runs.
+#[test]
+fn a_link_that_connects_while_its_watcher_is_set_is_told_to_it() {
+    use super::LinkState;
+    let served = serve_host();
+    let transport = Arc::new(Gated {
+        inner: DirectTransport::Unix(served.socket.clone()),
+        open: tokio::sync::Notify::new(),
+    });
+    let launch = Arc::new(RemoteLaunch::new(
+        Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::LinkTransport>,
+        false,
+        None,
+        Box::new(|| {}),
+    ));
+    let _pty = launch
+        .start(RemoteStart {
+            agent_type: None,
+            command: Some("cat".into()),
+            shell: Some("/bin/sh".into()),
+            cwd: None,
+            env: Vec::new(),
+            rows: 24,
+            cols: 80,
+            role: None,
+            receipt_spool: None,
+        })
+        .expect("starts");
+    let (tell, told) = std::sync::mpsc::channel();
+    let weak = Arc::downgrade(&launch);
+    launch.watch_link(Box::new(move |state| {
+        if state == LinkState::Starting {
+            transport.open.notify_one();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while weak
+                .upgrade()
+                .is_some_and(|l| l.link_state() == LinkState::Starting)
+            {
+                assert!(Instant::now() < deadline, "the link never connected");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let _ = tell.send(state);
+    }));
+    assert_eq!(
+        told.recv_timeout(Duration::from_secs(10)),
+        Ok(LinkState::Starting),
+        "the first call says where the link stood"
+    );
+    assert_eq!(
+        told.recv_timeout(Duration::from_secs(10)),
+        Ok(LinkState::Connected),
+        "the change made during that call is told too"
+    );
+}
+
 /// Getting the identity a dial needs is not cut short by the dial's own,
 /// shorter limit: a transport whose `before_dial` takes twice that limit
 /// still attaches, and its agent runs.

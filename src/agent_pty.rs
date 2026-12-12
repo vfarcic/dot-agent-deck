@@ -16837,7 +16837,7 @@ impl AgentPtyRegistry {
             })?;
             // PRD #2662 M5a: the role's hosts its placement was given.
             let role = crate::agent_link::direct::role_network(&opts.env);
-            let launch = launch.with_network(Vec::new(), role, None);
+            let launch = crate::agent_link::direct::with_network(launch, &key, role);
             opts.placement = Placement::Remote(Arc::new(launch));
         }
         // PRD #2662 M2: an agent on an agent host skips what only a local
@@ -22054,8 +22054,11 @@ impl AgentPtyRegistry {
             let wake_error = (link == crate::agent_link::remote_pty::LinkState::WakeFailed)
                 .then(|| weak.upgrade().and_then(|launch| launch.wake_error()))
                 .flatten();
-            // PRD #2662 M5a: the blocked hosts as they stand now.
-            let blocked = weak.upgrade().and_then(|launch| launch.blocked());
+            // PRD #2662 M5a: the blocked hosts, and what the deck could not
+            // put in force, as they stand now.
+            let launch = weak.upgrade();
+            let blocked = launch.as_ref().and_then(|launch| launch.blocked());
+            let network_note = launch.and_then(|launch| launch.network_note());
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
@@ -22063,11 +22066,11 @@ impl AgentPtyRegistry {
                     link: link.view(),
                     wake_error,
                     blocked,
+                    network_note,
                     ..base.clone()
                 },
             }));
         };
-        send(launch.link_state());
         launch.watch_link(Box::new(send));
     }
 

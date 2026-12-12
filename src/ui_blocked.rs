@@ -98,7 +98,7 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
                 dialog.selected = dialog.selected.min(dialog.hosts.len().saturating_sub(1));
                 (allowed_words(&host, scope), false)
             }
-            Err(why) => (format!("{host} was not allowed: {why}"), true),
+            Err(why) => (refused_words(&host, &why), true),
         });
     }
 }
@@ -108,6 +108,21 @@ pub fn allowed_words(host: &str, scope: AllowScope) -> String {
     match scope {
         AllowScope::Agent => format!("{host} is allowed for this agent."),
         AllowScope::Deck => format!("{host} is allowed on this deck."),
+    }
+}
+
+/// The sentence after an allow that did not simply succeed. The deck's own
+/// sentence about the host stands alone: it may say the host is still being
+/// allowed, or was added to the deck's network and missed an agent, which "was
+/// not allowed" would contradict.
+pub fn refused_words(host: &str, why: &str) -> String {
+    if why
+        .strip_prefix(host)
+        .is_some_and(|rest| rest.starts_with(' '))
+    {
+        why.to_string()
+    } else {
+        format!("{host} was not allowed: {why}")
     }
 }
 
@@ -257,9 +272,18 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
     let popup_width = 76u16.min(area.width.saturating_sub(2));
     let width = usize::from(popup_width.saturating_sub(4));
     let body = body(dialog, crate::agent_host::dns::now(), width);
-    let status_rows = usize::from(dialog.status.is_some());
+    // Wrapped like the note, so a refusal's reason is read whole.
+    let status: Vec<(String, bool)> = dialog
+        .status
+        .iter()
+        .flat_map(|(status, failed)| {
+            std::iter::once(String::new())
+                .chain(wrap(status, width))
+                .map(|line| (line, *failed))
+        })
+        .collect();
     let popup_height =
-        (body.len() + status_rows + 2 + 2).min(usize::from(area.height.saturating_sub(2))) as u16;
+        (body.len() + status.len() + 2 + 2).min(usize::from(area.height.saturating_sub(2))) as u16;
     let x = (area.width.saturating_sub(popup_width)) / 2;
     let y = (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -281,8 +305,8 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
             }
         })
         .collect();
-    if let Some((status, failed)) = &dialog.status {
-        let style = if *failed {
+    for (status, failed) in status {
+        let style = if failed {
             Style::default().fg(palette::status_color(&SessionStatus::Blocked))
         } else {
             text_primary()
@@ -415,6 +439,61 @@ mod tests {
             flat.contains("updated (the agent's network names 257 hosts)"),
             "the note is wrapped, not cut: {screen}"
         );
+    }
+
+    /// Scenario: an allow in the Blocked hosts list is refused because the agent's list is full, then one answers that the host is still being allowed (PRD #2662 M5a). Each answer is shown whole, wrapped to the list, above the buttons; the refusal says the host was not allowed and why, and the deck's own sentence about the host is shown as it is, without "was not allowed" before it.
+    #[spec::spec("substrate/net/005")]
+    #[test]
+    fn net_005_an_allows_answer_is_shown_whole() {
+        let full = "the agent's network names 257 hosts, more than the 256 Substrate takes in one \
+                    policy; shorten network.allow or the role's network";
+        let still = "docs.rs is still being allowed for agent 2: it is starting, or another change \
+                     to its network is being written, and the allow goes on once that is done.";
+        for (why, want) in [
+            (full, format!("docs.rs was not allowed: {full}")),
+            (still, still.to_string()),
+        ] {
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            let mut app = AppState::default();
+            app.pane_placements
+                .insert("p".into(), ("2".into(), placement(&["docs.rs"])));
+            assert!(open(&mut ui, &app, "p"));
+            let dialog = ui.blocked.as_ref().expect("open");
+            dialog
+                .tx
+                .send(("docs.rs".into(), AllowScope::Agent, Err(why.into())))
+                .unwrap();
+            drain(&mut ui, &app);
+            let dialog = ui.blocked.as_ref().expect("open");
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(frame, frame.area(), dialog);
+                })
+                .unwrap();
+            let rows: Vec<String> = terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(90)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect();
+            let screen = rows.join("\n");
+            let flat = rows
+                .iter()
+                .map(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains(&want), "shown whole: {screen}");
+            assert_eq!(
+                flat.matches("was not allowed").count(),
+                want.matches("was not allowed").count(),
+                "{screen}"
+            );
+            assert!(flat.contains("[Close Esc]"), "{screen}");
+        }
     }
 
     /// Scenario: the same agent's Blocked hosts list is opened in a terminal 60 columns wide, narrower than the list at its widest (PRD #2662 M5a, audit A13-6). Every word of the deck's sentence is shown, wrapped to the narrower list, and no line of it is cut short.

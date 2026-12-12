@@ -641,9 +641,13 @@ impl RemoteLaunch {
         self
     }
 
-    /// Call `watcher` on each later change of the link's state.
+    /// Call `watcher` with the link's state now and on each later change.
+    /// The first call is made under the lock a change calls it under, so a
+    /// link that connects meanwhile is told after it rather than to nobody.
     pub fn watch_link(&self, watcher: LinkWatcher) {
-        *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
+        let mut slot = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        watcher(self.link_state());
+        *slot = Some(watcher);
     }
 
     /// Where the link stands: [`LinkState::Starting`] before
