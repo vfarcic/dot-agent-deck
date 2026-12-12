@@ -563,6 +563,26 @@ impl DispatchedUnits {
         }
     }
 
+    /// PRD #1590: a follow-up is about to hand unit `id` new work, so its
+    /// reported mark is cleared first (the invariant in the module note).
+    /// Answers the mark it had (`Some(None)` when it had not reported), or
+    /// `None` when the unit is not live.
+    pub fn reopen(&mut self, id: &str) -> Option<Option<i64>> {
+        let unit = self.get_mut(id)?;
+        Some(unit.completed_at_ms.take())
+    }
+
+    /// PRD #1590: put back the mark [`Self::reopen`] cleared, when the
+    /// follow-up it was cleared for was not delivered after all. Keeps a mark
+    /// set meanwhile.
+    pub fn restore_mark(&mut self, id: &str, at_ms: i64) {
+        if let Some(unit) = self.get_mut(id)
+            && unit.completed_at_ms.is_none()
+        {
+            unit.completed_at_ms = Some(at_ms);
+        }
+    }
+
     /// PRD #1589 D5: the generation `old_agent_id` in `pane_id` was replaced
     /// in place by `new_agent_id` (a respawn). A unit bound to the old
     /// generation — a single unit that IS it, or an orchestration whose
@@ -951,6 +971,29 @@ pub fn default_refusals(facts: &TargetFacts) -> Vec<(RefusalReason, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #1590: a follow-up clears a reported unit's mark, and a follow-up
+    /// that was not delivered puts it back.
+    #[test]
+    fn a_follow_up_reopens_a_reported_unit_and_an_undelivered_one_restores_it() {
+        let mut units = DispatchedUnits::with_epoch("e");
+        let id = units.register(single("probe", "disp", "unit-pane", "unit-agent"));
+        assert_eq!(units.reopen(&id), Some(None), "not yet reported");
+        units.mark_completed_unit(&id, 7);
+        assert_eq!(units.reopen(&id), Some(Some(7)));
+        assert_eq!(units.get(&id).unwrap().completed_at_ms, None);
+        units.restore_mark(&id, 7);
+        assert_eq!(units.get(&id).unwrap().completed_at_ms, Some(7));
+        units.reopen(&id);
+        units.mark_completed_unit(&id, 9);
+        units.restore_mark(&id, 7);
+        assert_eq!(
+            units.get(&id).unwrap().completed_at_ms,
+            Some(9),
+            "a mark set meanwhile is kept"
+        );
+        assert_eq!(units.reopen("u-e-404"), None, "not live");
+    }
 
     fn single(name: &str, dispatcher: &str, pane: &str, agent: &str) -> NewUnit {
         NewUnit {

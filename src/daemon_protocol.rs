@@ -1491,6 +1491,17 @@ pub const CAP_ADDRESSED_MESSAGE: &str = "addressed-message";
 /// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
 pub const CAP_ADDRESSED_MESSAGE_AGENT: &str = "addressed-message-agent";
 
+/// Capability string for [`AttachRequest::AddressedMessage`]'s follow-up
+/// fields (PRD #1590, [`crate::orchestrator_address::MessageAddress`]): `unit`,
+/// a unit the caller dispatched, by its dispatch name, and `reply_to`, the
+/// message an answer goes back along (`inbox reply`). Like
+/// [`CAP_ADDRESSED_MESSAGE_AGENT`], it names FIELDS on an existing verb: a
+/// daemon without it drops them, so it would refuse a lone `unit` as an empty
+/// address. Held by [`crate::daemon_client::DaemonClient::addressed_message`],
+/// which refuses to send either to a daemon that does not advertise it, so no
+/// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
+pub const CAP_UNIT_FOLLOW_UP: &str = "unit-follow-up";
+
 /// The longest [`FinalReply::text`] the daemon stores or sends, in bytes. A
 /// longer reply is cut to its longest valid UTF-8 prefix within the bound
 /// ([`clamp_turn_reply`]). Reading speaks a summary of the reply, so the head
@@ -1678,6 +1689,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_DECK_OUTCOMES,
     CAP_ADDRESSED_MESSAGE,
     CAP_ADDRESSED_MESSAGE_AGENT,
+    CAP_UNIT_FOLLOW_UP,
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
@@ -1725,6 +1737,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_DECK_OUTCOMES,
     CAP_ADDRESSED_MESSAGE,
     CAP_ADDRESSED_MESSAGE_AGENT,
+    CAP_UNIT_FOLLOW_UP,
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
