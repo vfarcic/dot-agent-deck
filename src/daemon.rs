@@ -5688,6 +5688,13 @@ async fn run_shell_activity_monitor_with<S, F>(
             }
         }
 
+        // Issue #2779: when the sample this tick classifies was started (epoch
+        // ms), so a session it shows for the first time is dated from then:
+        // its rows were read after that, but the result can be collected much
+        // later (a slow command-line read, or a sample retained across ticks),
+        // and dating it from the collection could put a helper that predates a
+        // conversation inside that conversation's first turn.
+        let mut sample_started_ms = chrono::Utc::now().timestamp_millis();
         let snapshot = if candidates.is_empty() {
             // No pane, so no sample — and an empty reading rather than a
             // skipped tick, because "there are no panes" is a fact we just
@@ -5746,6 +5753,9 @@ async fn run_shell_activity_monitor_with<S, F>(
                     // See `MAX_TABLE_AGE`: a sample that answered this late
                     // describes a machine that has since moved on. No opinion.
                     let age = started.elapsed();
+                    sample_started_ms = chrono::Utc::now()
+                        .timestamp_millis()
+                        .saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX));
                     if age > MAX_TABLE_AGE {
                         health.record_trouble(SamplingTrouble::StaleTable { age });
                         continue;
@@ -5855,8 +5865,9 @@ async fn run_shell_activity_monitor_with<S, F>(
             let sessions_changed = previous.is_none_or(|seen| seen.sessions != sessions);
             let previously_ended = previous.is_some_and(|seen| seen.turn_ended);
             // Issue #2779: each session keeps the time this spawn's samples
-            // first showed it, whether or not it was recorded then.
-            let sampled_at = chrono::Utc::now().timestamp_millis();
+            // first showed it, whether or not it was recorded then: the start
+            // of the sample that first showed it.
+            let sampled_at = sample_started_ms;
             let first_sampled: std::collections::HashMap<i32, i64> = sessions
                 .sessions
                 .iter()

@@ -370,20 +370,6 @@ fn background_006_monitor_count_edges_no_idle_spam_and_replacement() {
 fn background_014_natural_exit_clears_the_attached_card_only() {
     let mut f = Fixture::new(AgentType::ClaudeCode);
     f.hook("claude-code", "SessionStart", json!({"source": "startup"}));
-    // Let the monitor's first reading of the pane land before the subagent.
-    // It broadcasts a `ShellIdle` for that reading only when it is taken
-    // after the SessionStart: one taken before it, while the pane had no
-    // conversation, is recorded silently, and an idle pane's unchanged
-    // readings broadcast nothing after it. So no `ShellIdle` within the bound
-    // means the reading already happened (issue #2779: on a loaded box the
-    // hook's delivery is the slower of the two, and a required `ShellIdle`
-    // never came).
-    common::wait_until(common::load_scaled(Duration::from_secs(3)), || {
-        f.events.snapshot().iter().any(|event| {
-            event.agent_id.as_deref() == Some(&f.agent_id)
-                && event.event_type == EventType::ShellIdle
-        })
-    });
     f.hook(
         "claude-code",
         "SubagentStart",
@@ -711,11 +697,10 @@ fn status_waiting_029_helper_running_before_the_conversation_is_not_awaited() {
     // OpenCode's server starts the MCP servers the user configured.
     f.command("one", true);
     f.wait_started("one");
-    // Let the monitor sample it a few times while the pane has no card. The
-    // wait is a lower bound: no event marks a sample of a pane with no card,
-    // and a slower sample only sees the helper later, still before the
-    // conversation reported below.
-    f.wait_past_the_sampling_grace();
+    // Let the monitor sample it while the pane has no conversation; the
+    // `since_ms` check below fails the test, rather than letting it pass by
+    // timing, when no sample landed before the conversation.
+    f.wait_for_samples_without_a_conversation();
 
     // A conversation arrives (an orchestration task, say), and its first turn
     // ends with nothing it started still running.
@@ -740,6 +725,17 @@ fn status_waiting_029_helper_running_before_the_conversation_is_not_awaited() {
         live["background"]["awaited"].as_u64().unwrap_or(0),
         0,
         "{live}"
+    );
+    // Premise: the helper is dated from a sample taken before the
+    // conversation started. Without it, Idle could come from a first sample
+    // that landed past the turn's sampling grace, which proves nothing.
+    let since = live["background"]["since_ms"].as_i64();
+    let conversation = live["hook_generation"]["established_ms"].as_i64();
+    assert!(
+        since
+            .zip(conversation)
+            .is_some_and(|(since, conversation)| since < conversation),
+        "premise: the helper must be dated before the conversation started: {live}"
     );
     assert!(
         f.deck.wait_for_grid_predicate_within(

@@ -324,6 +324,15 @@ impl Fixture {
         std::thread::sleep(PAST_THE_TURN);
     }
 
+    /// Issue #2779: let the shell-activity monitor sample the pane a few
+    /// times while it has no conversation. No event marks such a sample (the
+    /// monitor broadcasts nothing for a pane with no conversation), so this is
+    /// a load-scaled lower bound; a test relying on it checks the outcome it
+    /// needs (`status/waiting/029` checks the session's first-seen age).
+    pub fn wait_for_samples_without_a_conversation(&self) {
+        std::thread::sleep(common::load_scaled(Duration::from_secs(2)));
+    }
+
     /// Issue #1757: wait until the daemon has sampled a command the live turn
     /// started — the monitor's `ShellBusy` for the busy edge, broadcast after
     /// the sampled set was recorded under the same lock — so the Stop sent
