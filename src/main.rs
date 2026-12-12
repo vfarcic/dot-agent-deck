@@ -629,6 +629,11 @@ enum Commands {
     /// request as JSON on stdin. Not run by hand.
     #[command(hide = true)]
     AgentHostSeed,
+    /// PRD #2662 M5b: run git on an agent's project as the user running it —
+    /// the agent's, dropped to by the agent host through `setpriv`. Its
+    /// request is JSON. Not run by hand.
+    #[command(hide = true)]
+    AgentHostGit { request: String },
 }
 
 #[derive(Subcommand)]
@@ -1182,7 +1187,7 @@ enum SubstrateAction {
     /// kubeconfig, context, token_file, atespace, image,
     /// anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts,
     /// network.allow, network.defaults (on or off), size.cpu, size.memory,
-    /// size.disk, sleep_after (90s, 5m, 1h or off).
+    /// size.disk, checkout.max_bundle (256Mi), sleep_after (90s, 5m, 1h or off).
     /// Paths are on the daemon's machine; no key holds a secret (the
     /// *_secret keys name a Kubernetes Secret).
     Set {
@@ -3581,6 +3586,7 @@ fn main() -> ExitCode {
             claim_file,
         ),
         Some(Commands::AgentHostSeed) => run_agent_host_seed(),
+        Some(Commands::AgentHostGit { request }) => run_agent_host_git(&request),
         Some(Commands::Wrap { agent, command }) => {
             // Issue #243: the wrapper LOGS. Until this call it did not — the
             // subcommand went straight into `run_wrap`, so the two `tracing`
@@ -5351,6 +5357,25 @@ fn run_agent_host(
         exit_with_parent,
         claim_file,
     })
+}
+
+/// `dot-agent-deck agent-host-git` — PRD #2662 M5b.
+#[cfg(unix)]
+fn run_agent_host_git(request: &str) -> ExitCode {
+    match dot_agent_deck::agent_host::repo::run(request) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `dot-agent-deck agent-host-git` — PRD #2662 M5b: Unix only.
+#[cfg(not(unix))]
+fn run_agent_host_git(_request: &str) -> ExitCode {
+    eprintln!("dot-agent-deck agent-host-git: not supported on Windows");
+    ExitCode::from(2)
 }
 
 /// `dot-agent-deck agent-host-seed` — PRD #2662 M2.

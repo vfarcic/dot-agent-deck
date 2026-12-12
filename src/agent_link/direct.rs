@@ -191,8 +191,10 @@ fn host_dir(root: &Path, key: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Start a direct host for the pane `key`, whose agent runs in `cwd` (or
-/// the host's own `work/`), relaying hooks into `hook_socket`.
+/// Start a direct host for the pane `key`, relaying hooks into
+/// `hook_socket`. As in an actor (PRD #2662 M5b), a `cwd` in a git repository
+/// gives the agent a checkout of it in the host's own `work/`; any other
+/// `cwd` the agent runs in itself, which an actor could not.
 pub fn provision(
     key: &str,
     cwd: Option<&str>,
@@ -201,6 +203,12 @@ pub fn provision(
     let fail = |what: &str, e: &dyn std::fmt::Display| {
         AgentPtyError::Spawn(format!("the direct agent host: {what}: {e}"))
     };
+    // First, so a refusal starts no host.
+    let settings =
+        crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
+            .unwrap_or_default();
+    let checkout =
+        crate::substrate::work::for_start(cwd, &settings, &[]).map_err(AgentPtyError::Spawn)?;
     let exe = std::env::current_exe().map_err(|e| fail("no executable", &e))?;
     let root = crate::config::state_dir().join(HOSTS_DIR);
     let dir = host_dir(&root, &host_key(key)).map_err(|e| fail("no directory", &e))?;
@@ -210,7 +218,7 @@ pub fn provision(
             .map_err(|e| fail("no hold", &e))?;
     }
     let work = cwd
-        .filter(|c| Path::new(c).is_dir())
+        .filter(|c| checkout.is_none() && Path::new(c).is_dir())
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("work"));
     // The host admits only this session's first attach: its claim file
@@ -300,6 +308,10 @@ pub fn provision(
         cleanup,
     )
     .with_session_key(session_key);
+    let launch = match checkout {
+        Some(checkout) => launch.with_checkout(checkout),
+        None => launch,
+    };
     Ok(if std::env::var(SLEEP_ENV).as_deref() == Ok("1") {
         launch.with_sleeper(sleeper)
     } else {

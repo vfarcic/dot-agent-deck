@@ -1654,6 +1654,7 @@ fn serve_old_host(
                         out_head: 0,
                         out_tail: 0,
                         in_applied: 0,
+                        features: Vec::new(),
                     });
                     if session::send(&mut ws, &hello).await.is_err() {
                         return;
@@ -2057,6 +2058,7 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
         false,
         None,
         Arc::new(super::NetState::default()),
+        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -2206,6 +2208,7 @@ fn identity_spec(generation: u32, pane: &str, agent: &str, token: &str) -> super
         role: None,
         allow: Vec::new(),
         allow_revision: 0,
+        checkout: None,
     }
 }
 
@@ -2232,6 +2235,7 @@ fn host_011_a_replaced_generation_never_gets_its_successors_identity() {
         false,
         None,
         Arc::new(super::NetState::default()),
+        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2294,6 +2298,7 @@ fn a_refused_role_does_not_raise_the_sessions_need_for_commands() {
         false,
         None,
         Arc::new(super::NetState::default()),
+        None,
     )
     .expect("the session opens");
     session.core.link_version.store(3, Ordering::SeqCst);
@@ -3399,6 +3404,7 @@ fn a_mailbox_adopted_as_the_link_comes_up_is_told_it_is_up() {
         false,
         None,
         Arc::new(super::NetState::default()),
+        None,
     )
     .expect("the session opens");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3921,6 +3927,7 @@ fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
             false,
             Some(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>),
             Arc::new(super::NetState::default()),
+            None,
         )
         .expect("a session");
         let core = Arc::clone(&session.core);
@@ -3949,4 +3956,98 @@ fn sleep_024_a_frame_already_admitted_when_the_sleep_is_taken_keeps_it_awake() {
         );
         session.end();
     }
+}
+
+/// Scenario: Start an agent on a project against a host on the newest link version that does not say it can check a project out (an image from before it could). The start is refused with an instruction to rebuild the image and the host receives no start, so the agent does not run in an empty folder; the same host takes an agent with no project.
+#[spec("substrate/work/001")]
+#[test]
+fn work_001_a_host_that_cannot_check_out_is_refused_before_start() {
+    use crate::substrate::work::CheckoutPlan;
+    let spec = crate::agent_link::frame::Checkout {
+        name: "project".into(),
+        url: Some("https://github.com/o/project.git".into()),
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        branch: Some("main".into()),
+        bundle: None,
+        subdir: None,
+    };
+    let (_dir, socket, _received, starts) = serve_old_host(crate::agent_link::frame::LINK_VERSION);
+    let launch = |checkout: Option<CheckoutPlan>| {
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(socket.clone())),
+            false,
+            None,
+            Box::new(|| {}),
+        );
+        match checkout {
+            Some(plan) => launch.with_checkout(plan),
+            None => launch,
+        }
+    };
+    let with = launch(Some(CheckoutPlan {
+        spec,
+        bundle: None,
+        repo: std::path::PathBuf::from("/nowhere"),
+    }));
+    let mut pty = with.start(start_command("must-not-start")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pty.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "it was not refused");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut output = String::new();
+    pty.reader.read_to_string(&mut output).unwrap();
+    assert!(
+        output.contains("too old to work on a project") && output.contains("rebuild"),
+        "{output}"
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 0, "refused before START");
+
+    let without = launch(None);
+    let _pty = without.start(start_command("cat")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while starts.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "control: a plain agent starts");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Scenario: A worker is restarted on its project: its START goes to a host that has not answered yet. Until the host says the agent started, or the start ends, the deck counts the project as on its way and does not put the agent to sleep; a start with no project counts nothing.
+#[spec("substrate/work/001")]
+#[test]
+fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
+    let session = super::LinkSession::open(
+        Arc::new(NeverAnswers),
+        None,
+        None,
+        Box::new(|| {}),
+        (24, 80),
+        Arc::new(std::sync::Mutex::new(None)),
+        None,
+        false,
+        None,
+        Arc::new(super::NetState::default()),
+        None,
+    )
+    .expect("the session opens");
+    let mut spec = identity_spec(1, "pane", "agent", "token");
+    let _plain = session.start_generation(spec.clone(), None).unwrap();
+    assert!(!session.core.work_in_flight());
+    spec.generation = 2;
+    spec.checkout = Some(crate::agent_link::frame::Checkout {
+        name: "project".into(),
+        url: Some("https://github.com/o/project.git".into()),
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        branch: None,
+        bundle: None,
+        subdir: None,
+    });
+    let _checkout = session.start_generation(spec, None).unwrap();
+    assert!(session.core.work_in_flight());
+    assert!(!session.core.link_quiet());
+    session
+        .core
+        .finish(2, portable_pty::ExitStatus::with_exit_code(1), None);
+    assert!(!session.core.work_in_flight());
+    session.end();
 }

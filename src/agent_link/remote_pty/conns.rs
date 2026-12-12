@@ -203,6 +203,9 @@ impl Admission {
 impl Core {
     /// The host's [`Sequenced::ConnOpen`].
     pub(super) fn open_conn(self: &Arc<Self>, conn: u32, kind: ConnKind, generation: u32) {
+        if kind == ConnKind::BundleIn {
+            return self.send_bundle(conn, generation);
+        }
         let refuse = |why: &str| {
             tracing::warn!(
                 conn,
@@ -256,6 +259,7 @@ impl Core {
                 );
                 Local::Attach(ours)
             }
+            ConnKind::BundleIn => return refuse("the project is not sent to a command"),
         };
         let (tx, rx) = mpsc::channel(CONN_QUEUE);
         let handle = Arc::new(ConnHandle::default());
@@ -408,7 +412,7 @@ impl Core {
 
     /// Tell the host `conn` is over, in the background, waiting a moment for
     /// room in the log.
-    fn tell_closed(self: &Arc<Self>, conn: u32) {
+    pub(super) fn tell_closed(self: &Arc<Self>, conn: u32) {
         let core = Arc::clone(self);
         tokio::spawn(async move {
             let deadline = tokio::time::Instant::now() + CLOSE_WAIT;

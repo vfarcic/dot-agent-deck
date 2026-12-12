@@ -71,6 +71,33 @@ struct SlotInner {
     generation: u32,
     started_any: bool,
     running: Option<Running>,
+    preparing: Option<Preparing>,
+}
+
+/// PRD #2662 M5b: a generation whose project is still being checked out
+/// ([`super::checkout`]): it has no process yet. The daemon is told it runs,
+/// as one whose process is about to start.
+struct Preparing {
+    generation: u32,
+    /// Tells the checkout to stop.
+    stop: tokio::sync::watch::Sender<bool>,
+    /// The signal that stopped it.
+    signo: Option<i32>,
+    /// What was typed meanwhile, for the agent's terminal.
+    held: Vec<u8>,
+    /// The size the pane got meanwhile.
+    size: Option<(u16, u16)>,
+    helper: super::checkout::HelperGroup,
+}
+
+/// Where [`AgentSlot::route_input`] sent a chunk of keystrokes.
+pub enum Route {
+    /// To the running generation's queue.
+    Running(Input, Vec<u8>),
+    /// Kept for a generation being prepared.
+    Held,
+    /// Nowhere: no generation takes them.
+    Gone(Vec<u8>),
 }
 
 struct Running {
@@ -194,6 +221,24 @@ impl Input {
         Queued::Queued
     }
 
+    /// Queue `bytes` at once, on a queue nothing else was sent to yet: what
+    /// finds no room is counted done with.
+    fn send_now(&self, bytes: &[u8]) {
+        for piece in bytes.chunks(INPUT_PIECE) {
+            let n = piece.len() as u64;
+            let Ok(room) = Arc::clone(&self.room).try_acquire_many_owned(piece.len() as u32) else {
+                self.ledger.link.discard_input(n);
+                continue;
+            };
+            if self.ledger.charge(n) {
+                let bytes = piece.to_vec();
+                if self.tx.send(Some(Piece { bytes, room })).is_err() {
+                    self.ledger.end();
+                }
+            }
+        }
+    }
+
     /// How many bytes wait for the PTY.
     pub fn queued_bytes(&self) -> u64 {
         self.ledger
@@ -225,10 +270,11 @@ impl AgentSlot {
     /// The state and latest generation, as `HELLO` reports them.
     pub fn state(&self) -> (HostState, u32) {
         let inner = self.lock();
-        let running = inner
-            .running
-            .as_ref()
-            .is_some_and(|r| !r.done.load(std::sync::atomic::Ordering::SeqCst));
+        let running = inner.preparing.is_some()
+            || inner
+                .running
+                .as_ref()
+                .is_some_and(|r| !r.done.load(std::sync::atomic::Ordering::SeqCst));
         (
             super::host_state(running, inner.started_any),
             inner.generation,
@@ -275,28 +321,40 @@ impl AgentSlot {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Make `generation` the slot's, ending a still-running or
+    /// still-preparing older one; `false` when it was started already.
+    fn begin(&self, host: &Arc<Host>, generation: u32, preparing: Option<Preparing>) -> bool {
+        let mut inner = self.lock();
+        if generation <= inner.generation && inner.started_any {
+            tracing::warn!(
+                generation,
+                latest = inner.generation,
+                "agent host: ignoring a START for a generation already started"
+            );
+            return false;
+        }
+        if let Some(old) = inner.running.take() {
+            old.input.end();
+            if let Some(pgid) = old.pgid {
+                signal_group(pgid, libc::SIGKILL);
+            }
+        }
+        if let Some(old) = inner.preparing.take() {
+            // Its task pushes its exit ([`Self::prepared`]).
+            let _ = old.stop.send(true);
+            host.link.discard_input(old.held.len() as u64);
+        }
+        inner.generation = generation;
+        inner.started_any = true;
+        inner.preparing = preparing;
+        true
+    }
+
     /// Start `spec`'s generation, ending a still-running older one first.
     /// A start that fails is reported as that generation's exit.
     pub fn start(&self, host: &Arc<Host>, spec: StartSpec) {
-        let generation = spec.generation;
-        {
-            let mut inner = self.lock();
-            if generation <= inner.generation && inner.started_any {
-                tracing::warn!(
-                    generation,
-                    latest = inner.generation,
-                    "agent host: ignoring a START for a generation already started"
-                );
-                return;
-            }
-            if let Some(old) = inner.running.take() {
-                old.input.end();
-                if let Some(pgid) = old.pgid {
-                    signal_group(pgid, libc::SIGKILL);
-                }
-            }
-            inner.generation = generation;
-            inner.started_any = true;
+        if !self.begin(host, spec.generation, None) {
+            return;
         }
         // `spawn` pushes the generation's `started` itself, before the
         // threads that push its output and its exit begin.
@@ -304,15 +362,113 @@ impl AgentSlot {
             Ok(running) => {
                 self.lock().running = Some(running);
             }
-            Err(error) => {
-                tracing::warn!(generation, error, "agent host: the agent did not start");
-                host.push(Sequenced::Event(Event::Exited {
-                    generation,
-                    code: None,
-                    signal: None,
-                    error: Some(error),
-                }));
+            Err(error) => did_not_start(host, spec.generation, error),
+        }
+    }
+
+    /// PRD #2662 M5b: `generation` starts once its project is checked out
+    /// ([`super::checkout::start`]), which `stop` ends early; until
+    /// [`Self::prepared`], the slot answers for it. `false` when it was
+    /// started already.
+    pub(super) fn begin_preparing(
+        &self,
+        host: &Arc<Host>,
+        generation: u32,
+        stop: tokio::sync::watch::Sender<bool>,
+        helper: super::checkout::HelperGroup,
+    ) -> bool {
+        self.begin(
+            host,
+            generation,
+            Some(Preparing {
+                generation,
+                stop,
+                signo: None,
+                held: Vec::new(),
+                size: None,
+                helper,
+            }),
+        )
+    }
+
+    /// The project of `spec`'s generation is `made`, or why not: start the
+    /// agent in it, with the size and the keystrokes that arrived meanwhile,
+    /// or report its exit. A generation stopped or replaced meanwhile does
+    /// not start, and one stopped while its process was starting is
+    /// signalled once there is one to signal.
+    pub(super) fn prepared(&self, host: &Arc<Host>, spec: StartSpec, made: Result<(), String>) {
+        let generation = spec.generation;
+        // What stopped it: a newer generation replaced it, or a signal.
+        let stopped = || match &self.lock().preparing {
+            Some(p) if p.generation == generation => p.signo,
+            _ => Some(libc::SIGKILL),
+        };
+        let ended_by = |signo: i32| {
+            host.push(Sequenced::Event(Event::Exited {
+                generation,
+                code: None,
+                signal: Some(format!("signal {signo}")),
+                error: None,
+            }));
+        };
+        let spawned = match (stopped(), made) {
+            (Some(signo), _) => Err(Err(signo)),
+            (None, Err(error)) => Err(Ok(error)),
+            (None, Ok(())) => spawn(host, &spec).map_err(Ok),
+        };
+        let mut inner = self.lock();
+        let preparing = match &inner.preparing {
+            Some(p) if p.generation == generation => inner.preparing.take(),
+            _ => None,
+        };
+        match (spawned, preparing) {
+            (Ok(running), Some(preparing)) => {
+                if let Some((rows, cols)) = preparing.size {
+                    running.resize(rows, cols);
+                }
+                // Under the slot's lock, so nothing typed later goes first.
+                running.input.send_now(&preparing.held);
+                if let (Some(signo), Some(pgid)) = (preparing.signo, running.pgid) {
+                    signal_group(pgid, signo);
+                }
+                inner.running = Some(running);
             }
+            // Replaced while its process was starting: its own waiter
+            // reports the exit.
+            (Ok(running), None) => {
+                running.input.end();
+                if let Some(pgid) = running.pgid {
+                    signal_group(pgid, libc::SIGKILL);
+                }
+            }
+            (Err(why), preparing) => {
+                drop(inner);
+                if let Some(preparing) = preparing {
+                    host.link.discard_input(preparing.held.len() as u64);
+                }
+                match why {
+                    Ok(error) => did_not_start(host, generation, error),
+                    Err(signo) => ended_by(signo),
+                }
+            }
+        }
+    }
+
+    /// Where `bytes` typed now go: the running generation's queue, or kept
+    /// for one being prepared (at most [`INPUT_BYTES`], more than a daemon
+    /// keeps outstanding).
+    pub(super) fn route_input(&self, bytes: Vec<u8>) -> Route {
+        let mut inner = self.lock();
+        if let Some(running) = &inner.running {
+            return Route::Running(running.input.clone(), bytes);
+        }
+        match &mut inner.preparing {
+            // A stopped one starts no agent to read them.
+            Some(p) if p.signo.is_none() && p.held.len() + bytes.len() <= INPUT_BYTES => {
+                p.held.extend(bytes);
+                Route::Held
+            }
+            _ => Route::Gone(bytes),
         }
     }
 
@@ -320,6 +476,13 @@ impl AgentSlot {
     pub fn kill_all(&self) {
         if let Some(pgid) = self.pgid() {
             signal_group(pgid, libc::SIGKILL);
+        }
+        // And the git child of one being prepared.
+        if let Some(preparing) = &self.lock().preparing {
+            let helper = preparing.helper.load(std::sync::atomic::Ordering::SeqCst);
+            if helper > 0 {
+                signal_group(helper, libc::SIGKILL);
+            }
         }
     }
 
@@ -329,9 +492,18 @@ impl AgentSlot {
     }
 
     /// Send `signo` to generation `generation`'s process group, if it is
-    /// the running one.
+    /// the running one. One whose project is still being checked out is
+    /// stopped instead: it has no process, and whatever the signal, the
+    /// daemon sends one to end the agent.
     pub fn signal(&self, generation: u32, signo: i32) {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        if let Some(preparing) = &mut inner.preparing
+            && preparing.generation == generation
+        {
+            preparing.signo.get_or_insert(signo);
+            let _ = preparing.stop.send(true);
+            return;
+        }
         match inner.running.as_ref() {
             Some(running) if running.generation == generation => {
                 if let Some(pgid) = running.pgid {
@@ -391,15 +563,35 @@ impl AgentSlot {
         if rows == 0 || cols == 0 {
             return;
         }
-        if let Some(running) = self.lock().running.as_ref() {
-            let _ = running.master.resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
+        let mut inner = self.lock();
+        if let Some(running) = inner.running.as_ref() {
+            running.resize(rows, cols);
+        } else if let Some(preparing) = &mut inner.preparing {
+            preparing.size = Some((rows, cols));
         }
     }
+}
+
+impl Running {
+    fn resize(&self, rows: u16, cols: u16) {
+        let _ = self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+    }
+}
+
+/// Report that `generation` did not start, and why, as its exit.
+fn did_not_start(host: &Host, generation: u32, error: String) {
+    tracing::warn!(generation, error, "agent host: the agent did not start");
+    host.push(Sequenced::Event(Event::Exited {
+        generation,
+        code: None,
+        signal: None,
+        error: Some(error),
+    }));
 }
 
 /// Process `pid`'s arguments, from `/proc`; `None` where it cannot be read.
@@ -414,9 +606,10 @@ fn process_argv(pid: u32) -> Option<Vec<String>> {
     )
 }
 
-fn signal_group(pgid: i32, signo: i32) {
-    // SAFETY: `killpg(2)` on the agent's own group, which portable-pty's
-    // `setsid` made it the leader of; it touches no other process group.
+pub(super) fn signal_group(pgid: i32, signo: i32) {
+    // SAFETY: `killpg(2)` on a group the host made: the agent's own, which
+    // portable-pty's `setsid` made it the leader of, or its git child's. It
+    // touches no other process group.
     let rc = unsafe { libc::killpg(pgid, signo) };
     if rc != 0 {
         tracing::debug!(
@@ -428,9 +621,15 @@ fn signal_group(pgid: i32, signo: i32) {
     }
 }
 
-/// The folder the generation runs in: `START`'s when it names a directory,
-/// otherwise the host's work directory.
+/// The folder the generation runs in: its checkout's when it has one
+/// ([`super::checkout::cwd`]), `START`'s when it names a directory, otherwise
+/// the host's work directory.
 fn running_cwd(host: &Host, spec: &StartSpec) -> String {
+    if let Some(checkout) = &spec.checkout {
+        return super::checkout::cwd(host, checkout)
+            .to_string_lossy()
+            .into_owned();
+    }
     spec.cwd
         .as_deref()
         .filter(|cwd| std::path::Path::new(cwd).is_dir())
@@ -533,6 +732,49 @@ pub(super) fn host_program(name: &str, path: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{name} is not in the agent host's PATH ({path})"))
 }
 
+/// `argv` as a command run with the rights and the environment of the agent
+/// `spec` starts, and no more: dropped to the agent's uid as [`command`]
+/// drops the agent, when the host is root.
+pub(super) fn as_agent(
+    host: &Host,
+    spec: &StartSpec,
+    argv: Vec<String>,
+) -> Result<std::process::Command, String> {
+    let path = std::env::var("PATH").unwrap_or_else(|_| SYSTEM_PATH.to_string());
+    let env = agent_env(spec, &host_env(host), Some(path.clone()));
+    let mut cmd = match host.options.agent_uid {
+        None => {
+            let mut cmd = std::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..]).env_clear().envs(env);
+            cmd
+        }
+        Some(uid) => {
+            let mut cmd = std::process::Command::new(host_program("setpriv", &path)?);
+            cmd.env_clear()
+                .args(drop_args(uid, &path)?)
+                .args(env.iter().map(|(k, v)| format!("{k}={v}")))
+                .args(argv);
+            cmd
+        }
+    };
+    cmd.stdin(std::process::Stdio::null());
+    Ok(cmd)
+}
+
+/// `setpriv`'s arguments that drop to `uid`, its group and its groups, and
+/// then run `env -i`, whose variables and command come next.
+fn drop_args(uid: u32, path: &str) -> Result<Vec<String>, String> {
+    Ok(vec![
+        format!("--reuid={uid}"),
+        format!("--regid={uid}"),
+        "--init-groups".to_string(),
+        "--".to_string(),
+        host_program("env", path)?,
+        "-i".to_string(),
+        "--".to_string(),
+    ])
+}
+
 /// The PTY command that starts the agent in `cwd` with the environment
 /// `env`; `path` is the host's own `PATH`.
 ///
@@ -563,17 +805,9 @@ fn command(
         Some(uid) => {
             let mut cmd = CommandBuilder::new(host_program("setpriv", path)?);
             cmd.env_clear();
-            cmd.args([
-                format!("--reuid={uid}"),
-                format!("--regid={uid}"),
-                "--init-groups".to_string(),
-                "--".to_string(),
-                host_program("env", path)?,
-                "-i".to_string(),
-                "--".to_string(),
-                // What the PTY crate sets for a command it starts itself.
-                format!("SHELL={}", cmd.get_shell()),
-            ]);
+            cmd.args(drop_args(uid, path)?);
+            // What the PTY crate sets for a command it starts itself.
+            cmd.arg(format!("SHELL={}", cmd.get_shell()));
             cmd.args(env.iter().map(|(k, v)| format!("{k}={v}")));
             // `env` would take a program with `=` in its name for one more
             // variable.
@@ -588,7 +822,7 @@ fn command(
     Ok(cmd)
 }
 
-fn prepare_dirs(host: &Host) -> Result<(), String> {
+pub(super) fn prepare_dirs(host: &Host) -> Result<(), String> {
     for dir in [&host.options.home, &host.options.work] {
         match host.options.agent_uid {
             // The agent's group is its uid, as `setpriv --regid` makes it.
@@ -997,6 +1231,7 @@ mod tests {
             role: None,
             allow: Vec::new(),
             allow_revision: 0,
+            checkout: None,
         }
     }
 

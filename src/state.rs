@@ -14724,18 +14724,20 @@ pub async fn handle_spawn_role_with_state(
     // role the deck cannot start there is refused, never started here.
     let placement = {
         let registry = Arc::clone(registry);
-        let (runs_in, network, env_passthrough, agent_type, command) = (
+        let (runs_in, sandbox, agent_type, command) = (
             resolved.role_config.runs_in,
-            resolved.role_config.network.clone(),
-            resolved.role_config.env_passthrough.clone(),
+            crate::daemon_protocol::SandboxStart {
+                network: resolved.role_config.network.clone(),
+                env_passthrough: resolved.role_config.env_passthrough.clone(),
+                cwd: resolved.cwd.clone(),
+            },
             resolved.role_config.resolved_agent_type(),
             resolved.role_config.command.clone(),
         );
         let placed = tokio::task::spawn_blocking(move || {
             let placed = crate::daemon_protocol::role_placement(
                 runs_in,
-                &network,
-                &env_passthrough,
+                &sandbox,
                 &mut env,
                 &registry,
                 agent_type,

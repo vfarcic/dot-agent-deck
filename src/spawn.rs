@@ -1819,8 +1819,11 @@ fn spawn_one(
     // failed spawn, never a pane started on this machine instead.
     let placement = crate::daemon_protocol::role_placement(
         runs_in,
-        role_network,
-        env_passthrough,
+        &crate::daemon_protocol::SandboxStart {
+            network: role_network.to_vec(),
+            env_passthrough: env_passthrough.to_vec(),
+            cwd: Some(cwd.to_string()),
+        },
         &mut env,
         registry,
         agent_type.clone(),

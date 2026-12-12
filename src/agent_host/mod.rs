@@ -24,6 +24,7 @@
 //! hook socket is a Unix socket checked by its peer's uid.
 
 pub mod agent;
+pub mod checkout;
 pub mod conns;
 pub mod dns;
 pub mod home;
@@ -32,6 +33,7 @@ pub mod hooks;
 mod link_tests;
 pub mod mail;
 pub mod procs;
+pub mod repo;
 pub mod server;
 
 use std::net::SocketAddr;
@@ -181,6 +183,8 @@ pub struct Host {
     agent: agent::AgentSlot,
     hooks: hooks::Pending,
     conns: conns::Conns,
+    /// PRD #2662 M5b: the bundles arriving for checkouts.
+    bundles: checkout::Bundles,
     /// The link version agreed with the attached daemon.
     link_version: AtomicU32,
     next_conn: AtomicU32,
@@ -228,6 +232,7 @@ impl Host {
             agent: agent::AgentSlot::default(),
             hooks: hooks::Pending::default(),
             conns: conns::Conns::default(),
+            bundles: checkout::Bundles::default(),
             link_version: AtomicU32::new(0),
             next_conn: AtomicU32::new(1),
             admission: Arc::new(server::Admission::new(server::PRE_AUTH_CONNECTIONS)),
@@ -382,6 +387,7 @@ impl Host {
             out_head,
             out_tail,
             in_applied: self.link.applied(),
+            features: crate::agent_link::frame::host_features(),
         };
         if session::send(&mut ws, &Frame::Hello(hello)).await.is_err() {
             return;
@@ -523,13 +529,17 @@ impl Host {
         while let Some(item) = inbound.recv().await {
             match item {
                 Inbound::Seq(Sequenced::In(bytes)) => {
-                    let Some(input) = self.agent.input() else {
+                    match self.agent.route_input(bytes) {
+                        agent::Route::Running(input, bytes) => {
+                            if input.send(bytes).await == agent::Queued::Gone {
+                                tracing::debug!(
+                                    "agent host: keystrokes for a generation that ended"
+                                );
+                            }
+                        }
+                        agent::Route::Held => {}
                         // No generation to type into: done with them, unwritten.
-                        self.link.discard_input(bytes.len() as u64);
-                        continue;
-                    };
-                    if input.send(bytes).await == agent::Queued::Gone {
-                        tracing::debug!("agent host: keystrokes for a generation that ended");
+                        agent::Route::Gone(bytes) => self.link.discard_input(bytes.len() as u64),
                     }
                 }
                 Inbound::Seq(Sequenced::Start(mut spec)) => {
@@ -553,10 +563,16 @@ impl Host {
                             ));
                         }
                     }
+                    // PRD #2662 M5b: its project first, which may take
+                    // minutes, so not here.
+                    if spec.checkout.is_some() {
+                        checkout::start(&self, *spec);
+                        continue;
+                    }
                     let host = Arc::clone(&self);
                     // Spawning forks and may block: off the executor.
                     let _ =
-                        tokio::task::spawn_blocking(move || host.agent.start(&host, spec)).await;
+                        tokio::task::spawn_blocking(move || host.agent.start(&host, *spec)).await;
                 }
                 Inbound::Seq(Sequenced::Signal { generation, signo }) => {
                     self.agent.signal(generation, signo)
@@ -566,6 +582,9 @@ impl Host {
                     | Sequenced::ConnEof { .. }
                     | Sequenced::ConnClose { .. }),
                 ) => {
+                    let Some(body) = self.bundles.deliver(body) else {
+                        continue;
+                    };
                     if let Some(conn) = self.conns.deliver(body) {
                         self.push(Sequenced::ConnClose { conn });
                     }

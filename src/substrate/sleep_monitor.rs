@@ -344,6 +344,7 @@ fn gather(
         // Review R5-9: each in its own clause, so the log names which.
         input_outstanding: launch.input_outstanding(),
         open_connections: launch.commands_open(),
+        work_in_flight: launch.work_in_flight(),
     })
 }
 
@@ -513,6 +514,7 @@ mod tests {
             typed_delivery: false,
             input_outstanding: false,
             open_connections: false,
+            work_in_flight: false,
         }
     }
 

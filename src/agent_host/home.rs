@@ -585,6 +585,7 @@ mod tests {
             role: None,
             allow: Vec::new(),
             allow_revision: 0,
+            checkout: None,
         }
     }
 

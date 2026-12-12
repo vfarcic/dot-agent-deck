@@ -22015,6 +22015,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** Substrate applying the policies (`substrate/kind/004`), or a write already under way when the site is taken out, which is finished as it was made and followed by one without the site.
 - **Platform coverage:** mac+linux+windows.
 
+#### substrate/work
+
+##### substrate/work/001 — An agent placed in Substrate starts in a checkout of its project.
+- **Layer:** fast unit (`src/substrate/work.rs`, `src/agent_host/repo.rs`, `src/agent_link/remote_pty/tests.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+- **Agent:** none; shell scripts and local git repositories, with no credential.
+- **Asserts:** the plan turns a repository's remote into an HTTPS one without its credentials, picks a remote the sandbox can reach, names a host missing from `git_hosts`, bundles only the commits that remote does not have (the whole history without one), and refuses a bundle past `checkout.max_bundle` before anything starts; a folder that is not a repository, or has no commit, gives an empty folder. The host starts the agent in the checkout, on the same branch, keeps it across a restart, holds keystrokes until the agent runs, ends the start with git's own reason when the checkout fails, and stops a checkout that hangs. Uncommitted files are not sent and the person's folder is not touched. A host that cannot check a project out is refused before its start. An agent is not put to sleep while its project is being checked out.
+- **Does not assert:** an actor cloning through Substrate's gateway (`substrate/kind/004`), or a private repository on a real git host.
+- **Platform coverage:** mac+linux; the plan's tests also on windows; the L2 test on linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

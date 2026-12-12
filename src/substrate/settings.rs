@@ -21,6 +21,9 @@
 //! cpu = "2"
 //! memory = "4Gi"
 //! disk = "20Gi"
+//!
+//! [checkout]
+//! max_bundle = "1Gi"
 //! ```
 //!
 //! One atespace holds one deck's actors (the design agreed on 2026-12-08), so
@@ -39,6 +42,9 @@ pub const DEFAULT_CPU: &str = "2";
 pub const DEFAULT_MEMORY: &str = "4Gi";
 /// The default disk of an agent's actor.
 pub const DEFAULT_DISK: &str = "20Gi";
+/// PRD #2662 M5b: the default of `checkout.max_bundle`
+/// ([`super::work::DEFAULT_MAX_BUNDLE`]).
+pub const DEFAULT_MAX_BUNDLE: &str = "256Mi";
 
 /// The prefix of a deck's default atespace; the deck id follows it.
 pub const ATESPACE_PREFIX: &str = "dot-agent-deck-";
@@ -62,6 +68,7 @@ pub const KEYS: &[&str] = &[
     "size.cpu",
     "size.memory",
     "size.disk",
+    "checkout.max_bundle",
     "sleep_after",
 ];
 
@@ -118,6 +125,9 @@ pub fn describe(key: &str) -> &'static str {
         "sleep_after" => {
             "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."
         }
+        "checkout.max_bundle" => {
+            "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
+        }
         _ => "",
     }
 }
@@ -160,6 +170,23 @@ pub struct SubstrateSettings {
     /// PRD #2662 M4: how long an idle agent waits before it sleeps, or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after: Option<String>,
+    /// PRD #2662 M5b: the `[checkout]` table.
+    #[serde(default, skip_serializing_if = "CheckoutSettings::is_empty")]
+    pub checkout: CheckoutSettings,
+}
+
+/// PRD #2662 M5b: the `[checkout]` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutSettings {
+    /// The largest bundle of commits sent to an agent, or taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bundle: Option<String>,
+}
+
+impl CheckoutSettings {
+    fn is_empty(&self) -> bool {
+        self.max_bundle.is_none()
+    }
 }
 
 /// The `[size]` table.
@@ -215,6 +242,7 @@ impl SubstrateSettings {
             "size.memory" => self.size.memory.as_deref(),
             "size.disk" => self.size.disk.as_deref(),
             "sleep_after" => self.sleep_after.as_deref(),
+            "checkout.max_bundle" => self.checkout.max_bundle.as_deref(),
             _ => None,
         }
     }
@@ -238,6 +266,7 @@ impl SubstrateSettings {
             "size.memory" => &mut self.size.memory,
             "size.disk" => &mut self.size.disk,
             "sleep_after" => &mut self.sleep_after,
+            "checkout.max_bundle" => &mut self.checkout.max_bundle,
             _ => return None,
         })
     }
@@ -254,6 +283,17 @@ impl SubstrateSettings {
         let slot = self.slot(key).ok_or_else(|| unknown_key(key))?;
         *slot = normalized;
         Ok(())
+    }
+
+    /// PRD #2662 M5b: `checkout.max_bundle` in bytes; its default when unset
+    /// or not a size.
+    pub fn max_bundle(&self) -> u64 {
+        self.checkout
+            .max_bundle
+            .as_deref()
+            .and_then(|v| parse_bytes(v).ok())
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .unwrap_or(super::work::DEFAULT_MAX_BUNDLE)
     }
 
     /// The required keys that are not set, in [`REQUIRED`]'s order.
@@ -315,7 +355,9 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
             _ => Err(format!("{value:?} is not on or off")),
         },
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
-        "size.memory" | "size.disk" => parse_bytes(value).map(|_| value.to_string()),
+        "size.memory" | "size.disk" | "checkout.max_bundle" => {
+            parse_bytes(value).map(|_| value.to_string())
+        }
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
         _ => Err(unknown_key(key)),
     }
@@ -674,6 +716,7 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
         "size.memory" => Some(DEFAULT_MEMORY.into()),
         "size.disk" => Some(DEFAULT_DISK.into()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
+        "checkout.max_bundle" => Some(DEFAULT_MAX_BUNDLE.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
         _ => None,
@@ -694,6 +737,7 @@ fn has_default(key: &str) -> bool {
             | "size.memory"
             | "size.disk"
             | "sleep_after"
+            | "checkout.max_bundle"
             | "git_hosts"
             | "network.defaults"
     )

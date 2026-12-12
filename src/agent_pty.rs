@@ -18869,28 +18869,22 @@ impl AgentPtyRegistry {
         pane_id_env: &str,
         command: &str,
         agent_type: Option<AgentType>,
-        network: &[String],
-        env_passthrough: &[String],
+        sandbox: crate::daemon_protocol::SandboxStart,
         running_env: &[(String, String)],
     ) -> Result<(Placement, Vec<(String, String)>), AgentPtyError> {
         let registry = Arc::clone(self);
         let pane = pane_id_env.to_string();
         let command = command.to_string();
-        // PRD #2662 M5a (audit A10-1): the role's own hosts, as the caller
-        // read them with its place.
-        let network = network.to_vec();
-        let env_passthrough = env_passthrough.to_vec();
         let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane)];
         let named = running_env
             .iter()
-            .filter(|(k, _)| env_passthrough.contains(k));
+            .filter(|(k, _)| sandbox.env_passthrough.contains(k));
         env.extend(named.cloned());
         let given = env.len();
         tokio::task::spawn_blocking(move || {
             let placement = crate::daemon_protocol::role_placement(
                 crate::daemon_protocol::RunsIn::Substrate,
-                &network,
-                &env_passthrough,
+                &sandbox,
                 &mut env,
                 &registry,
                 agent_type,
@@ -18927,8 +18921,13 @@ impl AgentPtyRegistry {
                 pane_id_env,
                 command,
                 substrate_agent_type.clone(),
-                network,
-                env_passthrough,
+                // PRD #2662 M5a (audit A10-1): the role's own hosts, as the
+                // caller read them with its place.
+                crate::daemon_protocol::SandboxStart {
+                    network: network.to_vec(),
+                    env_passthrough: env_passthrough.to_vec(),
+                    cwd: self.cwd_of_pane(pane_id_env),
+                },
                 &running_env,
             )
             .await
@@ -20306,8 +20305,11 @@ impl AgentPtyRegistry {
         // read them with its place.
         let placement = crate::daemon_protocol::role_placement(
             identity.runs_in,
-            &identity.network,
-            &identity.env_passthrough,
+            &crate::daemon_protocol::SandboxStart {
+                network: identity.network.clone(),
+                env_passthrough: identity.env_passthrough.clone(),
+                cwd: identity.cwd.clone(),
+            },
             &mut env,
             self,
             agent_type.clone(),
@@ -20348,6 +20350,16 @@ impl AgentPtyRegistry {
         found.map_or_else(Default::default, |a| {
             (a.spawn_env.clone(), a.spawn_agent_type.clone())
         })
+    }
+
+    /// The directory the agent in `pane` was started in, when it named one.
+    fn cwd_of_pane(&self, pane: &str) -> Option<String> {
+        let inner = self.inner.lock();
+        let found = inner
+            .agents
+            .values()
+            .find(|a| a.pane_id_env.as_deref() == Some(pane));
+        found.and_then(|a| a.cwd.clone())
     }
 
     /// PRD #2662 M3: whether the agent in `pane` runs on an agent host.

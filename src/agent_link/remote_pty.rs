@@ -62,18 +62,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::frame::{
-    Attach, Event, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError, MIN_LINK_VERSION,
-    ROLE_LINK_VERSION, Sequenced, StartSpec, negotiate,
+    Attach, Event, FEATURE_CHECKOUT, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError,
+    MIN_LINK_VERSION, ROLE_LINK_VERSION, Sequenced, StartSpec, negotiate,
 };
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
 use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
+use crate::substrate::work::CheckoutPlan;
 
 mod conns;
 mod mode;
 mod net;
 mod procs;
+mod work;
 
 pub use conns::AgentAttachService;
 #[cfg(test)]
@@ -286,6 +288,8 @@ pub struct RemoteLaunch {
     /// PRD #2662 M5a (audit A18-1): the variables its role names for the
     /// agent's environment ([`Self::set_env_passthrough`]).
     env_passthrough: Mutex<Vec<String>>,
+    /// PRD #2662 M5b: the project the agent is given ([`Self::with_checkout`]).
+    checkout: Option<Arc<CheckoutPlan>>,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -361,7 +365,17 @@ impl RemoteLaunch {
             sleeper: None,
             net: Arc::new(NetState::default()),
             env_passthrough: Mutex::new(Vec::new()),
+            checkout: None,
         }
+    }
+
+    /// PRD #2662 M5b: the agent works on a checkout of `plan`'s project,
+    /// made on its host before it starts. A host that cannot make one is
+    /// refused at its greeting, so the agent never starts in an empty folder
+    /// instead.
+    pub fn with_checkout(mut self, plan: CheckoutPlan) -> Self {
+        self.checkout = Some(Arc::new(plan));
+        self
     }
 
     /// PRD #2662 M5a (audit A18-1): the agent is given the variables `names`
@@ -616,6 +630,11 @@ impl RemoteLaunch {
             .is_some_and(|s| s.core.input_outstanding())
     }
 
+    /// PRD #2662 M5b: the agent's project is on its way to it or back.
+    pub fn work_in_flight(&self) -> bool {
+        self.live_session().is_some_and(|s| s.core.work_in_flight())
+    }
+
     /// PRD #2662 M4: the deck's own admitted inbox waiters on this link's
     /// open connections, as the host attested who opened each
     /// ([`conns::deck_waiter`]). The sleep check does not count what the
@@ -778,6 +797,7 @@ impl RemoteLaunch {
             start.role.is_some(),
             self.sleeper.clone(),
             Arc::clone(&self.net),
+            self.checkout.clone(),
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
@@ -807,6 +827,7 @@ impl RemoteLaunch {
             role: start.role,
             allow: allow.hosts,
             allow_revision: allow.stamp.revision,
+            checkout: self.checkout.as_ref().map(|plan| plan.spec.clone()),
         };
         let reader = session.start_generation(spec, start.receipt_spool)?;
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
@@ -910,6 +931,9 @@ struct Core {
     /// PRD #2662 M5a: the agent's network, which the host's reports of
     /// refused names update.
     net: Arc<NetState>,
+    /// PRD #2662 M5b: the project the agent is given, whose bundle the host
+    /// asks for ([`Core::send_bundle`]).
+    checkout: Option<Arc<CheckoutPlan>>,
     /// Whether the host reports the keystrokes it is done with, so the
     /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
     /// otherwise (a link-version-1 host), it does.
@@ -1155,6 +1179,9 @@ struct Gen {
     /// N2): whom its relayed status events and its connections are from, the
     /// pane, the agent and the hook capability the daemon started it with.
     owner: StatusOwner,
+    /// PRD #2662 M5b: its project is still being checked out: the host has
+    /// said neither that the agent started nor that it ended.
+    preparing: bool,
     /// The agent type the daemon started it as, as the hook socket spells it
     /// (`claude_code`, `codex`): a relayed status event naming another is
     /// refused. `None` when the daemon named none.
@@ -1209,6 +1236,7 @@ impl LinkSession {
         needs_commands: bool,
         sleeper: Option<Arc<dyn Sleeper>>,
         net: Arc<NetState>,
+        checkout: Option<Arc<CheckoutPlan>>,
     ) -> std::io::Result<Arc<Self>> {
         let session_key = match session_key {
             Some(key) => key,
@@ -1260,6 +1288,7 @@ impl LinkSession {
             activity_epoch: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU32::new(0),
             net,
+            checkout,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
         // told to its host (the list it may now reach, [`net::Notifier`])
@@ -1395,13 +1424,14 @@ impl LinkSession {
                 out: Some(tx),
                 exit: None,
                 owner,
+                preparing: spec.checkout.is_some(),
                 agent_type: spec.agent_type.clone(),
             },
         );
         let generation = spec.generation;
         self.core
             .end
-            .push(Sequenced::Start(spec))
+            .push(Sequenced::Start(Box::new(spec)))
             .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
         // PRD #2662 M4 (review R5-7): a generation started on a session
         // that sleeps (a restart whose old generation already ended) wakes
@@ -1545,12 +1575,12 @@ impl Core {
             .elapsed()
     }
 
-    /// No command from the agent is in flight and every keystroke was
-    /// written.
+    /// No command from the agent is in flight, every keystroke was written,
+    /// and its project is not being moved.
     fn link_quiet(&self) -> bool {
         // The deck's own inbox waiter waits for the agent's mail for as long
         // as the agent is idle: it is not a command in flight.
-        !self.commands_open() && !self.input_outstanding()
+        !self.commands_open() && !self.input_outstanding() && !self.work_in_flight()
     }
 
     /// Keystrokes pushed that the host has not reported written.
@@ -2416,6 +2446,17 @@ impl Core {
                             hello.min_link, hello.link
                         )));
                     }
+                    // PRD #2662 M5b: an image from before projects were
+                    // checked out would ignore it and start the agent in an
+                    // empty folder.
+                    if self.checkout.is_some()
+                        && !hello.features.iter().any(|f| f == FEATURE_CHECKOUT)
+                    {
+                        return Err(ConnectError::Fatal(
+                            "this agent image is too old to work on a project: rebuild it"
+                                .to_string(),
+                        ));
+                    }
                     self.input_window
                         .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
                     self.link_version.store(link, Ordering::SeqCst);
@@ -2569,6 +2610,9 @@ impl Core {
                     copies,
                 })) => {
                     tracing::info!(generation, ?pid, ?cwd, host = %self.transport.describe(), "agent link: the agent started");
+                    if let Some(g) = self.lock_gens().get_mut(&generation) {
+                        g.preparing = false;
+                    }
                     if let Some(dir) = copies {
                         let mail = self
                             .mails

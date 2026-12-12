@@ -123,6 +123,11 @@ pub enum ConnKind {
     Hook = 1,
     /// The host's agent attach endpoint: the attach protocol's frames.
     Attach = 2,
+    /// PRD #2662 M5b: the host asks for the bundle of the checkout its
+    /// `START` named ([`Checkout::bundle`]): the daemon sends its bytes and
+    /// half-closes. Opened only for a `START` that says there is one, so a
+    /// daemon that does not know the kind never meets it.
+    BundleIn = 3,
 }
 
 impl ConnKind {
@@ -130,6 +135,7 @@ impl ConnKind {
         match value {
             1 => Some(ConnKind::Hook),
             2 => Some(ConnKind::Attach),
+            3 => Some(ConnKind::BundleIn),
             _ => None,
         }
     }
@@ -278,7 +284,7 @@ pub struct ModeReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sequenced {
     /// Start generation `spec.generation` of the agent.
-    Start(StartSpec),
+    Start(Box<StartSpec>),
     /// Keystrokes for the running generation.
     In(Vec<u8>),
     /// Send `signo` to the process group of generation `generation`.
@@ -498,6 +504,19 @@ pub struct Hello {
     /// The newest daemon→host `seq` the host applied: the daemon replays
     /// from the one after it.
     pub in_applied: u64,
+    /// PRD #2662 M5b: what this host does beyond its link version, by name
+    /// ([`FEATURE_CHECKOUT`]). Empty for a host from before there were any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+}
+
+/// PRD #2662 M5b: the host checks out the project a `START` names
+/// ([`StartSpec::checkout`]) before it starts the agent.
+pub const FEATURE_CHECKOUT: &str = "checkout";
+
+/// What this build's agent host does ([`Hello::features`]).
+pub fn host_features() -> Vec<String> {
+    vec![FEATURE_CHECKOUT.to_string()]
 }
 
 /// The daemon's greeting.
@@ -552,6 +571,36 @@ pub struct StartSpec {
     /// additive as the list.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub allow_revision: u64,
+    /// PRD #2662 M5b: the project to give the agent before it starts. The
+    /// daemon sends it only to a host whose [`Hello::features`] names
+    /// [`FEATURE_CHECKOUT`]; an older host would ignore it and start the
+    /// agent in an empty folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
+}
+
+/// PRD #2662 M5b: a project for the agent's host to check out before it
+/// starts the agent ([`StartSpec::checkout`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkout {
+    /// The folder under the host's work directory.
+    pub name: String,
+    /// The remote to clone, over HTTPS and with no credential in it; `None`
+    /// when everything is in the bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The commit to check out.
+    pub commit: String,
+    /// The branch to check it out on; `None` for a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// How many bytes of git bundle the daemon holds for this checkout (the
+    /// commits the remote does not have); `None` when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<u64>,
+    /// The folder inside the project to start the agent in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdir: Option<String>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -1017,6 +1066,7 @@ mod tests {
                 out_head: 5,
                 out_tail: 9,
                 in_applied: 4,
+                features: vec![FEATURE_CHECKOUT.into()],
             }),
             Frame::Attach(Attach {
                 link: 1,
@@ -1027,7 +1077,7 @@ mod tests {
             }),
             Frame::Seq(
                 1,
-                Sequenced::Start(StartSpec {
+                Sequenced::Start(Box::new(StartSpec {
                     generation: 1,
                     agent_type: Some("claude".into()),
                     command: Some("claude --model haiku".into()),
@@ -1039,7 +1089,8 @@ mod tests {
                     role: None,
                     allow: Vec::new(),
                     allow_revision: 0,
-                }),
+                    checkout: None,
+                })),
             ),
             Frame::Seq(2, Sequenced::In(b"ls\r".to_vec())),
             Frame::Seq(
@@ -1314,6 +1365,7 @@ mod tests {
             role: None,
             allow: vec!["registry.npmjs.org".into()],
             allow_revision: 3,
+            checkout: None,
         };
         let json = serde_json::to_value(&spec).unwrap();
         assert_eq!(json["allow"][0], "registry.npmjs.org");
@@ -1335,6 +1387,7 @@ mod tests {
         let empty = StartSpec {
             allow: Vec::new(),
             allow_revision: 0,
+            checkout: None,
             ..spec
         };
         assert!(serde_json::to_value(&empty).unwrap().get("allow").is_none());

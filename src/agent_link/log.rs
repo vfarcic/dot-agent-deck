@@ -370,7 +370,7 @@ mod tests {
     fn a_start_whose_frame_is_too_large_never_fits() {
         use super::super::frame::{MAX_FRAME_BYTES, StartSpec};
         let start = |value: String| {
-            Sequenced::Start(StartSpec {
+            Sequenced::Start(Box::new(StartSpec {
                 generation: 1,
                 agent_type: None,
                 command: None,
@@ -382,7 +382,8 @@ mod tests {
                 role: None,
                 allow: Vec::new(),
                 allow_revision: 0,
-            })
+                checkout: None,
+            }))
         };
         // Six bytes of JSON for each control character.
         let huge = start("\u{1}".repeat(MAX_FRAME_BYTES / 6 + 1));
@@ -416,7 +417,7 @@ mod tests {
             signo: 15,
         })
         .expect("a signal fits");
-        log.push(Sequenced::Start(super::super::frame::StartSpec {
+        log.push(Sequenced::Start(Box::new(super::super::frame::StartSpec {
             generation: 2,
             agent_type: None,
             command: None,
@@ -428,7 +429,8 @@ mod tests {
             role: None,
             allow: Vec::new(),
             allow_revision: 0,
-        }))
+            checkout: None,
+        })))
         .expect("a start fits");
         // Once acked, keystrokes fit again.
         log.ack(log.tail());

@@ -7457,6 +7457,18 @@ fn settle_role_runs_in(
     }
 }
 
+/// What an agent in Substrate is started with beside its command: from its
+/// role's configuration, and the directory its start names.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SandboxStart {
+    /// The role's `network`.
+    pub network: Vec<String>,
+    /// The role's `env_passthrough`.
+    pub env_passthrough: Vec<String>,
+    /// PRD #2662 M5b: the project it works on.
+    pub cwd: Option<String>,
+}
+
 /// PRD #2662 M2: the placement of an agent started in Substrate. Under the
 /// e2e direct provisioner the agent's environment is tagged, and the spawn
 /// puts it on a direct host ([`crate::agent_link::direct::wants_direct`]).
@@ -7466,8 +7478,7 @@ async fn substrate_placement(
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
     command: Option<&str>,
-    role_network: Vec<String>,
-    env_passthrough: Vec<String>,
+    sandbox: SandboxStart,
 ) -> Result<crate::agent_pty::Placement, String> {
     let mut moved = std::mem::take(env);
     let registry = Arc::clone(registry);
@@ -7478,8 +7489,7 @@ async fn substrate_placement(
             &registry,
             agent_type,
             command.as_deref(),
-            &role_network,
-            &env_passthrough,
+            &sandbox,
         );
         (moved, placed)
     })
@@ -7496,8 +7506,7 @@ async fn substrate_placement(
 /// machine instead. Blocking: it reads the Substrate settings.
 pub(crate) fn role_placement(
     runs_in: RunsIn,
-    role_network: &[String],
-    env_passthrough: &[String],
+    sandbox: &SandboxStart,
     env: &mut Vec<(String, String)>,
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
@@ -7506,12 +7515,7 @@ pub(crate) fn role_placement(
     match runs_in {
         RunsIn::Local => Ok(crate::agent_pty::Placement::Local),
         RunsIn::Substrate => substrate_placement_blocking(
-            env,
-            registry,
-            agent_type,
-            command,
-            role_network,
-            env_passthrough,
+            env, registry, agent_type, command, sandbox,
         )
         .map_err(|why| format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}")),
     }
@@ -7560,9 +7564,13 @@ fn substrate_placement_blocking(
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
     command: Option<&str>,
-    role_network: &[String],
-    env_passthrough: &[String],
+    sandbox: &SandboxStart,
 ) -> Result<crate::agent_pty::Placement, String> {
+    let SandboxStart {
+        network: role_network,
+        env_passthrough,
+        cwd,
+    } = sandbox;
     // Audit A18-1: before anything is created, as the rest of a refusal is.
     if let Some(why) = crate::substrate::actor_env::refusal(
         env_passthrough,
@@ -7581,6 +7589,8 @@ fn substrate_placement_blocking(
             crate::agent_link::direct::ROLE_NETWORK_ENV.to_string(),
             role_network.join(","),
         ));
+        // Its checkout is made where the direct host is (`agent_pty`).
+        let _ = cwd;
         env.push((
             crate::agent_link::direct::ENV_PASSTHROUGH_ENV.to_string(),
             env_passthrough.join(","),
@@ -7630,6 +7640,9 @@ fn substrate_placement_blocking(
         // before anything is created.
         plan.egress("", &[])?;
         let allow = plan.allow_list(&[]);
+        // PRD #2662 M5b: the project it works on, read (and refused) before
+        // anything is created too.
+        let checkout = crate::substrate::work::for_start(cwd.as_deref(), &plan.settings, &allow)?;
         let transport = Arc::new(
             actors::SubstrateTransport::new(plan)
                 .map_err(|e| format!("cannot make a session key for the agent: {e}"))?,
@@ -7666,11 +7679,15 @@ fn substrate_placement_blocking(
         .with_network(allow, role_network.to_vec(), Some(policy))
         .with_deck_revision(deck_revision)
         .with_env_passthrough(env_passthrough.to_vec());
+        let launch = match checkout {
+            Some(checkout) => launch.with_checkout(checkout),
+            None => launch,
+        };
         Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
     }
     #[cfg(not(unix))]
     {
-        let _ = (env, registry, agent_type, command, role_network);
+        let _ = (env, registry, agent_type, command, role_network, cwd);
         Err(crate::substrate::placement::NOT_ON_THIS_PLATFORM.to_string())
     }
 }
@@ -10218,8 +10235,11 @@ async fn handle_connection(
                     &registry,
                     agent_type.clone(),
                     command.as_deref(),
-                    role_network,
-                    env_passthrough,
+                    SandboxStart {
+                        network: role_network,
+                        env_passthrough,
+                        cwd: cwd.clone(),
+                    },
                 )
                 .await
                 {

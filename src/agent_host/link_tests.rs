@@ -108,7 +108,7 @@ async fn attach_as(
 }
 
 fn start(generation: u32, command: &str) -> Sequenced {
-    Sequenced::Start(StartSpec {
+    Sequenced::Start(Box::new(StartSpec {
         generation,
         agent_type: None,
         command: Some(command.into()),
@@ -120,7 +120,8 @@ fn start(generation: u32, command: &str) -> Sequenced {
         role: None,
         allow: Vec::new(),
         allow_revision: 0,
-    })
+        checkout: None,
+    }))
 }
 
 /// Read until `pred` holds over the output seen so far.
@@ -639,7 +640,7 @@ async fn a_frame_larger_than_the_room_is_bounded_and_delivered_whole() {
         unreachable!()
     };
     let starting = Arc::clone(&host);
-    tokio::task::spawn_blocking(move || starting.agent.start(&starting, spec))
+    tokio::task::spawn_blocking(move || starting.agent.start(&starting, *spec))
         .await
         .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -892,7 +893,7 @@ async fn idle_generations_replaced_in_turn_release_their_writers() {
         let Sequenced::Start(spec) = start(generation, "exec cat") else {
             unreachable!()
         };
-        host.agent.start(&host, spec);
+        host.agent.start(&host, *spec);
         let input = host.agent.input().expect("the generation runs");
         released.push(input.released());
     }
