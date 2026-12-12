@@ -2296,13 +2296,22 @@ pub fn remote_pane_env(env: &[(String, String)]) -> Vec<(String, String)> {
         "PATH",
         "DOT_AGENT_DECK_E2E_RUNS_IN",
     ];
-    pane_env(env)
+    let kept = pane_env(env)
         .filter(|(k, _)| {
             !LOCAL.contains(&k.as_str())
                 && !crate::composer_probe::install::helper_reserved(std::ffi::OsStr::new(k))
         })
         .cloned()
-        .collect()
+        .collect();
+    // Qodo 4896924942: nor any credential of this machine's.
+    let (kept, withheld) = crate::substrate::credentials::withhold_local(kept);
+    if !withheld.is_empty() {
+        tracing::info!(
+            ?withheld,
+            "an agent in Substrate is not given this machine's credentials"
+        );
+    }
+    kept
 }
 
 /// `forks`, when given, records the child's session the moment the fork
@@ -43784,6 +43793,73 @@ mod deck_network_tests {
                 ..SpawnOptions::default()
             })
             .expect("the remote pane is published without reaching a host")
+    }
+
+    /// Scenario: a local role was started with the person's own model key, GitHub token, a git header holding a token and a database URL with a password, then moves to Substrate, where the deck added its placeholders (Qodo 4896924942). What its sandbox is started with holds the placeholders and none of those values, whether or not a placeholder replaces them; its unrelated variables and its own git settings stay, renumbered without a gap.
+    #[spec("substrate/creds/003")]
+    #[test]
+    fn creds_003_no_local_credential_reaches_a_sandbox() {
+        let env: Vec<(String, String)> = [
+            ("DOT_AGENT_DECK_PANE_ID", "p"),
+            ("DOT_AGENT_DECK_PANE_CAPABILITY", "the-deck's-own"),
+            ("ANTHROPIC_API_KEY", "local-secret-1"),
+            ("ANTHROPIC_AUTH_TOKEN", "local-secret-2"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "local-secret-3"),
+            ("OPENAI_API_KEY", "local-secret-4"),
+            ("GITHUB_TOKEN", "local-secret-5"),
+            ("AWS_SECRET_ACCESS_KEY", "local-secret-6"),
+            ("MY_SERVICE_PASSWORD", "local-secret-7"),
+            ("DATABASE_URL", "postgres://me:local-secret-8@db/x"),
+            ("EDITOR", "vim"),
+            ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096"),
+            (
+                "GIT_CONFIG_PARAMETERS",
+                "'http.extraheader=AUTHORIZATION: basic local-secret-9'",
+            ),
+            ("GIT_CONFIG_COUNT", "4"),
+            ("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader"),
+            ("GIT_CONFIG_VALUE_0", "Authorization: Basic local-secret-10"),
+            ("GIT_CONFIG_KEY_1", "user.name"),
+            ("GIT_CONFIG_VALUE_1", "Someone"),
+            (
+                "GIT_CONFIG_KEY_2",
+                "url.https://me:local-secret-11@github.com/.insteadOf",
+            ),
+            ("GIT_CONFIG_VALUE_2", "https://github.com/"),
+            ("GIT_CONFIG_KEY_3", "http.https://github.com/.extraheader"),
+            (
+                "GIT_CONFIG_VALUE_3",
+                "Authorization: Basic dad-placeholder-1",
+            ),
+            ("ANTHROPIC_API_KEY", "sk-ant-dad-placeholder-1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec();
+        let sent = remote_pane_env(&env);
+        assert!(
+            !sent
+                .iter()
+                .any(|(k, v)| format!("{k}={v}").contains("local-secret")),
+            "{sent:?}"
+        );
+        let want: Vec<(String, String)> = [
+            ("DOT_AGENT_DECK_PANE_ID", "p"),
+            ("DOT_AGENT_DECK_PANE_CAPABILITY", "the-deck's-own"),
+            ("EDITOR", "vim"),
+            ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096"),
+            ("ANTHROPIC_API_KEY", "sk-ant-dad-placeholder-1"),
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "Someone"),
+            ("GIT_CONFIG_KEY_1", "http.https://github.com/.extraheader"),
+            (
+                "GIT_CONFIG_VALUE_1",
+                "Authorization: Basic dad-placeholder-1",
+            ),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec();
+        assert_eq!(sent, want);
     }
 
     /// Scenario: an agent in Substrate runs with the role network `old.example.com`; its role is restarted under a newly approved `new.example.com` while the daemon's admission is frozen, and again after its working directory was removed. Both restarts are refused, the running agent is the same one, and its policy, what it is allowed and what its host is told are still the old role's. (Review R12-1.)

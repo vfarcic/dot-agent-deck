@@ -339,6 +339,94 @@ pub fn strip_placeholders(env: &mut Vec<(String, String)>) {
     env.retain(|(k, v)| !(PLACEHOLDER_VARS.contains(&k.as_str()) && is_placeholder(v)));
 }
 
+/// Whether an environment variable named `name` holds a credential, judged
+/// by its name: the ones the agents, git hosts and clouds use all end in one
+/// of these words. The deck's own (`DOT_AGENT_DECK_*`, its hook capability
+/// among them) are not a person's.
+fn credential_name(name: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "_KEY",
+        "APIKEY",
+        "_KEY_ID",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "_PAT",
+        "CREDENTIAL",
+        "CREDENTIALS",
+    ];
+    let name = name.to_ascii_uppercase();
+    !name.starts_with("DOT_AGENT_DECK_") && WORDS.iter().any(|word| name.ends_with(word))
+}
+
+/// Whether `text` holds a URL with a password (`scheme://user:password@`) or
+/// an HTTP authorization header.
+fn credential_text(text: &str) -> bool {
+    let url = text.split("://").skip(1).any(|rest| {
+        let authority = rest.split(['/', '?', '#', ' ', '\'', '"']).next();
+        authority
+            .and_then(|a| a.rsplit_once('@'))
+            .is_some_and(|(user, _)| user.contains(':'))
+    });
+    let lower = text.to_ascii_lowercase();
+    url || lower.contains("extraheader") || lower.contains("authorization:")
+}
+
+/// Qodo 4896924942: `env` without this machine's credentials, for an agent
+/// whose sandbox it is sent to. A pane's environment is replayed when its
+/// role moves to Substrate, so a key it was started with here would
+/// otherwise travel there, beside the placeholder for it or without one, and
+/// into every snapshot. Taken out: a variable that holds a credential by its
+/// name or its value, and a `GIT_CONFIG_*` entry that does, the rest
+/// renumbered. The placeholders the deck added stay.
+///
+/// Answers the names taken out too, for the log.
+pub fn withhold_local(env: Vec<(String, String)>) -> (Vec<(String, String)>, Vec<String>) {
+    let numbered = |k: &str| k.starts_with("GIT_CONFIG_KEY_") || k.starts_with("GIT_CONFIG_VALUE_");
+    let find = |name: &str| {
+        let found = env.iter().rev().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.clone())
+    };
+    let mut withheld = Vec::new();
+    let mut git = Vec::new();
+    for n in 0..git_config_count(&env).min(env.len()) {
+        let (Some(key), Some(value)) = (
+            find(&format!("GIT_CONFIG_KEY_{n}")),
+            find(&format!("GIT_CONFIG_VALUE_{n}")),
+        ) else {
+            continue;
+        };
+        let ours = value
+            .strip_prefix(GIT_HEADER_VALUE_PREFIX)
+            .is_some_and(is_placeholder);
+        if !ours && (credential_text(&key) || credential_text(&value)) {
+            withheld.push(format!("GIT_CONFIG_KEY_{n}"));
+        } else {
+            git.push((key, value));
+        }
+    }
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for (k, v) in &env {
+        if numbered(k) || k == "GIT_CONFIG_COUNT" {
+            continue;
+        }
+        if !is_placeholder(v) && (credential_name(k) || credential_text(v)) {
+            withheld.push(k.clone());
+        } else {
+            kept.push((k.clone(), v.clone()));
+        }
+    }
+    if !git.is_empty() {
+        kept.push(("GIT_CONFIG_COUNT".to_string(), git.len().to_string()));
+        for (n, (key, value)) in git.into_iter().enumerate() {
+            kept.push((format!("GIT_CONFIG_KEY_{n}"), key));
+            kept.push((format!("GIT_CONFIG_VALUE_{n}"), value));
+        }
+    }
+    (kept, withheld)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
