@@ -5304,6 +5304,13 @@ struct ShellActivityReading {
     /// Whether the spawn's turn had ended when it was last read, so the
     /// monitor emits once when a turn ends with a command still running.
     turn_ended: bool,
+    /// Issue #2779: when this monitor first sampled each of `sessions` for
+    /// this spawn (epoch ms). The card's record hears of a session only when
+    /// the monitor records it, which it does not for a pane with no card yet
+    /// or for a sample whose set did not change, so a helper the agent
+    /// started with itself would otherwise be dated from the first record
+    /// after its conversation started and read as that turn's work.
+    first_sampled: std::collections::HashMap<i32, i64>,
 }
 
 /// [`AgentPtyRegistry::classify_command_sessions`], owned, for the monitor loop.
@@ -5847,6 +5854,19 @@ async fn run_shell_activity_monitor_with<S, F>(
             let busy_changed = previous.map(|seen| seen.busy) != Some(busy);
             let sessions_changed = previous.is_none_or(|seen| seen.sessions != sessions);
             let previously_ended = previous.is_some_and(|seen| seen.turn_ended);
+            // Issue #2779: each session keeps the time this spawn's samples
+            // first showed it, whether or not it was recorded then.
+            let sampled_at = chrono::Utc::now().timestamp_millis();
+            let first_sampled: std::collections::HashMap<i32, i64> = sessions
+                .sessions
+                .iter()
+                .map(|sid| {
+                    let at = previous
+                        .and_then(|seen| seen.first_sampled.get(sid).copied())
+                        .unwrap_or(sampled_at);
+                    (*sid, at)
+                })
+                .collect();
 
             // Cheap path, and the overwhelmingly common one: a pane whose scan
             // reads idle and whose reading did not just change has nothing to
@@ -5884,6 +5904,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                             busy,
                             sessions,
                             turn_ended: previously_ended,
+                            first_sampled,
                         },
                     );
                     continue;
@@ -5929,6 +5950,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                     busy,
                     sessions: sessions.clone(),
                     turn_ended: view.turn_ended,
+                    first_sampled: first_sampled.clone(),
                 },
             );
 
@@ -5943,6 +5965,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                             &candidate.pane_id,
                             &candidate.agent_id,
                             &sessions,
+                            &first_sampled,
                         );
                     }
                 }
@@ -6016,6 +6039,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                         &candidate.pane_id,
                         &candidate.agent_id,
                         &sessions,
+                        &first_sampled,
                     );
                     false
                 },

@@ -238,6 +238,20 @@ finally:
         }
     }
 
+    /// Issue #2779: wait until the parent stand-in has started `name`'s
+    /// detached session (it writes the pid file right after the spawn).
+    pub fn wait_started(&self, name: &str) {
+        let path = self.deck.workdir().join(format!("{name}.pid"));
+        let deadline = Instant::now() + common::load_scaled(Duration::from_secs(10));
+        while !path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in never started {name}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn wait_commands(&self, count: u64) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {

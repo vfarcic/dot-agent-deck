@@ -72,6 +72,7 @@ The time is the oldest one's; it shows counts only when the time is unknown. The
 
 - **Waiting** shows when a command or subagent started in the turn that just ended still runs. It turns **Idle** when the last of them ends, or when the agent ends another turn (turns the agent starts by itself to report finished background work do not count). So a dev server reads **Waiting** until it exits or you send the agent any prompt, and an agent that started three subagents and said it will report when they finish reads **Waiting** until the third one ends.
 - **Idle** with the line shows when everything still running was started in an earlier turn.
+- A helper that was already running when the agent's conversation started, such as an MCP server OpenCode starts with itself, counts as an earlier turn's command: the card reads **Idle** with the line, not **Waiting**. A helper the agent starts during a turn counts as that turn's.
 
 While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command or subagent, ask the agent or stop it in the pane.
 
