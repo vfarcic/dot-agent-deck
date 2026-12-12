@@ -21883,7 +21883,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/005 — An agent in Substrate is started with the deck's own variables and the ones its role names, and nothing else.
 - **Layer:** fast unit (`src/substrate/actor_env.rs`, `src/agent_pty.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
 - **Agent:** none in the unit half; a synthetic Python role on a direct host in the e2e half.
-- **Asserts:** of an environment holding an Azure connection string, an unknown variable, an editor, telemetry settings, a certificate path, `DOT_AGENT_DECK_*` variables that name this machine, the person's git entries and their `GH_TOKEN`, only the deck's control variables, its launch settings, the gateway's bundle, the placeholders and the git header for them are sent; a name in `env_passthrough` takes the pane's value, or else the daemon's, and is left out when neither has it; a named variable whose value is a token refuses the start, naming the variable and not the value. The e2e half moves a `clear = true` role from this machine to Substrate by an approved config change and a delegate, and reads what the agent was started with in both places: the named region in both, the connection string and the daemon's own paths only here.
+- **Asserts:** of an environment holding an Azure connection string, an unknown variable, an editor, telemetry settings, a certificate path, `DOT_AGENT_DECK_*` variables that name this machine, the person's git entries and their `GH_TOKEN`, only the deck's control variables, its launch settings, the gateway's bundle, the placeholders and the git header for them are sent; a name in `env_passthrough` takes the pane's value, or else the daemon's, and is left out when neither has it; a named variable whose value is a token refuses the start, naming the variable and not the value. The e2e half moves a `clear = true` role from this machine to Substrate by an approved config change and a delegate, and reads what the agent was started with in both places: the named region in both, the connection string and the daemon's own paths only here. A restart checks the values the running agent was started with: a local role moving to Substrate, and one already there, whose own environment holds a token under a named variable is refused with the variable's name by `delegate` and by `pane restart`, the same agent keeps running and no agent host is started, while a token the daemon alone has under that name refuses nothing and is not sent.
 - **Does not assert:** a real actor (`substrate/kind/004` checks that a variable no role names stays out of one), or a variable set in the agent image itself.
 - **Platform coverage:** mac+linux (the e2e half), mac+linux+windows (the allow-list).
 
@@ -21987,11 +21987,11 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real actor's policy (`substrate/kind/004`), or either client's settings form.
 - **Platform coverage:** mac+linux.
 
-##### substrate/net/014 — A site taken out of the deck's network is never written to an agent again.
+##### substrate/net/014 — A policy made after a site was taken out of the deck's network does not name it.
 - **Layer:** fast unit (`src/substrate/egress.rs`, `src/agent_link/remote_pty/net.rs`).
 - **Agent:** none; a policy writer that keeps every policy it was written in memory.
-- **Asserts:** an older deck list is narrowed to what a newer one still allows, a host a newer wildcard covers included; a put-back of a refused restart, a deck list that does not fit beside the role, and the write after a lost answer each write the newest list or the older one narrowed, so a host taken out does not come back; the card still says which change is missing.
-- **Does not assert:** Substrate applying the policies (`substrate/kind/004`).
+- **Asserts:** an older deck list is narrowed to what a newer one still allows, a host a newer wildcard covers included; a put-back of a refused restart, a deck list that does not fit beside the role, and the write after a lost answer each write the newest list or the older one narrowed, so a host taken out does not come back; the card still says which change is missing, and a change left out is reported whatever the messages written with it and in whatever order.
+- **Does not assert:** Substrate applying the policies (`substrate/kind/004`), or a write already under way when the site is taken out, which is finished as it was made and followed by one without the site.
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/live

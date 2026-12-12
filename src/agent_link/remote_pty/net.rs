@@ -24,12 +24,16 @@
 //! A10-3): a refused write leaves in force what was there, and its messages
 //! are answered with why.
 //!
-//! Once the deck's network settings were changed, no policy is written with a
-//! deck host the newest ones do not allow (review R19-1, audit A18-4): older
-//! settings are written only less the hosts taken out since
+//! Once the writer was told of a change to the deck's network settings, a
+//! policy it makes from then on ([`NetState::target`]) names no deck host the
+//! newest settings do not allow (review R19-1, audit A18-4): older settings
+//! are used only less the hosts taken out since
 //! ([`crate::substrate::egress::narrowed`]). That holds for a restart, for
 //! its put-back, and for what follows a write that was not confirmed, which
-//! is made from the newest settings too (review R19-2).
+//! is made from the newest settings too (review R19-2). It does not hold for
+//! a write already under way when the change arrives: that one is finished,
+//! retries included, with the settings it was made from, and the change is
+//! written after it (audit A19-3).
 //!
 //! A restart's role and the deck's settings it read are in force before the
 //! restart is settled, so the agent's own inputs are kept beside what is in
@@ -272,8 +276,8 @@ struct Missed {
 struct Target {
     inputs: Inputs,
     change: PolicyChange,
-    /// The deck's newest settings, when the last message was written without
-    /// them because they do not fit.
+    /// The deck's newest settings, when they were tried and the write goes
+    /// without them because they do not fit.
     passed: Option<Missed>,
 }
 
@@ -369,8 +373,9 @@ impl Inner {
     }
 
     /// The deck's newest settings this agent knows of, with their revision.
-    /// Once they exist, no policy is written with a deck host they do not
-    /// allow (review R19-1, audit A18-4).
+    /// A policy made once they are known names no deck host they do not allow
+    /// (review R19-1, audit A18-4); one already being written may (audit
+    /// A19-3).
     fn newest(&self) -> Option<(u64, NetworkSettings)> {
         let in_force = self.in_force.deck().map(|(at, deck)| (at, deck.clone()));
         match &self.newest {
@@ -758,12 +763,13 @@ impl NetState {
     /// The deck's part is its newest settings when they fit, and otherwise
     /// what is left of the settings in force once every host the newest do
     /// not allow is taken out ([`crate::substrate::egress::narrowed`]). No
-    /// older settings are written as they were, so a host taken out of the
-    /// deck's network never comes back (review R19-1, audit A18-4), and an
-    /// unconfirmed write is followed by the newest (review R19-2). For the
-    /// agent's own role, or a narrower one, what is left of its own settings
-    /// follows, and then as much of them as fits, so a restart that adds no
-    /// host and a put-back are not refused for the rule limit.
+    /// older settings are taken as they were, so what is made here names no
+    /// host the newest known then took out of the deck's network (review
+    /// R19-1, audit A18-4), and an unconfirmed write is followed by the newest
+    /// (review R19-2). For the agent's own role, or a narrower one, what is
+    /// left of its own settings follows, and then as much of them as fits, so
+    /// a restart that adds no host and a put-back are not refused for the rule
+    /// limit.
     fn target<'a>(
         inner: &Inner,
         policy: Option<&dyn NetworkPolicy>,
@@ -859,7 +865,6 @@ impl NetState {
             }
             // None fits: the write is refused, naming the newest.
             let taken = taken.unwrap_or(0);
-            passed = None;
             if taken > 0
                 && let Some((revision, network)) = &newest
                 && let Some(why) = refusal(&decks[0].1)
@@ -876,6 +881,11 @@ impl NetState {
                     change.deck = Some(network.clone());
                 }
                 inputs.set_deck(revision, &network);
+            }
+            // The newest settings are in after all; a message that did not
+            // bring them leaves what was said of them (review R20-3).
+            if inputs.deck() == newest.as_ref().map(|(at, deck)| (*at, deck)) {
+                passed = None;
             }
         }
         Target {
@@ -2401,6 +2411,35 @@ mod writer_tests {
         );
         assert!(!net.allow_list().contains(&"gone.example.com".to_string()));
         assert!(net.note().unwrap().contains("change 1"));
+    }
+
+    /// Scenario: an agent's policy has room for two rules and its role takes one. Change 1 of the deck's network names two sites, which do not fit, and a person allows `a1.example.com` for the agent. Made into one policy in either order, the two leave change 1 reported as missing; a later change 2, which fits, then clears that when it comes last and not when it comes first. (Review R20-3.)
+    #[spec("substrate/net/014")]
+    #[test]
+    fn net_014_a_change_left_out_is_reported_whatever_follows_it() {
+        let recorder = Recorder::new(&[], &["r1.example.com"], Some(2));
+        let change = |revision: u64, hosts: &str| Op::Deck {
+            revision,
+            network: deck(hosts),
+            host: None,
+        };
+        let allow = || Op::Agent("a1.example.com".into());
+        let wide = || change(1, "d1.example.com,d2.example.com");
+        let passed = |ops: &[Op]| {
+            let mut inner = Inner::default();
+            inner.in_force.role = vec!["r1.example.com".into()];
+            inner.in_force.deck = Some(deck(""));
+            inner.settled = inner.in_force.clone();
+            NetState::target(&inner, Some(&recorder), ops)
+                .passed
+                .map(|missed| missed.revision)
+        };
+        assert_eq!(passed(&[wide()]), Some(1));
+        assert_eq!(passed(&[allow(), wide()]), Some(1));
+        assert_eq!(passed(&[wide(), allow()]), Some(1));
+        assert_eq!(passed(&[wide(), change(2, "d1.example.com")]), None);
+        assert_eq!(passed(&[change(2, "d1.example.com"), wide()]), None);
+        assert_eq!(passed(&[allow()]), None);
     }
 
     /// Scenario: the person takes `kept.example.com` out of the deck's network; the cluster takes the change and its answer is lost. The deck writes the agent's network again from the settings as they stand, so the site stays out, the card's notes go, and no write puts the site back. (Review R19-2.)
