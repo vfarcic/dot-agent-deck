@@ -1010,7 +1010,7 @@ mod tests {
         assert_eq!(agent_argv(&spec(None)), vec!["/bin/sh"]);
     }
 
-    /// Scenario: the agent host starts an agent as another user, with a stand-in `setpriv` that records the environment it is given and then runs what follows it (Qodo 4897902688). The role named `TEAM_REGION`, and the start also carries a loader variable. `setpriv`, which runs as root in an actor, is given neither, nor any other variable of the agent's; the agent gets them all. The agent's work directory holds programs of its own named `setpriv` and `env`, and neither is run.
+    /// Scenario: the agent host starts an agent as another user, with a stand-in `setpriv` that records the options and the environment it is given and then runs what follows them (Qodo 4897902688). `setpriv` is asked for that user's uid, gid and groups. The role named `TEAM_REGION`, and the start also carries a loader variable. `setpriv`, which runs as root in an actor, is given neither, nor any other variable of the agent's; the agent gets them all. The agent's work directory holds programs of its own named `setpriv` and `env`, and neither is run.
     #[spec("substrate/creds/007")]
     #[test]
     fn creds_007_the_launcher_is_given_none_of_the_agents_variables() {
@@ -1028,8 +1028,9 @@ mod tests {
         script(
             &at("bin/setpriv"),
             &format!(
-                "/usr/bin/env >{}\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"",
-                at("launcher").display()
+                "/usr/bin/env >{}\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do printf '%s\\n' \"$1\" >>{}; shift; done\nshift\nexec \"$@\"",
+                at("launcher").display(),
+                at("options").display()
             ),
         );
         script(
@@ -1067,6 +1068,11 @@ mod tests {
         let given = |file: &str| std::fs::read_to_string(at(file)).unwrap_or_default();
         let launcher = given("launcher");
         assert!(!launcher.is_empty(), "the stand-in setpriv ran");
+        assert_eq!(
+            given("options").lines().collect::<Vec<_>>(),
+            ["--reuid=4242", "--regid=4242", "--init-groups"],
+            "setpriv drops to the agent's uid, gid and groups"
+        );
         for name in ["TEAM_REGION", "LD_LIBRARY_PATH", "DOT_AGENT_DECK", "HOME"] {
             assert!(
                 !launcher.lines().any(|line| line.starts_with(name)),
