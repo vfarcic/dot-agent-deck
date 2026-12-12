@@ -882,8 +882,7 @@ async fn watch_drop_link(host: Arc<Host>) {
             host.drop_link();
         }
         // PRD #2662 M5a: refusals the stub would have counted.
-        if let Ok(names) = std::fs::read_to_string(&blocked_file) {
-            let _ = std::fs::remove_file(&blocked_file);
+        if let Some(names) = take_refused(&blocked_file) {
             for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
                 host.net.refused(name, crate::agent_link::frame::unix_now());
             }
@@ -908,6 +907,17 @@ async fn watch_drop_link(host: Arc<Host>) {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+/// Read and remove [`E2E_NET_BLOCKED_FILE`]. A test creates the file empty and
+/// then writes it, so an empty one is left for the next look.
+#[cfg(any(test, feature = "e2e"))]
+fn take_refused(file: &std::path::Path) -> Option<String> {
+    let names = std::fs::read_to_string(file)
+        .ok()
+        .filter(|n| !n.is_empty())?;
+    let _ = std::fs::remove_file(file);
+    Some(names)
 }
 
 /// In an `e2e` build: how long to hold each answer to the daemon's mode
@@ -1198,6 +1208,20 @@ mod tests {
         assert_eq!(host_state(false, false), HostState::Empty);
         assert_eq!(host_state(true, true), HostState::Running);
         assert_eq!(host_state(false, true), HostState::Exited);
+    }
+
+    /// The e2e seam's file is created empty and then written: a read between
+    /// the two leaves it for its writer instead of removing the names unread.
+    #[test]
+    fn an_empty_refusals_file_is_left_for_its_writer() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(E2E_NET_BLOCKED_FILE);
+        let mut file = std::fs::File::create(&path).unwrap();
+        assert_eq!(take_refused(&path), None);
+        file.write_all(b"docs.example.com\n").unwrap();
+        assert_eq!(take_refused(&path).as_deref(), Some("docs.example.com\n"));
+        assert!(!path.exists());
     }
 
     /// Scenario: An agent opens as many hook connections as the host serves at once and keeps them open, then opens two on the attach socket. The first takes the one slot the attach socket's listener already held and is refused (no daemon is attached); the second waits in the socket's backlog instead of being taken past the shared budget, and is taken as soon as one hook connection closes.
