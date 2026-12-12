@@ -2036,7 +2036,7 @@ pub const AUTO_RESTORE_OLD_PROCESS_UNKNOWN: &str = "The deck cannot tell whether
 /// in Interrupted work when the automatic restore came to it.
 pub const AUTO_RESTORE_REASON_NO_LONGER_LISTED: &str = "no-longer-listed";
 /// Issue #2780: why such an agent was not brought back, and what to do.
-pub const AUTO_RESTORE_NO_LONGER_LISTED: &str = "It was no longer listed in Interrupted work when the deck came to bring it back, because it was dismissed, reclaimed or restored by hand in the meantime. If it is not running, start it again yourself in its folder.";
+pub const AUTO_RESTORE_NO_LONGER_LISTED: &str = "It was no longer listed in Interrupted work when the deck came to bring it back, for example because it was dismissed in the meantime. If it is not running, start it again yourself in its folder.";
 /// A restart's forecast for an agent that comes back with its conversation.
 pub const FORECAST_CONVERSATION: &str = "back with its conversation, waiting for you";
 /// A restart's forecast for an agent that starts over.

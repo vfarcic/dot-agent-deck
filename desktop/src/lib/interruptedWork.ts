@@ -741,7 +741,7 @@ export const AUTO_RESTORE_COMMAND_PROMPT = "The agent's command gives it a task 
 /** An agent the deck would start over without knowing its old process is gone (audit A4). */
 export const AUTO_RESTORE_OLD_PROCESS_UNKNOWN = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
 /** Issue #2780: an agent whose item was no longer listed when the automatic restore came to it. */
-export const AUTO_RESTORE_NO_LONGER_LISTED = "It was no longer listed in Interrupted work when the deck came to bring it back, because it was dismissed, reclaimed or restored by hand in the meantime. If it is not running, start it again yourself in its folder.";
+export const AUTO_RESTORE_NO_LONGER_LISTED = "It was no longer listed in Interrupted work when the deck came to bring it back, for example because it was dismissed in the meantime. If it is not running, start it again yourself in its folder.";
 /**
  * A client's start the deck refuses while it brings that agent back itself.
  *

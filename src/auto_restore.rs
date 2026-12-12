@@ -57,7 +57,8 @@
 //! **Not dismissed from under it** (issue #2780,
 //! [`AutoRestore::still_bringing_back`]). While planning, and while running
 //! for the agents it claimed and has no outcome for yet, a person's dismissal
-//! or reclaim of their item is refused `being-restored`: the restore reads
+//! or reclaim of their item, or a reclaim of a worktree holding one of their
+//! folders, is refused `being-restored`: the restore reads
 //! the list again before it starts each item, and an item dismissed
 //! meanwhile would leave its agents out. An agent left out that way all the
 //! same reads `no-longer-listed`.
@@ -283,6 +284,9 @@ struct Inner {
     file: Option<RunFile>,
     stopped: bool,
     guarded: Vec<Guarded>,
+    /// Issue #2780: each claimed attempt's folder, canonical, for a reclaim
+    /// that would remove it ([`AutoRestore::still_bringing_back`]).
+    claimed_folders: Vec<(String, PathBuf)>,
     /// Review R7: the agents this start brought back, by successor agent id,
     /// and what a client's start of the same agent would look like.
     successors: Vec<(String, Guarded)>,
@@ -550,25 +554,36 @@ impl AutoRestore {
         self.lock().status.as_ref().map(|status| status.phase)
     }
 
-    /// A test's own status, as a start in that phase would publish it.
+    /// A test's own status and claimed folders, as a start in that phase
+    /// would publish them.
     #[cfg(test)]
-    pub(crate) fn set_status_for_test(&self, status: AutoRestoreStatus) {
-        self.lock().status = Some(status);
+    pub(crate) fn set_status_for_test(
+        &self,
+        status: AutoRestoreStatus,
+        claimed_folders: Vec<(String, PathBuf)>,
+    ) {
+        let mut inner = self.lock();
+        inner.status = Some(status);
+        inner.claimed_folders = claimed_folders;
     }
 
     /// Issue #2780: what this start's automatic restore may still bring
-    /// back, so a person's dismissal or reclaim does not take an item from
-    /// under it. Waits while it plans, at most [`PLAN_WAIT`], as a client's
-    /// start does ([`Self::admit`]).
-    pub async fn still_bringing_back(&self) -> BringingBack {
-        let deadline = tokio::time::Instant::now() + PLAN_WAIT;
-        while self.phase() == Some(AutoRestorePhase::Planning)
-            && tokio::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+    /// back, so a person's dismissal or reclaim does not take an item, or a
+    /// folder, from under it. It does not wait for the plan (PR #2785
+    /// review): while planning it may bring back anything, and the person's
+    /// request is refused at once rather than held past its client's bound.
+    pub fn still_bringing_back(&self) -> BringingBack {
         let inner = self.lock();
-        bringing_back(inner.status.as_ref())
+        let mut bringing = bringing_back(inner.status.as_ref());
+        if let BringingBack::These { attempts, folders } = &mut bringing {
+            *folders = inner
+                .claimed_folders
+                .iter()
+                .filter(|(attempt, _)| attempts.contains(attempt))
+                .map(|(_, folder)| folder.clone())
+                .collect();
+        }
+        bringing
     }
 }
 
@@ -577,9 +592,13 @@ impl AutoRestore {
 pub enum BringingBack {
     /// Its plan is not known yet: it may bring back any item.
     Unknown,
-    /// The attempts its plan claimed that have no outcome yet; none once it
+    /// The attempts its plan claimed that have no outcome yet, and the
+    /// canonical folders of those whose folder it could read; none once it
     /// settled, held or was switched off.
-    These(HashSet<String>),
+    These {
+        attempts: HashSet<String>,
+        folders: Vec<PathBuf>,
+    },
 }
 
 impl BringingBack {
@@ -587,20 +606,36 @@ impl BringingBack {
     pub fn holds(&self, item: &crate::interrupted_work::InterruptedItem) -> bool {
         match self {
             BringingBack::Unknown => true,
-            BringingBack::These(attempts) => item
+            BringingBack::These { attempts, .. } => item
                 .agents
                 .iter()
                 .any(|agent| attempts.contains(agent.attempt.as_str())),
         }
     }
+
+    /// PR #2785 review: whether the restore may still start an agent in
+    /// `dir` (canonical) or a folder inside it, whichever item that agent is
+    /// of: a reclaim removes the whole directory.
+    pub fn holds_folder(&self, dir: &Path) -> bool {
+        match self {
+            BringingBack::Unknown => true,
+            BringingBack::These { folders, .. } => {
+                folders.iter().any(|folder| folder.starts_with(dir))
+            }
+        }
+    }
 }
 
-/// [`AutoRestore::still_bringing_back`] from its status. A daemon that has
+/// [`AutoRestore::still_bringing_back`] from its status, folders aside. A daemon that has
 /// not started its automatic restore (`None`: no work journal, or a request
 /// in the moment before it starts) holds nothing.
 fn bringing_back(status: Option<&AutoRestoreStatus>) -> BringingBack {
+    let none = || BringingBack::These {
+        attempts: HashSet::new(),
+        folders: Vec::new(),
+    };
     let Some(status) = status else {
-        return BringingBack::These(HashSet::new());
+        return none();
     };
     match status.phase {
         AutoRestorePhase::Planning => BringingBack::Unknown,
@@ -610,16 +645,17 @@ fn bringing_back(status: Option<&AutoRestoreStatus>) -> BringingBack {
                 .iter()
                 .map(|outcome| outcome.attempt.as_str())
                 .collect();
-            BringingBack::These(
-                status
+            BringingBack::These {
+                attempts: status
                     .claimed
                     .iter()
                     .filter(|attempt| !handled.contains(attempt.as_str()))
                     .cloned()
                     .collect(),
-            )
+                folders: Vec::new(),
+            }
         }
-        _ => BringingBack::These(HashSet::new()),
+        _ => none(),
     }
 }
 
@@ -2042,8 +2078,14 @@ async fn run(
         .unwrap_or(false)
     };
     let mut guarded: Vec<Guarded> = Vec::new();
+    let mut claimed_folders: Vec<(String, PathBuf)> = Vec::new();
     for agent in items.iter().flat_map(|item| item.agents.iter()) {
-        guarded.extend(agent.guarded().await);
+        if let Some(target) = agent.guarded().await {
+            if let Some(folder) = &target.canonical {
+                claimed_folders.push((agent.attempt.to_string(), folder.clone()));
+            }
+            guarded.push(target);
+        }
     }
     {
         let mut inner = registry.auto_restore().lock();
@@ -2058,6 +2100,7 @@ async fn run(
             status.decided_runs = Some(Vec::new());
         } else {
             inner.guarded = guarded;
+            inner.claimed_folders = claimed_folders;
         }
         inner.status = Some(status);
     }
@@ -3017,13 +3060,15 @@ mod tests {
 
     /// Scenario: issue #2780. While the restart's restore plans, any item may
     /// be brought back; while it runs, the agents it claimed and has not
-    /// handled yet are; once it settled, held or was switched off, and in a
-    /// daemon that never started one, none is.
+    /// handled yet are, and a directory holding one of their folders is
+    /// held; once it settled, held or was switched off, and in a daemon that
+    /// never started one, none is.
     #[spec("journal/restore/287")]
     #[test]
     fn journal_restore_287_what_the_restart_restore_is_still_bringing_back() {
-        let these = |attempts: &[&str]| {
-            BringingBack::These(attempts.iter().map(|a| a.to_string()).collect())
+        let these = |attempts: &[&str]| BringingBack::These {
+            attempts: attempts.iter().map(|a| a.to_string()).collect(),
+            folders: Vec::new(),
         };
         assert_eq!(bringing_back(None), these(&[]));
         assert_eq!(
@@ -3038,6 +3083,23 @@ mod tests {
             ))),
             these(&["r/1", "r/3"])
         );
+        // PR #2785 review: the folders of the pending attempts, for a
+        // reclaim of a worktree that holds one, whichever item it is of.
+        let auto = AutoRestore::default();
+        auto.set_status_for_test(
+            status_in(AutoRestorePhase::Running, &["r/1", "r/2"], &["r/2"]),
+            vec![
+                ("r/1".into(), PathBuf::from("/w/a/sub")),
+                ("r/2".into(), PathBuf::from("/w/b")),
+            ],
+        );
+        let pending = auto.still_bringing_back();
+        assert!(pending.holds_folder(Path::new("/w/a")));
+        assert!(pending.holds_folder(Path::new("/w/a/sub")));
+        assert!(!pending.holds_folder(Path::new("/w/a/sub/deeper")));
+        assert!(!pending.holds_folder(Path::new("/w/b")), "handled already");
+        assert!(!pending.holds_folder(Path::new("/w/ab")));
+        assert!(BringingBack::Unknown.holds_folder(Path::new("/anything")));
         for phase in [
             AutoRestorePhase::Settled,
             AutoRestorePhase::Held,

@@ -795,13 +795,10 @@ async fn reclaim_with(
         outcome
     };
     // Issue #2780: nor is a worktree the restart's own restore is about to
-    // start agents in.
-    if registry
-        .auto_restore()
-        .still_bringing_back()
-        .await
-        .holds(&item)
-    {
+    // start agents in, this item's or (PR #2785 review) another's whose
+    // folder is inside it.
+    let bringing = registry.auto_restore().still_bringing_back();
+    if bringing.holds(&item) || bringing.holds_folder(&worktree) {
         return refuse(RefusalReason::BeingRestored);
     }
 
@@ -992,7 +989,7 @@ pub async fn dismiss(
     }
     // Issue #2780: an item the restart's own restore is still bringing back
     // is not the person's to dismiss yet; its agents come back first.
-    let bringing = registry.auto_restore().still_bringing_back().await;
+    let bringing = registry.auto_restore().still_bringing_back();
     let answer = blocking(registry, move |journal, retained| {
         let Ok(snap) = snapshot(&journal, retained.as_deref()) else {
             return refused(RefusalReason::Unreadable);
