@@ -17,14 +17,14 @@ const SENTINEL: &str = "substrate-team-haiku-2662-e4b7c9.txt";
 const NONCE: &str = "SUBSTRATE_TEAM_HAIKU_E4B7C9";
 const TURN: Duration = Duration::from_secs(180);
 
-/// Scenario: Attach the TUI to a local shell orchestrator and a configured Substrate worker hosted over the direct link, using the developer's scratch OAuth login and interactive Claude Haiku. Delegate a directive to write a unique sentinel and report work-done with a descriptive summary rather than the file's nonce; the worker's pane and card show Substrate, Claude visibly works and returns to Idle, and the orchestrator reads the correlated report. No cluster or API key is used.
+/// Scenario: Attach the TUI to a local shell orchestrator and a configured Substrate worker hosted over the direct link, using the developer's scratch OAuth login and interactive Claude Haiku. Delegate a directive to write a unique sentinel, read its content during the turn, and receive work-done with a descriptive summary rather than the file's nonce; the worker's pane and card show Substrate, Claude visibly works and returns to Idle, and the orchestrator reads the correlated report. No cluster or API key is used.
 #[spec("substrate/live/002")]
 #[test]
 fn live_002_mixed_team_direct_host_haiku_delegate_and_work_done() {
     haiku_delegate(false);
 }
 
-/// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. A local orchestrator delegates a directive that wakes Haiku to write a unique sentinel and report correlated work-done with a descriptive summary rather than the file's nonce. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
+/// Scenario: Run interactive Claude Haiku on the direct host with the stand-in suspend, let it finish a short turn and leave its pane undrawn until its card says asleep and its host remains suspended for several seconds. A local orchestrator delegates a directive that wakes Haiku to write a unique sentinel, whose content is read during the turn, and report correlated work-done with a descriptive summary rather than the file's nonce. Focus the worker to see Working followed by Idle, and read the report in the orchestrator's terminal.
 // Linux only, as `tests/e2e_substrate_sleep.rs` is: the stand-in host
 // reads its process table from `/proc`.
 #[cfg(target_os = "linux")]
@@ -166,6 +166,11 @@ fn haiku_delegate(sleepy: bool) {
         );
         team::badge(&deck, "worker", true, "Claude Code");
     }
+    // Observe the task's result before waiting for Idle: Haiku can clean up
+    // the sentinel alongside its report after work-done, before the turn ends.
+    // The stream boundary above still captures the full visible status order.
+    common::wait_for_file_trimmed_eq(&deck.workdir().join(sentinel), nonce, TURN)
+        .expect("real Haiku must write the uniquely named sentinel");
     assert!(
         common::wait_until(TURN, || {
             let stream = deck.stream_text();
@@ -181,14 +186,12 @@ fn haiku_delegate(sleepy: bool) {
                 && team::messages(&deck, "orchestrator")
                     .iter()
                     // A valid human-readable report can paraphrase the task.
-                    // Its provenance correlates it; the file below pins the nonce.
+                    // Its provenance correlates it; the file above pins the nonce.
                     .any(|m| m["provenance"]["task_id"] == task_id)
         }),
         "real Claude must visibly work, return to Idle and report work-done:\n{}",
         deck.snapshot_grid()
     );
-    common::wait_for_file_trimmed_eq(&deck.workdir().join(sentinel), nonce, team::LIMIT)
-        .expect("real Haiku must write the uniquely named sentinel");
     // Review R5-10: exactly one report for the task, and nothing of it left
     // waiting for the worker (a batch delivered twice across the sleep would
     // show as a second report or a copy still queued).
