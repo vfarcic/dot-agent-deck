@@ -24,6 +24,9 @@ pub const ALLOW_DECK: &str = "Allow on this deck";
 pub const ROLE_HINT: &str =
     "To allow it for the role, add it to the role's network in .dot-agent-deck.toml.";
 
+/// What an allow pressed with no host chosen says.
+pub const CHOOSE_FIRST: &str = "Choose a site first.";
+
 /// What a key or a click asks of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
@@ -42,7 +45,10 @@ pub(super) struct BlockedDialog {
     /// Audit A12-1, A12-2: what the deck could not put in force for the
     /// agent's network ([`crate::agent_pty::PlacementView::network_note`]).
     pub(super) note: Option<String>,
-    pub(super) selected: usize,
+    /// The host chosen, by name (Qodo 4896924963): the list is sorted by the
+    /// latest refusal, so a row's number names another host from one frame to
+    /// the next. `None` when nothing is chosen.
+    pub(super) selected: Option<String>,
     /// What the last allow ended with, or that one is under way; `true`
     /// for a failure.
     pub(super) status: Option<(String, bool)>,
@@ -52,18 +58,35 @@ pub(super) struct BlockedDialog {
     rx: mpsc::Receiver<(String, AllowScope, Result<(), String>)>,
 }
 
+impl BlockedDialog {
+    /// The chosen host's row, while the list still has it.
+    fn row(&self) -> Option<usize> {
+        let chosen = self.selected.as_deref()?;
+        self.hosts.iter().position(|h| h.host == chosen)
+    }
+
+    /// Drop a choice the list no longer has: the next allow asks for a new
+    /// one rather than taking the row that moved up.
+    fn settle_choice(&mut self) {
+        if self.row().is_none() {
+            self.selected = None;
+        }
+    }
+}
+
 /// Open the list for `pane_id`'s agent, when it runs in Substrate.
 pub(super) fn open(ui: &mut UiState, snapshot: &AppState, pane_id: &str) -> bool {
     let Some((agent_id, placement)) = snapshot.pane_placements.get(pane_id) else {
         return false;
     };
     let (tx, rx) = mpsc::channel();
+    let hosts = placement.blocked.clone().unwrap_or_default();
     ui.blocked = Some(BlockedDialog {
         pane_id: pane_id.to_string(),
         agent_id: agent_id.clone(),
-        hosts: placement.blocked.clone().unwrap_or_default(),
+        selected: hosts.first().map(|h| h.host.clone()),
+        hosts,
         note: placement.network_note.clone(),
-        selected: 0,
         status: None,
         busy: false,
         link: ui.substrate.link.clone(),
@@ -83,10 +106,13 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
     if let Some((agent_id, placement)) = snapshot.pane_placements.get(&dialog.pane_id) {
         // Review R11-8: a pane restarted while the list is open runs a new
         // agent; an allow goes to the agent the pane runs now.
-        dialog.agent_id.clone_from(agent_id);
+        if dialog.agent_id != *agent_id {
+            dialog.agent_id.clone_from(agent_id);
+            dialog.selected = None;
+        }
         dialog.hosts = placement.blocked.clone().unwrap_or_default();
         dialog.note.clone_from(&placement.network_note);
-        dialog.selected = dialog.selected.min(dialog.hosts.len().saturating_sub(1));
+        dialog.settle_choice();
     }
     while let Ok((host, scope, result)) = dialog.rx.try_recv() {
         dialog.busy = false;
@@ -95,7 +121,7 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
                 dialog.hosts.retain(|h| {
                     !crate::substrate::egress::allowed_by(std::slice::from_ref(&host), &h.host)
                 });
-                dialog.selected = dialog.selected.min(dialog.hosts.len().saturating_sub(1));
+                dialog.settle_choice();
                 (allowed_words(&host, scope), false)
             }
             Err(why) => (refused_words(&host, &why), true),
@@ -149,13 +175,14 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     };
     let scope = match press {
         Press::Up => {
-            dialog.selected = dialog.selected.saturating_sub(1);
+            let row = dialog.row().map_or(0, |row| row.saturating_sub(1));
+            dialog.selected = dialog.hosts.get(row).map(|h| h.host.clone());
             return;
         }
         Press::Down => {
-            if dialog.selected + 1 < dialog.hosts.len() {
-                dialog.selected += 1;
-            }
+            let row = dialog.row().map_or(0, |row| row + 1);
+            let row = row.min(dialog.hosts.len().saturating_sub(1));
+            dialog.selected = dialog.hosts.get(row).map(|h| h.host.clone());
             return;
         }
         Press::Close => {
@@ -171,7 +198,10 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     if dialog.busy {
         return;
     }
-    let Some(host) = dialog.hosts.get(dialog.selected).map(|h| h.host.clone()) else {
+    let Some(host) = dialog.row().map(|row| dialog.hosts[row].host.clone()) else {
+        if !dialog.hosts.is_empty() {
+            dialog.status = Some((CHOOSE_FIRST.to_string(), true));
+        }
         return;
     };
     let Some(link) = dialog.link.clone() else {
@@ -247,6 +277,7 @@ pub(super) fn body(dialog: &BlockedDialog, now: u64, width: usize) -> Vec<(Strin
             false,
         ));
     }
+    let chosen = dialog.row();
     for (i, host) in dialog.hosts.iter().enumerate() {
         let times = if host.count == 1 {
             "1 time".to_string()
@@ -256,11 +287,11 @@ pub(super) fn body(dialog: &BlockedDialog, now: u64, width: usize) -> Vec<(Strin
         rows.push((
             format!(
                 "{} {}  {times}, last {}",
-                if i == dialog.selected { ">" } else { " " },
+                if Some(i) == chosen { ">" } else { " " },
                 host.host,
                 ago(host.last, now)
             ),
-            i == dialog.selected,
+            Some(i) == chosen,
         ));
     }
     rows.push((String::new(), false));
@@ -321,7 +352,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
         Paragraph::new(lines),
         Rect::new(inner.x, inner.y, inner.width, body_height),
     );
-    let can_allow = !dialog.hosts.is_empty() && !dialog.busy;
+    let can_allow = dialog.row().is_some() && !dialog.busy;
     let buttons = [
         Button::new(
             ALLOW_AGENT,
@@ -536,6 +567,82 @@ mod tests {
         assert!(
             flat.contains(note),
             "every word is shown, in order: {screen}"
+        );
+    }
+
+    fn placed_at(hosts: &[(&str, u64)]) -> crate::agent_pty::PlacementView {
+        let mut view = placement(&[]);
+        view.blocked = Some(
+            hosts
+                .iter()
+                .map(|(host, last)| BlockedView {
+                    host: (*host).to_string(),
+                    count: 1,
+                    last: *last,
+                })
+                .collect(),
+        );
+        view
+    }
+
+    /// The row the list marks as chosen, if any.
+    fn marked(ui: &UiState) -> Option<String> {
+        let dialog = ui.blocked.as_ref().expect("open");
+        body(dialog, 100, 70)
+            .into_iter()
+            .find(|(_, selected)| *selected)
+            .map(|(row, _)| row)
+    }
+
+    /// Scenario: the Blocked hosts list is open with docs.rs chosen when the agent looks up evil.example.com, which the deck lists first (Qodo 4896924963). docs.rs stays the chosen row, so the next allow is for it. When docs.rs leaves the list, no row is chosen and an allow says to choose one first rather than taking the row that moved up; choosing again works. A list that follows its pane to a restarted agent starts with nothing chosen.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_the_choice_is_a_host_not_a_row() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        let mut show = |ui: &mut UiState, agent: &str, hosts: &[(&str, u64)]| {
+            app.pane_placements
+                .insert("p".into(), (agent.into(), placed_at(hosts)));
+            if ui.blocked.is_none() {
+                assert!(open(ui, &app, "p"));
+            }
+            drain(ui, &app);
+        };
+        show(&mut ui, "1", &[("docs.rs", 20), ("pypi.org", 10)]);
+        assert!(marked(&ui).unwrap().contains("docs.rs"));
+        show(
+            &mut ui,
+            "1",
+            &[("evil.example.com", 30), ("docs.rs", 20), ("pypi.org", 10)],
+        );
+        assert!(
+            marked(&ui).unwrap().contains("docs.rs"),
+            "{:?}",
+            marked(&ui)
+        );
+
+        show(&mut ui, "1", &[("evil.example.com", 30), ("pypi.org", 10)]);
+        assert_eq!(
+            marked(&ui),
+            None,
+            "the choice is not handed to another host"
+        );
+        press(&mut ui, Press::AllowDeck);
+        let dialog = ui.blocked.as_ref().expect("open");
+        assert!(!dialog.busy);
+        assert_eq!(dialog.status, Some((CHOOSE_FIRST.to_string(), true)));
+        press(&mut ui, Press::Down);
+        assert!(marked(&ui).unwrap().contains("evil.example.com"));
+        press(&mut ui, Press::Down);
+        assert!(marked(&ui).unwrap().contains("pypi.org"));
+        press(&mut ui, Press::Up);
+        assert!(marked(&ui).unwrap().contains("evil.example.com"));
+
+        show(&mut ui, "2", &[("evil.example.com", 30)]);
+        assert_eq!(
+            marked(&ui),
+            None,
+            "another agent's choice is not carried over"
         );
     }
 }
