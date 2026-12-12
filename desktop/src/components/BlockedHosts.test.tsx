@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
 import { blockedHostsFromDto, blockedLineOf, DEFAULT_DESKTOP_SETTINGS, networkNoteFromDto, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "../lib/bridge";
 import { dispatchVoiceAction, VOICE_ACTIONS, type VoiceDispatchContext, type VoiceOverviewContext } from "../lib/voiceActions";
@@ -16,7 +16,9 @@ import type { AgentCardEntry } from "../types";
 import { AgentCardsDeckBody } from "./AgentCardsGrid";
 import { AgentOverview, BLOCKED_NONE, BLOCKED_SEVERAL, cardBlocked } from "./AgentOverview";
 
-const now = Math.floor(Date.now() / 1000);
+const now = Date.UTC(2026, 11, 12) / 1000;
+beforeEach(() => { vi.spyOn(Date, "now").mockReturnValue(now * 1000); });
+afterEach(() => { vi.restoreAllMocks(); });
 const PYPI: BlockedHost = { host: "pypi.org", count: 3, last: now - 40 };
 const DOCS: BlockedHost = { host: "docs.example.com", count: 1, last: now - 300 };
 
@@ -64,7 +66,7 @@ async function shown(hosts: BlockedHost[]) {
 const AGENT = { deckId: "deck-a", agentId: "1", incarnation: "process-a" };
 
 describe("substrate/net/005: blocked hosts in the desktop", () => {
-  /** Scenario: the deck lists a Substrate agent whose network refused PyPI and a docs site (PRD #2662 M5a, substrate/net/005). Its dashboard row shows "Blocked: pypi.org (+1 more)", the TUI card's words; clicking the line opens the list with each host's count, the role hint and the two allows; Allow on this deck sends a deck-wide allow, and Allow for this agent, with the second host picked, allows that host for the agent alone. */
+  /** Scenario: the deck lists a Substrate agent whose network refused PyPI and a docs site (PRD #2662 M5a, substrate/net/005), at a fixed clock time so the rendered ages do not depend on the machine's load. Its dashboard row shows "Blocked: pypi.org (+1 more)", the TUI card's words; clicking the line opens the list with each host's count, the role hint and the two allows; Allow on this deck sends a deck-wide allow, and Allow for this agent, with the second host picked, allows that host for the agent alone. */
   it("shows the line, opens the list and allows for the agent or the deck", async () => {
     const { allow } = await shown([PYPI, DOCS]);
     expect(screen.getByTestId("overview-blocked-line")).toHaveTextContent("Blocked: pypi.org (+1 more)");
