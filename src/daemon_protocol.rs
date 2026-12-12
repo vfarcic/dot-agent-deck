@@ -9724,6 +9724,18 @@ async fn handle_connection(
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
+            // PRD #2662 M5b (review R23-5): a restart already committed
+            // refuses this stop below anyway; refused first, so the agents'
+            // last save is not spent on it.
+            if restart.restart_committed() {
+                warn!("StopDaemon refused: the daemon already committed to a restart");
+                let resp = AttachResponse::err(
+                    crate::daemon_restart::STOP_REFUSED_RESTART_COMMITTED.to_string(),
+                );
+                drop(admission);
+                write_resp(&mut stream, &resp).await?;
+                return Ok(());
+            }
             // PRD #2662 M5b: what the agents in Substrate did goes to their
             // projects before their sandboxes go. Before the stop is claimed,
             // so a restart that commits meanwhile still wins.

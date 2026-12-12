@@ -307,6 +307,11 @@ impl Monitor {
         checked?;
         if launch.try_sleep_since(mark) {
             Ok(())
+        } else if launch.work_in_flight() {
+            // PRD #2662 M5b: its work is brought back before it sleeps.
+            Err(Awake::Unknown(
+                "the agent's work is being saved before it sleeps",
+            ))
         } else {
             Err(Awake::Unknown(
                 "something happened for the agent while the deck decided",

@@ -23,7 +23,7 @@ If the checkout fails, the agent does not start, and its pane shows git's reason
 
 ### The size limit
 
-The commits sent with a start, and the work that comes back in one save, can each take up to 256 MiB. A start past that is refused. When the agent's uncommitted changes do not fit, its commits are saved without them, and the card says so; when its commits alone do not fit, the card says the work is not saved. Push the commits, or raise the limit with the `checkout.max_bundle` setting:
+The commits sent with a start, and the work that comes back in one save, can each take up to 256 MiB. A start past that is refused. When the agent's uncommitted changes do not fit, its commits are saved without them, and the card says so; when its commits alone do not fit, the card says the work is not saved. A save of more than a million git objects is refused as well, and so is one that git takes more than five minutes to read into your repository; the card says which. Push the commits, or raise the size limit with the `checkout.max_bundle` setting:
 
 ```bash
 dot-agent-deck substrate set checkout.max_bundle 512Mi
@@ -31,7 +31,7 @@ dot-agent-deck substrate set checkout.max_bundle 512Mi
 
 ## Where the agent's work goes
 
-The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, and when the agent exits or you stop it. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
+The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, before the agent goes to sleep, and when the agent exits or you stop it. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
 
 Your branches, your files and your index do not change. The work is kept under names of its own:
 
@@ -50,7 +50,7 @@ dot-agent-deck pane work <pane>
 dot-agent-deck pane work <pane> --fetch
 ```
 
-`--fetch` wakes a sleeping agent. `--json` prints the same for a script. In the desktop app, say "save the agent's work". Only you can ask for it: run from an agent's pane, the command is refused.
+`--fetch` wakes a sleeping agent, unless all of its work was saved when it went to sleep. `--json` prints the same for a script. In the desktop app, say "save the agent's work". Only you can ask for it: run from an agent's pane, the command is refused.
 
 Then use the work with git, from your repository:
 
@@ -63,7 +63,7 @@ The agent can also push and open a pull request itself from its sandbox, when th
 
 ### Deleting saved work
 
-The deck keeps saved work when the agent stops, crashes or is closed. Only `wip` goes away by itself, once the agent has committed or dropped those changes. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
+The deck keeps saved work when the agent stops, crashes or is closed. It removes two names by itself: `wip`, once the agent has committed or dropped those changes, and `replaced/<commit>`. That one holds the last commit of a branch whose name the agent gave to another branch, such as `a` once it has `a/b`, which git cannot keep beside it; it goes once a saved branch includes that commit. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
 
 ```bash
 git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pane>/ | git update-ref --stdin
@@ -76,6 +76,13 @@ Closing an agent, or its whole orchestration, saves its work first, which can ta
 ## What survives a crash
 
 - **The agent's sandbox is lost** (it crashed, or the cluster removed it): everything up to the last save is in your repository. The last line of the pane says up to when, and under which name.
-- **The deck's daemon stops or restarts:** its agents in Substrate stop and their sandboxes are deleted. `dot-agent-deck remote upgrade`, and **Upgrade** and **Replace daemon** in the desktop app, save the agents' work first, which can take up to 8 seconds, and then name each agent whose last work was lost. `dot-agent-deck daemon stop --force` and `daemon restart --force`, and the restart the TUI offers when its version differs from the daemon's, do not save: run `dot-agent-deck pane work <pane> --fetch` for each agent first, or what it did since the time on its card is lost.
+- **The deck's daemon stops or restarts:** its agents in Substrate stop and their sandboxes are deleted. These save the agents' work first, which can take up to 8 seconds, and then name each agent whose last work was lost:
+  - `dot-agent-deck daemon stop` and `daemon restart` without `--force`, and `dot-agent-deck remote upgrade`.
+  - In the TUI, **Upgrade all daemons** (`U`).
+  - In the desktop app, **Stop daemon**, **Upgrade**, **Upgrade all** and **Replace daemon**.
+
+  An agent that is asleep with all of its work saved is not woken for it. These do not save, so run `dot-agent-deck pane work <pane> --fetch` for each agent first, or what it did since the time on its card is lost:
+  - `dot-agent-deck daemon stop --force` and `daemon restart --force`.
+  - In the TUI, **Stop** in the dialog `Ctrl+C` opens, and the restart the TUI offers when its version differs from the daemon's, unless that daemon runs as a service.
 
 To go on from saved work, merge or check out the saved name, then start a new agent in the same directory.

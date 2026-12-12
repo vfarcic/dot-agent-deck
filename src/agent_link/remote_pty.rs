@@ -528,7 +528,9 @@ impl RemoteLaunch {
 
     /// PRD #2662 M4: ask the link to put the host to sleep, once its
     /// connection is idle. `false` when it cannot (no sleeper, not
-    /// connected, already sleeping or asked).
+    /// connected, already sleeping or asked). PRD #2662 M5b: `false` too
+    /// while the agent's work is asked for first, which it then is; asked
+    /// again once that return ended, it is taken.
     pub fn try_sleep(&self) -> bool {
         self.live_session()
             .is_some_and(|s| s.core.ask_sleep(s.core.activity_mark()))
@@ -1048,6 +1050,11 @@ struct SleepState {
     asked_epoch: Option<u64>,
     /// A wake arrived while the host was falling asleep or asleep.
     wake_asked: bool,
+    /// PRD #2662 M5b (audit A23-1, review R23-3): the agent's work was all
+    /// kept when its suspend began, at the activity count the sleep was
+    /// decided at. Nothing changes it while the agent sleeps, so a save
+    /// meanwhile needs no wake ([`work::Admitted::Kept`]).
+    work_kept: bool,
     /// Before this, a [`WakeTrigger::Delivery`] does not retry a failed wake.
     retry_at: Option<std::time::Instant>,
     /// The wait the next failed wake sets.
@@ -1078,6 +1085,7 @@ impl Default for SleepState {
             phase: SleepPhase::Awake,
             asked_epoch: None,
             wake_asked: false,
+            work_kept: false,
             retry_at: None,
             retry_wait: WAKE_RETRY_FIRST,
             delivery_pending: false,
@@ -1641,6 +1649,16 @@ impl Core {
             if self.activity_mark() != mark {
                 return false;
             }
+            // PRD #2662 M5b (review R23-3): the agent's work is asked for
+            // first, so whether it is all kept is known while it sleeps; the
+            // sleep is decided again once that return ended.
+            if let Some(work) = &self.work
+                && work.save_before_sleep(mark)
+            {
+                drop(sleep);
+                work.ask();
+                return false;
+            }
             sleep.phase = SleepPhase::Asked;
             sleep.asked_epoch = Some(mark);
             sleep.wake_asked = false;
@@ -1809,6 +1827,10 @@ impl Core {
             match self.sleeper.clone() {
                 Some(sleeper) if quiet && sleep.phase == SleepPhase::Asked => {
                     sleep.phase = SleepPhase::Suspending;
+                    sleep.work_kept = self
+                        .work
+                        .as_ref()
+                        .is_some_and(|work| work.all_kept(self.activity_mark()));
                     sleeper
                 }
                 _ => {

@@ -825,6 +825,14 @@ impl RestartControl {
         true
     }
 
+    /// Whether the restart was already committed, when [`Self::claim_stop`]
+    /// refuses: a stop asks this first, before work that is wasted on a
+    /// daemon that restarts anyway (review R23-5). Not a claim: a restart can
+    /// still commit before one is made.
+    pub fn restart_committed(&self) -> bool {
+        matches!(self.state().decision, Decision::CommittedRestart { .. })
+    }
+
     /// Claim a stop of this daemon, pending until [`StopTicket::confirm`];
     /// dropping the ticket unconfirmed withdraws exactly this claim. `None`
     /// when the restart was already committed
@@ -2070,6 +2078,23 @@ mod tests {
         );
         assert_eq!(stopped.take_successor_plan(), SuccessorPlan::Nothing);
         drop(pending);
+    }
+
+    /// Scenario: a stop asks whether a restart is committed before it saves
+    /// the agents' work (review R23-5). It is not before the successor plan is
+    /// taken, and is after; asking claims nothing.
+    #[test]
+    fn restart_committed_says_what_a_stop_claim_would_refuse() {
+        let control = RestartControl::default();
+        assert!(!control.restart_committed());
+        assert!(control.mark_accepted(Some(PathBuf::from("/x/dot-agent-deck"))));
+        assert!(!control.restart_committed());
+        assert_eq!(
+            control.take_successor_plan(),
+            SuccessorPlan::Spawn(PathBuf::from("/x/dot-agent-deck"))
+        );
+        assert!(control.restart_committed());
+        assert!(control.claim_stop().is_none());
     }
 
     /// Scenario: the daemon decided to exit without a successor, and a stop

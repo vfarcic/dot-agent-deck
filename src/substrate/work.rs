@@ -475,6 +475,44 @@ pub(crate) fn mib(bytes: u64) -> String {
     format!("{} MiB", bytes.div_ceil(1 << 20))
 }
 
+/// PRD #2662 M5b (audit A23-2): what ends the git commands run on one
+/// thread, beside each command's own limit: its owner going away (the
+/// agent's pane closed) and a deadline for all of them together.
+#[derive(Debug, Clone)]
+pub struct Bound {
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub until: std::time::Instant,
+}
+
+thread_local! {
+    /// The [`Bound`] of the git commands this thread runs now ([`within`]).
+    static BOUND: std::cell::RefCell<Option<Bound>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What a git command whose owner went away says.
+pub const STOPPED: &str = "the agent's pane closed, so the deck stopped reading its work back";
+
+/// How often a git command under a [`Bound`] looks at whether its owner went
+/// away.
+const STOP_TICK: Duration = Duration::from_millis(100);
+
+/// Run `f` with every git command it runs on this thread under `bound`: one
+/// started once the owner went away is not run, one running then is
+/// stopped, and none runs past `until`.
+pub fn within<T>(bound: &Bound, f: impl FnOnce() -> T) -> T {
+    /// The bound before, back however `f` ends.
+    struct Restore(Option<Bound>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            BOUND.with(|b| *b.borrow_mut() = before);
+        }
+    }
+    let before = BOUND.with(|b| b.borrow_mut().replace(bound.clone()));
+    let _restore = Restore(before);
+    f()
+}
+
 /// How one git command ended.
 pub(super) enum Ran {
     Done {
@@ -509,6 +547,26 @@ pub(super) fn run_git(
     let mut shown = named.next().copied().unwrap_or_default();
     while shown == "-c" {
         shown = named.nth(1).copied().unwrap_or_default();
+    }
+    let bound = BOUND.with(|b| b.borrow().clone());
+    let stopped = || {
+        bound
+            .as_ref()
+            .is_some_and(|b| b.stop.load(Ordering::SeqCst))
+    };
+    if stopped() {
+        return Err(STOPPED.into());
+    }
+    // The bound's deadline, when it comes first.
+    let left = bound
+        .as_ref()
+        .map(|b| b.until.saturating_duration_since(std::time::Instant::now()));
+    let by_bound = left.is_some_and(|left| left < limit);
+    let limit = left.map_or(limit, |left| left.min(limit));
+    if limit.is_zero() {
+        return Err(format!(
+            "git {shown} on the deck's machine took longer than it had"
+        ));
     }
     let mut command = crate::git_env::git_at(dir);
     command
@@ -566,23 +624,51 @@ pub(super) fn run_git(
             String::from_utf8_lossy(&kept).trim().to_string()
         });
         let deadline = std::time::Instant::now() + limit;
-        let mut late = false;
-        for _ in 0..2 {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            late = wait.recv_timeout(left).is_err();
+        let (mut late, mut halted, mut ended) = (false, false, 0);
+        // Both pipes at their end, or a reason to stop git first.
+        while ended < 2 {
             // A reader that gave up leaves git blocked on its full pipe.
-            if late || too_large.load(Ordering::SeqCst) {
+            if too_large.load(Ordering::SeqCst) {
                 break;
             }
+            if stopped() {
+                halted = true;
+                break;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                late = true;
+                break;
+            }
+            let tick = if bound.is_some() {
+                left.min(STOP_TICK)
+            } else {
+                left
+            };
+            match wait.recv_timeout(tick) {
+                Ok(()) => ended += 1,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
-        if late || too_large.load(Ordering::SeqCst) {
+        if late || halted || too_large.load(Ordering::SeqCst) {
             stop(&mut child);
         }
-        (reader.join(), errors.join(), late)
+        (reader.join(), errors.join(), (late, halted))
     });
+    let (late, halted) = late;
     let status = child.wait().map_err(|e| format!("git {shown}: {e}"))?;
     if too_large.load(Ordering::SeqCst) {
         return Ok(Ran::TooLarge);
+    }
+    if halted {
+        return Err(STOPPED.into());
+    }
+    if late && by_bound {
+        return Err(format!(
+            "git {shown} on the deck's machine took longer than the {} s it had left",
+            limit.as_secs()
+        ));
     }
     if late {
         return Err(format!(
@@ -1023,5 +1109,62 @@ mod tests {
         assert_eq!(none(&plain), NoCheckout::NotGit);
         git(&plain, &root, &["init", "-q"]);
         assert_eq!(none(&plain), NoCheckout::NoCommit);
+    }
+
+    /// Git that waits for input which never comes, under `bound`, with a
+    /// limit of its own far longer than the test: how it ended, and when.
+    fn waiting_git(bound: &Bound) -> (Result<Ran, String>, std::time::Duration) {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (dir, _) = repo(&root, "project");
+        let (input, _held) = std::io::pipe().unwrap();
+        let began = std::time::Instant::now();
+        let ran = within(bound, || {
+            run_git(
+                &dir,
+                &["index-pack", "--stdin"],
+                input.into(),
+                &mut Vec::new(),
+                1 << 20,
+                std::time::Duration::from_secs(300),
+            )
+        });
+        (ran, began.elapsed())
+    }
+
+    /// Scenario: Git reads an agent's work back for a pane, and the pane closes while git waits. Git is stopped within a second, and a git command started for that pane afterwards is not run.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_git_reading_an_agents_work_ends_when_its_pane_closes() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let bound = Bound {
+            stop: std::sync::Arc::clone(&stop),
+            until: std::time::Instant::now() + std::time::Duration::from_secs(300),
+        };
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let (ran, took) = waiting_git(&bound);
+        closing.join().unwrap();
+        let why = ran.err().expect("it was stopped");
+        assert!(why.contains("closed"), "{why}");
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        let (again, took) = waiting_git(&bound);
+        assert!(again.is_err() && took < std::time::Duration::from_secs(1));
+    }
+
+    /// Scenario: Git reads an agent's work back with less time left for the whole return than its own command's limit. It is stopped when the return's time is up, and says so.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_git_reading_an_agents_work_shares_the_returns_time() {
+        let bound = Bound {
+            stop: std::sync::Arc::default(),
+            until: std::time::Instant::now() + std::time::Duration::from_millis(500),
+        };
+        let (ran, took) = waiting_git(&bound);
+        let why = ran.err().expect("it ran out of time");
+        assert!(why.contains("took longer"), "{why}");
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
     }
 }

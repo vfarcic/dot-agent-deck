@@ -1037,4 +1037,83 @@ mod tests {
         assert!(named("main") && named("x/y") && !named("wip"), "{refs:?}");
         assert!(refs.iter().any(|r| r.commit == replaced), "{refs:?}");
     }
+
+    /// A return of the agent's commit of three files into `repo`, ready to
+    /// keep: what it says, its bundle, what the host was told the deck has,
+    /// and the prefix.
+    fn three_files(root: &Path) -> (PathBuf, Returned, PathBuf, Vec<String>, String) {
+        let (repo, work, at, seed) = with_agent(root);
+        for file in ["x.txt", "y.txt", "z.txt"] {
+            std::fs::write(at.join(file), file).unwrap();
+        }
+        git(&at, root, &["add", "-A"]);
+        git(&at, root, &["commit", "-q", "-m", "three"]);
+        let prefix = saved_work::prefix_for(&repo, "p").unwrap();
+        let have = vec![seed];
+        let (returned, bundle) = answer(&work, root, &have, DEFAULT_MAX_BUNDLE).unwrap();
+        (repo, returned, bundle.unwrap(), have, prefix)
+    }
+
+    /// Scenario: An agent's work comes back with more git objects than the deck reads back at once, or with a pack larger than the limit it was sent under. Either is refused with why, and no ref of the agent's moves.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_return_past_the_limits_is_refused_with_why() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, returned, bundle, have, prefix) = three_files(&root);
+        let before = git(&repo, &root, &["for-each-ref"]);
+        let limits = |bytes, objects| saved_work::Limits { bytes, objects };
+        let why = saved_work::keep_within(
+            &repo,
+            &prefix,
+            &returned,
+            Some(&bundle),
+            &have,
+            limits(DEFAULT_MAX_BUNDLE, 2),
+        )
+        .unwrap_err();
+        assert!(why.contains("objects"), "{why}");
+        assert_eq!(git(&repo, &root, &["for-each-ref"]), before);
+        let why = saved_work::keep_within(
+            &repo,
+            &prefix,
+            &returned,
+            Some(&bundle),
+            &have,
+            limits(64, saved_work::MAX_OBJECTS),
+        )
+        .unwrap_err();
+        assert!(why.contains("checkout.max_bundle"), "{why}");
+        assert_eq!(git(&repo, &root, &["for-each-ref"]), before);
+        saved_work::keep_within(
+            &repo,
+            &prefix,
+            &returned,
+            Some(&bundle),
+            &have,
+            limits(DEFAULT_MAX_BUNDLE, saved_work::MAX_OBJECTS),
+        )
+        .unwrap();
+        assert_ne!(git(&repo, &root, &["for-each-ref"]), before, "control");
+    }
+
+    /// Scenario: The agent's pane closes while its work is being read into the person's repository. Nothing more is read, and no ref of the agent's moves.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_work_read_back_for_a_pane_that_closed_moves_no_ref() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, returned, bundle, have, prefix) = three_files(&root);
+        let before = git(&repo, &root, &["for-each-ref"]);
+        let bound = crate::substrate::work::Bound {
+            stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            until: std::time::Instant::now() + std::time::Duration::from_secs(300),
+        };
+        let kept = crate::substrate::work::within(&bound, || {
+            saved_work::keep(&repo, &prefix, &returned, Some(&bundle), &have)
+        });
+        let why = kept.unwrap_err();
+        assert!(why.contains("closed"), "{why}");
+        assert_eq!(git(&repo, &root, &["for-each-ref"]), before);
+    }
 }

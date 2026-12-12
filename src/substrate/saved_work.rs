@@ -7,8 +7,10 @@
 //! name is one git takes ([`branch_name_ok`]), the refs written are named here
 //! and are under the agent's prefix ([`Refs`]), git checks each object, only
 //! the refs the answer announces are read from its bundle, and a commit the
-//! answer says the deck has already must be one it does. The refs move in one
-//! transaction, so a save that fails leaves the one before it as it was.
+//! answer says the deck has already must be one it does. The refs a save
+//! means to move, it moves in one transaction, and a save that fails loses
+//! no commit the one before it kept; a name in the way of a new branch may
+//! have moved to `replaced/<commit>` by then ([`set`]).
 //! Nothing here touches the person's branches, work tree or index.
 
 use std::collections::{HashMap, HashSet};
@@ -247,6 +249,39 @@ fn is_commit(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The most git objects one return may bring: what git reads back is
+/// bounded by its count as well as its packed bytes, which a pack of small
+/// objects says little about. A pack of a million small objects took git
+/// 1.5 s and 144 MB on a developer's machine (`docs/develop/agent-link.md`),
+/// far inside [`IMPORT_LIMIT`].
+pub const MAX_OBJECTS: u32 = 1_000_000;
+
+/// The longest one return may take to be read into the repository, all of
+/// its git commands together.
+pub const IMPORT_LIMIT: Duration = Duration::from_secs(300);
+
+/// What one return may bring into the repository.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Its pack's bytes (`checkout.max_bundle`).
+    pub bytes: u64,
+    pub objects: u32,
+}
+
+/// [`keep`], with what is read into the repository within `limits`: a pack
+/// of more objects is refused before git reads it, and one of more bytes by
+/// git itself (`index-pack --max-input-size`).
+pub fn keep_within(
+    repo: &Path,
+    prefix: &str,
+    returned: &Returned,
+    bundle: Option<&Path>,
+    have: &[String],
+    limits: Limits,
+) -> Result<Vec<SavedRef>, String> {
+    keep_in(repo, prefix, returned, bundle, have, limits)
+}
+
 /// Keep what `returned` says, with its `bundle`, under `prefix` in `repo`;
 /// `have` is what the host was told the deck has. Answers the refs then
 /// there. A branch the agent deleted stays.
@@ -256,6 +291,21 @@ pub fn keep(
     returned: &Returned,
     bundle: Option<&Path>,
     have: &[String],
+) -> Result<Vec<SavedRef>, String> {
+    let limits = Limits {
+        bytes: u64::MAX,
+        objects: MAX_OBJECTS,
+    };
+    keep_in(repo, prefix, returned, bundle, have, limits)
+}
+
+fn keep_in(
+    repo: &Path,
+    prefix: &str,
+    returned: &Returned,
+    bundle: Option<&Path>,
+    have: &[String],
+    limits: Limits,
 ) -> Result<Vec<SavedRef>, String> {
     if returned.branches.len() > MAX_BRANCHES {
         return Err(format!(
@@ -279,7 +329,7 @@ pub fn keep(
         return Err("the agent's host named something that is not a commit".into());
     }
     let bundled = match bundle {
-        Some(bundle) => take(repo, &refs, bundle)?,
+        Some(bundle) => take(repo, &refs, bundle, limits)?,
         None => HashSet::new(),
     };
     let have: Vec<&str> = have.iter().map(String::as_str).collect();
@@ -308,7 +358,12 @@ pub fn keep(
 
 /// Read `bundle` into the repository, without naming anything in it: the
 /// names of `refs` it held.
-fn take(repo: &Path, refs: &[(String, &str)], bundle: &Path) -> Result<HashSet<String>, String> {
+fn take(
+    repo: &Path,
+    refs: &[(String, &str)],
+    bundle: &Path,
+    limits: Limits,
+) -> Result<HashSet<String>, String> {
     let path = bundle.to_string_lossy().into_owned();
     let heads = read(repo, &["bundle", "list-heads", &path])?
         .ok_or("the agent's host sent something that is not a git bundle")?;
@@ -321,7 +376,7 @@ fn take(repo: &Path, refs: &[(String, &str)], bundle: &Path) -> Result<HashSet<S
         }
         held.insert(name.to_string());
     }
-    check_objects(repo, bundle)?;
+    check_objects(repo, bundle, limits)?;
     // Reads nothing new from the bundle: it answers whether all its commits
     // build on is here. Hooks are off, as in every git command of the deck's
     // (`crate::git_env`), and each name is one `keep` checked.
@@ -349,9 +404,9 @@ fn take(repo: &Path, refs: &[(String, &str)], bundle: &Path) -> Result<HashSet<S
 /// Add the objects of `bundle` to the repository, each one checked by git; one
 /// it finds malformed keeps all of them out. Not left to `git fetch`, which
 /// reads a bundle without checking its objects before git 2.46, whatever
-/// `fetch.fsckObjects` says.
-fn check_objects(repo: &Path, bundle: &Path) -> Result<(), String> {
-    use std::io::{BufRead as _, Seek as _};
+/// `fetch.fsckObjects` says. A pack past `limits` is refused.
+fn check_objects(repo: &Path, bundle: &Path, limits: Limits) -> Result<(), String> {
+    use std::io::{BufRead as _, Read as _, Seek as _};
     let failed = |e: std::io::Error| format!("the agent's work could not be read back: {e}");
     let mut file = std::io::BufReader::new(std::fs::File::open(bundle).map_err(failed)?);
     // Its refs end with an empty line, and the pack follows.
@@ -368,14 +423,42 @@ fn check_objects(repo: &Path, bundle: &Path) -> Result<(), String> {
     // The child reads from where this handle is.
     let mut file = file.into_inner();
     file.seek(std::io::SeekFrom::Start(pack)).map_err(failed)?;
-    let args = [
+    // A pack begins with `PACK`, its version and how many objects it has.
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header).map_err(failed)?;
+    if &header[..4] != b"PACK" {
+        return Err("the agent's host sent something that is not a git bundle".into());
+    }
+    let objects = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    if objects > limits.objects {
+        return Err(format!(
+            "the agent's work is {objects} git objects, more than the {} the deck reads back \
+             at once",
+            limits.objects
+        ));
+    }
+    file.seek(std::io::SeekFrom::Start(pack)).map_err(failed)?;
+    let most = format!("--max-input-size={}", limits.bytes);
+    let mut args = vec![
         "index-pack",
         "--stdin",
         "--fix-thin",
         // Old commits of real projects have these, and they harm nothing.
         "--strict=zeroPaddedFilemode=ignore,badTimezone=ignore,missingSpaceBeforeDate=ignore",
     ];
-    done(repo, &args, file.into(), FETCH_LIMIT)
+    if limits.bytes < u64::MAX {
+        args.push(&most);
+    }
+    done(repo, &args, file.into(), FETCH_LIMIT).map_err(|why| {
+        if why.contains("maximum allowed size") {
+            format!(
+                "the agent's work is over the limit of {} (checkout.max_bundle)",
+                super::work::mib(limits.bytes)
+            )
+        } else {
+            why
+        }
+    })
 }
 
 /// Whether the repository has `commit` and all it builds on: it is one of
@@ -396,14 +479,15 @@ fn has(repo: &Path, commit: &str, have: &[&str]) -> Result<bool, String> {
 }
 
 /// Make the refs under `prefix` say `wanted`, in one transaction, so a save
-/// that fails leaves them as they were. The uncommitted changes' ref goes
+/// that fails there moves none of them. The uncommitted changes' ref goes
 /// when there are none any more, unless they were `left_out`.
 ///
 /// A branch `a` the agent deleted is in the way of its new `a/b`, and the
 /// other way round: git keeps no two such refs, and does not trade one for the
-/// other in one transaction. So the old one is moved first, to
-/// [`REPLACED`]`/<its commit>`, where it stays unless what is wanted builds
-/// on it.
+/// other in one transaction. So the old one is moved first, in a transaction
+/// of its own, to [`REPLACED`]`/<its commit>`, where it stays unless what is
+/// wanted builds on it: a save that fails after that keeps the commit under
+/// that name, not its old one (audit A23-5).
 fn set(
     repo: &Path,
     prefix: &str,

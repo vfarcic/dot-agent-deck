@@ -390,9 +390,10 @@ fn work_004_the_new_agent_form_says_what_stays_behind() {
 }
 
 /// Two shell agents in Substrate, each on a repository of its own and in the
-/// middle of a turn: `work-kept` has an uncommitted file nobody saved yet, and
-/// the checkout of `work-lost` is broken, so its work cannot come back. The
-/// two repositories.
+/// middle of a turn: `work-kept` had its work saved, and then a program it
+/// runs wrote a file without printing anything, which nobody saved yet; the
+/// checkout of `work-lost` is broken, so its work cannot come back. The two
+/// repositories.
 fn two_agents_mid_turn(rt: &tokio::runtime::Runtime, deck: &common::TuiDeck) -> (PathBuf, PathBuf) {
     let [fine, broken] = [("work-kept", "draft"), ("work-lost", "broken")].map(|(pane, name)| {
         let project = project(deck, name);
@@ -403,7 +404,11 @@ fn two_agents_mid_turn(rt: &tokio::runtime::Runtime, deck: &common::TuiDeck) -> 
             LIMIT
         ));
         let line = match name {
-            "draft" => "echo draft > draft.txt",
+            // Audit A23-1: written once the saved work is, by a program that
+            // prints nothing, so the link sees nothing happen.
+            "draft" => {
+                "echo early > early.txt; (while [ ! -e \"$HOME/go\" ]; do sleep 0.1; done; echo draft > draft.txt; touch \"$HOME/quiet\") </dev/null >/dev/null 2>&1 & :"
+            }
             _ => "mv .git .git-broken",
         };
         let line = format!("{line}; touch \"$HOME/mid-turn\"; sleep 600");
@@ -411,11 +416,22 @@ fn two_agents_mid_turn(rt: &tokio::runtime::Runtime, deck: &common::TuiDeck) -> 
         assert!(common::wait_for_path(&host.join("home/mid-turn"), LIMIT));
         project
     });
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    let saved = rt.block_on(client.fetch_agent_work("work-kept", true));
+    assert!(saved.is_ok(), "{saved:?}");
+    let refs = kept(&fine, "work-kept");
+    let (_, wip) = refs
+        .iter()
+        .find(|(name, _)| name.starts_with("wip"))
+        .unwrap_or_else(|| panic!("saved: {refs:?}"));
+    assert_eq!(git(&fine, &["show", &format!("{wip}:early.txt")]), "early");
+    let home = host_dir(deck, "work-kept").join("home");
+    std::fs::write(home.join("go"), "").unwrap();
+    assert!(common::wait_for_path(&home.join("quiet"), LIMIT));
+    let files = git(&fine, &["ls-tree", "--name-only", wip]);
     assert!(
-        kept(&fine, "work-kept")
-            .iter()
-            .all(|(name, _)| !name.starts_with("wip")),
-        "its file is not saved yet"
+        files.contains("early.txt") && !files.contains("draft.txt"),
+        "its quiet file is not saved yet: {files}"
     );
     (fine, broken)
 }
@@ -431,7 +447,7 @@ fn assert_the_draft_is_kept(project: &Path) {
     );
 }
 
-/// Scenario: Two agents in Substrate (the direct host stand-in) are in the middle of a turn, one with a file nobody saved yet and one whose checkout is broken. Stop the daemon over its socket with force, as the desktop app's forced Stop does. The daemon stops, the first agent's file is in its repository, and the answer names the second one, and only it, with the work that was lost.
+/// Scenario: Two agents in Substrate (the direct host stand-in) are in the middle of a turn, one whose work was saved before a program it runs quietly wrote a file nobody saved yet, and one whose checkout is broken. Stop the daemon over its socket with force, as the desktop app's forced Stop does. The daemon stops, the first agent's file is in its repository, and the answer names the second one, and only it, with the work that was lost.
 #[spec("substrate/work/005")]
 #[test]
 fn work_005_stopping_the_daemon_saves_its_agents_work_first() {
@@ -452,7 +468,7 @@ fn work_005_stopping_the_daemon_saves_its_agents_work_first() {
     assert_the_draft_is_kept(&fine);
 }
 
-/// Scenario: Two agents in Substrate (the direct host stand-in) are in the middle of a turn, one with a file nobody saved yet and one whose checkout is broken. Ask the daemon to restart, and confirm the agents it names. It accepts, the first agent's file is in its repository, and of the agents it stops only the second is said to lose work.
+/// Scenario: Two agents in Substrate (the direct host stand-in) are in the middle of a turn, one whose work was saved before a program it runs quietly wrote a file nobody saved yet, and one whose checkout is broken. Ask the daemon to restart, and confirm the agents it names. It accepts, the first agent's file is in its repository, and of the agents it stops only the second is said to lose work.
 #[spec("substrate/work/006")]
 #[test]
 fn work_006_restarting_the_daemon_saves_its_agents_work_first() {

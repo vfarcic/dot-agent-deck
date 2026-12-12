@@ -443,3 +443,208 @@ fn work_003_a_stop_right_after_a_save_does_not_save_again() {
     assert_eq!(show(&repo, at, "more.txt"), "more");
     pty.child.kill().unwrap();
 }
+
+/// A sleeper for the host of these tests, which stays running: it records
+/// its calls, and a suspend waits while it is held.
+#[derive(Debug)]
+struct HeldSleeper {
+    calls: std::sync::Mutex<Vec<&'static str>>,
+    gate: tokio::sync::Semaphore,
+}
+
+impl HeldSleeper {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+            gate: tokio::sync::Semaphore::new(1 << 20),
+        })
+    }
+
+    fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// Hold every later suspend until [`Self::release`].
+    fn hold(&self) {
+        let open = self.gate.available_permits();
+        self.gate.forget_permits(open);
+    }
+
+    fn release(&self) {
+        self.gate.add_permits(1 << 20);
+    }
+}
+
+impl dot_agent_deck::agent_link::transport::Sleeper for HeldSleeper {
+    fn suspend(
+        &self,
+        _hint: dot_agent_deck::agent_link::transport::SuspendHint,
+    ) -> dot_agent_deck::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("suspend");
+            let _permit = self.gate.acquire().await.expect("the gate stays open");
+            Ok(())
+        })
+    }
+
+    fn resume(&self) -> dot_agent_deck::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push("resume");
+            Ok(())
+        })
+    }
+}
+
+/// Whether `repo` has the ref `name`.
+fn has_ref(repo: &Path, name: &str) -> bool {
+    common::fixture_git(repo, repo.parent().unwrap())
+        .args(["rev-parse", "--verify", "--quiet", name])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// Wait until `path` exists.
+fn wait_for(path: &Path) {
+    let by = Instant::now() + Duration::from_secs(20);
+    while !path.exists() {
+        assert!(Instant::now() < by, "no {}", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Ask `launch` to sleep until it takes the ask.
+fn put_to_sleep(launch: &RemoteLaunch) {
+    let by = Instant::now() + Duration::from_secs(20);
+    while !launch.try_sleep() {
+        assert!(Instant::now() < by, "it never went to sleep");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+const WIP: &str = "refs/dot-agent-deck/substrate/p-work/wip";
+
+/// Scenario: An agent's work is saved, and then a program it runs writes a file without printing anything, so the link sees nothing happen. The deck's last save before it stops asks the agent's sandbox anyway, and the file is in the person's repository afterwards.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_the_last_save_brings_back_what_the_agent_wrote_quietly_after_its_save() {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let launch = host.launch(planned(&repo));
+    let go = host.root.join("go");
+    let mut pty = launch
+        .start(start(&format!(
+            "echo one > one.txt; {COMMIT}; (while [ ! -e {go} ]; do sleep 0.1; done; echo quiet > quiet.txt; touch {go}-done) </dev/null >/dev/null 2>&1 & echo ready-$((40+2)); exec sleep 600",
+            go = go.display()
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut *pty.reader, &mut seen, "ready-42");
+    let rt = runtime();
+    rt.block_on(launch.save_work(Duration::from_secs(60)))
+        .unwrap();
+    assert!(!has_ref(&repo, WIP), "nothing uncommitted yet");
+
+    std::fs::write(&go, "").unwrap();
+    wait_for(&host.root.join("go-done"));
+    let lost = rt.block_on(launch.lost_with_the_deck(Duration::from_secs(8)));
+    assert_eq!(lost, None);
+    assert!(has_ref(&repo, WIP), "the quiet file was not saved");
+    assert_eq!(show(&repo, WIP, "quiet.txt"), "quiet");
+    pty.child.kill().unwrap();
+}
+
+/// Scenario: An agent's work is saved, something is counted for its pane afterwards (as the end of a status hook is), and it is put to sleep. The deck's last save before it stops does not wake it, and answers at once that nothing is lost.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_an_agent_whose_work_was_saved_before_it_slept_is_not_woken_to_save_it() {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let sleeper = HeldSleeper::new();
+    let launch = host
+        .launch(planned(&repo))
+        .with_sleeper(Arc::clone(&sleeper) as _);
+    let mut pty = launch
+        .start(start(&format!(
+            "echo one > one.txt; {COMMIT}; echo ready-$((40+2)); exec sleep 600"
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut *pty.reader, &mut seen, "ready-42");
+    let rt = runtime();
+    rt.block_on(launch.save_work(Duration::from_secs(60)))
+        .unwrap();
+    launch.note_activity();
+    put_to_sleep(&launch);
+    let by = Instant::now() + Duration::from_secs(20);
+    while launch.link_state() != dot_agent_deck::agent_link::remote_pty::LinkState::Asleep {
+        assert!(Instant::now() < by, "{:?}", launch.link_state());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let asked = Instant::now();
+    let lost = rt.block_on(launch.lost_with_the_deck(Duration::from_secs(8)));
+    assert_eq!(lost, None);
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(
+        !sleeper.calls().contains(&"resume"),
+        "it was woken: {:?}",
+        sleeper.calls()
+    );
+    let at = "refs/dot-agent-deck/substrate/p-work/feature/x";
+    assert_eq!(show(&repo, at, "one.txt"), "one");
+    pty.child.kill().unwrap();
+}
+
+/// Scenario: An agent whose last save failed is being put to sleep, and a save is asked while the suspend is still running. The save wakes the agent once the suspend is done and brings its work back, instead of waiting on a sandbox nobody will wake.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_save_asked_while_the_agent_falls_asleep_wakes_it_and_brings_the_work_back() {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let sleeper = HeldSleeper::new();
+    let launch = Arc::new(
+        host.launch(planned(&repo))
+            .with_sleeper(Arc::clone(&sleeper) as _),
+    );
+    let go = host.root.join("go");
+    let mut pty = launch
+        .start(start(&format!(
+            "echo one > one.txt; {COMMIT}; mv .git ../hidden-git; echo ready-$((40+2)); while [ ! -e {go} ]; do sleep 0.1; done; mv ../hidden-git .git; touch {go}-done; exec sleep 600",
+            go = go.display()
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut *pty.reader, &mut seen, "ready-42");
+    let rt = runtime();
+    sleeper.hold();
+    put_to_sleep(&launch);
+    let by = Instant::now() + Duration::from_secs(20);
+    while !sleeper.calls().contains(&"suspend") {
+        assert!(Instant::now() < by, "no suspend: {:?}", sleeper.calls());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(&go, "").unwrap();
+    wait_for(&host.root.join("go-done"));
+
+    let saving = rt.spawn({
+        let launch = Arc::clone(&launch);
+        async move { launch.save_work(Duration::from_secs(20)).await }
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    sleeper.release();
+    assert_eq!(rt.block_on(saving).unwrap(), Ok(()));
+    assert!(
+        sleeper.calls().contains(&"resume"),
+        "it was not woken: {:?}",
+        sleeper.calls()
+    );
+    let at = "refs/dot-agent-deck/substrate/p-work/feature/x";
+    assert_eq!(show(&repo, at, "one.txt"), "one");
+    pty.child.kill().unwrap();
+}

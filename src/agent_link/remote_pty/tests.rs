@@ -4489,3 +4489,48 @@ fn work_003_a_save_counts_for_a_stop_until_the_agent_does_something() {
     core.bump_activity();
     assert!(!work.just_kept(core.activity_mark()));
 }
+
+/// Scenario: A save brings an agent's commits without its uncommitted changes, which are over the limit, and the next save fails. What a stop would lose, and what a stop of the deck lost, say that the commits made since that save are lost too, not only the uncommitted changes.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_a_failed_save_after_one_of_the_commits_alone_says_later_commits_are_lost_too() {
+    use crate::agent_link::frame::{Returned, Sequenced};
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    let work = Arc::clone(link.session.core.work.as_ref().unwrap());
+    let saved = link.save();
+    let whole = answer(link.asked().req);
+    let end = whole.iter().position(|b| *b == b'\n').unwrap();
+    let mut returned: Returned = serde_json::from_slice(&whole[..end]).unwrap();
+    returned.uncommitted_too_large = true;
+    let mut bytes = serde_json::to_vec(&returned).unwrap();
+    bytes.extend(&whole[end..]);
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData { conn: 7, bytes });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    assert!(saved.recv_timeout(SOON).unwrap().is_err(), "commits alone");
+
+    let saved = link.save();
+    let refused = Returned {
+        req: link.asked().req,
+        error: Some("the sandbox broke".into()),
+        ..Returned::default()
+    };
+    let mut bytes = serde_json::to_vec(&refused).unwrap();
+    bytes.push(b'\n');
+    link.says(bundle_out(8));
+    link.says(Sequenced::ConnData { conn: 8, bytes });
+    link.says(Sequenced::ConnEof { conn: 8 });
+    let why = saved.recv_timeout(SOON).unwrap().unwrap_err();
+    assert!(why.contains("the sandbox broke"), "{why}");
+    let lost = work.lost(&why);
+    assert!(
+        lost.contains("commits up to") && lost.contains("commits since"),
+        "{lost}"
+    );
+    let gone = work.lost_for_good(&why);
+    assert!(
+        gone.contains("commits up to") && gone.contains("commits since"),
+        "{gone}"
+    );
+}

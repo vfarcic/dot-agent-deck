@@ -4292,17 +4292,39 @@ async fn run_batch_entries<I, Fut>(
     I: FnMut(CardActionRequest) -> Fut,
     Fut: std::future::Future<Output = CardActionResult>,
 {
+    use futures_util::StreamExt as _;
     let distinct = distinct_batch_entries(entries);
     let requests = batch_requests(request_id, action_id, &distinct);
-    for (target, request) in distinct.into_iter().zip(requests) {
-        let result = invoke_one(request).await;
-        let outcome = execution_outcome(target, result);
+    // PRD #2662 M5b (review R23-7): a close waits for the agent's work to
+    // come back, so closes run side by side, answering in the request's
+    // order; every other action runs one entry after another.
+    let at_once = if matches!(action_id, "close" | "close-keep-worktree") {
+        CLOSES_AT_ONCE
+    } else {
+        1
+    };
+    let targets: Vec<CardBatchEntry> = distinct.into_iter().cloned().collect();
+    let mut answers = futures_util::stream::iter(targets.into_iter().zip(requests))
+        .map(|(target, request): (CardBatchEntry, CardActionRequest)| {
+            let answer = invoke_one(request);
+            async move { (target, answer.await) }
+        })
+        .buffered(at_once);
+    while let Some((target, result)) = answers.next().await {
+        let outcome = execution_outcome(&target, result);
         outcomes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(outcome);
     }
 }
+
+/// How many closes of one batch run at once: each may wait the whole time a
+/// stop gives an agent's work to come back
+/// (`remote_pty::STOP_LIMIT`, 30 s), and a batch of
+/// [`MAX_BATCH_ENTRIES`] then takes four such waits, inside the three minutes
+/// the desktop waits for a batch.
+const CLOSES_AT_ONCE: usize = 64;
 
 /// What an execution whose run was cut short answers: each entry that
 /// answered before, as it answered, and every other entry
@@ -9278,5 +9300,36 @@ mod batch_tests {
         assert_eq!(first.errors, ["new"], "the stale read is not answered");
         let next = store.catalog_from(stamp, || marked(*file.lock().unwrap()));
         assert_eq!(next.errors, ["new"], "nor cached");
+    }
+
+    /// Scenario: Six cards are closed in one batch and each agent's close waits for its work to come back. The closes run side by side, so the batch answers in about the time of one close rather than six, each card's outcome still in the request's order.
+    #[spec::spec("substrate/work/003")]
+    #[tokio::test]
+    async fn work_003_a_batch_of_closes_waits_for_the_agents_work_side_by_side() {
+        let entries: Vec<CardBatchEntry> = (1..=6)
+            .map(|n| CardBatchEntry {
+                action_token: format!("t{n}"),
+                instance_id: INSTANCE.into(),
+                ..target(&format!("p{n}"), &format!("a{n}"))
+            })
+            .collect();
+        let began = tokio::time::Instant::now();
+        let result = execute_batch("batch-close", "close", &entries, |request| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            CardActionResult {
+                request_id: request.request_id.clone(),
+                outcome: "closed".into(),
+                message_id: None,
+                kept_worktree: None,
+                code: None,
+                message: Some(format!("name-{}", request.pane_id)),
+                entry_revision: Some(1),
+            }
+        })
+        .await;
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+        let panes: Vec<&str> = result.entries.iter().map(|e| e.pane_id.as_str()).collect();
+        assert_eq!(panes, ["p1", "p2", "p3", "p4", "p5", "p6"]);
     }
 }
