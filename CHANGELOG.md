@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.52.1] - 2026-12-12
+
+### Added
+
+- **Add to a worker's task without restarting it**
+  An orchestrator can now give a worker a correction, an answer to its question or a missing detail for the task it is working on, without the worker losing its agent, its conversation or its work. This works for every worker, including one whose role is `clear = true`, where any delegate used to start a fresh agent.
+  The orchestrator runs `dot-agent-deck delegate --to <role> --addendum --task-file <path>` (or `--task <text>`). The worker reads the addendum as a message from the orchestrator naming the task it adds to, and still sends one `work-done` for the task and the addendum together. The addendum is refused, with nothing sent, when the worker owes no `work-done` for a task from this orchestrator, or when the agent that took the task has exited or been replaced. A deck daemon older than this release is sent nothing, and the command says the daemon cannot take addenda. The orchestrator's instructions and its "worker is waiting for input" notice now name `--addendum` as the way to add to a task in progress; `--supersede` still abandons a task and replaces it.
+  See [Delegation and messages → Adding to a task in progress](https://deck.devopstoolkit.ai/docs/orchestration-delegation.md#adding-to-a-task-in-progress).
+- **Fleet: a page your dispatcher designs for what is happening now**
+  In the desktop app's Fleet view (experimental), your dispatcher can now send a page it designed in HTML for the situation, such as a release day with the decisions waiting on you, the merge queue in order and the units at work, instead of a view built from the deck's fixed parts. The page uses the app's colours and follows its light or dark theme, and is sized to its content with the **Message the dispatcher** box docked under it.
+  A button on the page shows the exact text it sends when you point at it or tab to it, and pressing it sends that text to the dispatcher the way any Fleet press goes. Under the page you see how the press is doing: **Sending**, then **Waiting** and why, **Delivered**, or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this**. A link on the page opens its web page in your browser. A new desktop app asks dispatchers for a page by default (`dot-agent-deck fleet catalog --catalog-version 3`); the page's own buttons are not reached by voice.
+  See [Fleet View → A page designed for the situation](https://deck.devopstoolkit.ai/docs/fleet-view.md#a-page-designed-for-the-situation).
+
+### Fixed
+
+- **Fleet: Enter sends a message to the dispatcher**
+  In the desktop app's Fleet view, **Enter** in the **Message the dispatcher** box now sends the message, as **Send** does, and **Shift+Enter** adds a new line; a line under the box says so. Enter while an input method is composing text, or in an empty box, sends nothing.
+  See [Fleet View → Message the dispatcher](https://deck.devopstoolkit.ai/docs/fleet-view.md#message-the-dispatcher).
+- **A Fleet message no longer waits forever when the deck can't check the dispatcher's input box**
+  A message or button press sent from Fleet no longer gets stuck on "the deck can't check that its input box is empty", for example after you resize the dispatcher's pane. The deck now keeps checking the box, and types the press in as soon as a check finds the box empty.
+  If the deck still can't check the box after two minutes, it sends the press to the dispatcher's inbox instead of typing it. The line under the box reads **Sending to the dispatcher's inbox…** for a moment and then **sent to its inbox**, and the dispatcher gets the press the next time it takes its messages. Agent card presses that go through the same path are handled the same way.
+  While the deck is still checking, the line reads "Waiting: the deck can't check yet that its input box is empty, and keeps trying. If it still can't after two minutes, it sends this to the dispatcher's inbox instead." It no longer tells you to clear a box that may already be empty.
+  See [Fleet view → How a press reaches the dispatcher](https://deck.devopstoolkit.ai/docs/fleet-view.md#how-a-press-reaches-the-dispatcher).
+- **Spoken review approvals and Interrupted work actions go to the dialog you were looking at**
+  In the desktop app, a spoken "approve project commands" no longer approves a project commands review that replaced the one on screen while you spoke. Before, if another review took its place while your words were still being transcribed, the approval could go to the new review, whose commands you never saw; now nothing is approved and the app says the review changed. Spoken actions in the **Interrupted work** dialog, such as "dismiss the first one", "reclaim fix-login" or "restore the agent", are held to the dialog the same way: if another daemon's dialog opened, or the list or the selected row changed while you spoke, nothing runs and the app tells you, so you can look again and repeat it.
+  What your own spoken command changes does not get in the way of the next one. "dismiss the first one" followed by "dismiss the second one", "show interrupted work" followed by "dismiss the first one" after the list has refreshed, and "approve project commands" followed by "open settings" keep working when you speak after the change appears.
+  See [Voice commands → Interrupted work](https://deck.devopstoolkit.ai/docs/desktop/voice-commands.md#interrupted-work).
+- **Every interrupted team member comes back after a restart**
+  A team that had run many delegations before a daemon restart, such as an upgrade, now gets every member back that the deck said would come back. Before, the orchestrator and some roles came back while others, though they had a recorded conversation and the restart prompt promised them back, stayed stopped and lost their place.
+  Interrupted work no longer hides interrupted agents either. An item lists the agents the restart interrupted first, so on an item with more than 16 agents, **Restore** in the desktop app, `s` in the TUI and `dot-agent-deck interrupted show` still offer them, and the line under the list now says how many more agents are not shown, rather than calling them older items.
+  See [Interrupted work](https://deck.devopstoolkit.ai/docs/interrupted-work.md).
+
+### Miscellaneous
+
+- **Experimental Desktop Screens Removed**
+  The desktop app no longer has the **Daemons** screen, the **Projects**, **Orchestrations** and **Agent Profiles** panels, or the agent pane's **Diff**, **Checks**, **Delegations** and **Artifacts** tabs. All of them were available only with the `experimental` flag on, so the app looks the same as before with the flag off: the Dashboard, with an agent's pane opening over it, and Settings. With the flag on, the Dashboard also offers the Fleet view. Rename an agent, and retry or cancel a waiting deck message, from the TUI. To change a role's command, edit the orchestration's `.dot-agent-deck.toml`.
+
+
+
 ## [0.52.0] - 2026-12-09
 
 ### Changed
