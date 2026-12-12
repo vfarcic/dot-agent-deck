@@ -21890,9 +21890,16 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/006 — `env_passthrough` takes names only, refuses the deck's own and credentials, and is part of what is approved.
 - **Layer:** fast unit (`src/substrate/actor_env.rs`, `src/project_trust.rs`, `src/trust_prompt.rs`).
 - **Agent:** none.
-- **Asserts:** an ordinary name passes; a name with a value or a space, an empty one, one the deck or the agent's host sets and one named like a credential are refused with the entry and why, and as a config error naming the role; the list is inherited and overridden through `extends`, changes the digest an approval is kept under, and is shown in the review.
+- **Asserts:** an ordinary name passes; a name with a value or a space, an empty one, one the deck or the agent's host sets, one that makes a program run other code (a loader's, a shell's, an interpreter's, any `GIT_*` but the commit identity) and one named like a credential are refused with the entry and why, and as a config error naming the role; the list is inherited and overridden through `extends`, changes the digest an approval is kept under, and is shown in the review.
 - **Does not assert:** every name or value that holds a credential being recognised; what keeps the rest out is `substrate/creds/005`'s allow-list.
 - **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/007 — The program that drops the agent host's rights is given none of the agent's variables, and is never one the agent wrote.
+- **Layer:** fast unit (`src/agent_host/agent.rs`), in a real PTY.
+- **Agent:** none; a script in the agent's place, and a stand-in `setpriv` that records its environment.
+- **Asserts:** a start carrying a variable its role names, one holding a space and an `=`, and a loader's: the stand-in `setpriv` gets none of them, nor the deck's own variables or `HOME`, and the agent gets them all and a `SHELL`; programs named `setpriv` and `env` in the agent's work directory are not run.
+- **Does not assert:** a real drop of rights (it needs root; `substrate/kind/001` and `substrate/kind/004` start an agent through the real `setpriv`).
+- **Platform coverage:** mac+linux.
 
 #### substrate/net
 

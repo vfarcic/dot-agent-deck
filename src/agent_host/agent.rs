@@ -467,11 +467,10 @@ fn host_env(host: &Host) -> Vec<(String, String)> {
     ]
 }
 
-/// The agent's argv: the command as a local pane runs it, under `setpriv`
-/// when the host runs the agent as another uid.
-pub(crate) fn agent_argv(spec: &StartSpec, agent_uid: Option<u32>) -> Vec<String> {
+/// The agent's argv: the command as a local pane runs it.
+pub(crate) fn agent_argv(spec: &StartSpec) -> Vec<String> {
     let shell = crate::platform::shell::default_shell(spec.shell.as_deref());
-    let mut argv: Vec<String> = match spec.command.as_deref().map(str::trim) {
+    match spec.command.as_deref().map(str::trim) {
         Some(command) if !command.is_empty() => {
             if crate::platform::shell::command_needs_shell_wrap(command) {
                 vec![
@@ -484,20 +483,11 @@ pub(crate) fn agent_argv(spec: &StartSpec, agent_uid: Option<u32>) -> Vec<String
             }
         }
         _ => vec![shell],
-    };
-    if let Some(uid) = agent_uid {
-        let mut wrapped = vec![
-            "setpriv".to_string(),
-            format!("--reuid={uid}"),
-            format!("--regid={uid}"),
-            "--init-groups".to_string(),
-            "--".to_string(),
-        ];
-        wrapped.append(&mut argv);
-        argv = wrapped;
     }
-    argv
 }
+
+/// The `PATH` used when the host has none.
+pub(super) const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// The agent's environment: a clean base, then `START`'s, then the host's.
 pub(crate) fn agent_env(
@@ -510,11 +500,7 @@ pub(crate) fn agent_env(
         env.retain(|(key, _)| key != k);
         env.push((k.to_string(), v.to_string()));
     };
-    set(
-        "PATH",
-        path.as_deref()
-            .unwrap_or("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
-    );
+    set("PATH", path.as_deref().unwrap_or(SYSTEM_PATH));
     set("TERM", "xterm-256color");
     for (k, v) in &spec.env {
         // `SHELL` is the wrap's choice, never exported (as for a local pane).
@@ -527,6 +513,77 @@ pub(crate) fn agent_env(
         set(k, v);
     }
     env
+}
+
+/// The program `name` in the first directory of the host's own `path` that
+/// has it. Only absolute directories count, and never the agent's work
+/// directory: what this finds is run as the host's user, root in an actor,
+/// and the agent can put a program of any name where it works.
+pub(super) fn host_program(name: &str, path: &str) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|at| {
+            std::fs::metadata(at).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .map(|at| at.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{name} is not in the agent host's PATH ({path})"))
+}
+
+/// The PTY command that starts the agent in `cwd` with the environment
+/// `env`; `path` is the host's own `PATH`.
+///
+/// With an `agent_uid` the host is root, and `setpriv` drops to that uid.
+/// `setpriv` is given none of `env` (Qodo 4897902688): a role names some of
+/// it, and a loader variable naming a library the agent wrote would run that
+/// library as root. `env -i`, which `setpriv` runs already dropped, puts the
+/// environment in place and then runs the agent. The values are on that
+/// `env`'s command line until it does, which another user in the sandbox could
+/// read; there is none but root, and they are the agent's own.
+fn command(
+    spec: &StartSpec,
+    env: Vec<(String, String)>,
+    agent_uid: Option<u32>,
+    cwd: &str,
+    path: &str,
+) -> Result<CommandBuilder, String> {
+    let argv = agent_argv(spec);
+    let mut cmd = match agent_uid {
+        None => {
+            let mut cmd = CommandBuilder::from_argv(argv.iter().map(Into::into).collect());
+            cmd.env_clear();
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            cmd
+        }
+        Some(uid) => {
+            let mut cmd = CommandBuilder::new(host_program("setpriv", path)?);
+            cmd.env_clear();
+            cmd.args([
+                format!("--reuid={uid}"),
+                format!("--regid={uid}"),
+                "--init-groups".to_string(),
+                "--".to_string(),
+                host_program("env", path)?,
+                "-i".to_string(),
+                "--".to_string(),
+                // What the PTY crate sets for a command it starts itself.
+                format!("SHELL={}", cmd.get_shell()),
+            ]);
+            cmd.args(env.iter().map(|(k, v)| format!("{k}={v}")));
+            // `env` would take a program with `=` in its name for one more
+            // variable.
+            if argv[0].contains('=') {
+                cmd.args(["/bin/sh", "-c", "exec \"$0\" \"$@\""]);
+            }
+            cmd.args(argv);
+            cmd
+        }
+    };
+    cmd.cwd(cwd);
+    Ok(cmd)
 }
 
 fn prepare_dirs(host: &Host) -> Result<(), String> {
@@ -687,17 +744,18 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
             pixel_height: 0,
         })
         .map_err(|e| format!("cannot open a PTY: {e}"))?;
-    let argv = agent_argv(spec, host.options.agent_uid);
-    let mut cmd = CommandBuilder::from_argv(argv.iter().map(Into::into).collect());
-    cmd.env_clear();
-    for (k, v) in agent_env(spec, &host_env(host), std::env::var("PATH").ok()) {
-        cmd.env(k, v);
-    }
-    cmd.cwd(running_cwd(host, spec));
+    let path = std::env::var("PATH").unwrap_or_else(|_| SYSTEM_PATH.to_string());
+    let cmd = command(
+        spec,
+        agent_env(spec, &host_env(host), Some(path.clone())),
+        host.options.agent_uid,
+        &running_cwd(host, spec),
+        &path,
+    )?;
     let mut child = pair
         .slave
         .spawn_command(cmd)
-        .map_err(|e| format!("cannot start {:?}: {e}", argv.first()))?;
+        .map_err(|e| format!("cannot start the agent: {e}"))?;
     drop(pair.slave);
     let pgid = child.process_id().map(|pid| pid as i32);
     // First in the log for this generation: no output or exit can be pushed
@@ -940,26 +998,96 @@ mod tests {
         }
     }
 
-    /// A multi-word command runs through the shell, a bare one directly, no
-    /// command is the shell, and another uid is reached through `setpriv`.
+    /// A multi-word command runs through the shell, a bare one directly, and
+    /// no command is the shell.
     #[test]
     fn the_argv_is_built_as_a_local_pane_builds_it() {
-        assert_eq!(agent_argv(&spec(Some("claude")), None), vec!["claude"]);
+        assert_eq!(agent_argv(&spec(Some("claude"))), vec!["claude"]);
         assert_eq!(
-            agent_argv(&spec(Some("claude --model haiku")), None),
+            agent_argv(&spec(Some("claude --model haiku"))),
             vec!["/bin/sh", "-c", "claude --model haiku"]
         );
-        assert_eq!(agent_argv(&spec(None), None), vec!["/bin/sh"]);
-        assert_eq!(
-            agent_argv(&spec(Some("claude")), Some(1000)),
-            vec![
-                "setpriv",
-                "--reuid=1000",
-                "--regid=1000",
-                "--init-groups",
-                "--",
-                "claude"
-            ]
+        assert_eq!(agent_argv(&spec(None)), vec!["/bin/sh"]);
+    }
+
+    /// Scenario: the agent host starts an agent as another user, with a stand-in `setpriv` that records the environment it is given and then runs what follows it (Qodo 4897902688). The role named `TEAM_REGION`, and the start also carries a loader variable. `setpriv`, which runs as root in an actor, is given neither, nor any other variable of the agent's; the agent gets them all. The agent's work directory holds programs of its own named `setpriv` and `env`, and neither is run.
+    #[spec("substrate/creds/007")]
+    #[test]
+    fn creds_007_the_launcher_is_given_none_of_the_agents_variables() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = crate::test_temp::tempdir().expect("a scratch dir");
+        let at = |name: &str| scratch.path().join(name);
+        let script = |path: &std::path::Path, body: &str| {
+            crate::test_isolation::write_script(path, format!("#!/bin/sh\n{body}\n"))
+                .expect("a script");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for dir in ["bin", "work"] {
+            std::fs::create_dir(at(dir)).unwrap();
+        }
+        script(
+            &at("bin/setpriv"),
+            &format!(
+                "/usr/bin/env >{}\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"",
+                at("launcher").display()
+            ),
+        );
+        script(
+            &at("bin/an-agent"),
+            &format!("/usr/bin/env >{}", at("agent").display()),
+        );
+        for name in ["setpriv", "env"] {
+            script(
+                &at("work").join(name),
+                &format!("echo {name} >>{}", at("planted").display()),
+            );
+        }
+        let path = format!("{}:/usr/bin:/bin", at("bin").display());
+        let mut start = spec(Some("an-agent"));
+        start.env.extend([
+            ("TEAM_REGION".to_string(), "eu west=1".to_string()),
+            (
+                "LD_LIBRARY_PATH".to_string(),
+                "/nonexistent-2662".to_string(),
+            ),
+        ]);
+        let env = agent_env(&start, &[], Some(path.clone()));
+        let work = at("work").to_string_lossy().into_owned();
+        let cmd = command(&start, env, Some(4242), &work, &path).expect("a command");
+        let pair = NativePtySystem::default()
+            .openpty(PtySize::default())
+            .expect("a PTY");
+        let mut child = pair.slave.spawn_command(cmd).expect("it starts");
+        let _ = child.wait();
+
+        assert!(
+            !at("planted").exists(),
+            "the agent's own programs are not run"
+        );
+        let given = |file: &str| std::fs::read_to_string(at(file)).unwrap_or_default();
+        let launcher = given("launcher");
+        assert!(!launcher.is_empty(), "the stand-in setpriv ran");
+        for name in ["TEAM_REGION", "LD_LIBRARY_PATH", "DOT_AGENT_DECK", "HOME"] {
+            assert!(
+                !launcher.lines().any(|line| line.starts_with(name)),
+                "{name} reached setpriv: {launcher}"
+            );
+        }
+        let agent = given("agent");
+        for line in [
+            "TEAM_REGION=eu west=1",
+            "LD_LIBRARY_PATH=/nonexistent-2662",
+            "DOT_AGENT_DECK_PANE_ID=p1",
+            "TERM=xterm-256color",
+        ] {
+            assert!(
+                agent.lines().any(|l| l == line),
+                "{line} is missing: {agent}"
+            );
+        }
+        assert!(
+            agent.lines().any(|l| l.starts_with("SHELL=/")),
+            "the agent is still told its shell: {agent}"
         );
     }
 

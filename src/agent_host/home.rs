@@ -195,7 +195,8 @@ pub fn seed(
 /// (and its gid and groups) by `setpriv`, with `request` on its stdin.
 fn seed_as(uid: u32, request: &SeedRequest) -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_else(|_| request.exe.clone());
-    let mut command = std::process::Command::new("setpriv");
+    let path = std::env::var("PATH").unwrap_or_else(|_| super::agent::SYSTEM_PATH.to_string());
+    let mut command = std::process::Command::new(super::agent::host_program("setpriv", &path)?);
     command
         .arg(format!("--reuid={uid}"))
         .arg(format!("--regid={uid}"))

@@ -10,9 +10,10 @@
 //! deck gives them where it is fixed, since a role that moves to Substrate
 //! replays an environment this machine wrote.
 //!
-//! What looks like a credential is a second check, on what a role names: its
-//! name is refused when the configuration is read ([`validate_name`]) and its
-//! value when the agent is started ([`refusal`]). A value in neither form is
+//! What a role names is checked again. A name that makes a program run other
+//! code, such as a loader's or a shell's, is refused when the configuration is
+//! read ([`validate_name`]), and so is one that looks like a credential's; a
+//! value that looks like one is when the agent is started ([`refusal`]). A value in neither form is
 //! sent: naming a variable is the person's decision to copy it.
 
 use super::credentials::{self, PLACEHOLDER_VARS};
@@ -123,8 +124,98 @@ pub fn refusal(
 const USE_A_SECRET: &str = "Keep a model provider's key or a git token in a Kubernetes Secret and \
      name that in the Substrate settings";
 
+/// Families of names that make a program run other code, refused in
+/// `env_passthrough` whatever their value ([`runs_code`]): the dynamic
+/// loader's, exported shell functions, and Lua's, which carry a version.
+const CODE_PREFIXES: &[&str] = &[
+    "LD_",
+    "DYLD_",
+    "BASH_FUNC_",
+    "LUA_INIT",
+    "LUA_PATH",
+    "LUA_CPATH",
+];
+
+/// Single names that do the same: each names code, a file of code or a
+/// directory to load it from, for the program in the comment.
+const CODE_NAMES: &[&str] = &[
+    // The C library and OpenSSL.
+    "GCONV_PATH",
+    "GLIBC_TUNABLES",
+    "OPENSSL_CONF",
+    "OPENSSL_ENGINES",
+    "OPENSSL_MODULES",
+    // Shells: startup files, prompts (which run commands), options, and how
+    // a command line is split and its programs found.
+    "BASHOPTS",
+    "BASH_ENV",
+    "BASH_LOADABLES_PATH",
+    "CDPATH",
+    "ENV",
+    "FPATH",
+    "IFS",
+    "PROMPT_COMMAND",
+    "PS0",
+    "PS1",
+    "PS2",
+    "PS4",
+    "SHELLOPTS",
+    "ZDOTDIR",
+    // Python.
+    "PYTHONBREAKPOINT",
+    "PYTHONHOME",
+    "PYTHONINSPECT",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONWARNINGS",
+    // Node.js and Bun.
+    "BUN_INSPECT_PRELOAD",
+    "BUN_OPTIONS",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "NODE_REPL_EXTERNAL_MODULE",
+    // Perl, Ruby and PHP.
+    "PERL5DB",
+    "PERL5LIB",
+    "PERL5OPT",
+    "PERLLIB",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "RUBYLIB",
+    "RUBYOPT",
+    // Java.
+    "CLASSPATH",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    // Helpers that ssh and less start.
+    "LESSCLOSE",
+    "LESSOPEN",
+    "SSH_ASKPASS",
+];
+
+/// Whether `name` makes a program run code its value names. git's are
+/// refused as a family, since most name a program, a repository or a
+/// configuration (and so its hooks), except who a commit is by.
+///
+/// The list is of what the loader, the shells, the common interpreters and
+/// git read by themselves. It is not every variable some program runs: build
+/// tools have their own, and `EDITOR`, `VISUAL` and `PAGER` pass, since
+/// running the program they name is what a role that names them asks for.
+/// What keeps any of them away from the agent host's own rights is that only
+/// the agent is given them (`agent_host::agent`'s launch).
+fn runs_code(name: &str) -> bool {
+    const COMMIT_IDENTITY: &[&str] = &["GIT_AUTHOR_", "GIT_COMMITTER_"];
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
+    CODE_NAMES.contains(&name)
+        || starts(CODE_PREFIXES)
+        || (name.starts_with("GIT_") && !starts(COMMIT_IDENTITY))
+}
+
 /// One `env_passthrough` entry, checked: a variable's name, not one the deck
-/// or the agent's host sets, and not one that reads as a credential's.
+/// or the agent's host sets, not one that makes a program run other code
+/// ([`runs_code`]), and not one that reads as a credential's.
 pub fn validate_name(name: &str) -> Result<String, String> {
     const HOSTS: &[&str] = &["HOME", "PATH", "SHELL", "TERM"];
     let name = name.trim();
@@ -148,6 +239,12 @@ pub fn validate_name(name: &str) -> Result<String, String> {
     if managed {
         return Err(format!(
             "{name:?}, which DOT Deck sets itself for an agent in Substrate"
+        ));
+    }
+    if runs_code(name) {
+        return Err(format!(
+            "{name:?}, which can make the programs in the sandbox run other code, so it is not \
+             passed whatever its value: set it in the agent's image if the agent needs it"
         ));
     }
     if credentials::credential_name(name) {
@@ -247,6 +344,64 @@ mod tests {
             "OTEL_EXPORTER_OTLP_HEADERS",
         ] {
             refused(name, "named like a credential");
+        }
+    }
+
+    /// Scenario: `env_passthrough` names a variable that makes a program run other code: a loader's, a shell's, an interpreter's, a git setting that names a program or a repository, or one that names a helper (Qodo 4897902688). Each is refused whatever its value, naming the entry and why, and is not sent even when a list that holds it reaches the start. A variable of the same family that only carries a value passes.
+    #[spec("substrate/creds/006")]
+    #[test]
+    fn creds_006_a_name_that_makes_a_program_run_code_is_refused() {
+        for name in [
+            "LD_PRELOAD",
+            "LD_AUDIT",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "GCONV_PATH",
+            "GLIBC_TUNABLES",
+            "OPENSSL_CONF",
+            "BASH_ENV",
+            "ENV",
+            "ZDOTDIR",
+            "PROMPT_COMMAND",
+            "PS4",
+            "IFS",
+            "SHELLOPTS",
+            "PYTHONSTARTUP",
+            "PYTHONPATH",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "PERL5OPT",
+            "PERL5LIB",
+            "RUBYOPT",
+            "LUA_INIT_5_4",
+            "JAVA_TOOL_OPTIONS",
+            "GIT_SSH_COMMAND",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_EXEC_PATH",
+            "GIT_TEMPLATE_DIR",
+            "GIT_DIR",
+            "LESSOPEN",
+        ] {
+            let said = validate_name(name).expect_err(name);
+            assert!(
+                said.contains(&format!("{name:?}")) && said.contains("run other code"),
+                "{said}"
+            );
+            assert_eq!(
+                for_actor(&env(&[(name, "x")]), &names(&[name]), |_| None),
+                env(&[]),
+                "{name}"
+            );
+        }
+        for name in [
+            "GIT_AUTHOR_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "PYTHONUNBUFFERED",
+            "NODE_ENV",
+            "LDFLAGS",
+            "ENVIRONMENT",
+        ] {
+            assert_eq!(validate_name(name).as_deref(), Ok(name));
         }
     }
 }
