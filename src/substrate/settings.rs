@@ -330,18 +330,28 @@ pub fn validate_secret_ref(value: &str) -> Result<(), String> {
                 .into(),
         );
     }
-    let parts: Vec<&str> = value.split('/').collect();
-    let name = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 253
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
-    };
-    if parts.len() == 3 && parts.iter().all(|p| name(p)) {
+    if secret_ref_parts(value).is_some() {
         Ok(())
     } else {
-        Err("give it as namespace/secret/key, for example dad-secrets/anthropic/api-key".into())
+        Err(format!(
+            "give it as namespace/secret/key, for example dad-secrets/anthropic/api-key; {SECRET_NAME_RULE}"
+        ))
     }
+}
+
+/// What every refusal of a Secret's name ends with.
+const SECRET_NAME_RULE: &str = "Kubernetes names a namespace and a Secret in lowercase letters, digits and -, starting and ending with a letter or digit (a Secret's name may hold dots too)";
+
+/// The namespace, Secret and key `value` (`namespace/secret/key`) names,
+/// when Kubernetes can store each: the settings' check and the credential
+/// reference the gateway resolves ([`super::egress::credential_uri`]) share
+/// it, so a setting that passes makes a reference that can.
+pub fn secret_ref_parts(value: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = value.split('/');
+    let found = (parts.next()?, parts.next()?, parts.next()?);
+    let (namespace, name, key) = found;
+    (parts.next().is_none() && k8s_label(namespace) && k8s_subdomain(name) && k8s_secret_key(key))
+        .then_some(found)
 }
 
 /// PRD #2662 M5a: `namespace/secret`, a Kubernetes Secret whose keys the deck
@@ -355,17 +365,49 @@ pub fn validate_secret_name(value: &str) -> Result<(), String> {
         );
     }
     let parts: Vec<&str> = value.split('/').collect();
-    if parts.len() == 2 && parts.iter().all(|p| k8s_name(p)) {
+    if let [namespace, name] = parts.as_slice()
+        && k8s_label(namespace)
+        && k8s_subdomain(name)
+    {
         Ok(())
     } else {
-        Err("give it as namespace/secret, for example dad-secrets/github; the Secret holds the keys basic and token".into())
+        Err(format!(
+            "give it as namespace/secret, for example dad-secrets/github; the Secret holds the keys basic and token; {SECRET_NAME_RULE}"
+        ))
     }
 }
 
-/// A Kubernetes object name or Secret key, as the deck accepts one.
-fn k8s_name(s: &str) -> bool {
+/// A Kubernetes namespace's name: an RFC 1123 label.
+fn k8s_label(s: &str) -> bool {
+    let edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    s.len() <= 63
+        && edge(s.as_bytes().first())
+        && edge(s.as_bytes().last())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A Secret's name: an RFC 1123 subdomain, whose labels Kubernetes does not
+/// hold to 63 characters.
+fn k8s_subdomain(s: &str) -> bool {
+    let edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    s.len() <= 253
+        && s.split('.').all(|label| {
+            edge(label.as_bytes().first())
+                && edge(label.as_bytes().last())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// A key in a Secret's data: letters of either case, digits, `-`, `_` and
+/// `.`, and nothing starting with `..` (nor `.` alone).
+fn k8s_secret_key(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 253
+        && s != "."
+        && !s.starts_with("..")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
@@ -1193,5 +1235,54 @@ mod credential_settings_tests {
             load_from(&file).unwrap().get("git_token_secret"),
             Some("dad-secrets/github")
         );
+    }
+
+    /// Scenario: name Secrets in the deck's settings with names Kubernetes cannot store (Qodo 4896924975): an uppercase or underscored namespace or Secret, one that starts or ends with a hyphen, a namespace with a dot or over 63 characters, a key that is `..`. Each is refused when it is set and makes no credential reference, while a key with uppercase letters, underscores and dots, which Kubernetes takes, is accepted.
+    #[test]
+    fn secret_settings_take_only_names_kubernetes_stores() {
+        let long = "n".repeat(64);
+        for (namespace, secret, key) in [
+            ("Dad-Secrets", "openai", "api-key"),
+            ("dad_secrets", "openai", "api-key"),
+            ("dad.secrets", "openai", "api-key"),
+            ("-dad", "openai", "api-key"),
+            (long.as_str(), "openai", "api-key"),
+            ("dad-secrets", "Open_AI", "api-key"),
+            ("dad-secrets", "openai-", "api-key"),
+            ("dad-secrets", "open..ai", "api-key"),
+            ("dad-secrets", "openai", ".."),
+            ("dad-secrets", "openai", "..key"),
+            ("dad-secrets", "openai", "api key"),
+        ] {
+            let full = format!("{namespace}/{secret}/{key}");
+            assert!(
+                validate_value("openai_key_secret", &full).is_err(),
+                "{full}"
+            );
+            assert_eq!(
+                crate::substrate::egress::credential_uri(&full),
+                None,
+                "{full}"
+            );
+            if key == "api-key" {
+                let name = format!("{namespace}/{secret}");
+                assert!(validate_value("git_token_secret", &name).is_err(), "{name}");
+            }
+        }
+        for full in [
+            "dad-secrets/openai/API_KEY",
+            "dad-secrets/open.ai/api.key-1",
+            "1ns/2secret/k",
+        ] {
+            assert!(
+                validate_value("anthropic_key_secret", full).is_ok(),
+                "{full}"
+            );
+            assert!(
+                crate::substrate::egress::credential_uri(full).is_some(),
+                "{full}"
+            );
+        }
+        assert!(validate_value("git_token_secret", "dad-secrets/git.hub").is_ok());
     }
 }

@@ -169,18 +169,10 @@ pub fn allow_list(inputs: Inputs<'_>) -> Vec<String> {
 /// The Secret a setting names (`<namespace>/<secret>/<key>`), as the
 /// `ate-secret://` URI the reference Kubernetes provider resolves.
 pub fn credential_uri(secret: &str) -> Option<String> {
-    let parts: Vec<&str> = secret.split('/').collect();
-    let [namespace, name, key] = parts.as_slice() else {
-        return None;
-    };
-    let label = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 253
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
-    };
-    (label(namespace) && label(name) && label(key))
-        .then(|| format!("ate-secret://k8s.io/default/{namespace}/{name}/{key}"))
+    let (namespace, name, key) = super::settings::secret_ref_parts(secret)?;
+    Some(format!(
+        "ate-secret://k8s.io/default/{namespace}/{name}/{key}"
+    ))
 }
 
 /// In the daemon's environment, e2e builds only: a DNS suffix (e.g.
@@ -218,14 +210,24 @@ pub fn stub_rules(rules: &[api::EgressRule], suffix: &str) -> Vec<api::EgressRul
 /// [`allow_list`], each credential host's carrying the headers the gateway
 /// injects there. Refused when it would hold more rules than Substrate takes.
 pub fn policy(atespace: &str, inputs: Inputs<'_>) -> Result<api::EgressPolicy, String> {
+    #[cfg(feature = "e2e")]
+    let stub = std::env::var(E2E_CREDENTIAL_STUB_ENV)
+        .ok()
+        .filter(|s| !s.is_empty());
+    #[cfg(not(feature = "e2e"))]
+    let stub: Option<String> = None;
+    policy_with_stub(atespace, inputs, stub.as_deref())
+}
+
+/// [`policy`], with a [`stub_rules`] twin for each credential host when
+/// `stub` names a suffix ([`E2E_CREDENTIAL_STUB_ENV`]).
+fn policy_with_stub(
+    atespace: &str,
+    inputs: Inputs<'_>,
+    stub: Option<&str>,
+) -> Result<api::EgressPolicy, String> {
     let list = allow_list(inputs);
-    if list.len() > MAX_RULES {
-        return Err(format!(
-            "the agent's network names {} hosts, more than the {MAX_RULES} Substrate takes in one policy; shorten network.allow or the role's network",
-            list.len()
-        ));
-    }
-    let rules = list
+    let mut rules = list
         .into_iter()
         .map(|host| {
             let mut replace_headers: Vec<api::CredentialHeader> = Vec::new();
@@ -264,17 +266,16 @@ pub fn policy(atespace: &str, inputs: Inputs<'_>) -> Result<api::EgressPolicy, S
             }
         })
         .collect::<Vec<api::EgressRule>>();
-    #[cfg(feature = "e2e")]
-    let rules = {
-        let mut rules = rules;
-        if let Some(suffix) = std::env::var(E2E_CREDENTIAL_STUB_ENV)
-            .ok()
-            .filter(|s| !s.is_empty())
-        {
-            rules.extend(stub_rules(&rules, &suffix));
-        }
-        rules
-    };
+    if let Some(suffix) = stub {
+        rules.extend(stub_rules(&rules, suffix));
+    }
+    // Every rule the policy holds is counted, the stub's included.
+    if rules.len() > MAX_RULES {
+        return Err(format!(
+            "the agent's network names {} hosts, more than the {MAX_RULES} Substrate takes in one policy; shorten network.allow or the role's network",
+            rules.len()
+        ));
+    }
     Ok(api::EgressPolicy {
         metadata: Some(api::ResourceMetadata {
             atespace: atespace.to_string(),
@@ -569,5 +570,36 @@ mod tests {
         )
         .unwrap_err();
         assert!(why.contains("301") && why.contains("256"), "{why}");
+    }
+
+    /// Scenario: the KinD credential test's daemon adds a stub rule beside each credential host's (Qodo summary item 47). A list that fits 256 rules without the stub rules and not with them is refused by the deck, which counts every rule it would send, instead of by Substrate after the actor is made.
+    #[test]
+    fn the_rule_limit_counts_the_stub_rules() {
+        let s = settings(&[
+            ("anthropic_key_secret", "s/anthropic/api-key"),
+            ("network.defaults", "off"),
+        ]);
+        let credentials = [Credential::AnthropicKey];
+        // api.anthropic.com and github.com take two of the rules.
+        let role: Vec<String> = (0..MAX_RULES - 2)
+            .map(|i| format!("h{i}.example.com"))
+            .collect();
+        let with = |role: &[String], stub| {
+            policy_with_stub(
+                "a",
+                Inputs {
+                    settings: &s,
+                    credentials: &credentials,
+                    role,
+                    agent: &[],
+                },
+                stub,
+            )
+            .map(|p| p.rules.len())
+        };
+        assert_eq!(with(&role, None), Ok(MAX_RULES));
+        let why = with(&role, Some("stub.test")).unwrap_err();
+        assert!(why.contains("257"), "{why}");
+        assert_eq!(with(&role[1..], Some("stub.test")), Ok(MAX_RULES));
     }
 }
