@@ -21827,6 +21827,29 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real cluster's discovery (`substrate/live/001` deletes the namespace on a real KinD cluster).
 - **Platform coverage:** linux.
 
+##### substrate/secret/007 — `secret-delete` changes nothing while it cannot read whether the other Secret still uses the grant.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** when the cluster cannot say whether the other Secret (the dummy one beside the real one) is there, `secret-delete` exits non-zero naming it, and the Secret, the grant and the namespace are as they were; run again with the cluster readable, it deletes its own Secret and keeps the grant the other one uses.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+#### substrate/stub
+
+##### substrate/stub/001 — The KinD script's `stub` without an agent image says which command to run first.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** with no image line in the env file, `stub` exits non-zero, says to run `image` first and creates nothing.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/stub/002 — `stub` refuses an object it did not create, and `stub-delete` deletes only the script's own.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** `stub` run twice, then `stub-delete`, leaves no object, no namespace and no env line; someone else's Service in the namespace survives `stub-delete` and keeps the namespace, which the script says; someone else's ConfigMap under the stub's name makes `stub` refuse before anything is applied and survives `stub-delete`.
+- **Does not assert:** a real cluster (`substrate/kind/004` uses the deployed stub).
+- **Platform coverage:** linux.
+
 #### substrate/creds
 
 ##### substrate/creds/001 — Each agent in Substrate is started with placeholders for exactly the credentials it reads.

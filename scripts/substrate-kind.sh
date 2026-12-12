@@ -745,14 +745,15 @@ write_policy() {
     kc apply -f - >/dev/null
 }
 
-# What the secret namespace holds besides what Kubernetes puts in every
-# namespace; empty when nothing else is there. Called after this script's
-# own Secret is deleted, so a Secret still under its name (one someone put in
-# its place) keeps the namespace like anything else would. The kinds come
+# What namespace $1 holds besides what Kubernetes puts in every namespace;
+# empty when nothing else is there. Called after this script's own objects
+# are deleted, so one still under its name (one someone put in its place)
+# keeps the namespace like anything else would. Events, which the cluster
+# writes about pods that ran there, are not counted. The kinds come
 # from the cluster's discovery, not a list written here, so a NetworkPolicy
 # or a custom resource counts too; a discovery or listing that fails answers
 # "unknown", so the namespace is kept.
-secret_namespace_others() {
+namespace_others() {
   local kinds listed
   kinds="$(kc api-resources --verbs=list --namespaced -o name)" ||
     { echo "unknown (the cluster's resource kinds could not be discovered)"; return 0; }
@@ -760,14 +761,36 @@ secret_namespace_others() {
   # Its stderr (deprecation warnings for some kinds) is shown only when the
   # listing fails.
   local err="${DIR}/namespace-list-$$.err"
-  if ! listed="$(kc -n "${SECRET_NAMESPACE}" get "$(paste -sd, - <<<"${kinds}")" -o name 2>"${err}")"; then
+  if ! listed="$(kc -n "$1" get "$(paste -sd, - <<<"${kinds}")" -o name 2>"${err}")"; then
     cat "${err}" >&2
     rm -f "${err}"
     echo "unknown (the namespace could not be listed)"
     return 0
   fi
   rm -f "${err}"
-  grep -v -x -e '' -e 'configmap/kube-root-ca.crt' -e 'serviceaccount/default' <<<"${listed}" || true
+  grep -v -x -e '' -e 'configmap/kube-root-ca.crt' -e 'serviceaccount/default' \
+    -e 'event/.*' -e 'event\.events\.k8s\.io/.*' <<<"${listed}" || true
+}
+
+# Delete $2/$3 (kind/name) in namespace $1 when this script labelled it,
+# through its API path $4. The delete is pinned to the UID read before the
+# label, so an object someone put in its place meanwhile is not deleted.
+delete_owned() {
+  local uid state body
+  uid="$(kc -n "$1" get "$2/$3" --ignore-not-found -o 'jsonpath={.metadata.uid}')" &&
+    state="$(ownership "$2/$3" "$1")" || die "cannot read $2/$3 in namespace $1"
+  case "${state}" in
+    absent) return 0 ;;
+    foreign)
+      log "left $2/$3 in namespace $1 alone: this script did not create it"
+      return 0
+      ;;
+  esac
+  [[ -n "${uid}" ]] || return 0
+  body="${DIR}/delete-$2-$3-$$.json"
+  printf '{"kind":"DeleteOptions","apiVersion":"v1","propagationPolicy":"Foreground","preconditions":{"uid":"%s"}}' "${uid}" >"${body}"
+  kc delete --raw "$4" -f "${body}" >/dev/null || { rm -f "${body}"; die "could not delete $2/$3 in namespace $1"; }
+  rm -f "${body}"
 }
 
 # Delete this script's Secret, pinned to the UID read with its label, so a
@@ -783,17 +806,17 @@ delete_owned_secret() {
   rm -f "${body}"
 }
 
-# Delete the secret namespace when this script created it and nothing else
-# is in it; otherwise say what keeps it.
+# Delete namespace $1 when this script created it and nothing else is in it;
+# otherwise say what keeps it.
 delete_owned_namespace() {
   local others
-  [[ "$(ownership "namespace/${SECRET_NAMESPACE}" "")" == ours ]] || return 0
-  others="$(secret_namespace_others)"
+  [[ "$(ownership "namespace/$1" "")" == ours ]] || return 0
+  others="$(namespace_others "$1")"
   if [[ -n "${others}" ]]; then
-    log "kept namespace ${SECRET_NAMESPACE}: it holds, or may hold, what this script did not put there ($(tr '\n' ' ' <<<"${others}"))"
+    log "kept namespace $1: it holds, or may hold, what this script did not put there ($(tr '\n' ' ' <<<"${others}"))"
     return 0
   fi
-  kc delete namespace "${SECRET_NAMESPACE}" --ignore-not-found --wait=true >/dev/null
+  kc delete namespace "$1" --ignore-not-found --wait=true >/dev/null
 }
 
 # What `secret` changed so far, undone when it fails part way (its EXIT trap).
@@ -812,7 +835,7 @@ secret_undo() {
     kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
   fi
   [[ "${SECRET_MADE_SECRET}" == 1 ]] && delete_owned_secret
-  [[ "${SECRET_MADE_NS}" == 1 ]] && delete_owned_namespace
+  [[ "${SECRET_MADE_NS}" == 1 ]] && delete_owned_namespace "${SECRET_NAMESPACE}"
   set -o errexit
 }
 
@@ -882,9 +905,16 @@ cmd_secret() {
 # `secret` refused or never ran.
 cmd_secret_delete() {
   require_owned_cluster "delete a Secret from"
-  local current ns_state
+  local current ns_state other_state=absent
+  # The other Secret (the real one, or the dummy one), which may still use
+  # the grant.
+  local other="${DUMMY_SECRET_NAME}"
+  [[ "${DUMMY}" == 1 ]] && other="anthropic"
   ns_state="$(ownership "namespace/${SECRET_NAMESPACE}" "")" || die "cannot read namespace ${SECRET_NAMESPACE}"
   if [[ "${ns_state}" != absent ]]; then
+    # Read before anything is deleted: not knowing is not the same as absent.
+    other_state="$(ownership "secret/${other}" "${SECRET_NAMESPACE}")" ||
+      die "cannot read Secret ${SECRET_NAMESPACE}/${other}, which may still use the grant; nothing was changed, run this again"
     case "$(ownership "secret/${SECRET_NAME}" "${SECRET_NAMESPACE}")" in
       ours) delete_owned_secret; log "deleted Secret ${SECRET_NAMESPACE}/${SECRET_NAME}" ;;
       foreign) log "left Secret ${SECRET_NAMESPACE}/${SECRET_NAME} alone: this script did not create it" ;;
@@ -892,10 +922,7 @@ cmd_secret_delete() {
       *) die "cannot read Secret ${SECRET_NAMESPACE}/${SECRET_NAME}" ;;
     esac
   fi
-  # The other Secret (the real one, or the dummy one) still uses the grant.
-  local other="${DUMMY_SECRET_NAME}"
-  [[ "${DUMMY}" == 1 ]] && other="anthropic"
-  if [[ "${ns_state}" != absent && "$(ownership "secret/${other}" "${SECRET_NAMESPACE}")" == ours ]]; then
+  if [[ "${other_state}" == ours ]]; then
     log "kept atespace ${ATESPACE}'s grant to ${SECRET_NAMESPACE}: Secret ${other} still uses it"
     if [[ "${DUMMY}" == 1 ]]; then unset_env_line DAD_SUBSTRATE_KIND_DUMMY_SECRET; else unset_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET; fi
     return 0
@@ -909,7 +936,7 @@ cmd_secret_delete() {
     log "left the credential provider's namespace policy (ate-system/${POLICY_CONFIGMAP}) as it is: it changed since this script wrote it; remove atespace ${ATESPACE}'s entry yourself"
   fi
   if [[ "${ns_state}" == ours ]]; then
-    delete_owned_namespace
+    delete_owned_namespace "${SECRET_NAMESPACE}"
   elif [[ "${ns_state}" == foreign ]]; then
     log "left namespace ${SECRET_NAMESPACE} alone: this script did not create it"
   fi
@@ -931,21 +958,39 @@ http.createServer((q, r) => {
   });
 }).listen(8080, () => console.log("stub listening on 8080"));'
 
+# The stub's objects, as kind/name.
+stub_objects() {
+  local host
+  printf '%s\n' deployment/stub configmap/stub
+  for host in "${STUB_HOSTS[@]}"; do printf 'service/%s\n' "${host}"; done
+}
+
 # Deploy the stub upstream in its own labelled namespace, from the agent
-# image (it has node), with a Service per credential host.
+# image (it has node), with a Service per credential host. Each object
+# carries the script's label, and one someone else put under its name is
+# refused before anything is applied.
 cmd_stub() {
   require_owned_cluster "deploy the stub in"
-  local image ns_state host
-  image="$(grep '^DAD_SUBSTRATE_KIND_IMAGE=' "${ENV_FILE}" | cut -d= -f2-)"
+  local image ns_state host object state
+  # `|| true`: with no such line the message below says what to run.
+  image="$(grep '^DAD_SUBSTRATE_KIND_IMAGE=' "${ENV_FILE}" | cut -d= -f2- || true)"
   [[ -n "${image}" ]] || die "the env file names no agent image; run $0 image first"
   ns_state="$(ownership "namespace/${STUB_NAMESPACE}" "")" || die "cannot read namespace ${STUB_NAMESPACE}"
   [[ "${ns_state}" != foreign ]] || die "namespace ${STUB_NAMESPACE} exists and this script did not create it; nothing was created"
+  if [[ "${ns_state}" == ours ]]; then
+    while read -r object; do
+      state="$(ownership "${object}" "${STUB_NAMESPACE}")" || die "cannot read ${object} in namespace ${STUB_NAMESPACE}; nothing was created"
+      [[ "${state}" != foreign ]] ||
+        die "${object} in namespace ${STUB_NAMESPACE} exists and this script did not create it (no ${OWNER_LABEL}=${OWNER_VALUE} label); nothing was changed"
+    done < <(stub_objects)
+  fi
   kc create namespace "${STUB_NAMESPACE}" --dry-run=client -o yaml |
     kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
     kc apply -f - >/dev/null
   kc -n "${STUB_NAMESPACE}" create configmap stub --from-literal=stub.js="${STUB_JS}" --dry-run=client -o yaml |
+    kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
     kc apply -f - >/dev/null
-  kc apply -f - >/dev/null <<YAML
+  kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml <<YAML | kc apply -f - >/dev/null
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: stub, namespace: ${STUB_NAMESPACE}}
@@ -964,7 +1009,7 @@ spec:
       volumes: [{name: stub, configMap: {name: stub}}]
 YAML
   for host in "${STUB_HOSTS[@]}"; do
-    kc apply -f - >/dev/null <<YAML
+    kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml <<YAML | kc apply -f - >/dev/null
 apiVersion: v1
 kind: Service
 metadata: {name: ${host}, namespace: ${STUB_NAMESPACE}}
@@ -978,13 +1023,33 @@ YAML
   log "the stub runs in ${STUB_NAMESPACE}; its log: kubectl -n ${STUB_NAMESPACE} logs deployment/stub; delete it with $0 stub-delete"
 }
 
+# Delete the stub: only the objects this script labelled, and its namespace
+# once nothing else is in it.
 cmd_stub_delete() {
   require_owned_cluster "delete the stub from"
-  case "$(ownership "namespace/${STUB_NAMESPACE}" "")" in
-    ours) kc delete namespace "${STUB_NAMESPACE}" --wait=true >/dev/null; log "deleted namespace ${STUB_NAMESPACE}" ;;
+  local ns_state object name
+  ns_state="$(ownership "namespace/${STUB_NAMESPACE}" "")" || die "cannot read namespace ${STUB_NAMESPACE}"
+  case "${ns_state}" in
+    ours)
+      while read -r object; do
+        name="${object#*/}"
+        case "${object}" in
+          deployment/*) delete_owned "${STUB_NAMESPACE}" deployment "${name}" "/apis/apps/v1/namespaces/${STUB_NAMESPACE}/deployments/${name}" ;;
+          configmap/*) delete_owned "${STUB_NAMESPACE}" configmap "${name}" "/api/v1/namespaces/${STUB_NAMESPACE}/configmaps/${name}" ;;
+          service/*) delete_owned "${STUB_NAMESPACE}" service "${name}" "/api/v1/namespaces/${STUB_NAMESPACE}/services/${name}" ;;
+        esac
+      done < <(stub_objects)
+      # What the cluster made for them goes after them: pods, then each
+      # Service's endpoints. Anything else in the list is someone's.
+      kc -n "${STUB_NAMESPACE}" wait --for=delete pod -l app=dad-stub --timeout=2m >/dev/null 2>&1 || true
+      for _ in {1..20}; do
+        grep -qE '^(pod|replicaset\.apps|endpoints|endpointslice\.discovery\.k8s\.io)/' <<<"$(namespace_others "${STUB_NAMESPACE}")" || break
+        sleep 1
+      done
+      delete_owned_namespace "${STUB_NAMESPACE}"
+      log "deleted the stub from ${STUB_NAMESPACE}"
+      ;;
     foreign) log "left namespace ${STUB_NAMESPACE} alone: this script did not create it" ;;
-    absent) ;;
-    *) die "cannot read namespace ${STUB_NAMESPACE}" ;;
   esac
   unset_env_line DAD_SUBSTRATE_KIND_STUB
 }

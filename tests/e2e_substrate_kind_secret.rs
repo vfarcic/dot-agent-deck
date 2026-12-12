@@ -31,7 +31,9 @@ const OWNER: &str = "dot-agent-deck-substrate-kind";
 /// and data, `others/<ns>/<kind>` the names of other objects of a kind its
 /// discovery (`api-resources`) lists, `policy` the credential provider's
 /// policy. A listing answers only for the kinds it was asked for. `$FAKE_FAIL` names a step that fails. Every call is
-/// logged (its arguments only) to `calls.log`.
+/// logged (its arguments only) to `calls.log`. The stub's ConfigMap,
+/// Deployment and Services are kept as `obj/<ns>/<kind>/<name>`, holding a
+/// label and a uid.
 const FAKE_KUBECTL: &str = r#"#!/usr/bin/env bash
 set -u
 S="${FAKE_STATE}"
@@ -51,6 +53,12 @@ field() { sed -n "s/^$1: //p" <<<"$2"; }
 case "$1" in
   get)
     case "$2" in
+      configmap/*|deployment/*|service/*)
+        f="${S}/obj/${ns}/$2"
+        [[ -f "${f}" ]] || exit 0
+        if [[ "$*" == *metadata.uid* ]]; then sed -n 2p "${f}" | tr -d '\n'
+        else printf '%s|%s' "${2#*/}" "$(sed -n 1p "${f}")"; fi
+        ;;
       configmap) cat "${S}/policy" ;;
       namespace/*)
         n="${2#namespace/}"
@@ -58,6 +66,11 @@ case "$1" in
         ;;
       secret/*)
         n="${2#secret/}"; f="${S}/secret/${ns}/${n}"
+        fail "get-${n}"
+        if [[ "$*" == *metadata.uid* ]]; then
+          if [[ -f "${f}" ]]; then sed -n 2p "${f}" | tr -d '\n'; fi
+          exit 0
+        fi
         if [[ -f "${f}" ]]; then printf '%s|%s' "${n}" "$(sed -n 1p "${f}")"; fi
         ;;
       secret)
@@ -71,7 +84,12 @@ case "$1" in
         for k in "${kinds[@]}"; do
           case "${k}" in
             secrets) for f in "${S}/secret/${ns}"/*; do [[ -f "${f}" ]] && echo "secret/$(basename "${f}")"; done ;;
-            configmaps) echo configmap/kube-root-ca.crt ;;
+            configmaps)
+              echo configmap/kube-root-ca.crt
+              for f in "${S}/obj/${ns}/configmap"/*; do [[ -f "${f}" ]] && echo "configmap/$(basename "${f}")"; done ;;
+            services) for f in "${S}/obj/${ns}/service"/*; do [[ -f "${f}" ]] && echo "service/$(basename "${f}")"; done ;;
+            deployments.apps) for f in "${S}/obj/${ns}/deployment"/*; do [[ -f "${f}" ]] && echo "deployment.apps/$(basename "${f}")"; done ;;
+            events) if [[ -d "${S}/obj/${ns}" ]]; then echo event/stub.17f; fi ;;
             serviceaccounts) echo serviceaccount/default ;;
             *) if [[ -f "${S}/others/${ns}/${k}" ]]; then cat "${S}/others/${ns}/${k}"; fi ;;
           esac
@@ -88,6 +106,8 @@ case "$1" in
         printf 'kind: Secret\nnamespace: %s\nname: %s\ndata: %s\n' "${ns}" "$4" "${data}"
         ;;
       configmap)
+        value=""
+        printf 'namespace: %s\nname: %s\n' "${ns}" "$3"
         for a in "$@"; do
           case "${a}" in
             --from-literal=namespace-policy.yaml=*) value="${a#--from-literal=namespace-policy.yaml=}" ;;
@@ -122,7 +142,18 @@ case "$1" in
         uid="$( [[ -f "${f}" ]] && sed -n 2p "${f}" || echo "uid-${RANDOM}${RANDOM}" )"
         printf '%s\n%s\n%s\n' "$(field label "${doc}")" "${uid}" "$(field data "${doc}")" >"${f}"
         ;;
-      ConfigMap)
+      ConfigMap|Deployment|Service)
+        n="$(field name "${doc}")"; sns="$(field namespace "${doc}")"
+        if [[ -z "${n}" ]]; then
+          n="$(sed -n 's/^metadata: {name: \([^,]*\),.*/\1/p' <<<"${doc}")"
+          sns="$(sed -n 's/^metadata: {.*namespace: \([^},]*\).*/\1/p' <<<"${doc}")"
+        fi
+        if [[ "${sns}" != ate-system ]]; then
+          k="$(field kind "${doc}")"; d="${S}/obj/${sns}/${k,,}"; mkdir -p "${d}"
+          uid="$( [[ -f "${d}/${n}" ]] && sed -n 2p "${d}/${n}" || echo "uid-${RANDOM}${RANDOM}" )"
+          printf '%s\n%s\n' "$(field label "${doc}")" "${uid}" >"${d}/${n}"
+          exit 0
+        fi
         fail policy-apply
         field policy "${doc}" | base64 -d >"${S}/policy"
         ;;
@@ -134,11 +165,16 @@ case "$1" in
       path="$3"; body="$5"
       sns="$(cut -d/ -f5 <<<"${path}")"; n="$(cut -d/ -f7 <<<"${path}")"
       f="${S}/secret/${sns}/${n}"
+      case "${path}" in
+        */configmaps/*) f="${S}/obj/${sns}/configmap/${n}" ;;
+        */services/*) f="${S}/obj/${sns}/service/${n}" ;;
+        /apis/apps/v1/*) f="${S}/obj/$(cut -d/ -f6 <<<"${path}")/deployment/$(cut -d/ -f8 <<<"${path}")" ;;
+      esac
       want="$(sed -n 's/.*"uid":"\([^"]*\)".*/\1/p' "${body}")"
       [[ -f "${f}" && "$(sed -n 2p "${f}")" == "${want}" ]] || { echo "Conflict: uid precondition" >&2; exit 1; }
       rm -f "${f}"
     elif [[ "$2" == "namespace" ]]; then
-      rm -rf "${S}/ns/$3" "${S}/secret/$3" "${S}/others/$3"
+      rm -rf "${S}/ns/$3" "${S}/secret/$3" "${S}/others/$3" "${S}/obj/$3"
     else
       echo "fake kubectl: unexpected delete $*" >&2; exit 1
     fi
@@ -149,9 +185,10 @@ case "$1" in
       status) fail rollout-status ;;
     esac
     ;;
+  wait) ;;
   api-resources)
     fail discovery
-    printf '%s\n' configmaps pods secrets serviceaccounts \
+    printf '%s\n' configmaps deployments.apps events pods secrets serviceaccounts services \
       networkpolicies.networking.k8s.io widgets.example.com
     ;;
   *) echo "fake kubectl: unexpected $*" >&2; exit 1 ;;
@@ -278,6 +315,39 @@ impl Cluster {
         let dir = self.state.join("secret").join(ns);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(name), format!("{label}\nuid-{name}\ndata\n")).unwrap();
+    }
+
+    /// The stub's objects in `dad-stub`, as `kind/name`, sorted.
+    fn stub_objects(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        for kind in ["configmap", "deployment", "service"] {
+            let dir = self.state.join("obj/dad-stub").join(kind);
+            for entry in std::fs::read_dir(dir).into_iter().flatten() {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                found.push(format!("{kind}/{name}"));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Someone else's object in `dad-stub`: no label of the script's.
+    fn put_foreign(&self, kind: &str, name: &str) -> PathBuf {
+        let dir = self.state.join("obj/dad-stub").join(kind);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), "\nuid-foreign\n").unwrap();
+        dir.join(name)
+    }
+
+    /// Record an agent image in the env file, as `image` does.
+    fn with_image(&self) {
+        let path = self.dir.join(format!("substrate-kind-{CLUSTER}.env"));
+        let env = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!("{env}DAD_SUBSTRATE_KIND_IMAGE=r/i@sha256:0\n"),
+        )
+        .unwrap();
     }
 
     fn policy(&self) -> String {
@@ -626,4 +696,98 @@ fn secret_006_cleanup_keeps_the_namespace_for_any_kind_and_on_failed_discovery()
             None => assert!(said.contains("could not be discovered"), "{case}: {said}"),
         }
     }
+}
+
+/// Scenario: both of the script's Secrets may use the grant, and the cluster cannot be read when `secret-delete` asks whether the other one is there (Qodo 4896924982). The command fails saying so, and the Secret, the grant and the namespace are as they were, since the other Secret's agents may still need them.
+#[spec("substrate/secret/007")]
+#[test]
+fn secret_007_an_unreadable_counterpart_keeps_the_grant() {
+    let cluster = Cluster::new();
+    let out = cluster.run("secret", None);
+    assert!(out.status.success(), "secret: {}", text(&out));
+    cluster.put_secret("dad-secrets", "dad-dummy", OWNER);
+    let before = cluster.secret("dad-secrets", "anthropic");
+
+    let out = cluster.run("secret-delete", Some("get-dad-dummy"));
+    assert!(!out.status.success(), "secret-delete fails: {}", text(&out));
+    assert_eq!(cluster.policy(), granted(), "the grant stays");
+    assert_eq!(cluster.secret("dad-secrets", "anthropic"), before);
+    assert_eq!(cluster.namespace("dad-secrets").as_deref(), Some(OWNER));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("cannot read Secret dad-secrets/dad-dummy"),
+        "{said}"
+    );
+
+    let out = cluster.run("secret-delete", None);
+    assert!(out.status.success(), "secret-delete: {}", text(&out));
+    assert_eq!(cluster.secret("dad-secrets", "anthropic"), None);
+    assert_eq!(cluster.policy(), granted(), "the other Secret uses it");
+}
+
+/// Scenario: `stub` is run before `image`, so the env file names no agent image (Qodo summary item 46). It fails saying to run `image` first, instead of exiting with nothing printed, and creates nothing.
+#[spec("substrate/stub/001")]
+#[test]
+fn stub_001_without_an_image_it_says_what_to_run() {
+    let cluster = Cluster::new();
+    let out = cluster.run("stub", None);
+    assert!(!out.status.success(), "stub: {}", text(&out));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("names no agent image") && said.contains("image first"),
+        "{said}"
+    );
+    assert_eq!(cluster.namespace("dad-stub"), None);
+}
+
+/// Scenario: `stub` then `stub-delete` on a cluster holding nothing else leaves nothing. With someone's own Service added to the stub's namespace, `stub-delete` deletes the script's objects, keeps that Service and the namespace, and says so. With someone's own ConfigMap under the stub's name, `stub` refuses and changes nothing. (Qodo 4896924979.)
+#[spec("substrate/stub/002")]
+#[test]
+fn stub_002_only_its_own_objects_are_changed_or_deleted() {
+    let own = [
+        "configmap/stub",
+        "deployment/stub",
+        "service/api-anthropic-com",
+        "service/api-github-com",
+        "service/api-openai-com",
+        "service/github-com",
+    ];
+    let cluster = Cluster::new();
+    cluster.with_image();
+    let out = cluster.run("stub", None);
+    assert!(out.status.success(), "stub: {}", text(&out));
+    assert_eq!(cluster.stub_objects(), own);
+    let out = cluster.run("stub", None);
+    assert!(out.status.success(), "stub again: {}", text(&out));
+    let out = cluster.run("stub-delete", None);
+    assert!(out.status.success(), "stub-delete: {}", text(&out));
+    assert_eq!(cluster.namespace("dad-stub"), None);
+    assert!(!cluster.env_file().contains("KIND_STUB"));
+
+    let shared = Cluster::new();
+    shared.with_image();
+    assert!(shared.run("stub", None).status.success());
+    shared.put_foreign("service", "theirs");
+    let out = shared.run("stub-delete", None);
+    assert!(out.status.success(), "stub-delete: {}", text(&out));
+    assert_eq!(shared.stub_objects(), ["service/theirs"]);
+    assert_eq!(shared.namespace("dad-stub").as_deref(), Some(OWNER));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("kept namespace dad-stub") && said.contains("service/theirs"),
+        "{said}"
+    );
+
+    let taken = Cluster::new();
+    taken.with_image();
+    std::fs::write(taken.state.join("ns/dad-stub"), OWNER).unwrap();
+    let theirs = taken.put_foreign("configmap", "stub");
+    let before = std::fs::read_to_string(&theirs).unwrap();
+    let out = taken.run("stub", None);
+    assert!(!out.status.success(), "stub refuses: {}", text(&out));
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), before);
+    assert_eq!(taken.stub_objects(), ["configmap/stub"], "nothing created");
+    let out = taken.run("stub-delete", None);
+    assert!(out.status.success(), "stub-delete: {}", text(&out));
+    assert_eq!(taken.stub_objects(), ["configmap/stub"], "nothing deleted");
 }
