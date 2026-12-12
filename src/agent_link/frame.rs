@@ -207,6 +207,17 @@ pub struct BlockedHost {
     pub last: u64,
 }
 
+/// Unix seconds now, the unit of [`BlockedHost::last`]: the host stamps a
+/// refusal with it and the TUI says how long ago it was. It is here rather
+/// than in `agent_host`, which is Unix only, because the TUI also builds for
+/// Windows.
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
 /// PRD #2662 M5a: the agent's allow list ([`Frame::NetAllow`]), and where it
 /// stands among the lists the host is given.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

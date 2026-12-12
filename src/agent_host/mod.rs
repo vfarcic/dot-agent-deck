@@ -856,7 +856,7 @@ async fn watch_drop_link(host: Arc<Host>) {
         if let Ok(names) = std::fs::read_to_string(&blocked_file) {
             let _ = std::fs::remove_file(&blocked_file);
             for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
-                host.net.refused(name, dns::now());
+                host.net.refused(name, crate::agent_link::frame::unix_now());
             }
         }
         let (state, generation) = host.agent.state();

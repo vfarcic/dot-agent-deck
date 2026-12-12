@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
-use crate::agent_link::frame::{BlockedHost, ListStamp, NetAllow, NetBlocked};
+use crate::agent_link::frame::{BlockedHost, ListStamp, NetAllow, NetBlocked, unix_now};
 
 /// Where the stub listens.
 pub const STUB_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 53);
@@ -134,14 +134,6 @@ impl NetWatch {
     }
 }
 
-/// Unix seconds now.
-pub fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
-}
-
 /// The question name and response code of a DNS response, `None` when it is
 /// not one this can read.
 pub fn read_response(message: &[u8]) -> Option<(String, u8)> {
@@ -233,7 +225,7 @@ fn note(watch: &NetWatch, answer: &[u8]) {
     if let Some((name, rcode)) = read_response(answer)
         && rcode == NXDOMAIN
     {
-        watch.refused(&name, now());
+        watch.refused(&name, unix_now());
     }
 }
 

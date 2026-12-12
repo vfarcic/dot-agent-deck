@@ -271,7 +271,7 @@ pub(super) fn body(dialog: &BlockedDialog, now: u64, width: usize) -> Vec<(Strin
 pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> Vec<(Action, Rect)> {
     let popup_width = 76u16.min(area.width.saturating_sub(2));
     let width = usize::from(popup_width.saturating_sub(4));
-    let body = body(dialog, crate::agent_host::dns::now(), width);
+    let body = body(dialog, crate::agent_link::frame::unix_now(), width);
     // Wrapped like the note, so a refusal's reason is read whole.
     let status: Vec<(String, bool)> = dialog
         .status
