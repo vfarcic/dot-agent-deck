@@ -510,11 +510,17 @@ const SETTLE_PAUSE: Duration = Duration::from_millis(500);
 
 /// Write `policy`, all of it, over the actor's current one.
 ///
-/// A write whose answer was lost may or may not have been applied, so the
-/// policy is read back: when it holds `policy`'s rules the write was applied,
-/// and otherwise `policy` is written again. Each write carries the version it
-/// read, so once a later one lands, the lost one can no longer be applied
-/// over it. A write refused for its version met another one, which the next
+/// A write whose answer was lost may or may not have been applied, and may
+/// still be on its way, so the policy is read back and, unless that settles
+/// it, written again. Substrate applies a write only over the UID and version
+/// it carries, and gives every write it applies a new version
+/// (`atepg.UpdateEgressPolicy`, v1.0.1). So `policy` is in force for good once
+/// one of its writes is answered, or once it is read back at another version
+/// than the last write here was over: every write sent before that, by this
+/// call or by an earlier one that gave up, was over an older version and is
+/// refused when it arrives. Finding `policy`'s rules at that same version
+/// proves nothing (Qodo 4897902693): they were there before, and an earlier
+/// write over it can still land, so `policy` is written over it once more. A write refused for its version met another one, which the next
 /// read shows. Any other refusal is of `policy` itself, so writing it again
 /// is no use and it is answered at once, as unconfirmed: the lost write was
 /// not applied when the policy was read, and may still be.
@@ -540,10 +546,19 @@ async fn write_policy(
         rules.sort();
         rules
     };
+    // What a write over `current` is conditional on; `None` when it is the
+    // actor's first.
+    let stamp = |current: &Option<api::EgressPolicy>| {
+        current.as_ref().map(|found| {
+            let meta = found.metadata.as_ref();
+            meta.map(|meta| (meta.uid.clone(), meta.version))
+        })
+    };
     let current = calls
         .read()
         .await
         .map_err(|s| PolicyWriteError::Refused(status_error(&s)))?;
+    let mut written_over = stamp(&current);
     let Err(lost) = calls.write(over(&current), current.is_none()).await else {
         return Ok(());
     };
@@ -554,9 +569,12 @@ async fn write_policy(
     let settle = async {
         loop {
             if let Ok(current) = calls.read().await {
-                if current.as_ref().is_some_and(|found| rules(found) == wanted) {
+                let matches = current.as_ref().is_some_and(|found| rules(found) == wanted);
+                let now = stamp(&current);
+                if matches && now != written_over {
                     return Ok(());
                 }
+                written_over = now;
                 match calls.write(over(&current), current.is_none()).await {
                     Ok(()) => return Ok(()),
                     Err(s) if may_have_been_applied(s.code()) || met_another_write(s.code()) => {}
@@ -594,6 +612,32 @@ mod policy_write_tests {
         /// Every call after the first lost write fails.
         gone_after_loss: bool,
         lost: bool,
+        /// Writes whose answer was lost and that have not arrived yet: the
+        /// version each is over and the hosts it writes.
+        late: Vec<(i64, Vec<String>)>,
+    }
+
+    impl Cluster {
+        /// The writes still under way arrive, each over the version it
+        /// names, as Substrate applies them.
+        fn late_writes_arrive(&mut self) {
+            for (version, rules) in std::mem::take(&mut self.late) {
+                if version == self.version {
+                    self.version += 1;
+                    self.rules = rules;
+                }
+            }
+        }
+    }
+
+    /// Which of the tests' hosts `policy` allows.
+    fn hosts(policy: &api::EgressPolicy) -> Vec<String> {
+        let rules = format!("{:?}", policy.rules);
+        ["old.example.com", "new.example.com"]
+            .into_iter()
+            .filter(|host| rules.contains(host))
+            .map(str::to_string)
+            .collect()
     }
 
     fn policy(hosts: &[String], version: i64) -> api::EgressPolicy {
@@ -638,13 +682,18 @@ mod policy_write_tests {
             self.writes += 1;
             let reply = self.replies.pop_front().unwrap_or(Reply::Answer);
             let version = policy.metadata.as_ref().unwrap().version;
+            let rules = hosts(&policy);
             let outcome = if version != self.version {
                 Err(tonic::Status::aborted("another version"))
             } else {
                 if !matches!(reply, Reply::Fail(_, false)) {
                     self.version += 1;
-                    // The host the tests write, beside the default git host.
-                    self.rules = vec!["new.example.com".to_string()];
+                    self.rules = rules;
+                } else if matches!(
+                    reply,
+                    Reply::Fail(tonic::Code::Unavailable | tonic::Code::DeadlineExceeded, _)
+                ) {
+                    self.late.push((version, rules));
                 }
                 match reply {
                     Reply::Answer => Ok(()),
@@ -721,5 +770,40 @@ mod policy_write_tests {
             matches!(unknown, Err(PolicyWriteError::Unconfirmed(_))),
             "{unknown:?}"
         );
+    }
+
+    /// Scenario: an allow of `new.example.com` is written, its answer is lost, and it is still on its way when the deck gives up on it (Qodo 4897902693). The allow is then taken back, and that write's answer is lost too, without it having arrived. The policy read back already holds the rules the deck wants, because neither write has arrived, so it proves nothing: the deck writes them again, over the version it read, and only then answers that they are in force. The allow's write arrives afterwards and is not applied.
+    #[spec("substrate/net/012")]
+    #[tokio::test(start_paused = true)]
+    async fn net_012_rules_that_already_matched_do_not_settle_a_lost_write() {
+        use tonic::Code;
+        for code in [Code::Unavailable, Code::DeadlineExceeded] {
+            let mut cluster = Cluster {
+                rules: vec!["old.example.com".into()],
+                version: 7,
+                replies: vec![Reply::Fail(code, false)].into(),
+                gone_after_loss: true,
+                ..Cluster::default()
+            };
+            let allow = policy(&["new.example.com".to_string()], 0);
+            let given_up = write_policy(&mut cluster, allow).await;
+            assert!(
+                matches!(given_up, Err(PolicyWriteError::Unconfirmed(_))),
+                "{given_up:?}"
+            );
+            assert_eq!(cluster.late.len(), 1, "the allow is still under way");
+
+            cluster.gone_after_loss = false;
+            cluster.replies = vec![Reply::Fail(code, false)].into();
+            let taken_back = policy(&["old.example.com".to_string()], 0);
+            assert_eq!(write_policy(&mut cluster, taken_back).await, Ok(()));
+            cluster.late_writes_arrive();
+            assert_eq!(
+                cluster.rules,
+                ["old.example.com"],
+                "{code:?}: the allow arrived after it was taken back"
+            );
+            assert_eq!(cluster.version, 8, "{code:?}");
+        }
     }
 }
