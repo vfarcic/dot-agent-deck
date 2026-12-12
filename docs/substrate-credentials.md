@@ -142,7 +142,7 @@ When the cluster does not confirm a change to an agent's network, the change is 
 
 A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it: a host removed from the list is no longer reachable, a host added is, and sites allowed for that agent or on the deck stay allowed. A site allowed on the deck that this agent missed, and that does not fit beside the role's `network` (an agent's list holds at most 256 entries), does not hold the restart up: the role restarts without it, and its card says `Network not updated` in both clients. Sites taken out of the deck's settings are withdrawn even then.
 
-When the deck refuses such a restart, the running agent keeps its own network, with any site allowed on the deck meanwhile. If the cluster then refuses to put that network back, the restart's error says so, and the agent's card says `Network not updated` until it is back or a restart of its role goes ahead.
+When the deck refuses such a restart, the running agent keeps its own network, with any site allowed on the deck meanwhile. If the cluster then refuses to put that network back, the restart's error says so, the agent's card says `Network not updated`, and the deck tries again until the cluster takes it. Allowing a site for that agent meanwhile also puts its own network and credentials back.
 
 Allowing needs a daemon from this release. An older one refuses with "This deck's daemon cannot allow hosts", followed by how to restart it on the current version.
 

@@ -72,6 +72,9 @@
 //! that revision or a later one succeeds (audit A12-1, A13-3), and a refused
 //! restart whose network could not be put back, while the role or the deck's
 //! settings in force are not the agent's own (audit A12-2, A13-4, A14-3).
+//! That network is owed until it is back (Qodo 4897902694): the writer tries
+//! again by itself, and any other change written meanwhile is made from the
+//! agent's own role and credentials, never from the refused restart's.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -342,7 +345,8 @@ struct Inner {
     /// The newest deck change that was asked of the agent and not written
     /// (audit A12-1): shown while it is not in force.
     missed: Option<Missed>,
-    /// Why a refused restart's put-back failed (audit A12-2).
+    /// Why a refused restart's put-back failed (audit A12-2), until a write
+    /// has put the agent's own network back or a later restart went ahead.
     put_back: Option<String>,
     /// Why the last write that could not be confirmed was not (Qodo
     /// 4896924959): the actor may have its policy instead of the one in
@@ -357,6 +361,14 @@ impl Inner {
             generation: self.generation,
             revision: self.list_revision,
         }
+    }
+
+    /// Whether a refused restart's network still has to be put back: its
+    /// put-back failed, and no later restart is under way. Until it is, every
+    /// policy made starts with the put-back ([`NetState::target`]), and the
+    /// writer makes one by itself (Qodo 4897902694).
+    fn owes_put_back(&self) -> bool {
+        self.put_back.is_some() && !self.restarting
     }
 
     /// The deck change the agent does not have, if any.
@@ -446,9 +458,10 @@ impl RoleChange {
 
     /// The restart was refused: the policy is written again from the role
     /// the running agent was started with and the deck's newest settings, or
-    /// what they leave of older ones (review R13-2, R16-1, audit A14-1). A write that fails leaves
-    /// the restart's network in force; the card says so ([`NetState::note`])
-    /// and the reason is answered.
+    /// what they leave of older ones (review R13-2, R16-1, audit A14-1). A
+    /// write that fails leaves the restart's network in force until the
+    /// writer's next one; the card says so ([`NetState::note`]) and the reason
+    /// is answered.
     pub async fn undo(mut self) -> Result<(), String> {
         self.settled = true;
         match self.net.put_back().outcome().await {
@@ -628,8 +641,8 @@ impl NetState {
             .map(|why| {
                 format!(
                     "A restart was refused, and the network this agent had could not be put \
-                     back ({why}): it keeps the refused restart's network until its role is \
-                     restarted again."
+                     back ({why}), so it may still reach what the refused restart allowed. The \
+                     deck tries again until the cluster takes it."
                 )
             });
         let missed = inner.missing().map(|Missed { revision, why, .. }| {
@@ -682,8 +695,9 @@ impl NetState {
     /// is written from: one that does not fit changes nothing, and one that
     /// is written can become the agent's own (audit A18-3).
     ///
-    /// With a restart not settled (or not put back), an allow is also checked
-    /// in the policy the put-back would write. A restart itself is not: the
+    /// With a restart not settled, an allow is also checked in the policy the
+    /// put-back would write; after a put-back that failed, the policy made for
+    /// the allow is that one. A restart itself is not: the
     /// put-back of one always has a policy that fits ([`Self::target`]).
     fn fits(
         inner: &Inner,
@@ -707,8 +721,7 @@ impl NetState {
             return Err(missed.why);
         }
         Self::takes(policy, &before, &after, in_flight)?;
-        let unsettled = model.restarting || model.put_back.is_some();
-        if !unsettled || matches!(op, Op::Role { .. }) {
+        if !model.restarting || matches!(op, Op::Role { .. }) {
             return Ok(());
         }
         // The put-back keeps the deck settings it would have had without
@@ -760,6 +773,11 @@ impl NetState {
     /// for them, and the one [`Self::fits`] checks (`policy` says what fits;
     /// with none, everything does).
     ///
+    /// While a refused restart's network is still to be put back
+    /// ([`Inner::owes_put_back`]), the put-back comes first, whatever `ops`
+    /// are, so no write keeps that restart's role or credentials (Qodo
+    /// 4897902694).
+    ///
     /// The deck's part is its newest settings when they fit, and otherwise
     /// what is left of the settings in force once every host the newest do
     /// not allow is taken out ([`crate::substrate::egress::narrowed`]). No
@@ -785,7 +803,8 @@ impl NetState {
             agent: inner.agent.clone(),
             ..PolicyChange::default()
         };
-        for op in ops {
+        let owed = inner.owes_put_back().then_some(&Op::PutBack);
+        for op in owed.into_iter().chain(ops) {
             if let Some((revision, network)) = op.deck()
                 && newest.as_ref().is_none_or(|(at, _)| revision >= *at)
             {
@@ -904,6 +923,8 @@ impl NetState {
         target: Target,
         granted: Option<Vec<String>>,
     ) {
+        // `target` then holds the put-back too ([`Self::target`]).
+        let owed = inner.owes_put_back();
         inner.agent = target.change.agent;
         inner.in_force = target.inputs;
         inner.list_revision += 1;
@@ -935,6 +956,11 @@ impl NetState {
                     inner.put_back = None;
                 }
             }
+        }
+        // A restart written over it keeps it owed until that one goes ahead:
+        // refused, its own put-back is what puts the agent's network back.
+        if owed && !inner.restarting {
+            inner.put_back = None;
         }
         // Read here, not when the write began: a restart that went ahead
         // meanwhile settled ([`RoleChange::keep`]).
@@ -1130,13 +1156,14 @@ impl NetState {
     }
 
     async fn write_loop(self: Arc<Self>) {
-        // How long until an unconfirmed policy is written again.
+        // How long until a policy that is unconfirmed, or still to be put
+        // back, is written again.
         let mut retry = REWRITE_FIRST;
         loop {
             let mut due = false;
             let batch = loop {
                 let woken = self.wake.notified();
-                let unconfirmed = {
+                let again = {
                     let mut inner = self.lock();
                     if inner.closed {
                         return;
@@ -1151,23 +1178,25 @@ impl NetState {
                         inner.writing = batch.iter().map(|q| q.op.clone()).collect();
                         break batch;
                     }
-                    if inner.unconfirmed.is_none() {
-                        retry = REWRITE_FIRST;
-                    } else if due {
-                        // A refused restart's put-back is what is to be in
-                        // force, not the restart's policy, until another
-                        // restart is under way.
-                        let op = if inner.put_back.is_some() && !inner.restarting {
-                            Op::PutBack
-                        } else {
-                            Op::Rewrite
-                        };
-                        inner.writing = vec![op.clone()];
-                        break vec![Queued { op, reply: None }];
+                    // A refused restart's put-back is tried again whether it
+                    // was refused or not confirmed (Qodo 4897902694).
+                    let again = if inner.owes_put_back() {
+                        Some(Op::PutBack)
+                    } else {
+                        inner.unconfirmed.as_ref().map(|_| Op::Rewrite)
+                    };
+                    match &again {
+                        None => retry = REWRITE_FIRST,
+                        Some(op) if due => {
+                            inner.writing = vec![op.clone()];
+                            let op = op.clone();
+                            break vec![Queued { op, reply: None }];
+                        }
+                        Some(_) => {}
                     }
-                    inner.unconfirmed.is_some()
+                    again.is_some()
                 };
-                if unconfirmed {
+                if again {
                     tokio::select! {
                         () = woken => {}
                         () = tokio::time::sleep(retry) => {
@@ -1314,8 +1343,9 @@ impl NetState {
     }
 }
 
-/// How long after an unconfirmed write the policy is written again, doubling
-/// to [`REWRITE_LAST`] while the cluster does not confirm it.
+/// How long after an unconfirmed write, or a put-back that failed, the policy
+/// is written again, doubling to [`REWRITE_LAST`] while the cluster does not
+/// take it.
 const REWRITE_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
 const REWRITE_LAST: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -1363,14 +1393,14 @@ pub(crate) mod test_policy {
     /// What a [`Recorder`]'s next write does instead of being written.
     #[derive(Debug)]
     pub enum Step {
-        /// Written, as with no step.
-        Write,
         /// Refused with this reason.
         Refuse(String),
         /// Waits until the notify is notified, then is written.
         Stall(Arc<tokio::sync::Notify>),
         /// Written, and its answer is lost.
         LoseReply,
+        /// Not written, and its answer is lost.
+        LoseWrite,
     }
 
     /// A [`NetworkPolicy`] that writes to memory. Its rule count is the
@@ -1386,6 +1416,8 @@ pub(crate) mod test_policy {
         pub script: Mutex<std::collections::VecDeque<Step>>,
         /// What the agent signs in with, when the test keeps it.
         pub access: Mutex<Option<Access>>,
+        /// Why every write is refused for now, if it is.
+        pub down: Mutex<Option<String>>,
     }
 
     impl Recorder {
@@ -1401,6 +1433,7 @@ pub(crate) mod test_policy {
                 written: Mutex::new(Vec::new()),
                 script: Mutex::new(std::collections::VecDeque::new()),
                 access: Mutex::new(None),
+                down: Mutex::new(None),
             }
         }
 
@@ -1443,11 +1476,17 @@ pub(crate) mod test_policy {
 
         fn apply(&self, change: PolicyChange) -> BoxFuture<'_, Result<Vec<String>, WriteError>> {
             Box::pin(async move {
+                if let Some(why) = self.down.lock().unwrap().clone() {
+                    return Err(WriteError::Refused(why));
+                }
                 let step = self.script.lock().unwrap().pop_front();
                 match step {
+                    Some(Step::LoseWrite) => {
+                        return Err(WriteError::Unconfirmed("the connection broke".into()));
+                    }
                     Some(Step::Refuse(why)) => return Err(WriteError::Refused(why)),
                     Some(Step::Stall(ref release)) => release.notified().await,
-                    Some(Step::Write | Step::LoseReply) | None => {}
+                    Some(Step::LoseReply) | None => {}
                 }
                 let next = self.candidate(&change)?;
                 if let Some(access) = &change.access {
@@ -2333,7 +2372,10 @@ mod writer_tests {
     async fn idle(net: &NetState) {
         until("the writer is idle", || {
             let inner = net.lock();
-            inner.queue.is_empty() && inner.writing.is_empty() && inner.unconfirmed.is_none()
+            inner.queue.is_empty()
+                && inner.writing.is_empty()
+                && inner.unconfirmed.is_none()
+                && (inner.put_back.is_none() || inner.restarting)
         })
         .await;
     }
@@ -2517,6 +2559,80 @@ mod writer_tests {
         assert_eq!(in_force.role, ["r1.example.com"]);
         assert_eq!(in_force.deck, ["d1.example.com"], "change 1 stays");
         assert!(net.note().unwrap_or_default().contains("change 2"));
+    }
+
+    /// Scenario: an agent runs as Claude Code under the role's `old.example.com`. Its role is restarted as Codex under `new.example.com`, the restart is refused after its write, and the put-back fails: the cluster refuses it, or its answer is lost (Qodo 4897902694). Before the deck tries again, a site is allowed, for that agent or on the deck. The write that allows it also gives the agent its own role and credentials back, the card says nothing any more, and no later write brings the refused restart's back.
+    #[spec("substrate/net/008")]
+    #[tokio::test(start_paused = true)]
+    async fn net_008_an_allow_after_a_failed_put_back_keeps_nothing_of_the_refused_restart() {
+        use crate::event::AgentType;
+        let settings = crate::substrate::settings::SubstrateSettings {
+            anthropic_key_secret: Some("s/anthropic/api-key".into()),
+            openai_key_secret: Some("s/openai/api-key".into()),
+            ..Default::default()
+        };
+        let claude = Access::of(Some(&AgentType::ClaudeCode), &settings);
+        let codex = Access::of(Some(&AgentType::Codex), &settings);
+        assert_ne!(claude, codex);
+        for (what, step, on_the_deck) in [
+            ("refused", Step::Refuse("unavailable".into()), false),
+            ("refused", Step::Refuse("unavailable".into()), true),
+            ("lost", Step::LoseWrite, false),
+            ("lost", Step::LoseWrite, true),
+        ] {
+            let what = format!("{what}, on the deck: {on_the_deck}");
+            let recorder = Arc::new(Recorder::new(&[], &["old.example.com"], None));
+            *recorder.access.lock().unwrap() = Some(claude.clone());
+            let net = writer(&recorder, &["old.example.com"]);
+            let change = net
+                .begin_restart(
+                    vec!["new.example.com".into()],
+                    None,
+                    Some(codex.clone()),
+                    &|| None,
+                )
+                .await
+                .expect("the restart's network is written");
+            recorder.then(step);
+            change.undo().await.expect_err("the put-back fails");
+            assert_eq!(recorder.in_force().role, ["new.example.com"], "{what}");
+
+            let deck = on_the_deck.then(|| deck("x.example.com"));
+            net.allow("x.example.com", deck).await.expect("allowed");
+            let as_started = |when: &str| {
+                let now = recorder.in_force();
+                assert_eq!(now.role, ["old.example.com"], "{what}, {when}");
+                let access = recorder.access.lock().unwrap().clone();
+                assert_eq!(access.as_ref(), Some(&claude), "{what}, {when}");
+                assert!(now.rules().contains("x.example.com"), "{what}, {when}");
+                assert!(net.note().is_none(), "{what}, {when}: {:?}", net.note());
+                assert!(!net.allow_list().contains(&"new.example.com".to_string()));
+            };
+            as_started("once allowed");
+            tokio::time::sleep(REWRITE_LAST * 3).await;
+            as_started("later");
+            net.close();
+        }
+    }
+
+    /// Scenario: a refused restart's put-back is refused by the cluster, and nothing else is asked of the agent (Qodo 4897902694). The deck writes the network the agent was started with again by itself until the cluster takes it, and the card's note goes.
+    #[spec("substrate/net/008")]
+    #[tokio::test(start_paused = true)]
+    async fn net_008_a_refused_put_back_is_tried_again() {
+        let recorder = Arc::new(Recorder::new(&[], &["old.example.com"], None));
+        let net = writer(&recorder, &["old.example.com"]);
+        let change = net
+            .begin_role(vec!["new.example.com".into()], None, &|| None)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            recorder.then(Step::Refuse("the control API is unavailable".into()));
+        }
+        change.undo().await.expect_err("the put-back is refused");
+        assert!(net.note().is_some_and(|note| note.contains("put back")));
+        tokio::time::sleep(REWRITE_LAST).await;
+        assert_eq!(recorder.in_force().role, ["old.example.com"]);
+        assert!(net.note().is_none(), "{:?}", net.note());
     }
 
     /// A small fixed-seed generator (xorshift), so a failing sequence runs
@@ -2760,10 +2876,11 @@ mod writer_tests {
                     "a put-back was refused for the limit: {:#?}",
                     self.done
                 );
-                // One whose answer was lost is written again until it is
-                // confirmed.
-                if cluster != Next::Refuses {
-                    self.restarted = None;
+                // One that failed is written again until it is confirmed,
+                // and an allow asked for before that does not stop it.
+                self.restarted = None;
+                if undone.is_err() && self.dice.one_in(2) {
+                    return self.allow_for_agent().await;
                 }
             }
             self.settle().await;

@@ -19388,8 +19388,8 @@ impl AgentPtyRegistry {
                     );
                     return Err(AgentPtyError::Spawn(format!(
                         "{refused}; and the network the running agent had could not be put \
-                         back ({why}), so it keeps the refused restart's network until its role \
-                         is restarted again"
+                         back ({why}), so it may still reach what the refused restart allowed; \
+                         the deck tries again until the cluster takes it"
                     )));
                 }
                 return Err(refused);
@@ -44228,7 +44228,6 @@ mod deck_network_tests {
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_008_an_undo_the_cluster_refuses_is_reported() {
-        use crate::agent_link::remote_pty::test_policy::Step;
         let dir = tempfile::tempdir().unwrap();
         let recorder = Arc::new(Recorder::new(
             &["old-deck.example.com"],
@@ -44236,15 +44235,12 @@ mod deck_network_tests {
             None,
         ));
         let (registry, id) = restart_registry(dir.path(), "net-008-undo", &recorder);
-        *registry.respawn_written.lock().unwrap() = Some(Box::new(|registry| {
-            registry
-                .inner
-                .lock()
-                .cleanup_holds
-                .insert("net-008-undo".to_string());
-        }));
-        recorder.then(Step::Write);
-        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        refuse_after_write_and_go_down(
+            &registry,
+            "net-008-undo",
+            &recorder,
+            "the control API is unavailable",
+        );
         let refused = registry
             .respawn_agent_for_pane_declared(
                 "net-008-undo",
@@ -44279,6 +44275,22 @@ mod deck_network_tests {
         }));
     }
 
+    /// [`refuse_after_write`], and the cluster refuses every write from then
+    /// on with `why`, the writer's own later attempts included, until
+    /// `recorder.down` is taken.
+    fn refuse_after_write_and_go_down(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &'static str,
+        recorder: &Arc<Recorder>,
+        why: &'static str,
+    ) {
+        let recorder = Arc::clone(recorder);
+        *registry.respawn_written.lock().unwrap() = Some(Box::new(move |registry| {
+            *recorder.down.lock().unwrap() = Some(why.to_string());
+            registry.inner.lock().cleanup_holds.insert(pane.to_string());
+        }));
+    }
+
     async fn restart(
         registry: &Arc<AgentPtyRegistry>,
         pane: &str,
@@ -44300,7 +44312,6 @@ mod deck_network_tests {
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_008_a_failed_put_back_warns_until_the_started_role_is_back() {
-        use crate::agent_link::remote_pty::test_policy::Step;
         let dir = tempfile::tempdir().unwrap();
         let pane = "net-008-kept";
         let recorder = Arc::new(Recorder::new(
@@ -44320,9 +44331,12 @@ mod deck_network_tests {
             );
         };
 
-        refuse_after_write(&registry, pane);
-        recorder.then(Step::Write);
-        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        refuse_after_write_and_go_down(
+            &registry,
+            pane,
+            &recorder,
+            "the control API is unavailable",
+        );
         restart(&registry, pane, "new.example.com")
             .await
             .expect_err("a pane taken for a close refuses the restart");
@@ -44333,7 +44347,7 @@ mod deck_network_tests {
         );
 
         registry.inner.lock().cleanup_holds.remove(pane);
-        recorder.then(Step::Refuse("the control API is still unavailable".into()));
+        *recorder.down.lock().unwrap() = Some("the control API is still unavailable".into());
         let refused = restart(&registry, pane, "other.example.com")
             .await
             .expect_err("a refused write refuses the restart");
@@ -44347,6 +44361,7 @@ mod deck_network_tests {
             vec!["new.example.com".to_string()]
         );
 
+        *recorder.down.lock().unwrap() = None;
         refuse_after_write(&registry, pane);
         restart(&registry, pane, "third.example.com")
             .await
@@ -44364,11 +44379,10 @@ mod deck_network_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: an agent in Substrate runs under the deck's `old-deck.example.com`, and the deck's settings now name `new-deck.example.com`. Its role is restarted with its `network` unchanged; the restart is refused after its write and the cluster refuses the put-back, so the agent keeps the deck's new settings. Its card says `Network not updated`, and still does after a host is allowed for that agent; once a restart's put-back is written, with the deck's settings as they stand, the note is gone. (Audit A14-3, review R19-1.)
+    /// Scenario: an agent in Substrate runs under the deck's `old-deck.example.com`, and the deck's settings now name `new-deck.example.com`. Its role is restarted with its `network` unchanged; the restart is refused after its write and the cluster refuses the put-back, so the agent keeps the deck's new settings. Its card says `Network not updated`. The next write, here an allow of a host for that agent, puts its network back too, with the deck's settings as they stand, and the note is gone. (Audit A14-3, review R19-1, Qodo 4897902694.)
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_008_a_failed_put_back_of_the_deck_network_alone_warns_too() {
-        use crate::agent_link::remote_pty::test_policy::Step;
         let dir = tempfile::tempdir().unwrap();
         let pane = "net-008-deck-only";
         let recorder = Arc::new(Recorder::new(
@@ -44388,24 +44402,21 @@ mod deck_network_tests {
             );
         };
 
-        refuse_after_write(&registry, pane);
-        recorder.then(Step::Write);
-        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        refuse_after_write_and_go_down(
+            &registry,
+            pane,
+            &recorder,
+            "the control API is unavailable",
+        );
         restart(&registry, pane, "old.example.com")
             .await
             .expect_err("a pane taken for a close refuses the restart");
         assert_eq!(recorder.in_force().deck, ["new-deck.example.com"]);
         warned("the put-back was refused");
 
+        *recorder.down.lock().unwrap() = None;
         let allowed = launch.allow_host("mine.example.com", &|| None).unwrap();
         assert_eq!(allowed.outcome().await, Some(Ok(())));
-        warned("an allow for the agent put nothing back");
-
-        registry.inner.lock().cleanup_holds.remove(pane);
-        refuse_after_write(&registry, pane);
-        restart(&registry, pane, "old.example.com")
-            .await
-            .expect_err("a pane taken for a close refuses the restart");
         assert_eq!(recorder.in_force().role, ["old.example.com"]);
         assert_eq!(recorder.in_force().deck, ["new-deck.example.com"]);
         assert!(
