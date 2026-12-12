@@ -13,9 +13,9 @@ DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate 
 
 The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose Secret is not named starts without that credential. A change to these settings applies the next time an agent starts, a restarted role included. A role restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
 
-Keys on the deck's machine stay there: when a role moves to Substrate, the deck leaves out the keys, tokens and passwords in its environment (variables such as `ANTHROPIC_API_KEY`, `GITHUB_TOKEN` or `AWS_SECRET_ACCESS_KEY`, git headers that carry a login, and addresses with a password in them). It recognises them by their name and form, so a secret you keep under an unrelated name, such as `BUILD_INFO`, is passed on. To give the agent a credential, name its Secret in the deck's settings instead.
+Nothing else from the deck's machine is sent along: an agent in Substrate, a role that moves there included, does not get your environment variables unless its role names them ([Give a role an environment variable](#give-a-role-an-environment-variable)).
 
-Codex in Substrate has been checked as far as starting signed in and sending the placeholder, not yet against OpenAI with a real key.
+Codex in Substrate has been checked against a stand-in for OpenAI, not against OpenAI with a real key: `codex exec` sends its requests through Substrate's gateway, which adds the key. Interactive Codex has been checked only in a container outside Substrate, where it starts signed in and sends the placeholder. The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
 
 Pi, Devin and Antigravity get the git token (`git` and `gh`) and no model key: the deck has not yet checked how each of them reads one in Substrate, so give them their model credential another way for now.
 
@@ -64,6 +64,24 @@ The settings name Secrets; none holds a key, so every client shows them as plain
 
 A key pasted into a setting is refused, so a key cannot end up in the deck's settings file by mistake.
 
+## Give a role an environment variable
+
+An agent in Substrate starts with the variables the deck and the sandbox set for it, and none of yours. To give an orchestration role one of yours, such as a log level or a region, name it in the role's `env_passthrough` in `.dot-agent-deck.toml`:
+
+```toml
+[[orchestrations.roles]]
+name = "coder"
+command = "claude"
+runs_in = "substrate"
+env_passthrough = ["RUST_LOG", "AWS_REGION"]
+```
+
+List names, not values: the agent gets the value the variable has where the deck's daemon runs, and nothing for one that is not set there. Restart the daemon after changing a value. Adding or removing a name asks for the orchestration's [approval](project-trust.md) again, in the desktop app and the TUI alike, and reaches a running role when it restarts. The **New agent** form has no such setting, so an agent started from it gets none of your variables.
+
+Do not pass a credential this way: the sandbox, and every snapshot of it, would hold the value. The deck refuses a name that reads like one (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`) or that it sets itself (`ANTHROPIC_API_KEY`, `PATH`) when it loads the file, and refuses to start the role when a value looks like a key, a token or an address with a password. It cannot recognise every secret, so check what you name. For a model key or a git token, name its Secret instead ([Put a key in the cluster](#put-a-key-in-the-cluster)).
+
+A role that runs on the deck's machine is not affected: it gets the daemon's environment, as before.
+
 ## Subscriptions and cloud identities
 
 - **A Claude subscription or a ChatGPT login: not offered yet.** Agents in Substrate use API keys.
@@ -87,7 +105,7 @@ An agent in Substrate reaches these hosts, and is blocked from every other:
 | `network.allow` | — | Hosts every agent on this deck may reach, comma-separated: `docs.example.com,*.example.org`. A `*.` covers one level of subdomain. No scheme, port or path. |
 | `network.defaults` | on | `off` drops the package registries from the list. |
 
-Changing either setting reaches the agents already running as well as new ones, so a site you take out is withdrawn from them too. A change made by hand in the deck's settings file reaches running agents the next time an agent in Substrate starts or restarts.
+Changing either setting reaches the agents already running as well as new ones, so a site you take out is withdrawn from them too. A change that adds a site is refused, and nothing is saved, when a running agent has no room for it; one that only takes sites out is always saved. A change made by hand in the deck's settings file reaches running agents the next time an agent in Substrate starts or restarts.
 
 An agent's list holds at most 256 entries. An entry is one host, or one wildcard such as `*.example.org`, which covers many hosts but counts once. An agent whose list would be longer does not start, and the deck says how long the list is.
 
@@ -118,9 +136,9 @@ When a site cannot be allowed for an agent, it stays blocked and that agent's li
 
 A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again the next time a site is allowed on the deck, when another agent starts, and when the agent restarts; to let that agent reach one site before then, use **Allow for this agent**. An agent that is still starting, or whose network another change is updating, does not hold up the answer to **Allow on this deck**: the message names it as still being updated, the update goes on once the agent is ready, and its card says so if the update fails. **Allow for this agent** on such an agent answers that the site is still being allowed; if that fails later, the card does not say so and the site stays blocked, so allow it again to see why. Closing an agent's pane drops any update still waiting for it.
 
-When the cluster does not confirm a change to an agent's network, the change is reported as not made, the card says `Network not updated`, and the deck writes the agent's network again until the cluster confirms it.
+When the cluster does not confirm a change to an agent's network, the change is reported as not made, the card says `Network not updated`, and the deck writes the agent's network again, from the settings as they are by then, until the cluster confirms it.
 
-A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it: a host removed from the list is no longer reachable, a host added is, and sites allowed for that agent or on the deck stay allowed. A site allowed on the deck that this agent missed, and that does not fit beside the role's `network` (an agent's list holds at most 256 entries), does not hold the restart up: the role restarts without it, and its card says `Network not updated` in both clients.
+A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it: a host removed from the list is no longer reachable, a host added is, and sites allowed for that agent or on the deck stay allowed. A site allowed on the deck that this agent missed, and that does not fit beside the role's `network` (an agent's list holds at most 256 entries), does not hold the restart up: the role restarts without it, and its card says `Network not updated` in both clients. Sites taken out of the deck's settings are withdrawn even then.
 
 When the deck refuses such a restart, the running agent keeps its own network, with any site allowed on the deck meanwhile. If the cluster then refuses to put that network back, the restart's error says so, and the agent's card says `Network not updated` until it is back or a restart of its role goes ahead.
 
