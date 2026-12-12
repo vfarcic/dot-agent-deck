@@ -198,10 +198,6 @@ pub fn ago(last: u64, now: u64) -> String {
     }
 }
 
-/// The width the network note is wrapped to: the popup's text width at
-/// its widest.
-const NOTE_WIDTH: usize = 70;
-
 /// `text` in lines of at most `width` characters, broken between words (a
 /// longer word gets a line of its own).
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -222,11 +218,12 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The list's body, as text rows.
-pub(super) fn body(dialog: &BlockedDialog, now: u64) -> Vec<(String, bool)> {
+/// The list's body, as text rows; the network note and the role hint are
+/// wrapped to `width`, the popup's text width (audit A13-6).
+pub(super) fn body(dialog: &BlockedDialog, now: u64, width: usize) -> Vec<(String, bool)> {
     let mut rows = Vec::new();
     if let Some(note) = &dialog.note {
-        rows.extend(wrap(note, NOTE_WIDTH).into_iter().map(|line| (line, false)));
+        rows.extend(wrap(note, width).into_iter().map(|line| (line, false)));
         rows.push((String::new(), false));
     }
     if dialog.hosts.is_empty() {
@@ -252,14 +249,14 @@ pub(super) fn body(dialog: &BlockedDialog, now: u64) -> Vec<(String, bool)> {
         ));
     }
     rows.push((String::new(), false));
-    rows.push((ROLE_HINT.to_string(), false));
+    rows.extend(wrap(ROLE_HINT, width).into_iter().map(|line| (line, false)));
     rows
 }
 
 pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> Vec<(Action, Rect)> {
     let popup_width = 76u16.min(area.width.saturating_sub(2));
     let width = usize::from(popup_width.saturating_sub(4));
-    let body = body(dialog, crate::agent_host::dns::now());
+    let body = body(dialog, crate::agent_host::dns::now(), width);
     let status_rows = usize::from(dialog.status.is_some());
     let popup_height =
         (body.len() + status_rows + 2 + 2).min(usize::from(area.height.saturating_sub(2))) as u16;
@@ -417,6 +414,49 @@ mod tests {
         assert!(
             flat.contains("updated (the agent's network names 257 hosts)"),
             "the note is wrapped, not cut: {screen}"
+        );
+    }
+
+    /// Scenario: the same agent's Blocked hosts list is opened in a terminal 60 columns wide, narrower than the list at its widest (PRD #2662 M5a, audit A13-6). Every word of the deck's sentence is shown, wrapped to the narrower list, and no line of it is cut short.
+    #[spec::spec("substrate/net/005")]
+    #[test]
+    fn net_005_the_note_wraps_to_a_narrow_terminal() {
+        let note = "The deck's network changed (change 3) and this agent's network was not \
+                    updated (the agent's network names 257 hosts, more than the 256 Substrate \
+                    takes). The deck tries again at its next network change, the next agent \
+                    start and this agent's restart; allow a host for this agent to reach it now.";
+        let mut noted = placement(&[]);
+        noted.network_note = Some(note.to_string());
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements.insert("p".into(), ("1".into(), noted));
+        assert!(open(&mut ui, &app, "p"));
+        let dialog = ui.blocked.as_ref().expect("open");
+        let backend = ratatui::backend::TestBackend::new(60, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, frame.area(), dialog);
+            })
+            .unwrap();
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(60)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect();
+        let screen = rows.join("\n");
+        assert!(!screen.contains('…'), "no line is cut short: {screen}");
+        let flat = rows
+            .iter()
+            .map(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(note),
+            "every word is shown, in order: {screen}"
         );
     }
 }

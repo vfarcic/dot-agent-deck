@@ -7,7 +7,8 @@
 //!
 //! Without that cluster — `DAD_SUBSTRATE_KIND_KUBECONFIG` unset, as in CI —
 //! or without the image in its env file, the test prints `SKIP:` and
-//! returns, so lane 1 stays green without KinD. No agent CLI and no agent
+//! returns, so lane 1 stays green without KinD; with
+//! `DOT_AGENT_DECK_REQUIRE_REAL_E2E` set, it fails instead. No agent CLI and no agent
 //! credential is involved: the agent is a shell.
 
 dot_agent_deck_test_harness::link!();
@@ -45,6 +46,14 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
+/// A KinD test that cannot run here prints `SKIP:` and returns; under
+/// `DOT_AGENT_DECK_REQUIRE_REAL_E2E` it fails as unverified instead, so a run
+/// meant to exercise the cluster cannot pass without one.
+fn skip_kind(why: &str) {
+    assert!(!common::require_real_e2e(), "UNVERIFIED: {why}");
+    eprintln!("SKIP: [e2e] {why}");
+}
+
 /// Scenario: point an isolated daemon at the KinD cluster and the deck's agent image with `substrate set`, then start a shell agent with Run in: Substrate. The daemon creates an actor from the image and reaches its agent host through Substrate's router: the agent's first line and an echoed line reach an attached client, a status hook the agent sends with the image's `dot-agent-deck hook` is accepted by the host's socket inside the gVisor sandbox and relayed into the daemon, and the record names the actor with a connected link. Stopping the agent deletes the actor. Prints SKIP without the cluster or the image.
 #[spec("substrate/kind/001")]
 #[test]
@@ -55,16 +64,14 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
     let deadline = Instant::now() + Duration::from_secs(420);
     let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
     let Some(cluster) = kind_cluster() else {
-        eprintln!(
-            "SKIP: [e2e] no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)"
+        return skip_kind(
+            "no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)",
         );
-        return;
     };
     let Some(image) = cluster.image.clone() else {
-        eprintln!(
-            "SKIP: [e2e] the KinD cluster's env file names no agent image (run scripts/substrate-kind.sh image)"
+        return skip_kind(
+            "the KinD cluster's env file names no agent image (run scripts/substrate-kind.sh image)",
         );
-        return;
     };
     let log = DaemonLog::new("kind-001");
     let log_env = log.env();
@@ -215,12 +222,10 @@ fn kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes() {
     use dot_agent_deck::substrate::ateapi_v1::ActorState;
 
     let Some(cluster) = kind_cluster() else {
-        eprintln!("SKIP: [e2e] no KinD Substrate cluster is configured");
-        return;
+        return skip_kind("no KinD Substrate cluster is configured");
     };
     let Some(image) = cluster.image.clone() else {
-        eprintln!("SKIP: [e2e] no KinD agent image is configured");
-        return;
+        return skip_kind("no KinD agent image is configured");
     };
     let deadline = Instant::now() + Duration::from_secs(420);
     let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
@@ -397,12 +402,10 @@ done"#;
 #[test]
 fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
     let Some(cluster) = kind_cluster() else {
-        eprintln!("SKIP: [e2e] no KinD Substrate cluster is configured");
-        return;
+        return skip_kind("no KinD Substrate cluster is configured");
     };
     let Some(image) = cluster.image.clone() else {
-        eprintln!("SKIP: [e2e] no KinD agent image is configured");
-        return;
+        return skip_kind("no KinD agent image is configured");
     };
     let deadline = Instant::now() + Duration::from_secs(420);
     let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));

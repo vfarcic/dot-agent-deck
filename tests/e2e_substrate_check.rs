@@ -6,7 +6,8 @@
 //! `scripts/substrate-kind.sh up` creates (docs/develop/substrate-kind.md).
 //!
 //! Without that cluster — `DAD_SUBSTRATE_KIND_KUBECONFIG` unset, as in CI —
-//! the test prints `SKIP:` and returns, so lane 1 stays green without KinD.
+//! the test prints `SKIP:` and returns, so lane 1 stays green without KinD;
+//! with `DOT_AGENT_DECK_REQUIRE_REAL_E2E` set, it fails instead.
 //! No agent and no agent credential is involved: the kubeconfig is the local
 //! development cluster's own.
 
@@ -18,6 +19,14 @@ mod test_temp;
 use std::path::{Path, PathBuf};
 
 use spec::spec;
+
+/// A KinD test that cannot run here prints `SKIP:` and returns; under
+/// `DOT_AGENT_DECK_REQUIRE_REAL_E2E` it fails as unverified instead, so a run
+/// meant to exercise the cluster cannot pass without one.
+fn skip_kind(why: &str) {
+    assert!(!common::require_real_e2e(), "UNVERIFIED: {why}");
+    eprintln!("SKIP: [e2e] {why}");
+}
 
 /// Scenario: Start an isolated daemon without a cluster and set an image pinned by digest through the CLI, then read it back with its source and settings file. Refuse an invalid memory size without changing the file, and test the connection to see missing required settings, a missing kubeconfig path with a remedy, skipped dependent checks and router-scope information.
 #[spec("substrate/cli/001")]
@@ -215,13 +224,12 @@ fn text(out: &std::process::Output) -> String {
 #[test]
 fn check_003_substrate_test_passes_every_piece_against_kind() {
     let Some(cluster) = kind_cluster() else {
-        // Not a real-agent preflight, so DOT_AGENT_DECK_REQUIRE_REAL_E2E does
-        // not turn this into a failure: the cluster is opt-in developer
-        // tooling, absent from CI by design.
-        eprintln!(
-            "SKIP: [e2e] no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)"
+        // The cluster is opt-in developer tooling, absent from CI by design,
+        // where the flag is unset; a run that sets it means to exercise the
+        // cluster, so a missing one fails it, as kind_004 does.
+        return skip_kind(
+            "no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)",
         );
-        return;
     };
     let daemon = common::spawn_daemon_serve(None, "0");
     let cwd = daemon.home.clone();

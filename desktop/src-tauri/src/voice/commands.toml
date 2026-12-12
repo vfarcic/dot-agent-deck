@@ -1066,7 +1066,9 @@ try_saying  = "send saved task"
 # row's Blocked line opens the list, whose Allow for this agent dispatches
 # through the same registry entry (`allowBlockedHost`). Host names are not
 # dictated: with one blocked host it is allowed, with several the list opens
-# for the person to pick. The deck-wide allow is the person's own press.
+# for the person to pick, and with none but a network the deck could not
+# update (audit A13-5) the list opens to say why. The deck-wide allow is the
+# person's own press.
 [[commands]]
 id          = "allow_blocked_host"
 description = """Allow the host an agent's network blocked, for that agent: an agent running in Substrate
@@ -1075,7 +1077,8 @@ is the Allow for this agent button of that agent's blocked hosts list. Use for a
 site, allow the blocked host, let it reach that site, unblock it. When the user names the agent,
 set `agent` the way `open_agent` does; otherwise leave `agent` out, and the one agent on screen
 with blocked hosts is used. With more than one blocked host it opens the list instead, since host
-names are not dictated. It never allows a host for the whole deck."""
+names are not dictated. When the agent has no blocked host but its row says Network not updated, it
+opens the list, which says why. It never allows a host for the whole deck."""
 invoke      = "allowBlockedHost"
 screens     = ["overview"]
 requires    = ["new_agent_dialog_closed"]

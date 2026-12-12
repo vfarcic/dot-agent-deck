@@ -2824,10 +2824,12 @@ export function blockedHostsFromDto(hosts: unknown, line: unknown): { blockedHos
  * for the agent's network, for the Blocked hosts list, with the card's line,
  * which says `Network not updated` even when no host is blocked. Both are
  * bounded like any other daemon text; a blank or non-string note is none.
+ * The note is a failure's full sentence, its recovery last, so it takes the
+ * `detail` bound rather than a row's (review R14-2).
  */
 export function networkNoteFromDto(note: unknown, line: unknown): { networkNote?: string; blockedLine?: string } {
   if (typeof note !== "string" || note.trim() === "") return {};
-  const networkNote = displayText(note, DISPLAY_LIMITS.prompt);
+  const networkNote = displayText(note, DISPLAY_LIMITS.detail);
   const blockedLine = typeof line === "string" && line.trim() !== "" ? displayText(line, DISPLAY_LIMITS.prompt) : undefined;
   return { networkNote, ...(blockedLine ? { blockedLine } : {}) };
 }
@@ -4033,7 +4035,11 @@ class FixtureDeckBridge implements DeckBridge {
       const blockedHosts = one.blockedHosts.filter((blocked) => !covers(blocked.host));
       const placement = blockedHosts.length === 0 && one.placement === "Substrate · blocked" ? "Substrate" : one.placement;
       const { blockedHosts: _hosts, blockedLine: _line, ...rest } = one;
-      return { ...rest, ...(placement ? { placement } : {}), ...(blockedHosts.length > 0 ? { blockedHosts, blockedLine: blockedLineOf(blockedHosts) } : {}) };
+      /* A network note keeps its line with no host left, as the crate's does. */
+      const blockedLine = blockedHosts.length > 0
+        ? `${blockedLineOf(blockedHosts)}${one.networkNote ? " · network not updated" : ""}`
+        : one.networkNote ? "Network not updated" : undefined;
+      return { ...rest, ...(placement ? { placement } : {}), ...(blockedHosts.length > 0 ? { blockedHosts } : {}), ...(blockedLine ? { blockedLine } : {}) };
     });
     this.emitSnapshot();
     return undefined;

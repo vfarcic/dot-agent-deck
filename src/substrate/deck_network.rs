@@ -1,26 +1,23 @@
-//! PRD #2662 M5a (audit A11-2, A11-3, A12-3, review R12-2, R13-1): the
-//! order in which changes to the deck's network reach the agents running in
-//! Substrate.
+//! PRD #2662 M5a (audit A11-2, A11-3, A12-3, review R12-2, R13-1,
+//! R14-3): the order in which changes to the deck's network reach the
+//! agents running in Substrate.
 //!
 //! A deck-wide allow ([`crate::daemon_protocol`]'s `AllowScope::Deck`)
-//! saves the settings through [`DeckNetwork::save_allow`], which numbers
-//! each save, in the order the saves were made, with a revision. Each agent
-//! keeps the revision whose settings are in force
-//! ([`crate::agent_link::remote_pty::NetState`]) and drops a write of an
-//! older one, so:
+//! saves the settings through [`DeckNetwork::save_allow`], one save at a
+//! time. While a save is under way its settings are the deck change in
+//! flight ([`DeckNetwork::in_flight`]), which a change asked of an agent is
+//! checked against too, so no change takes the room the save checked for.
+//! Each save is numbered with a revision and queued, under the same lock,
+//! for every running agent's writer
+//! ([`crate::agent_link::remote_pty::NetState`]), which supersedes an older
+//! revision with a newer one. An agent placed from settings read before a
+//! save, and published after the save listed the running agents, is caught
+//! up once it is published ([`DeckNetwork::latest`]), and so is a running
+//! agent a deck change missed.
 //!
-//! * two deck allows reach every agent in the order their settings were
-//!   saved, and an older snapshot never overwrites a newer one;
-//! * the preflight of a deck allow reserves, on each running agent, the room
-//!   it checked, so no other write takes it before the deck's write lands;
-//! * an agent placed from settings read before a save, and published after
-//!   the allow listed the running agents, is caught up once it is published
-//!   ([`DeckNetwork::revision`] says whether it read them before the save),
-//!   and so is a running agent a deck change missed.
-//!
-//! Nothing here is held while an agent's policy is written: a slow or
-//! starting agent holds up only its own writes, and each caller bounds its
-//! wait for them ([`DeckNetwork::reach_limit`]).
+//! Nothing here is held while an agent's policy is written: each agent's
+//! writer writes on its own, and a deck allow bounds its wait for their
+//! outcomes ([`DeckNetwork::reach_limit`]).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -31,8 +28,7 @@ use super::settings::{NetworkSettings, SubstrateSettings};
 
 /// How long an allow waits for an agent's policy to be written before it
 /// answers without it: inside the shortest client wait for an allow (the
-/// TUI's 30 seconds). The write goes on; one that fails is shown on the
-/// agent's card.
+/// TUI's 30 seconds). The write stays queued for the agent's writer.
 pub const REACH_LIMIT: Duration = Duration::from_secs(20);
 
 /// How long a deck allow waits for its settings to be saved and written to
@@ -55,6 +51,18 @@ pub struct DeckNetwork {
     path: Mutex<Option<PathBuf>>,
     /// Unit tests: a shorter [`REACH_LIMIT`].
     reach_limit: Mutex<Option<Duration>>,
+    /// The settings a save under way checked, until it is published or
+    /// refused.
+    in_flight: Mutex<Option<NetworkSettings>>,
+}
+
+/// Clears [`DeckNetwork::in_flight`] when a save ends, however it ends.
+struct Saving<'a>(&'a DeckNetwork);
+
+impl Drop for Saving<'_> {
+    fn drop(&mut self) {
+        *self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 impl std::fmt::Debug for DeckNetwork {
@@ -66,21 +74,43 @@ impl std::fmt::Debug for DeckNetwork {
 }
 
 impl DeckNetwork {
-    /// Blocking: add `host` to the deck's network in the settings file, with
-    /// `check` asked about the settings that makes before they are written
-    /// (a refusal saves nothing). Answers the revision the save was given,
-    /// numbered under the same lock as the save, and the settings saved.
-    pub fn save_allow(
+    /// Blocking: add `host` to the deck's network in the settings file. The
+    /// settings that makes are the deck change in flight while `check` is
+    /// asked about them (a refusal saves nothing) and while they are saved;
+    /// once saved, they are numbered with a revision and handed to
+    /// `publish`, under the same lock, which queues them for the running
+    /// agents. Answers the revision, the settings saved and what `publish`
+    /// answered.
+    pub fn save_allow<R>(
         &self,
         host: &str,
-        check: impl FnOnce(&SubstrateSettings) -> Result<(), String>,
-    ) -> Result<(u64, SubstrateSettings), String> {
+        check: impl FnOnce(&NetworkSettings) -> Result<(), String>,
+        publish: impl FnOnce(u64, &NetworkSettings) -> R,
+    ) -> Result<(u64, SubstrateSettings, R), String> {
         let _save = self.saves.lock().unwrap_or_else(|e| e.into_inner());
-        let settings = super::settings::allow_at(&self.settings_path(), host, check)?;
-        let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
-        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-        *latest = Some((revision, settings.network.clone()));
-        Ok((revision, settings))
+        let _saving = Saving(self);
+        let settings = super::settings::allow_at(&self.settings_path(), host, |candidate| {
+            *self.in_flight.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(candidate.network.clone());
+            check(&candidate.network)
+        })?;
+        let revision = {
+            let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+            let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+            *latest = Some((revision, settings.network.clone()));
+            revision
+        };
+        let published = publish(revision, &settings.network);
+        Ok((revision, settings, published))
+    }
+
+    /// The settings a deck allow is saving, checked against the running
+    /// agents and not queued for them yet.
+    pub fn in_flight(&self) -> Option<NetworkSettings> {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// How long an allow waits for one agent's policy write

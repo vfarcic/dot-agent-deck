@@ -849,7 +849,7 @@ impl SubstrateTransport {
 /// the actor's egress policy; Substrate applies it to the running actor. The
 /// candidate is checked before the control API is reached, and the deck and
 /// role networks kept here change only once the write succeeded (audit
-/// A10-3).
+/// A10-3). A write needs the actor the start made (review R14-1).
 impl SubstrateTransport {
     /// The plan `change` makes from what is in force.
     fn candidate(&self, change: &crate::agent_link::remote_pty::PolicyChange) -> Plan {
@@ -886,7 +886,19 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
         Box::pin(async move {
             let plan = self.candidate(&change);
             let policy = plan.egress(&self.atespace, &change.agent)?;
-            let ready = self.ready().await?;
+            // Review R14-1, audit A13-1: the actor the start made, never a
+            // new one. Only the start (`prepare`) makes the actor; a write
+            // asked before it did is refused here rather than making one
+            // the pane's cleanup could miss.
+            let ready = match self.ready.get() {
+                Some(Ok(ready)) => Arc::clone(ready),
+                Some(Err(why)) => return Err(why.clone()),
+                None => {
+                    return Err("the agent's actor is not made yet, so its network was not \
+                                updated"
+                        .to_string());
+                }
+            };
             let mut control = ready.conn.control().await?;
             control
                 .update_actor_egress_policy(&ready.conn.resolved.atespace, &self.actor, policy)
@@ -1770,6 +1782,49 @@ mod tests {
                 })
                 .is_ok(),
             "the policy as it stands fits"
+        );
+    }
+
+    /// Scenario: a policy write reaches an agent whose start has not made its actor yet (PRD #2662 M5a, review R14-1, audit A13-1). The write is refused saying the actor is not made yet, and nothing was started for it: no connection, no actor asked for, and the start's own attempt is still to come.
+    #[spec::spec("substrate/net/010")]
+    #[tokio::test]
+    async fn net_010_a_policy_write_never_makes_the_actor() {
+        use crate::agent_link::remote_pty::{NetworkPolicy, PolicyChange};
+        let transport = SubstrateTransport::new(Plan {
+            settings: SubstrateSettings {
+                image: Some(IMAGE.into()),
+                ..SubstrateSettings::default()
+            },
+            deck_id: "deck".into(),
+            env: CheckEnv {
+                home: None,
+                kubeconfig_env: None,
+            },
+            pane: "1".into(),
+            credentials: Vec::new(),
+            role_network: Vec::new(),
+        })
+        .unwrap();
+        let why = transport
+            .apply(PolicyChange {
+                agent: vec!["pypi.org".into()],
+                deck: None,
+                role: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(why.contains("not made yet"), "{why}");
+        assert!(
+            transport.ready.get().is_none(),
+            "the start's attempt is still to come"
+        );
+        assert!(
+            transport.conn.lock().unwrap().is_none(),
+            "nothing was connected"
+        );
+        assert!(
+            !transport.attempted.load(Ordering::SeqCst),
+            "no actor was asked for"
         );
     }
 

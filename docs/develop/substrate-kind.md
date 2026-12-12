@@ -41,7 +41,7 @@ dot-agent-deck substrate set image "$DAD_SUBSTRATE_KIND_IMAGE"
 dot-agent-deck substrate test
 ```
 
-The KinD-backed test, `substrate/check/003` (`tests/e2e_substrate_check.rs`), does the same against an isolated daemon. It runs only when `DAD_SUBSTRATE_KIND_KUBECONFIG` names the cluster's kubeconfig, and prints `SKIP:` otherwise:
+The KinD-backed test, `substrate/check/003` (`tests/e2e_substrate_check.rs`), does the same against an isolated daemon. It runs only when `DAD_SUBSTRATE_KIND_KUBECONFIG` names the cluster's kubeconfig, and prints `SKIP:` otherwise, or fails as unverified when `DOT_AGENT_DECK_REQUIRE_REAL_E2E` is set, as `substrate/kind/001`–`004` do:
 
 ```sh
 DAD_SUBSTRATE_KIND_KUBECONFIG="$PWD/.substrate-kind/kubeconfig-dad-substrate-2662" \

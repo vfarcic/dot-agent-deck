@@ -78,7 +78,7 @@ mod procs;
 pub use conns::AgentAttachService;
 #[cfg(test)]
 pub(crate) use net::test_policy;
-pub use net::{NetState, NetworkPolicy, PolicyChange, RoleChange};
+pub use net::{NetState, NetworkPolicy, Pending, PolicyChange, RoleChange};
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
 /// generation is ended without it.
@@ -374,18 +374,6 @@ impl RemoteLaunch {
         self.net.deck_revision()
     }
 
-    /// PRD #2662 M5a (audit A12-1): a catch-up of this agent to the deck's
-    /// latest network may start; `false` while one is under way. The one
-    /// that starts calls [`Self::end_catch_up`].
-    pub fn begin_catch_up(&self) -> bool {
-        self.net.begin_catch_up()
-    }
-
-    /// The catch-up [`Self::begin_catch_up`] let start ended.
-    pub fn end_catch_up(&self) {
-        self.net.end_catch_up();
-    }
-
     /// PRD #2662 M5a (audit A12-1, A12-2): what the deck asked of this
     /// agent's network and could not put in force; `None` when nothing.
     pub fn network_note(&self) -> Option<String> {
@@ -418,121 +406,66 @@ impl RemoteLaunch {
     }
 
     /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) for this
-    /// agent: the actor's egress policy is rewritten with it (Substrate
-    /// applies that without a restart), and once it was, the host stops
-    /// counting it and the card clears it. With `deck`, the host is being
-    /// added to the deck's own list, whose settings are then `deck`, and the
-    /// policy is written from those. Answers why the policy could not be
-    /// written, in which case nothing changed (audit A10-3).
-    pub async fn allow_host(
-        &self,
-        host: &str,
-        deck: Option<crate::substrate::settings::NetworkSettings>,
-    ) -> Result<(), String> {
-        let revision = self.deck_revision();
-        self.allow_host_at(host, deck.map(|deck| (revision, deck)))
-            .await
-    }
-
-    /// [`Self::allow_host`], for the deck with the revision its settings
-    /// were saved at (audit A11-2): settings older than the ones in force are
-    /// dropped. A deck write that fails is shown on the card (audit A12-1).
-    pub async fn allow_host_at(
-        &self,
-        host: &str,
-        deck: Option<(u64, crate::substrate::settings::NetworkSettings)>,
-    ) -> Result<(), String> {
+    /// agent alone: queued for the agent's writer, which rewrites its
+    /// actor's egress policy with it (Substrate applies that without a
+    /// restart); once written, the host stops counting it and the card
+    /// clears it. Refused at once, with nothing queued, when the agent's
+    /// network would not take it with what is in force and queued, or with
+    /// `in_flight`, the deck change being saved (audit A10-3, A11-3).
+    pub fn allow_host(&self, host: &str, in_flight: net::InFlight<'_>) -> Result<Pending, String> {
         let host = crate::substrate::egress::validate_pattern(host)?;
-        let allowed = self.net.allow_at(&host, deck).await;
-        if let Some(session) = self.live_session() {
-            if allowed.is_ok() {
-                session
-                    .core
-                    .end
-                    .control(Frame::NetAllow(super::frame::NetAllow {
-                        hosts: vec![host.clone()],
-                    }));
-            }
-            session.core.poke_watcher();
-        }
-        allowed
-    }
-
-    /// PRD #2662 M5a (audit A11-2, review R12-2, audit A12-1): the deck's
-    /// network settings `deck`, saved at `revision` after this agent's
-    /// placement read them or after a deck change it missed, are put in force
-    /// for it: its policy is rewritten from them, and its host is told the
-    /// hosts that adds. Settings no newer than the ones in force are dropped.
-    /// Answers why the policy could not be written, in which case nothing
-    /// changed and the card says so.
-    pub async fn set_deck_network(
-        &self,
-        revision: u64,
-        deck: crate::substrate::settings::NetworkSettings,
-    ) -> Result<(), String> {
-        let before = self.allow_list();
-        let set = self.net.set_deck(revision, deck).await;
-        let added: Vec<String> = self
-            .allow_list()
-            .into_iter()
-            .filter(|host| !before.contains(host))
-            .collect();
-        if let Some(session) = self.live_session() {
-            if !added.is_empty() {
-                session
-                    .core
-                    .end
-                    .control(Frame::NetAllow(super::frame::NetAllow { hosts: added }));
-            }
-            session.core.poke_watcher();
-        }
-        set
+        self.net.allow_for_agent(&host, in_flight)
     }
 
     /// PRD #2662 M5a (audit A10-3, A11-3): whether the deck's network
     /// settings `deck` would still make a policy Substrate takes for this
-    /// agent, without writing anything: the preflight of a deck-wide allow,
-    /// before the deck's settings are saved. When they would, they are
-    /// reserved until [`Self::release_network`], so no other write takes the
-    /// room they were checked for.
-    pub fn reserve_network(
+    /// agent, without writing or queuing anything: the preflight of a
+    /// deck-wide allow, before the deck's settings are saved.
+    pub fn deck_fits(
         &self,
         deck: &crate::substrate::settings::NetworkSettings,
     ) -> Result<(), String> {
-        self.net.reserve(deck)
+        self.net.check(deck)
     }
 
-    /// The reservation [`Self::reserve_network`] made of `deck` is settled.
-    pub fn release_network(&self, deck: &crate::substrate::settings::NetworkSettings) {
-        self.net.release(deck);
+    /// PRD #2662 M5a (audit A11-2, A12-1): a deck allow of `host` saved the
+    /// deck's network settings `deck` at `revision`: queued for the agent's
+    /// writer. A write that fails is shown on the card until a write of this
+    /// revision or a later one succeeds.
+    pub fn push_deck(
+        &self,
+        revision: u64,
+        deck: crate::substrate::settings::NetworkSettings,
+        host: &str,
+    ) -> Pending {
+        self.net.push_deck(revision, deck, Some(host))
+    }
+
+    /// PRD #2662 M5a (audit A11-2, A12-1, review R12-2): the deck's
+    /// settings `deck`, saved at `revision`, are queued for this agent when
+    /// the settings in force for it are older and nothing that new is
+    /// queued: one placed from settings read before a save, or one a deck
+    /// change missed.
+    pub fn catch_up(&self, revision: u64, deck: &crate::substrate::settings::NetworkSettings) {
+        self.net.catch_up(revision, deck);
     }
 
     /// PRD #2662 M5a (audit A10-2, review R12-1, R13-2): a restart of the
     /// agent on this host, under the role `network` its newly approved config
     /// gives and the deck's network settings `deck` as they now stand (read
-    /// at deck network revision `revision`; dropped when newer ones are in
-    /// force): the policy is rewritten from them and the hosts allowed for
-    /// this agent alone, before the next generation starts. Answers why it
-    /// could not be, in which case the old policy stays and the restart is to
-    /// be refused; otherwise the change, which a restart refused afterwards
-    /// undoes ([`RoleChange::undo`]), and which holds this agent's other
-    /// network writes until it is kept or undone.
+    /// at deck network revision `revision`; superseded when newer ones are in
+    /// force or queued): the policy is rewritten from them and the hosts
+    /// allowed for this agent alone, before the next generation starts.
+    /// Answers why it could not be, in which case the old policy stays and
+    /// the restart is to be refused; otherwise the change, which a restart
+    /// refused afterwards undoes ([`RoleChange::undo`]).
     pub async fn begin_role_network(
         &self,
         role: Vec<String>,
         deck: Option<(u64, crate::substrate::settings::NetworkSettings)>,
+        in_flight: net::InFlight<'_>,
     ) -> Result<RoleChange, String> {
-        let begun = self.net.begin_role(role, deck).await;
-        self.poke();
-        begun
-    }
-
-    /// Tell the clients the placement again (its blocked hosts, its network
-    /// note).
-    pub fn poke(&self) {
-        if let Some(session) = self.live_session() {
-            session.core.poke_watcher();
-        }
+        self.net.begin_role(role, deck, in_flight).await
     }
 
     /// PRD #2662 M4: this host can sleep, by `sleeper`. Set before
@@ -1287,6 +1220,18 @@ impl LinkSession {
             holds: std::sync::atomic::AtomicU32::new(0),
             net,
         });
+        // PRD #2662 M5a: each network change the agent's writer settles is
+        // told to its host (the hosts it may now reach) and to the clients.
+        let told = Arc::downgrade(&core);
+        core.net.set_notifier(Arc::new(move |added: Vec<String>| {
+            if let Some(core) = told.upgrade() {
+                if !added.is_empty() {
+                    core.end
+                        .control(Frame::NetAllow(super::frame::NetAllow { hosts: added }));
+                }
+                core.poke_watcher();
+            }
+        }));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -2172,6 +2117,9 @@ impl Core {
 
     async fn run(self: Arc<Self>) {
         self.run_link().await;
+        // PRD #2662 M5a (review R14-1): the agent's network writer ends with
+        // the session, and what was queued for it is dropped.
+        self.net.close();
         // However the session ended, a generation still open ends with it,
         // so its reader reads EOF and its waiters return.
         let open: Vec<u32> = self
@@ -2204,6 +2152,12 @@ impl Core {
             tracing::warn!(why, host = %self.transport.describe(), "agent link: the host could not be prepared");
             self.fail_for_good(&why);
             return;
+        }
+        // PRD #2662 M5a (review R14-1): the host is ready (for Substrate, its
+        // actor made), so the agent's network writer starts, on this
+        // session's runtime; changes asked before now waited for it.
+        if self.net.policy().is_some() {
+            self.net.start_writer();
         }
         let mut backoff = BACKOFF_FIRST;
         let first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;

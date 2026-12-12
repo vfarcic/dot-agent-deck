@@ -103,6 +103,38 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
     expect(screen.getByTestId("blocked-hosts-none")).toBeInTheDocument();
   });
 
+  /** Scenario: the deck says a Substrate agent's network was not updated, in a sentence as long as the deck's real ones (more than 160 characters), and no host is blocked (PRD #2662 M5a, review R14-2). The app keeps the whole sentence, and the list shows it to its last words, the recovery the deck suggests included. */
+  it("shows the deck's whole sentence, however long", async () => {
+    const note = "The deck's network changed (change 2) and this agent's network was not updated (the agent's network names 257 hosts, more than the 256 Substrate takes in one policy). The deck tries again at its next network change, the next agent start and this agent's restart; allow a host for this agent to reach it now.";
+    expect(note.length).toBeGreaterThan(250);
+    expect(networkNoteFromDto(note, "Network not updated").networkNote).toBe(note);
+    const deck = deckOf([]);
+    const { blockedHosts: _hosts, ...agent } = deck.agents[0];
+    deck.agents = [{ ...agent, placement: "Substrate", ...networkNoteFromDto(note, "Network not updated") }];
+    render(<AgentOverview runtime={runtimeOf(deck, vi.fn(async (): Promise<string | undefined> => undefined))} onNavigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("overview-blocked-line")).toHaveTextContent("Network not updated"));
+    await act(async () => { fireEvent.click(screen.getByTestId("overview-blocked-line")); });
+    expect(screen.getByTestId("blocked-hosts-note")).toHaveTextContent(note);
+  });
+
+  /** Scenario: "allow the blocked site" is said while the only Substrate agent with anything to show has no blocked host, and its card says "Network not updated" (PRD #2662 M5a, audit A13-5). Nothing is allowed; its Blocked hosts list opens with the deck's sentence, as clicking the line does. */
+  it("opens the list by voice for an agent whose network was not updated", async () => {
+    const note = "The deck's network changed (change 3) and this agent's network was not updated (the cluster refused it).";
+    const deck = deckOf([]);
+    const { blockedHosts: _hosts, ...agent } = deck.agents[0];
+    deck.agents = [{ ...agent, placement: "Substrate", ...networkNoteFromDto(note, "Network not updated") }];
+    const allow = vi.fn(async (): Promise<string | undefined> => undefined);
+    const channel: { current: Partial<VoiceOverviewContext> | undefined } = { current: undefined };
+    render(<AgentOverview runtime={runtimeOf(deck, allow)} onNavigate={vi.fn()} voiceChannel={channel as ComponentProps<typeof AgentOverview>["voiceChannel"]} />);
+    await waitFor(() => expect(screen.getByTestId("overview-blocked-line")).toBeInTheDocument());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const reportRefused = vi.fn();
+    await act(async () => { dispatchVoiceAction("allowBlockedHost", { ...channel.current, reportRefused } as unknown as VoiceDispatchContext, {} as Parameters<typeof dispatchVoiceAction>[2]); });
+    expect(allow).not.toHaveBeenCalled();
+    expect(reportRefused).not.toHaveBeenCalled();
+    expect(screen.getByTestId("blocked-hosts-note")).toHaveTextContent(note);
+  });
+
   /** Scenario: "allow the blocked site" is said for an agent with one blocked host (PRD #2662 M5a, substrate/net/005): that host is allowed for the agent alone, never the deck. Said for an agent with two, it allows nothing and opens the list to pick one, since host names are not dictated. */
   it("allows the only host by voice, for the agent alone", async () => {
     const one = await shown([PYPI]);

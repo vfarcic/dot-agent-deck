@@ -1610,7 +1610,7 @@ export const VOICE_ACTIONS = {
      a host for the agent or the deck; `b` does the same in the TUI. */
   openBlockedHosts: {
     label: "Show the hosts an agent's network blocked",
-    no_voice: "reached by voice through `allow_blocked_host`, which opens this list when the agent has more than one blocked host, since host names are not dictated",
+    no_voice: "reached by voice through `allow_blocked_host`, which opens this list when the agent has more than one blocked host, since host names are not dictated, and when it has none but its network was not updated, so the list says why",
     needs: ["openBlockedHosts"],
     run: (context: Pick<VoiceActionContext, "openBlockedHosts">, target: BlockedHostTarget) => context.openBlockedHosts(target),
   },

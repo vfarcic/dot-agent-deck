@@ -823,7 +823,7 @@ const BlockedHostsContext = createContext<Pick<VoiceActionContext, "openBlockedH
 
 /** PRD #2662 M5a — what voice says when no agent on screen has a blocked host, or several do. */
 export const BLOCKED_NONE = "No agent on screen has a blocked host.";
-export const BLOCKED_SEVERAL = "More than one agent has blocked hosts: say which agent.";
+export const BLOCKED_SEVERAL = "More than one agent has a blocked hosts list to show: say which agent.";
 export const BLOCKED_COVERED = "Close the dialog that is open first.";
 
 /**
@@ -1672,7 +1672,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     });
   }, [runtime.allowSubstrateHost]);
   const allowBlockedHost = useCallback((target?: Partial<BlockedHostTarget>): string | undefined | Promise<string | undefined> => {
-    const withHosts = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => (one.blockedHosts?.length ?? 0) > 0).map((one) => ({ deckId: one.daemonId, agent: one })));
+    /* Audit A13-5: an agent whose network the deck could not update has a
+       list to show even with no blocked host, and voice opens it. */
+    const withHosts = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => (one.blockedHosts?.length ?? 0) > 0 || Boolean(one.networkNote)).map((one) => ({ deckId: one.daemonId, agent: one })));
     /* Review R11-3: a spoken command with no deck resolved names it `""`, which
        is no deck; a target naming a daemon process matches only that process's
        agent, and the allow is bound to the process the target named. */
@@ -1683,7 +1685,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const agentTarget: BlockedHostTarget = { deckId: picked.deckId, agentId: picked.agent.id, ...(incarnation ? { incarnation } : {}) };
     const hosts = picked.agent.blockedHosts ?? [];
     const host = target?.host ?? (hosts.length === 1 ? hosts[0].host : undefined);
-    /* Host names are not dictated: with several, the list opens to pick one. */
+    /* Host names are not dictated: with several, the list opens to pick one;
+       with none, it opens to say why the agent's network was not updated. */
     if (host === undefined) {
       openBlockedHosts(agentTarget);
       return undefined;
