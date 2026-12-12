@@ -38,7 +38,7 @@ mod child_lifetime_bound;
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 
-use dot_agent_deck::agent_pty::{AgentPtyRegistry, AgentRecord};
+use dot_agent_deck::agent_pty::{AgentPtyError, AgentPtyRegistry, AgentRecord};
 use dot_agent_deck::daemon_protocol::{
     AttachRequest, AttachResponse, DAEMON_CAPABILITIES, KIND_DETACH, KIND_REQ, KIND_RESP,
     KIND_STREAM_END, KIND_STREAM_IN, KIND_STREAM_OUT, KIND_STREAM_REJECT, PROJECT_ERR_INVALID_PATH,
@@ -68,6 +68,24 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.handle.abort();
     }
+}
+
+/// Close `id`, a test's own agent, and confirm it is gone (issue #2772).
+///
+/// `close_agent` SIGKILLs a child that outlives its SIGTERM grace and then
+/// gives its reap a bounded deadline (about a second), returning
+/// `TerminationUnconfirmed` when the exit has not been reported by then. On a
+/// heavily loaded machine a stand-in role's exit can arrive later than that.
+/// The registry keeps such a child for a later close to retry, which is what
+/// this does, a bounded number of times; any other error fails the test.
+fn close_confirmed(registry: &AgentPtyRegistry, id: &str) {
+    for _ in 0..10 {
+        match registry.close_agent(id) {
+            Err(AgentPtyError::TerminationUnconfirmed { .. }) => continue,
+            other => return other.unwrap(),
+        }
+    }
+    panic!("agent {id}'s exit was still unconfirmed after 10 closes");
 }
 
 // Serializes the tempdir-creation + bind sequence across parallel tests.
@@ -2513,7 +2531,7 @@ async fn a_configured_prepared_start_refuses_a_supplied_command_agent_type_or_se
         Some(AgentType::Pi),
         "the role's declared agent wins"
     );
-    server.registry.close_agent(&record.id).unwrap();
+    close_confirmed(&server.registry, &record.id);
 }
 
 /// PRD #1223 audit F7: an opted-in prepared start registers its role and seeds a
@@ -2591,7 +2609,7 @@ async fn a_configured_prepared_start_refuses_a_missing_invalid_or_duplicated_pan
         resp.error
     );
     let id = resp.id.expect("the served start's id");
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 /// PRD #1223 M6: the TUI's PRD #201 rule, on the daemon — an opted-in start of
@@ -2659,7 +2677,7 @@ async fn a_configured_prepared_start_seeds_only_a_pi_start_role_with_the_coordin
             "pi_start={pi_start}: a Pi worker role is never seeded — it is not the coordinator"
         );
         for id in ids {
-            server.registry.close_agent(&id).unwrap();
+            close_confirmed(&server.registry, &id);
         }
     }
 }
@@ -2815,8 +2833,8 @@ async fn config_gen_002_daemon_posts_exact_prompt_for_target_cwd() {
         );
     }
     assert!(server.registry.inbox().list("config-control").is_empty());
-    server.registry.close_agent(&target).unwrap();
-    server.registry.close_agent(&control).unwrap();
+    close_confirmed(&server.registry, &target);
+    close_confirmed(&server.registry, &control);
 }
 
 /// Scenario: List an agent while its project has no config, a config directory, and then a regular config file, with a parent config present throughout. The per-agent wire flag reflects only the exact cwd's regular file, and older records without the field remain readable with the field omitted.
@@ -2889,7 +2907,7 @@ async fn config_gen_002_records_report_exact_cwd_config_file() {
             .get("project_config_exists")
             .is_none()
     );
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 /// Scenario: Request config generation for an unknown pane and for a pane whose agent was replaced after selection. Both requests are refused and the replacement's inbox stays empty.
@@ -2900,7 +2918,7 @@ async fn config_gen_003_missing_or_replaced_target_receives_nothing() {
     drop(request);
     let server = start_server().await;
     let old = start_agent_for_pane(&server, "cat", "reused-config-pane").await;
-    server.registry.close_agent(&old).unwrap();
+    close_confirmed(&server.registry, &old);
     let replacement = start_agent_for_pane(&server, "cat", "reused-config-pane").await;
     server.state.write().await.pane_cwd_map.insert(
         "reused-config-pane".into(),
@@ -2923,7 +2941,7 @@ async fn config_gen_003_missing_or_replaced_target_receives_nothing() {
         server.registry.inbox().list_all().is_empty(),
         "a refused config request posts nothing"
     );
-    server.registry.close_agent(&replacement).unwrap();
+    close_confirmed(&server.registry, &replacement);
 }
 
 /// PRD #1487: the live `Hello` reply names the daemon process, the same on
@@ -2982,7 +3000,7 @@ async fn attach_stream_forwards_keystrokes_and_output() {
     read_until_contains(&mut a, b"HELLO-MARKER").await;
 
     // Cleanup: kill the agent.
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 /// Scenario: Attach to a focused live Codex pane, prove a baseline key reaches
@@ -3052,7 +3070,7 @@ fn pane_input_018_paneless_history_target_rejects_stream_input() {
                     .is_some_and(|(kind, reason)| *kind == KIND_STREAM_REJECT && !reason.is_empty()),
             "a pane-less history-only target must reject stream input without writing it; leaked={leaked}, rejection={rejection:?}"
         );
-        server.registry.close_agent(&agent_id).unwrap();
+        close_confirmed(&server.registry, &agent_id);
     });
 }
 
@@ -3137,7 +3155,7 @@ fn stream_write_revalidates_liveness_after_writer_lock() {
             "a frame that became history-only while waiting for the writer must not reach the PTY"
         );
 
-        server.registry.close_agent(&id).unwrap();
+        close_confirmed(&server.registry, &id);
     });
 }
 
@@ -3228,7 +3246,7 @@ async fn pane_input_005_stream_rejects_key_and_paste_after_live_transition_inner
         "the daemon forwarded a paste frame after the focused session became history-only"
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 /// Scenario: Let a client observe a live pane, change daemon liveness before its
@@ -3288,7 +3306,7 @@ fn pane_input_014_stream_liveness_race_returns_typed_rejection() {
             let rejection =
                 read_non_output_frame_within(&mut attached, Duration::from_millis(750)).await;
             observations.push((input_kind, client_snapshot, rejection));
-            server.registry.close_agent(&id).unwrap();
+            close_confirmed(&server.registry, &id);
         }
 
         assert!(
@@ -3322,7 +3340,7 @@ async fn two_attach_clients_both_receive_output() {
     assert!(!got_a.is_empty());
     assert!(!got_b.is_empty());
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -3363,7 +3381,7 @@ async fn snapshot_returns_scrollback() {
         String::from_utf8_lossy(&snap)
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -3391,7 +3409,7 @@ async fn detach_does_not_kill_agent() {
     let resp = read_response(&mut s).await;
     assert_eq!(resp.agents, Some(vec![id.clone()]));
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -3525,7 +3543,7 @@ async fn unknown_kind_during_stream_closes_connection() {
         "connection should close after unknown frame kind on stream"
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -3582,7 +3600,7 @@ async fn concurrent_stream_in_writers_both_reach_pty() {
         String::from_utf8_lossy(&acc)
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 /// Poll until the agent's broadcast subscriber count falls back to
@@ -3705,7 +3723,7 @@ async fn slow_client_dropped_within_bounded_time() {
     )
     .await;
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -3794,7 +3812,7 @@ async fn snapshot_drops_wedged_client_within_bounded_time() {
          implies dispatcher resumed writing instead of giving up"
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -3927,7 +3945,7 @@ async fn abrupt_disconnect_keeps_agent_alive() {
         String::from_utf8_lossy(&snap)
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -3972,7 +3990,7 @@ async fn reattach_after_detach_sees_scrollback() {
         String::from_utf8_lossy(&acc)
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -4002,7 +4020,7 @@ async fn partial_frame_writes_reassemble() {
 
     read_until_contains(&mut a, b"PARTIAL-FRAME").await;
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -4043,7 +4061,7 @@ async fn resize_propagates_to_pty() {
         "expected 'DIM=50 200' from `stty size` after resize; got: {out:?}"
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -4092,7 +4110,7 @@ async fn resize_zero_rows_or_cols_returns_err() {
         );
     }
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 /// Send an oversized resize and assert the kernel-visible size is clamped to
@@ -4131,7 +4149,7 @@ async fn assert_resize_clamps(rows: u16, cols: u16, expected_rows: u16, expected
         "expected clamp '{marker}' from `stty size` after resize {rows}x{cols}; got: {out:?}"
     );
 
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }
 
 #[tokio::test]
@@ -4258,7 +4276,7 @@ async fn start_agent_refuses_a_cwd_that_is_not_a_directory() {
         )
         .unwrap();
     drop(verified);
-    server.registry.close_agent(&prepared_id).unwrap();
+    close_confirmed(&server.registry, &prepared_id);
     std::fs::remove_dir(&prepared).unwrap();
 
     let mut request = start(&prepared);
@@ -4420,5 +4438,5 @@ async fn rename_004_a_rename_reaches_only_the_subscriptions_that_asked() {
         None,
         "a subscription that did not ask for labels is sent none"
     );
-    server.registry.close_agent(&id).unwrap();
+    close_confirmed(&server.registry, &id);
 }

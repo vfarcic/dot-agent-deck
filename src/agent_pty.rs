@@ -25230,6 +25230,28 @@ impl crate::inbox_hub::RecordView for AgentPtyRegistry {
     }
 }
 
+#[cfg(test)]
+impl AgentPtyRegistry {
+    /// [`Self::close_agent`] for a test's cleanup, retried while the close
+    /// returns [`AgentPtyError::TerminationUnconfirmed`] (issue #2772).
+    ///
+    /// The close SIGKILLs a child that outlives its SIGTERM grace and gives the
+    /// reap [`FORCE_REAP_DEADLINE`]; on a heavily loaded machine a stand-in's
+    /// exit can be reported later than that. The registry keeps such a child
+    /// for a later close to retry, which is what this does, a bounded number
+    /// of times. Any other error is returned at once.
+    pub(crate) fn close_agent_confirmed(&self, id: &str) -> Result<(), AgentPtyError> {
+        let mut result = self.close_agent(id);
+        for _ in 0..9 {
+            if !matches!(result, Err(AgentPtyError::TerminationUnconfirmed { .. })) {
+                break;
+            }
+            result = self.close_agent(id);
+        }
+        result
+    }
+}
+
 impl AgentPtyRegistry {
     /// [`crate::inbox_hub::RecordView::pin_unit`] under a held record table.
     fn pin_unit_locked(
@@ -26501,7 +26523,9 @@ mod spawn_tests {
         assert_eq!(registry.len(), 1);
         assert_eq!(registry.agent_ids(), vec![id.clone()]);
 
-        registry.close_agent(&id).expect("close should succeed");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close should succeed");
         assert!(registry.is_empty());
     }
 
@@ -26553,7 +26577,9 @@ mod spawn_tests {
             },
             "the spawn probed nothing, so the watch owes the probe on its PATH"
         );
-        registry.close_agent(&agent).expect("close the pane");
+        registry
+            .close_agent_confirmed(&agent)
+            .expect("close the pane");
     }
 
     /// Issue #1602: the registry keeps the command a pane was CONFIGURED with —
@@ -26680,7 +26706,9 @@ mod spawn_tests {
         assert!(registry.owner_of_hook_token(&first_token).is_none());
         assert!(!registry.hook_token_was_retired(&second_token, Some("pane-2104"), Some(&second)));
 
-        registry.close_agent(&second).expect("close the pane");
+        registry
+            .close_agent_confirmed(&second)
+            .expect("close the pane");
         assert!(
             registry.hook_token_was_retired(&second_token, Some("pane-2104"), Some(&second)),
             "close"
@@ -26973,7 +27001,9 @@ mod spawn_tests {
                 ..SpawnOptions::default()
             })
             .expect("spawn an agent to close deliberately");
-        registry.close_agent(&closing_id).expect("deliberate close");
+        registry
+            .close_agent_confirmed(&closing_id)
+            .expect("deliberate close");
         assert!(
             registry.agent_record_any(&closing_id).is_none(),
             "close_agent removes the entry before its kill completes — the natural-exit EOF \
@@ -27193,7 +27223,9 @@ mod spawn_tests {
             "the role_ended broadcast"
         );
 
-        registry.close_agent(&dead_id).expect("close the dead role");
+        registry
+            .close_agent_confirmed(&dead_id)
+            .expect("close the dead role");
         assert!(
             registry.ended_roles().is_empty(),
             "a closed role's pane is gone, and so is its report"
@@ -27551,7 +27583,7 @@ mod spawn_tests {
             })
             .expect("spawn a role rooted in the worktree");
         assert!(registry.hold_dir_for_removal(&wt).is_none());
-        registry.close_agent(&role).unwrap();
+        registry.close_agent_confirmed(&role).unwrap();
 
         // Unused: the hold is granted, and refuses spawns rooted inside it.
         let hold = registry
@@ -27590,7 +27622,7 @@ mod spawn_tests {
                 ..SpawnOptions::default()
             })
             .expect("a sibling directory is not inside the held one");
-        registry.close_agent(&next_door).unwrap();
+        registry.close_agent_confirmed(&next_door).unwrap();
 
         drop(hold);
         assert!(
@@ -27604,7 +27636,7 @@ mod spawn_tests {
                 ..SpawnOptions::default()
             })
             .expect("a released hold refuses nothing");
-        registry.close_agent(&after).unwrap();
+        registry.close_agent_confirmed(&after).unwrap();
         registry.shutdown_all();
     }
 
@@ -27658,7 +27690,7 @@ mod spawn_tests {
             .unwrap()
             .expect("the replacement starts in its directory");
         assert!(registry.dir_in_use(&wt), "the replacement now holds it");
-        registry.close_agent(&id).unwrap();
+        registry.close_agent_confirmed(&id).unwrap();
         assert!(
             registry.inner.lock().respawning_dirs.is_empty(),
             "the respawn window's entry ends with it"
@@ -27712,7 +27744,7 @@ mod spawn_tests {
             .unwrap();
         assert!(registry.dir_in_use(&here.join("tests")));
         assert!(registry.hold_dir_for_removal(&here.join("tests")).is_none());
-        registry.close_agent(&id).unwrap();
+        registry.close_agent_confirmed(&id).unwrap();
         registry.shutdown_all();
     }
 
@@ -27781,7 +27813,9 @@ mod spawn_tests {
 
         // And reaping the record ends it. Nothing is in flight for a generation
         // whose entry is gone, and the daemon has explicitly finished with it.
-        registry.close_agent(&id).expect("close the exited agent");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close the exited agent");
         assert!(
             !owns(&registry, Some("dead-pane-454"), Some(&id)),
             "a reaped generation owns nothing — otherwise a dead id keeps \
@@ -28021,7 +28055,9 @@ mod spawn_tests {
         let new = registry
             .spawn_agent(opts("/bin/sh"))
             .expect("the pane must be reusable once the first child is gone");
-        registry.close_agent(&new).expect("close the successor");
+        registry
+            .close_agent_confirmed(&new)
+            .expect("close the successor");
 
         assert!(
             registry.agent_record_any(&new).is_none(),
@@ -28346,7 +28382,9 @@ mod spawn_tests {
         );
 
         // Remove the entry (kills + reaps the child) — the crux race window.
-        registry.close_agent(&id).expect("close the agent");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close the agent");
 
         // The captured identity is IMMUNE to the removal: the handler no longer
         // needs a post-removal lookup that would default the pane to
@@ -28443,7 +28481,9 @@ mod spawn_tests {
             "lock-borrow must populate dispatch_mutexes"
         );
 
-        registry.close_agent(&id).expect("close should succeed");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close should succeed");
         assert_eq!(
             registry.dispatch_mutexes.lock().unwrap().len(),
             1,
@@ -28609,7 +28649,7 @@ mod spawn_tests {
 
         // Cleanup leaves the registry empty so other tests can't observe
         // the leftover entry via shared global state.
-        registry.close_agent(&id).unwrap();
+        registry.close_agent_confirmed(&id).unwrap();
     }
 
     #[tokio::test]
@@ -28634,7 +28674,9 @@ mod spawn_tests {
             .expect("spawn must signal change_notify");
 
         // Close → must notify.
-        registry.close_agent(&id).expect("close should succeed");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close should succeed");
         tokio::time::timeout(Duration::from_secs(1), notify.notified())
             .await
             .expect("close must signal change_notify");
@@ -28895,7 +28937,7 @@ mod spawn_tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        registry.close_agent(&id).unwrap();
+        registry.close_agent_confirmed(&id).unwrap();
     }
 
     /// Issue #1233 item 2: open `dir` as a prepared start's verified handle, then
@@ -30407,7 +30449,9 @@ mod spawn_tests {
 
             // The re-create leg (no record left to replay) answers the same.
             if prepared {
-                registry.close_agent(&id).expect("close the prepared pane");
+                registry
+                    .close_agent_confirmed(&id)
+                    .expect("close the prepared pane");
                 let identity = PaneRecreateIdentity {
                     cwd: Some(path.clone()),
                     ..PaneRecreateIdentity::default()
@@ -30496,7 +30540,9 @@ mod spawn_tests {
             .spawn_agent_in(opts(&path), &verified)
             .expect("control: the prepared start is served");
         drop(verified);
-        registry.close_agent(&id).expect("close the prepared pane");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close the prepared pane");
         match registry.spawn_agent(opts(&other_path)) {
             Err(AgentPtyError::PreparedDirChanged(_)) => {}
             other => panic!("control: a bound pane must refuse another directory; got {other:?}"),
@@ -30532,7 +30578,9 @@ mod spawn_tests {
             .spawn_agent_in(opts, &verified)
             .expect("the prepared start is served");
         drop(verified);
-        registry.close_agent(&id).expect("close the prepared pane");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close the prepared pane");
 
         let (_, old) = verify_then_replace(&dir);
         let identity = PaneRecreateIdentity {
@@ -31710,8 +31758,8 @@ mod spawn_tests {
                 .authoring_kind,
             Some(AuthoringKind::Dispatcher)
         );
-        registry.close_agent(&plain).unwrap();
-        registry.close_agent(&dispatcher).unwrap();
+        registry.close_agent_confirmed(&plain).unwrap();
+        registry.close_agent_confirmed(&dispatcher).unwrap();
     }
 
     #[test]
@@ -32000,7 +32048,9 @@ mod spawn_tests {
             doorbell.cell().load(),
             Latch::Resolved(attempt, Resolution::User)
         );
-        registry.close_agent(&id).expect("close the generation");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close the generation");
         assert_eq!(doorbell.cell().load(), Latch::Retired);
         registry.shutdown_all();
     }
@@ -32620,7 +32670,7 @@ mod spawn_tests {
         // Retirement drops the scanner.
         let (other, _) = ledger_pane(&registry, "pane-release-close");
         let other_bus = registry.inner.lock().agents[&other].bus.clone();
-        registry.close_agent(&other).expect("close");
+        registry.close_agent_confirmed(&other).expect("close");
         let (_, closed, alive) = other_bus.release();
         assert!(!alive);
         assert_eq!(closed, Some(WindowClose::Retired));
@@ -34811,7 +34861,7 @@ mod spawn_tests {
             ),
             "{report:?}"
         );
-        registry.close_agent(&editor.id).unwrap();
+        registry.close_agent_confirmed(&editor.id).unwrap();
         let successor = ModelEditor::spawn(&registry, "pane-ring-publish", OnEnter::Submit);
         registry.hold_publisher(false);
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -35371,7 +35421,7 @@ mod spawn_tests {
         })
         .await;
         let old = editor.id.clone();
-        registry.close_agent(&old).unwrap();
+        registry.close_agent_confirmed(&old).unwrap();
         until("the exit cleared the entry", || {
             projection(&old) == (None, None)
         })
@@ -35794,7 +35844,9 @@ mod spawn_tests {
         let (id, ledger) = ledger_pane(&registry, PANE);
         let outstanding = registry.admit_ingress(&id).expect("admitted");
         let ticket = outstanding.ticket();
-        registry.close_agent(&id).expect("close the generation");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close the generation");
         assert!(ledger.is_closed());
         assert_eq!(ledger.marks().outstanding, 0);
         assert!(
@@ -37443,7 +37495,7 @@ mod spawn_tests {
             );
         }
 
-        registry.close_agent(&id).expect("close");
+        registry.close_agent_confirmed(&id).expect("close");
         assert!(
             !registry.pane_input_tracks(PANE),
             "every pane-keyed clock must be gone once nothing names the pane"
@@ -37937,7 +37989,7 @@ mod spawn_tests {
             .pending_spawns
             .insert("pending-successor".to_string(), Some(PANE.to_string()));
 
-        registry.close_agent(&id).expect("close");
+        registry.close_agent_confirmed(&id).expect("close");
         assert!(!registry.pane_input_tracks(PANE));
         registry
             .inner
@@ -37971,7 +38023,7 @@ mod spawn_tests {
             "a respawn is not the pane going away"
         );
 
-        registry.close_agent(&second).expect("close");
+        registry.close_agent_confirmed(&second).expect("close");
         assert!(!registry.pane_input_tracks(PANE));
     }
 
@@ -38437,7 +38489,9 @@ mod spawn_tests {
             "a generation nothing removed is the reader's natural exit"
         );
         assert!(removal.reaped().is_none(), "nothing has removed it yet");
-        registry.close_agent(&id).expect("close the exited agent");
+        registry
+            .close_agent_confirmed(&id)
+            .expect("close the exited agent");
         assert!(
             !registry.mark_agent_crashed(&id, || panic!("not registered")),
             "a removed generation is not a natural exit"
@@ -38663,7 +38717,9 @@ mod spawn_tests {
                 ..SpawnOptions::default()
             })
             .expect("spawn an agent to close deliberately");
-        registry.close_agent(&closing_id).expect("deliberate close");
+        registry
+            .close_agent_confirmed(&closing_id)
+            .expect("deliberate close");
         assert!(
             !registry.is_agent_still_registered(&closing_id),
             "close_agent removes the entry before its kill completes — the natural-exit EOF \
@@ -39968,7 +40024,8 @@ mod spawn_tests {
         // `None` — which `orchestration_still_matches` treats as "no evidence
         // of a mismatch", never as a refusal.
         assert_eq!(reg.pane_orchestration("some-other-pane"), None);
-        reg.close_agent(&id).expect("close the orchestrator stub");
+        reg.close_agent_confirmed(&id)
+            .expect("close the orchestrator stub");
         assert_eq!(reg.pane_orchestration("orch-pane"), None);
     }
 
@@ -41328,7 +41385,7 @@ while time.monotonic() < deadline:
         probe.connect();
         probe.orphan();
         probe.reap_leader(&registry, &id);
-        registry.close_agent(&id).unwrap();
+        registry.close_agent_confirmed(&id).unwrap();
         assert_eq!(
             probe.origin(&registry),
             crate::request_origin::Origin::Pane,
@@ -42737,7 +42794,7 @@ while time.monotonic() < deadline:
             .expect("spawn");
         let token = registry.hook_token_of(&id).expect("token");
 
-        registry.close_agent(&id).expect("close");
+        registry.close_agent_confirmed(&id).expect("close");
         assert!(
             registry.agent_records().iter().all(|r| r.id != id),
             "precondition: the record must really be gone, or this proves nothing"

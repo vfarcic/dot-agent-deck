@@ -1453,7 +1453,11 @@ async fn pane_restart_016_a_prepared_role_is_not_restarted_in_a_replaced_directo
         response.restarted && response.error.is_none(),
         "control: a restart in the verified directory must succeed; response = {response:?}"
     );
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    // Waits on the marker, so a passing run pays only until it appears. The
+    // bound covers the old worker's teardown and the new one's start through
+    // the deck's own wrapper binary, which on a loaded macOS box took longer
+    // than the 5 s this once allowed (issue #2772).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while !project.join(MARKER).exists() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
