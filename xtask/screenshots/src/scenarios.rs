@@ -287,6 +287,51 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "on-demand-entry",
+        description: "The TUI's New Agent form with the project's on_demand orchestration chosen under Mode and a name typed, before it is opened (PRD #929).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "on-demand-open",
+        description: "An on_demand orchestration just opened, in both clients (PRD #929): only the orchestrator is listed, not the declared reviewer and coder roles.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "on-demand-instances",
+        description: "Open instances of an on_demand orchestration's `reviewer` role (PRD #929): the TUI's tab with the reviewer-1 card idle and the reviewer-2 card working, and the desktop Dashboard's rows reviewer-1, reviewer-2 and reviewer-10, in number order.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "on-demand-crashed",
+        description: "The desktop Dashboard with the reviewer-2 instance exited, its reason and last output in a row of its own beside the live reviewer-1 (PRD #929).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "on-demand-stop-control",
+        description: "The Close button on the reviewer-2 instance's desktop Dashboard row, under the pointer (PRD #929).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "on-demand-stop-confirm",
+        description: "That button pressed: the desktop's confirmation naming reviewer-2 (PRD #929).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "on-demand-stopped",
+        description: "The desktop Dashboard after Close agent: reviewer-2's row is gone, and the orchestrator, reviewer-1 and reviewer-10 stay (PRD #929).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "on-demand-close-confirm",
+        description: "Ctrl+W on the reviewer-1 instance's card (PRD #929): the confirmation asks Close this instance only?",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "on-demand-closed",
+        description: "The on_demand orchestration's tab after reviewer-1 is closed (PRD #929): the orchestrator and reviewer-2 stay open.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "generate-config",
         description: "The Generate .dot-agent-deck.toml confirmation, Yes and No, opened on one agent: in the TUI with `g` on its card beside its pane, on the desktop from the Generate config button in its pane's header.",
         clients: &[Client::Tui, Client::Desktop],

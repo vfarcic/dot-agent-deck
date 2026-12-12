@@ -390,6 +390,7 @@ fn contrast_003_trust_prompt_labels_and_values_are_legible_on_light_and_dark_ter
     };
     let team = OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "team".to_string(),
         roles: vec![
             role("orchestrator", "claude", "Coordinate the team."),

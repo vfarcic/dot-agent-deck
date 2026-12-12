@@ -1503,6 +1503,7 @@ pub fn prepare_orchestration_before(
         // party that delivers it, and it may not compose its own copy — see
         // `PreparedOrchestration::prompt`.
         prompt: prepared.prompt,
+        on_demand: orch.on_demand,
     })
 }
 

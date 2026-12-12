@@ -195,6 +195,16 @@ impl RunFile {
     }
 }
 
+/// Issue #929: what [`AutoRestore::restoring_roles_of`] can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoringRoles {
+    /// The restore is still planning: it may bring back any name.
+    Unknown,
+    /// The role names it is bringing back (empty once it is no longer
+    /// running, or when it brings back none of that orchestration).
+    Known(HashSet<String>),
+}
+
 /// A started-over unit's saved task, held for Send saved task.
 #[derive(Debug, Clone)]
 pub(crate) struct HeldTask {
@@ -295,6 +305,11 @@ struct Inner {
     /// ([`AutoRestore::begin_starts`]), each from when its own start began:
     /// a team's agents are begun one at a time.
     in_flight: HashSet<String>,
+    /// Issue #929: the role seats the plan brings back, as (orchestration
+    /// instance, role name), so an on-demand orchestration does not hand an
+    /// instance name a restored agent is about to take again
+    /// ([`AutoRestore::restoring_roles_of`]).
+    restoring_roles: Vec<(String, String)>,
 }
 
 /// PR #2646 review: a client's start [`AutoRestore::admit`] let through. Held
@@ -540,6 +555,57 @@ impl AutoRestore {
 
     fn phase(&self) -> Option<AutoRestorePhase> {
         self.lock().status.as_ref().map(|status| status.phase)
+    }
+
+    /// Issue #929: the role names of orchestration instance `orchestration_id`
+    /// this daemon's automatic restore is bringing back, while it runs: a
+    /// name in it is not free for a new on-demand instance, even before its
+    /// agent registers again. [`RestoringRoles::Unknown`] while the restore
+    /// is still planning, when which names it brings back is not known yet.
+    pub fn restoring_roles_of(&self, orchestration_id: &str) -> RestoringRoles {
+        let inner = self.lock();
+        match inner.status.as_ref().map(|status| status.phase) {
+            Some(AutoRestorePhase::Planning) => RestoringRoles::Unknown,
+            Some(AutoRestorePhase::Running) => RestoringRoles::Known(
+                inner
+                    .restoring_roles
+                    .iter()
+                    .filter(|(instance, _)| instance == orchestration_id)
+                    .map(|(_, role)| role.clone())
+                    .collect(),
+            ),
+            _ => RestoringRoles::Known(HashSet::new()),
+        }
+    }
+
+    /// Issue #929 (audit A2): the orchestration instances this daemon's
+    /// automatic restore is bringing back, while it runs (empty once it no
+    /// longer does). `None` while it is still planning, when which those are
+    /// is not known yet.
+    pub fn restoring_orchestrations(&self) -> Option<HashSet<String>> {
+        let inner = self.lock();
+        match inner.status.as_ref().map(|status| status.phase) {
+            Some(AutoRestorePhase::Planning) => None,
+            Some(AutoRestorePhase::Running) => Some(
+                inner
+                    .restoring_roles
+                    .iter()
+                    .map(|(instance, _)| instance.clone())
+                    .collect(),
+            ),
+            _ => Some(HashSet::new()),
+        }
+    }
+
+    /// Whether this daemon's automatic restore is still planning or bringing
+    /// agents back: an agent it brings back holds its role again only once
+    /// its own start has finished, and the phase leaves
+    /// [`AutoRestorePhase::Running`] after the last one.
+    pub fn bringing_back(&self) -> bool {
+        matches!(
+            self.phase(),
+            Some(AutoRestorePhase::Planning | AutoRestorePhase::Running)
+        )
     }
 
     /// PRD #1790 §1.5: admit a client's start of `command` in `cwd`, or answer
@@ -1392,6 +1458,9 @@ struct Planned {
     /// The identity `cwd` named at launch (PR #2660 fix20).
     cwd_identity: Option<crate::launch_records::FolderIdentity>,
     command: Option<String>,
+    /// Issue #929: the orchestration instance and role name the agent is
+    /// brought back into, for a role pane.
+    seat: Option<(String, String)>,
 }
 
 impl Planned {
@@ -1831,6 +1900,14 @@ fn plan(
                 cwd: record.cwd.clone(),
                 cwd_identity: record.cwd_identity,
                 command: record.command.clone(),
+                seat: match record.tab_membership() {
+                    Some(crate::agent_pty::TabMembership::Orchestration {
+                        role_name,
+                        orchestration_id: Some(instance),
+                        ..
+                    }) => Some((instance, role_name)),
+                    _ => None,
+                },
             });
         }
         if !agents.is_empty() {
@@ -1976,6 +2053,11 @@ async fn run(
             status.decided_runs = Some(Vec::new());
         } else {
             inner.guarded = guarded;
+            inner.restoring_roles = items
+                .iter()
+                .flat_map(|item| item.agents.iter())
+                .filter_map(|agent| agent.seat.clone())
+                .collect();
         }
         inner.status = Some(status);
     }
@@ -3935,6 +4017,53 @@ mod tests {
             assert!(file.stopped.is_none(), "{syncs}: {file:?}");
             assert!(file.tripped(), "{syncs}: the next start holds");
         }
+    }
+
+    /// Issue #929 (review R2): the role names a running restore brings back
+    /// are reported per orchestration instance; while it plans, they are not
+    /// known; once it settled, none is.
+    #[test]
+    fn restoring_roles_are_known_per_orchestration_while_running() {
+        let auto = AutoRestore::default();
+        let set_phase = |phase| {
+            auto.lock().status = Some(AutoRestoreStatus {
+                process: "p".into(),
+                phase,
+                claimed: Vec::new(),
+                outcomes: Vec::new(),
+                starting: Vec::new(),
+                held: None,
+                reason: None,
+                decided_runs: None,
+            });
+        };
+        assert_eq!(
+            auto.restoring_roles_of("tab-a"),
+            RestoringRoles::Known(HashSet::new()),
+            "no restore at all"
+        );
+        auto.lock().restoring_roles = vec![
+            ("tab-a".into(), "orchestrator".into()),
+            ("tab-a".into(), "reviewer-2".into()),
+            ("tab-b".into(), "reviewer-1".into()),
+        ];
+        set_phase(AutoRestorePhase::Planning);
+        assert_eq!(auto.restoring_roles_of("tab-a"), RestoringRoles::Unknown);
+        set_phase(AutoRestorePhase::Running);
+        assert_eq!(
+            auto.restoring_roles_of("tab-a"),
+            RestoringRoles::Known(
+                ["orchestrator", "reviewer-2"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
+        set_phase(AutoRestorePhase::Settled);
+        assert_eq!(
+            auto.restoring_roles_of("tab-a"),
+            RestoringRoles::Known(HashSet::new())
+        );
     }
 
     /// Review N4: only the agent published in the pane the automatic restore

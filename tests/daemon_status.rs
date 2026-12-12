@@ -78,6 +78,53 @@ const WEDGED_PEER_DEADLINE: std::time::Duration = std::time::Duration::from_secs
 #[cfg(unix)]
 const WEDGED_PEER_SPAWN_SLACK: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// Ceiling on the untimed warm-up exec [`warm_cli_binary`] makes before the
+/// timed runs. It bounds the machine's one-time assessment of a freshly built
+/// binary, not the command, so it is generous: on a Mac whose assessment
+/// service is busy with other new executables, first execs queue at about
+/// 1.25 s each (eight concurrent ones measured 1.4 s to 10.3 s).
+#[cfg(unix)]
+const CLI_WARM_UP_CEILING: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Exec the CLI binary once (`--version`) so that macOS's first-exec
+/// assessment of a freshly built executable (issue #2741) is paid here rather
+/// than inside a timed run. On macOS that first exec of a rebuilt
+/// `dot-agent-deck` took 1.2–1.4 s on a quiet box, and it waits behind every
+/// other new executable the assessment service is handling, which is how
+/// `daemon/status/006` measured 7.06 s for a command that takes 3.01 s warm.
+/// Once assessed, the same binary execs in about 10 ms even while other first
+/// execs are queued, so after this call [`WEDGED_PEER_SPAWN_SLACK`] covers
+/// what its comment says it covers again. On other platforms the call costs
+/// one short exec.
+#[cfg(unix)]
+async fn warm_cli_binary() {
+    let output = tokio::time::timeout(
+        CLI_WARM_UP_CEILING,
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "warming the CLI binary with `dot-agent-deck --version` did not finish within \
+             {CLI_WARM_UP_CEILING:?}; this is before the timed `daemon status` runs, so the \
+             machine could not start the binary at all"
+        )
+    })
+    .expect("run `dot-agent-deck --version` to warm the CLI binary");
+    assert!(
+        output.status.success(),
+        "`dot-agent-deck --version` failed while warming the CLI binary: status={:?} stderr={:?}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Build the same raw `AgentEvent` the `agent-event --type running` CLI path
 /// sends (`agent_event_type_from_state("running") == EventType::Thinking`),
 /// except written directly to the hook socket so an optional `user_prompt`
@@ -1069,6 +1116,10 @@ async fn daemon_status_006_wedged_peer_times_out_instead_of_hanging_inner() {
     // the same rule precisely because nothing ever binds it.)
     let attach_path = scratch.path().join("attach.sock");
     let peer = WedgedPeer::bind(attach_path.clone()).await;
+
+    // Pay a freshly built binary's first-exec assessment outside the timed
+    // window, so the elapsed bound below measures the command, not macOS.
+    warm_cli_binary().await;
 
     // Both modes concurrently against the one stub: each pays the same ~3s
     // deadline, so running them in parallel keeps the whole test at roughly

@@ -507,6 +507,18 @@ enum Commands {
         #[command(subcommand)]
         cmd: PaneCmd,
     },
+    /// List or close the instances of an on-demand orchestration (issue
+    /// #929). Runs in the orchestrator's pane: each `delegate --to <role>`
+    /// starts a new instance named `<role>-<N>`, which stays open after it
+    /// reports until it is closed here.
+    ///
+    /// Exit status: 0 done; 1 refused or failed (the message names a stable
+    /// [code]); 2 the running daemon predates instances; 3 no deck daemon is
+    /// running.
+    Instance {
+        #[command(subcommand)]
+        action: InstanceCmd,
+    },
     /// Daemon-side subcommands. Used internally by remote transports — not
     /// part of the everyday user surface.
     Daemon {
@@ -684,6 +696,24 @@ enum PaneCmd {
     Spawn {
         /// Worker role name to spawn (as declared in .dot-agent-deck.toml).
         role: String,
+    },
+}
+
+/// Issue #929: `dot-agent-deck instance …`. See
+/// [`dot_agent_deck::instance_cli`].
+#[derive(Subcommand)]
+enum InstanceCmd {
+    /// List this orchestration's open instances: name, declared role, and
+    /// `busy` (it owes a work-done) or `idle`.
+    List {
+        /// Print a JSON array instead of the table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Close one instance: its agent and pane end. Its number is not reused.
+    Close {
+        /// The instance's name, such as `reviewer-1`.
+        name: String,
     },
 }
 
@@ -1428,6 +1458,51 @@ enum ConfigAction {
 /// file** (issue #328): a FIFO with no writer would otherwise block the CLI
 /// forever inside `open`, and a character device such as `/dev/zero` never
 /// ends. See [`read_task_input`].
+/// Issue #929: the refusal for a dispatch that would open an `on_demand`
+/// orchestration against a daemon that does not advertise
+/// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`], or `None`
+/// when it may go ahead. The config is read from `dir`, else this process's
+/// directory, which is where the daemon resolves a dispatch with no `--dir`
+/// from. Only an on-demand target asks the daemon anything.
+fn on_demand_dispatch_refusal(
+    dir: Option<&str>,
+    shape: Option<&dot_agent_deck::event::DispatchShape>,
+) -> Option<String> {
+    let dir = match dir {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => std::env::current_dir().ok()?,
+    };
+    let config = dot_agent_deck::spawn::load_config_for_dir(&dir);
+    if !dot_agent_deck::dispatch::dispatch_opens_on_demand(config.as_ref(), &dir, shape) {
+        return None;
+    }
+    on_demand_capability_refusal()
+}
+
+/// [`on_demand_dispatch_refusal`]'s question to the daemon, bounded.
+#[tokio::main(flavor = "current_thread")]
+async fn on_demand_capability_refusal() -> Option<String> {
+    let client = DaemonClient::new(client_attach_socket_path());
+    match tokio::time::timeout(std::time::Duration::from_secs(10), client.capabilities()).await {
+        Ok(Ok(capabilities)) => capabilities
+            .require_on_demand_orchestration(true)
+            .err()
+            .map(|e| match e {
+                dot_agent_deck::daemon_client::ClientError::Server(message) => message,
+                other => other.to_string(),
+            }),
+        Ok(Err(e)) => Some(format!(
+            "could not ask the daemon whether it supports on-demand orchestrations ({e}); \
+             nothing was dispatched"
+        )),
+        Err(_) => Some(
+            "the daemon did not say in time whether it supports on-demand orchestrations; \
+             nothing was dispatched"
+                .to_string(),
+        ),
+    }
+}
+
 /// PRD #468: `dispatch --dir <path>` as the absolute path the daemon is sent,
 /// resolved against this process's working directory and checked to be an
 /// existing directory ([`dot_agent_deck::dispatch::resolve_existing_dir`]).
@@ -1924,15 +1999,55 @@ fn delegate_verdict(
             dot_agent_deck::state::busy_worker_remedy()
         ));
     }
-    if resp.unresolved_roles.is_empty() {
+    // Issue #929 (review R7): a role whose on-demand instance did not start
+    // is named with the reason, not with the causes of reaching no worker.
+    let start_failed: Vec<&str> = resp
+        .instance_start_failures
+        .iter()
+        .map(|failure| failure.role.as_str())
+        .collect();
+    if !resp.instance_start_failures.is_empty() {
+        let reasons: Vec<String> = resp
+            .instance_start_failures
+            .iter()
+            .map(|failure| {
+                format!(
+                    "{}: {}",
+                    dot_agent_deck::untrusted_text::escape_control_and_bidi(&failure.role),
+                    dot_agent_deck::untrusted_text::escape_control_and_bidi(&failure.error)
+                )
+            })
+            .collect();
+        let delivered = if resp.delivered.is_empty() {
+            String::new()
+        } else {
+            format!(" It WAS delivered to: {}.", resp.delivered.join(", "))
+        };
+        notes.insert(
+            0,
+            format!(
+                "Warning: delegate from pane {pane_id} could not start a new instance of \
+                 role(s): {}.{delivered} Retry only the roles that missed.",
+                reasons.join("; ")
+            ),
+        );
+    }
+    let unresolved_roles: Vec<&str> = resp
+        .unresolved_roles
+        .iter()
+        .map(String::as_str)
+        .filter(|role| !start_failed.contains(role))
+        .collect();
+    if unresolved_roles.is_empty() {
         return DelegateVerdict {
             // A reply with `busy` and an empty `delivered` but no `error` is not
             // one this daemon writes; if one arrives, nothing landed.
-            failed: resp.delivered.is_empty() && !resp.busy.is_empty(),
+            failed: resp.delivered.is_empty()
+                && (!resp.busy.is_empty() || !start_failed.is_empty()),
             message: (!notes.is_empty()).then(|| notes.join("\n")),
         };
     }
-    let unresolved = resp.unresolved_roles.join(", ");
+    let unresolved = unresolved_roles.join(", ");
     // The five causes, stated as the five causes rather than as the one that
     // happens to be most common. Issue #554 added the fourth: the daemon routes
     // by the role name a pane was started with, so a role renamed in the toml
@@ -2613,6 +2728,14 @@ fn main() -> ExitCode {
                         dot_agent_deck::hook::send_dispatch_with_launch(&signal),
                     );
                 }
+                // Issue #929: an on-demand orchestration is dispatched only to a
+                // daemon that starts its workers on delegate.
+                if let Some(refusal) =
+                    on_demand_dispatch_refusal(signal.dir.as_deref(), signal.shape.as_ref())
+                {
+                    eprintln!("Error: {refusal}");
+                    return ExitCode::FAILURE;
+                }
                 let msg = dot_agent_deck::event::DaemonMessage::Dispatch(signal);
                 let json = match serde_json::to_string(&msg) {
                     Ok(j) => j,
@@ -2650,6 +2773,13 @@ fn main() -> ExitCode {
         }
         Some(Commands::Card { action }) => run_card_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
+        Some(Commands::Instance { action }) => {
+            use dot_agent_deck::instance_cli as cli;
+            print_cli_output(match action {
+                InstanceCmd::List { json } => cli::run_list(json),
+                InstanceCmd::Close { name } => cli::run_close(&name),
+            })
+        }
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
         Some(Commands::SendSavedTask { agent_id }) => run_send_saved_task_cli(agent_id),
         Some(Commands::Inbox { action }) => match action {
@@ -6229,6 +6359,28 @@ mod tests {
             serde_json::from_str(r#"{"kind":"delegate","delivered":["coder"]}"#).unwrap();
         assert!(old.blocked.is_empty());
         assert!(delegate_verdict("pane-1", &old).message.is_none());
+    }
+
+    /// Issue #929 (review R7): from an on-demand orchestration, a role whose
+    /// instance did not start beside one that did is reported with its start
+    /// error, not as a role that reached no worker.
+    #[test]
+    fn delegate_verdict_names_why_an_instance_did_not_start() {
+        let mut resp = reply(&["reviewer-1"], &["coder"], None);
+        resp.instance_start_failures = vec![dot_agent_deck::event::InstanceStartFailure {
+            role: "coder".into(),
+            error: "failed to start `coder-1`: no such command".into(),
+        }];
+        let v = delegate_verdict("pane-1", &resp);
+        assert!(!v.failed, "reviewer-1 has the task: exit 0");
+        let msg = v.message.expect("the failed start must be reported");
+        assert!(
+            msg.contains("could not start a new instance")
+                && msg.contains("coder: failed to start `coder-1`: no such command")
+                && msg.contains("It WAS delivered to: reviewer-1"),
+            "{msg}"
+        );
+        assert!(!msg.contains("reached no worker"), "{msg}");
     }
 
     /// Issue #580: a busy worker beside a delivered one is a partial outcome.

@@ -34,6 +34,7 @@ fn role(name: &str, command: &str, prompt: &str) -> OrchestrationRoleConfig {
 fn orchestration(roles: Vec<OrchestrationRoleConfig>) -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: "team".to_string(),
         roles,
     }

@@ -1947,6 +1947,40 @@ async fn rollback_dispatched_worktree(
 // `/tmp/.tmpYN3lNF` during a recorded `cargo test-e2e` — and the lib target does
 // not link `tests/common/`, so nothing else moves them off the RAM-backed `/tmp`.
 // `linkage-check` rule 8 covers this file, so a bare constructor cannot come back.
+/// Issue #929: whether a dispatch of `shape` from `dir` would open an
+/// orchestration that sets `on_demand = true`, read from `config` the way the
+/// daemon resolves the target ([`crate::spawn::decide_target_with_override`]):
+/// a named orchestration by its resolved name, a bare `--orchestration` or no
+/// shape at all by [`crate::project_config::default_orchestration`], and
+/// `--single` never. The `dispatch` CLI asks this before it sends anything, so
+/// an on-demand dispatch is refused against a daemon that would start every
+/// role. A name the config does not define answers `false`, leaving the
+/// refusal to the daemon, which names what is defined.
+pub fn dispatch_opens_on_demand(
+    config: Option<&crate::project_config::ProjectConfig>,
+    dir: &std::path::Path,
+    shape: Option<&crate::event::DispatchShape>,
+) -> bool {
+    use crate::event::DispatchShape;
+    let Some(config) = config else {
+        return false;
+    };
+    match shape {
+        Some(DispatchShape::SingleAgent) => false,
+        Some(DispatchShape::Orchestration { name: Some(want) }) => {
+            config.orchestrations.iter().any(|o| {
+                o.on_demand
+                    && !o.roles.is_empty()
+                    && crate::project_config::resolve_orchestration_name(&o.name, dir) == *want
+            })
+        }
+        Some(DispatchShape::Orchestration { name: None }) | None => {
+            crate::project_config::default_orchestration(config, dir)
+                .is_some_and(|chosen| chosen.config.on_demand)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3165,6 +3199,7 @@ mod tests {
             roles: Vec::new(),
             config: Box::new(OrchestrationConfig {
                 default: false,
+                on_demand: false,
                 name: "demo-orch".to_string(),
                 roles: vec![OrchestrationRoleConfig {
                     agent: None,
@@ -4238,6 +4273,7 @@ mod tests {
                     roles: vec![role(0, "orchestrator"), role(1, "worker")],
                     config: Box::new(OrchestrationConfig {
                         default: false,
+                        on_demand: false,
                         name: "nit-r1".to_string(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,
@@ -4484,6 +4520,7 @@ mod tests {
                     roles: vec![role(0, "orchestrator"), role(1, "worker")],
                     config: Box::new(OrchestrationConfig {
                         default: false,
+                        on_demand: false,
                         name: slug.to_string(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,

@@ -12848,6 +12848,7 @@ mod tests {
             cwd: None,
             display_title: title.map(str::to_string),
             orchestration_id: orchestration.map(str::to_string),
+            on_demand_instance: false,
         };
         agent
     }

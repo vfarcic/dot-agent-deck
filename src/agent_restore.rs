@@ -3191,6 +3191,25 @@ async fn start(
             id: instance.clone(),
             name: name.clone(),
         };
+        // e2e only: the agent is published and its role not registered yet.
+        #[cfg(feature = "e2e")]
+        if auto {
+            crate::task_completion::e2e_seams::pause_for(
+                "auto-restore-role-registration",
+                role_name,
+            )
+            .await;
+        }
+        // Issue #929 (review R1): an on-demand instance is taken as the
+        // instance it was under the guard it is registered under, so a
+        // report or follow-up that reaches it before anything lists the
+        // orchestration's instances already finds it one.
+        let instance_names = crate::state::on_demand::instance_role_names_for(
+            orchestration_cwd.as_deref().or(record.cwd.as_deref()),
+            name,
+            role_name,
+        )
+        .await;
         let mut state = daemon.state.write().await;
         state.record_orchestration_title(
             &identity,
@@ -3204,9 +3223,12 @@ async fn start(
             &pane_id,
             role_name,
             *is_start_role,
-            identity,
+            identity.clone(),
             record.cwd.as_deref(),
         );
+        if let Some(names) = instance_names {
+            state.adopt_restored_instances(&identity, &names);
+        }
     }
     // Review (Qodo #5): the item's works are closed by the caller once every
     // agent the request selected was handled ([`settle_item`]): closing them

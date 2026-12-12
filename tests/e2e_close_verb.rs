@@ -173,19 +173,19 @@ os.execvp("cat", ["cat"])
     }
 
     fn dispatch(&mut self, caller: &AgentRecord, name: &str, team: bool) -> Vec<AgentRecord> {
-        let worktree = self
+        // Refs #2766: /var/tmp is a symlink on macOS, while the daemon
+        // records /private/var/tmp. Canonicalize the existing fixture first:
+        // dispatch replies before its sibling worktree necessarily exists,
+        // and verdict assertions still need its canonical path after removal.
+        let fixture = self
             .deck
             .workdir()
-            .parent()
-            .expect("fixture parent")
-            .join(format!(
-                "{}-dispatch-{name}",
-                self.deck
-                    .workdir()
-                    .file_name()
-                    .expect("fixture name")
-                    .to_string_lossy()
-            ));
+            .canonicalize()
+            .expect("canonical fixture directory");
+        let worktree = fixture.parent().expect("fixture parent").join(format!(
+            "{}-dispatch-{name}",
+            fixture.file_name().expect("fixture name").to_string_lossy()
+        ));
         self.worktrees.push(worktree.clone());
         let output = self.cli(
             Some(caller),
@@ -207,9 +207,9 @@ os.execvp("cat", ["cat"])
             self.records()
                 .into_iter()
                 .filter(|r| {
-                    r.cwd
-                        .as_deref()
-                        .is_some_and(|cwd| Path::new(cwd) == worktree)
+                    r.cwd.as_deref().is_some_and(|cwd| {
+                        std::fs::canonicalize(cwd).is_ok_and(|cwd| cwd == worktree)
+                    })
                 })
                 .collect::<Vec<_>>()
         };
@@ -253,13 +253,14 @@ os.execvp("cat", ["cat"])
         // into its pane.
         assert!(
             common::wait_until(WAIT, || self.records().iter().any(|r| {
-                !self
-                    .worktrees
-                    .iter()
-                    .any(|p| r.cwd.as_deref().is_some_and(|cwd| Path::new(cwd) == p))
-                    && r.pane_id_env
+                !self.worktrees.iter().any(|p| {
+                    r.cwd
                         .as_deref()
-                        .is_some_and(|pane| self.inbox_text(pane).contains(&marker))
+                        .is_some_and(|cwd| std::fs::canonicalize(cwd).is_ok_and(|cwd| cwd == *p))
+                }) && r
+                    .pane_id_env
+                    .as_deref()
+                    .is_some_and(|pane| self.inbox_text(pane).contains(&marker))
             })),
             "terminal completion never reached caller's inbox\nwork-done output: {}\nUnit PTY:\n{}\nDaemon log:\n{}\nGrid:\n{}",
             output_text(&output),
@@ -448,7 +449,7 @@ fn assert_refused(output: &Output, reason: &str) {
 }
 
 /// Scenario: A single stand-in reports completion, then its dispatcher closes
-/// it by name. Its card and clean worktree disappear, but its branch remains.
+/// it by name, including when the harness root uses macOS's /var symlink. Its card and clean worktree disappear, but its branch remains.
 #[spec("dispatch/close-verb/001")]
 #[test]
 fn close_verb_001_reported_single_closes_and_keeps_branch() {

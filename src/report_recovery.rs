@@ -905,6 +905,15 @@ impl TaskLedger {
         self.open_where(|b| b.worker_pane == pane_id)
     }
 
+    /// Issue #929 (audit A3): every worker pane holding an open task, in one
+    /// pass over the open tasks.
+    pub fn panes_with_open_tasks(&self) -> std::collections::HashSet<String> {
+        self.open
+            .values()
+            .map(|task| task.binding.worker_pane.clone())
+            .collect()
+    }
+
     fn open_where(&self, keep: impl Fn(&TaskBinding) -> bool) -> Vec<String> {
         let mut ids: Vec<String> = self
             .open

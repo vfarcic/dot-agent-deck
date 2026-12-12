@@ -2092,6 +2092,16 @@ pub enum DaemonMessage {
     /// sent it.
     #[serde(rename = "fleet_view_send")]
     FleetViewSend(FleetViewSendRequest),
+    /// Issue #929: an on-demand orchestration's orchestrator lists or closes
+    /// the instances its delegates started — `dot-agent-deck instance list`
+    /// and `instance close`. **Withheld unless the daemon answered the same
+    /// connection's [`HookCapabilitiesRequest`] with [`ON_DEMAND_INSTANCES`]**
+    /// ([`crate::hook::confirms_on_demand_instances`]). Answered with one
+    /// [`InstanceReply`]. Additive on the unversioned hook socket, so it does
+    /// NOT move the attach `PROTOCOL_VERSION`; an older daemon is never sent
+    /// it.
+    #[serde(rename = "instance")]
+    Instance(InstanceRequest),
 }
 
 impl DaemonMessage {
@@ -2130,6 +2140,7 @@ impl DaemonMessage {
             DaemonMessage::ComposerInvocation(r) => &r.pane_id,
             DaemonMessage::CardPublish(r) => &r.pane_id,
             DaemonMessage::FleetViewSend(r) => &r.pane_id,
+            DaemonMessage::Instance(r) => &r.pane_id,
         }
     }
 
@@ -2164,6 +2175,7 @@ impl DaemonMessage {
             DaemonMessage::ComposerInvocation(r) => r.token.as_deref(),
             DaemonMessage::CardPublish(r) => r.token.as_deref(),
             DaemonMessage::FleetViewSend(r) => r.token.as_deref(),
+            DaemonMessage::Instance(r) => r.token.as_deref(),
         }
     }
 
@@ -2210,6 +2222,9 @@ impl DaemonMessage {
             | DaemonMessage::ListTargets(_)
             | DaemonMessage::RestartRole(_)
             | DaemonMessage::SpawnRole(_)
+            // Issue #929: judged like `pane spawn`, by the pane's token at
+            // the gate and then by the orchestrator check in its handler.
+            | DaemonMessage::Instance(_)
             | DaemonMessage::Question(_) => false,
         }
     }
@@ -2246,6 +2261,7 @@ impl DaemonMessage {
             | DaemonMessage::ComposerInvocation(_)
             | DaemonMessage::CardPublish(_)
             | DaemonMessage::FleetViewSend(_)
+            | DaemonMessage::Instance(_)
             | DaemonMessage::Question(_) => None,
         };
         claimed.filter(|id| !id.is_empty())
@@ -2283,6 +2299,7 @@ impl DaemonMessage {
             DaemonMessage::ComposerInvocation(_) => "composer_invocation",
             DaemonMessage::CardPublish(_) => "card_publish",
             DaemonMessage::FleetViewSend(_) => "fleet_view_send",
+            DaemonMessage::Instance(_) => "instance",
         }
     }
 
@@ -2349,6 +2366,9 @@ impl DaemonMessage {
             }
             DaemonMessage::FleetViewSend(_) => {
                 serde_json::to_string(&FleetViewSendReply::refused(reason, message, Vec::new()))
+            }
+            DaemonMessage::Instance(_) => {
+                serde_json::to_string(&InstanceReply::refused(reason, message))
             }
             DaemonMessage::WorkDone(_)
             | DaemonMessage::Dispatch(_)
@@ -2435,6 +2455,7 @@ impl DaemonMessage {
             | DaemonMessage::ComposerInvocation(_)
             | DaemonMessage::CardPublish(_)
             | DaemonMessage::FleetViewSend(_)
+            | DaemonMessage::Instance(_)
             | DaemonMessage::InboxWait(_)
             | DaemonMessage::InboxAnnounce(_)
             | DaemonMessage::InboxFetch(_)
@@ -2974,6 +2995,15 @@ pub struct PreparedOrchestration {
     /// fields, so it moves no version.
     #[serde(default)]
     pub prompt: String,
+    /// Issue #929: the orchestration sets `on_demand = true`, so a client
+    /// starts only its start role and the daemon starts each worker on
+    /// delegate. Additive on a response type, like [`Self::prompt`], and
+    /// written only when true, so an ordinary preparation's reply is
+    /// byte-for-byte what it was. An older daemon never sends it, and a client
+    /// asks [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`] of the
+    /// daemon before it starts an on-demand orchestration at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand: bool,
 }
 
 /// The daemon's reply to a [`DaemonMessage::Delegate`], one JSON line back on
@@ -3090,6 +3120,24 @@ pub struct DelegateResponse {
     /// older CLI ignores the key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivered_panes: Vec<DeliveredPane>,
+    /// Issue #929 (review R7): from an on-demand orchestration, the roles
+    /// whose new instance did not start while another role's did, with why.
+    /// Such a role is also in [`Self::unresolved_roles`], so a CLI that
+    /// predates this field still reports it as reaching no worker; this one
+    /// prints the reason instead. Additive on the hook socket like every
+    /// field of this reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_start_failures: Vec<InstanceStartFailure>,
+}
+
+/// Issue #929: one role whose on-demand instance a delegate could not start.
+/// See [`DelegateResponse::instance_start_failures`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceStartFailure {
+    /// The `--to` role the instance was to be of.
+    pub role: String,
+    /// Why it did not start.
+    pub error: String,
 }
 
 /// Issue #545: one worker pane a delegate was dispatched to. See
@@ -3159,6 +3207,7 @@ impl Default for DelegateResponse {
             blocked: Vec::new(),
             message_ids: Vec::new(),
             delivered_panes: Vec::new(),
+            instance_start_failures: Vec::new(),
         }
     }
 }
@@ -4946,6 +4995,11 @@ pub struct HookCapabilitiesReply {
     /// The CLI sends a view only on the connection whose answer named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_view: Option<u32>,
+    /// Issue #929: this daemon answers [`DaemonMessage::Instance`] at this
+    /// version ([`ON_DEMAND_INSTANCES`]). The CLI sends `instance list` or
+    /// `instance close` only on the connection whose answer named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_demand_instances: Option<u32>,
     /// Issue #1784: this daemon takes [`DaemonMessage::DelegateAddendum`] at
     /// this version ([`DELEGATE_ADDENDUM`]). The CLI sends an addendum only on
     /// the connection whose answer named it, so an older daemon is never sent
@@ -4983,6 +5037,100 @@ pub const AGENT_CARD: u32 = 1;
 /// speaks. A sender requires equality ([`HookCapabilitiesReply::fleet_view`]),
 /// never `>=`.
 pub const FLEET_VIEW: u32 = 1;
+
+/// Issue #929: the version of [`DaemonMessage::Instance`] this build speaks.
+/// A sender requires equality
+/// ([`HookCapabilitiesReply::on_demand_instances`]), never `>=`.
+pub const ON_DEMAND_INSTANCES: u32 = 1;
+
+/// Issue #929: what an [`InstanceRequest`] asks of the caller's on-demand
+/// orchestration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum InstanceAction {
+    /// List the orchestration's instances.
+    List,
+    /// Close the instance registered under `name` (`<role>-<N>`).
+    Close { name: String },
+}
+
+/// Issue #929: `dot-agent-deck instance list|close`, from an on-demand
+/// orchestration's orchestrator pane. Sent only on a connection whose
+/// [`HookCapabilitiesReply`] named [`ON_DEMAND_INSTANCES`]; answered with one
+/// [`InstanceReply`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceRequest {
+    pub pane_id: String,
+    /// The agent the sender speaks for (`DOT_AGENT_DECK_AGENT_ID`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(flatten)]
+    pub action: InstanceAction,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// Issue #929: whether an instance owes its orchestrator a work-done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceState {
+    /// It holds a delegated task it has not reported.
+    Busy,
+    /// It reported every task it was given and waits, open, for a follow-up
+    /// or a close.
+    Idle,
+}
+
+impl InstanceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InstanceState::Busy => "busy",
+            InstanceState::Idle => "idle",
+        }
+    }
+}
+
+/// Issue #929: one instance in an [`InstanceReply`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceEntry {
+    /// `<role>-<N>`: the name it is addressed and closed by.
+    pub name: String,
+    /// The declared role it is an instance of.
+    pub role: String,
+    pub state: InstanceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+}
+
+/// Issue #929: the answer to an [`InstanceRequest`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceReply {
+    /// The request was carried out.
+    pub ok: bool,
+    /// For `list`: the orchestration's open instances.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<InstanceEntry>,
+    /// For `close`: the instance that was closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl InstanceReply {
+    /// A refusal with its stable `code` and the sentence the caller reads.
+    pub fn refused(code: &str, message: &str) -> Self {
+        InstanceReply {
+            ok: false,
+            code: Some(code.to_string()),
+            message: Some(message.to_string()),
+            ..Default::default()
+        }
+    }
+}
 
 /// PRD #2557: a dispatcher sends its fleet view — `dot-agent-deck fleet
 /// send`. Sent only on a connection whose [`HookCapabilitiesReply`] named

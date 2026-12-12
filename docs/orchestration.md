@@ -4,7 +4,7 @@ An orchestration is a team of agents that DOT Deck (`dot-agent-deck`) starts tog
 
 The desktop app shows an orchestration as an **ORCHESTRATION** group on its Dashboard, and the TUI opens it as an orchestration tab. It keeps running in the daemon when you close the desktop app or detach the TUI, and the workers' reports are in the orchestrator's pane when you come back. A video walkthrough of a coder → reviewer + auditor → release pipeline is at <https://youtu.be/ZIWWDDu02Ik>.
 
-This page sets one up and covers working in it. Every key is in [Orchestration configuration](orchestration-config.md), the commands the roles run in [Delegation and messages](orchestration-delegation.md), and how messages reach each agent in [Message delivery](orchestration-delivery.md).
+This page sets one up and covers working in it. To start workers only when the orchestrator gives them a task, and run several of one role at once, see [On-demand workers](orchestration-on-demand.md), which will become the default in a later release. Every key is in [Orchestration configuration](orchestration-config.md), the commands the roles run in [Delegation and messages](orchestration-delegation.md), and how messages reach each agent in [Message delivery](orchestration-delivery.md).
 
 ## Set up a three-role orchestration
 
@@ -143,7 +143,7 @@ The deck starts Claude Code workers with prompt suggestions off, since each cost
 The orchestrator brings workers back, or adds roles, from its own pane. Ask it to, or it does so when it sees the need:
 
 - **`dot-agent-deck pane restart <role>`** replaces the worker's agent with a fresh one and drops the task it owed. Without `--force` it restarts only a worker whose agent has exited. A running but hung worker is refused with `has not crashed; pass --force to restart a healthy pane`: look at its pane, and if it is stuck run `dot-agent-deck pane restart <role> --force`. To keep force-restarts your decision, say so in the orchestrator's `prompt_template`.
-- **`dot-agent-deck pane spawn <role>`** starts a role that is in `.dot-agent-deck.toml` but not running in this orchestration: one you added to the file after it started, or one whose pane was closed. It is refused for a running role (to run two of a kind, add a role such as `reviewer2`) and for the orchestrator. A renamed role is reachable under its new name only after you start the orchestration again.
+- **`dot-agent-deck pane spawn <role>`** starts a role that is in `.dot-agent-deck.toml` but not running in this orchestration: one you added to the file after it started, or one whose pane was closed. It is refused for a running role (to run two of a kind, add a role such as `reviewer2`, or use [on-demand workers](orchestration-on-demand.md)) and for the orchestrator. A renamed role is reachable under its new name only after you start the orchestration again.
 
 Both run only in the orchestrator's pane, and are refused when the roles changed since you approved them, until you approve the change ([Approving Project Commands](project-trust.md#work-that-starts-an-orchestration-on-its-own)).
 

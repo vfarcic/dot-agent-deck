@@ -1374,6 +1374,19 @@ pub const CAP_AGENT_CARDS_CATALOG_EDIT: &str = "agent-cards-catalog-edit";
 /// arm is not `#[cfg]`-gated.
 pub const CAP_AGENT_OPENED: &str = "agent-opened";
 
+/// Capability string for issue #929's on-demand orchestrations
+/// (`on_demand = true` in `.dot-agent-deck.toml`): this daemon starts a new
+/// instance of a role (`<role>-<N>`) for each `delegate --to <role>` from such
+/// an orchestration, so a client may open one starting only its orchestrator.
+/// No request carries it: the mode is read from the project config, which an
+/// older daemon parses without the key, so it would neither start a worker on
+/// delegate nor refuse. Every client open path therefore checks this with
+/// [`crate::daemon_client::DaemonCapabilities::require_on_demand_orchestration`]
+/// and refuses, telling the user to upgrade the daemon, rather than falling
+/// back to starting every role. Additive: no [`PROTOCOL_VERSION`] bump.
+/// Advertised on every platform.
+pub const CAP_ON_DEMAND_ORCHESTRATION: &str = "on-demand-orchestration";
+
 /// Capability string for PRD #2557's fleet view:
 /// [`AttachRequest::ListFleetViews`], [`AttachRequest::RequestFleetView`] and
 /// [`AttachRequest::FleetControl`]. Each is withheld by its
@@ -1646,7 +1659,9 @@ fn invalid_client_id_message() -> String {
 /// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated.
+/// arms is `#[cfg]`-gated. Issue #929's [`CAP_ON_DEMAND_ORCHESTRATION`] is on
+/// both lists: the delegate path that starts an instance is not
+/// `#[cfg]`-gated.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
@@ -1699,6 +1714,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_ON_DEMAND_ORCHESTRATION,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1742,6 +1758,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
     CAP_TYPED_PRESSES,
+    CAP_ON_DEMAND_ORCHESTRATION,
 ];
 
 // ---------------------------------------------------------------------------
@@ -5054,6 +5071,17 @@ pub struct AttachResponse {
     /// `None` and shows what it showed before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_roles: Option<Vec<crate::ended_role::EndedRole>>,
+    /// Issue #929: the ids of the listed agents that are on-demand instances
+    /// ([`crate::state::AppState::on_demand_instance_agents`]), populated on
+    /// the [`AttachRequest::ListAgents`] reply to a person's client. Reported
+    /// rather than left to the client to read from the name, because a
+    /// declared role may be named like an instance (`reviewer-1`).
+    ///
+    /// Additive and optional, so no [`PROTOCOL_VERSION`] bump: an older client
+    /// ignores the key. `None` is a daemon with no open instance, or one that
+    /// predates on-demand orchestrations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_demand_instance_agents: Option<Vec<String>>,
     /// Issue #1637: the agents whose hooks run a `dot-agent-deck` older than
     /// this daemon (or that this deck could not install hooks for, issue
     /// #1157), with what to do about each. Set on the [`AttachRequest::Hello`]
@@ -7218,13 +7246,21 @@ pub(crate) async fn rearm_orchestrator(
         .await;
         return None;
     }
+    // Issue #929: the open instances of an on-demand orchestration go with
+    // its role, so one the orchestrator forgot is in front of it again.
+    let mut prompt = published.prompt;
+    if let Some(instances) =
+        crate::state::on_demand::orchestrator_remit_instances(state, registry, &rearm.pane_id).await
+    {
+        prompt.push_str(&instances);
+    }
     let resp = post_message_as(
         "orchestrator-rearm",
         registry,
         &rearm.pane_id,
         Some(rearm.agent_id.as_str()),
         ORCHESTRATOR_REMIT_SUBJECT.to_string(),
-        published.prompt,
+        prompt,
         None,
         crate::inbox_hub::PostOrigin::OrchestratorRemit,
     );
@@ -8417,7 +8453,15 @@ async fn handle_connection(
             // them. Read under its own short guard rather than inside the join
             // loop above — it is one snapshot of the whole map, not a per-record
             // lookup.
-            let orchestration_roles = state.read().await.live_orchestration_roles(&registry);
+            // Issue #929: which of the listed agents are on-demand instances,
+            // under the same guard.
+            let (orchestration_roles, instances) = {
+                let guard = state.read().await;
+                (
+                    guard.live_orchestration_roles(&registry),
+                    guard.on_demand_instance_agents(&records),
+                )
+            };
             // Issue #856: the binary name each record reports, resolved from
             // THIS daemon's `agent_registry`. After the live join above, not
             // before — `attach_cli_names` reads the identity the reply carries
@@ -8442,6 +8486,7 @@ async fn handle_connection(
             resp.orchestration_roles = Some(orchestration_roles);
             // Issue #1965: the roles the live records above no longer list.
             resp.ended_roles = Some(registry.ended_roles());
+            resp.on_demand_instance_agents = (!instances.is_empty()).then_some(instances);
             // Issue #887: the client's only observable of the schedule seed the
             // daemon's project list draws on. See `AttachResponse::schedule_revision`.
             resp.schedule_revision = Some(scheduler.revision());
@@ -9351,6 +9396,24 @@ async fn handle_connection(
                     // broadcast, and one that does not see it registers and
                     // announces nothing — it would re-create a role and a card
                     // for a pane already closed.
+                    // Issue #929 (review R1): a client that starts an
+                    // on-demand instance again under its name (a saved
+                    // session reopened) has it adopted as the instance it is
+                    // as it is registered; the config is read before the
+                    // guard is taken.
+                    let instance_names = match orchestration_meta.as_ref() {
+                        Some(meta) => {
+                            crate::state::on_demand::instance_role_names_for(
+                                meta.orchestration_cwd
+                                    .as_deref()
+                                    .or(cwd_for_state.as_deref()),
+                                &meta.name,
+                                &meta.role_name,
+                            )
+                            .await
+                        }
+                        None => None,
+                    };
                     registry.before_role_registration().await;
                     {
                         let mut state = state.write().await;
@@ -9381,6 +9444,9 @@ async fn handle_connection(
                                     identity.clone(),
                                     cwd_for_state.as_deref(),
                                 );
+                                if let Some(names) = instance_names.as_ref() {
+                                    state.adopt_restored_instances(&identity, names);
+                                }
                                 // Issue #697: outside cards the registration
                                 // dropped leave every attached client's view too.
                                 state.announce_unproven_evictions(&event_tx);
@@ -10847,10 +10913,23 @@ async fn handle_connection(
             pane_id,
             expected_agent_id,
             subject,
-            body,
+            mut body,
             spill_path,
             origin,
         } => {
+            // Issue #929: a client's role message to an on-demand
+            // orchestration's orchestrator carries its open instances, as the
+            // daemon's own re-arm does. A spilled body is the client's whole
+            // text already saved elsewhere, so it is left as it is.
+            if origin == crate::inbox_hub::PostOrigin::OrchestratorRemit
+                && spill_path.is_none()
+                && let Some(instances) = crate::state::on_demand::orchestrator_remit_instances(
+                    &state, &registry, &pane_id,
+                )
+                .await
+            {
+                body.push_str(&instances);
+            }
             let resp = post_message(
                 &registry,
                 &pane_id,
@@ -13418,6 +13497,7 @@ mod tests {
         let cwd = tmp.path().to_string_lossy().to_string();
         let config = OrchestrationConfig {
             default: false,
+            on_demand: false,
             name: "loop".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -18126,6 +18206,7 @@ mod tests {
                 "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md \
                      for your role."
                     .into(),
+            on_demand: false,
         }
     }
 

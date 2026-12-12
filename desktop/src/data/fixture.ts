@@ -1,5 +1,5 @@
 import type { VoiceCommandDto, VoiceReadingStateDto, VoiceResolvedParamDto, VoiceResultDto, VoiceScreen, VoiceStatusDto, VoiceTranscriptionDto } from "../lib/bridge";
-import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
+import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
 import type { PendingQuestionDto, QuestionResultDto } from "../lib/voiceQuestion";
 import type { ProjectTrustRole } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
@@ -782,6 +782,51 @@ function autoRestoredTeamAgents(): AgentSession[] {
     ...crowdedAgent({ id: seat.id, displayName: seat.name, role: seat.role, cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 1, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: seat.prompt, tab: orchestrationTab("release-team-instance", "release-team", "release-team", seat.name, index, index === 0, DOCS_CWD) }),
     spawnedAtMs: Date.now() - 60_000,
   }));
+}
+
+/** The on-demand orchestration the `on-demand=` scenes show: its id, config name and title, the TUI captures' own. */
+const ON_DEMAND_ID = "on-demand-instance";
+const ON_DEMAND_NAME = "on-demand";
+const ON_DEMAND_TITLE = "checkout-review";
+
+/** Which on-demand scene the page was opened with (`on-demand=open`, `instances` or `crashed`), if any. */
+function onDemandScene(): "open" | "instances" | "crashed" | undefined {
+  return (["open", "instances", "crashed"] as const).find((scene) => sceneParam("on-demand", scene));
+}
+
+/**
+ * PRD #929 — the agents a deck lists for an on-demand orchestration: the
+ * orchestrator alone when it was just opened, then the open instances of its
+ * `reviewer` role, which share the role's index under names of their own.
+ * `instances` lists reviewer-10 before reviewer-2, so the order on screen is
+ * the dashboard's; `crashed` leaves reviewer-2 out, which
+ * {@link onDemandEndedRoles} reports as exited.
+ */
+function onDemandAgents(scene: "open" | "instances" | "crashed"): AgentSession[] {
+  const tab = (name: string, index: number): AgentTab => ({ ...orchestrationTab(ON_DEMAND_ID, ON_DEMAND_NAME, ON_DEMAND_TITLE, name, index, index === 0, DOCS_CWD), ...(index === 0 ? {} : { onDemandInstance: true }) }) as AgentTab;
+  const orchestrator = crowdedAgent({ id: "1", displayName: "orchestrator", role: "Orchestrator", cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: scene === "open" ? 1 : 48, quietForMinutes: scene === "open" ? 0 : 1, ...(scene === "open" ? {} : { lastUserPrompt: "Review the checkout changes, one reviewer per area." }), tab: tab("orchestrator", 0) });
+  if (scene === "open") return [orchestrator];
+  const first = crowdedAgent({ id: "2", displayName: "reviewer-1", role: "Reviewer", cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 31, quietForMinutes: 6, lastUserPrompt: "Review the checkout retry flow.", tab: tab("reviewer-1", 1) });
+  if (scene === "crashed") return [orchestrator, first];
+  const second = crowdedAgent({ id: "3", displayName: "reviewer-2", role: "Reviewer", cli: "claude", status: "running", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 24, quietForMinutes: 0, activeTool: "Read", activeToolDetail: "src/payments/errors.ts", lastUserPrompt: "Review the payment API error handling.", tab: tab("reviewer-2", 1) });
+  const tenth = crowdedAgent({ id: "11", displayName: "reviewer-10", role: "Reviewer", cli: "claude", status: "running", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 3, quietForMinutes: 0, activeTool: "Grep", activeToolDetail: "retryPayment", lastUserPrompt: "Review the checkout tests.", tab: tab("reviewer-10", 1) });
+  return [orchestrator, tenth, first, second];
+}
+
+/** PRD #929 — the instance the `on-demand=crashed` scene's deck reports as exited, worded as the daemon words it (`tests/fixtures/ended-role.json`). */
+function onDemandEndedRoles(): EndedRole[] {
+  return [{
+    paneId: "on-demand-reviewer-2",
+    agentId: "3",
+    roleIndex: 1,
+    roleName: "reviewer-2",
+    orchestrationId: ON_DEMAND_ID,
+    orchestrationName: ON_DEMAND_NAME,
+    displayTitle: ON_DEMAND_TITLE,
+    reason: "its command exited (code 1)",
+    headline: "reviewer-2 exited: its command exited (code 1)",
+    lastOutput: ["Reading src/payments/errors.ts", "error: connection to the API was lost"],
+  }];
 }
 
 /**
@@ -1744,6 +1789,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   const treeAgents = treeScene === "tree" || treeScene === "tree-nested"
     ? treeAgentCards(treeScene).entries.map((entry) => crowdedAgent({ id: entry.agent_id, displayName: entry.name, role: "Claude code", cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.plan, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: `Work as ${entry.name}.`, tab: { kind: "dashboard" } }))
     : [];
+  const onDemand = onDemandScene();
   /* PR #2491 review J7: in the card scenes, whose Card tab screenshots show
      an agent's pane, the agents carry the project as their worktree, and
      Contract review its terminal, so the pane is not read as a failed one. */
@@ -1753,6 +1799,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
       ? fleetViewAgents()
       : state === "docs" && sceneParam("launcher", "bypassed")
         ? launcherBypassedDocsAgents()
+      : state === "docs" && onDemand
+        ? onDemandAgents(onDemand)
       : state === "docs" && sceneParam("interrupted", "auto-docs")
         ? autoRestoredDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-team")
@@ -1792,6 +1840,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     // The docs scenarios show the host panel the dashboard now carries; the
     // other single-deck states stay as the unit tests were written against.
     ...(docs ? { hostMetrics: fixtureHostMetrics("local") } : {}),
+    ...(state === "docs" && onDemand === "crashed" ? { endedRoles: onDemandEndedRoles() } : {}),
   };
 }
 

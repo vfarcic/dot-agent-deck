@@ -119,6 +119,7 @@ fn projection_types_round_trip_through_serde() {
         token: "prep-abc123".into(),
         roles: vec![sample_role()],
         prompt: "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md for your role.".into(),
+        on_demand: false,
     };
     let encoded = serde_json::to_string(&prepared).expect("serialize PreparedOrchestration");
     let decoded: PreparedOrchestration = serde_json::from_str(&encoded).expect("deserialize");
@@ -222,6 +223,7 @@ fn attach_response_round_trips_the_new_fields() {
         token: "prep-abc123".into(),
         roles: vec![sample_role()],
         prompt: "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md for your role.".into(),
+        on_demand: false,
     });
 
     let encoded = serde_json::to_string(&resp).expect("serialize AttachResponse");

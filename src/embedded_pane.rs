@@ -5577,6 +5577,39 @@ impl PaneController for EmbeddedPaneController {
         removed.is_some()
     }
 
+    /// Issue #929: asked of the daemon this controller attaches to, through
+    /// its capability handshake (cached per endpoint), and only for an
+    /// on-demand orchestration: an ordinary one opens exactly as before,
+    /// without a round trip. A daemon that cannot be asked in time refuses
+    /// the open too, since nothing then says it would start the workers.
+    fn require_on_demand_orchestration(&self, on_demand: bool) -> Result<(), String> {
+        if !on_demand {
+            return Ok(());
+        }
+        let client = self.client.clone();
+        match self.runtime.block_on(async move {
+            tokio::time::timeout(TRUST_REQUEST_TIMEOUT, client.capabilities()).await
+        }) {
+            Ok(Ok(capabilities)) => {
+                capabilities
+                    .require_on_demand_orchestration(true)
+                    .map_err(|e| match e {
+                        ClientError::Server(message) => message,
+                        other => other.to_string(),
+                    })
+            }
+            Ok(Err(e)) => Err(format!(
+                "could not ask the daemon whether it supports on-demand orchestrations ({e}); \
+                 nothing was started"
+            )),
+            Err(_) => Err(format!(
+                "the daemon did not say within {}s whether it supports on-demand \
+                 orchestrations; nothing was started",
+                TRUST_REQUEST_TIMEOUT.as_secs()
+            )),
+        }
+    }
+
     fn create_pane_with_options(
         &self,
         command: Option<&str>,

@@ -283,6 +283,15 @@ pub struct OrchestrationConfig {
     /// rejects a config that declares it twice, or declares it on a block with no
     /// roles.
     pub default: bool,
+    /// Issue #929: `on_demand = true` in the TOML. Opening the orchestration
+    /// starts only its orchestrator, and each `delegate --to <role>` starts a
+    /// new instance of that role (`<role>-<N>`) instead of reaching a worker
+    /// started at open. Off by default, and with it off nothing changes. A
+    /// block that `extends` another inherits the parent's value unless it
+    /// states its own. A client opens such an orchestration only against a
+    /// daemon that advertises
+    /// [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`].
+    pub on_demand: bool,
     pub roles: Vec<OrchestrationRoleConfig>,
 }
 
@@ -443,6 +452,10 @@ impl OrchestrationConfig {
             // keeps it out of [`default_orchestration`]'s reckoning by
             // construction.
             default: false,
+            // Issue #929: the bucket metadata does not carry it. A synthesised
+            // tab is a rebuild of panes that already exist, so nothing it
+            // decides at open depends on this.
+            on_demand: false,
             roles,
         }
     }
@@ -529,6 +542,10 @@ struct RawOrchestration {
     name: String,
     #[serde(default)]
     default: bool,
+    /// Issue #929: `on_demand`. `Option` so a block that `extends` another can
+    /// both inherit it (omitted) and turn it off (`false`).
+    #[serde(default)]
+    on_demand: Option<bool>,
     /// Issue #705: inherit another block's roles wholesale, then patch them.
     ///
     /// Exists because three orchestrations that differ only in each role's
@@ -655,66 +672,73 @@ fn resolve_orchestration_at(
     }
 
     let this = &raw[index];
-    let (base, base_subscriptions): (Vec<OrchestrationRoleConfig>, OrchestrationSubscriptions) =
-        match &this.extends {
-            None => Default::default(),
-            Some(parent) => {
-                // An unnamed block's `name` is still `""` here — `load_project_config`
-                // normalises it to the cwd basename only AFTER this runs — so an
-                // empty `extends` would silently adopt the first unnamed block as a
-                // parent. Refused rather than allowed, because the rule this module
-                // documents is that a block with no `name` cannot be one, and an
-                // empty value is a typo in every case where it is not.
-                if parent.trim().is_empty() {
-                    return Err(format!(
-                        "orchestration '{}' has an empty `extends`. Name the orchestration to inherit \
+    let (base, base_subscriptions, base_on_demand): (
+        Vec<OrchestrationRoleConfig>,
+        OrchestrationSubscriptions,
+        bool,
+    ) = match &this.extends {
+        None => Default::default(),
+        Some(parent) => {
+            // An unnamed block's `name` is still `""` here — `load_project_config`
+            // normalises it to the cwd basename only AFTER this runs — so an
+            // empty `extends` would silently adopt the first unnamed block as a
+            // parent. Refused rather than allowed, because the rule this module
+            // documents is that a block with no `name` cannot be one, and an
+            // empty value is a typo in every case where it is not.
+            if parent.trim().is_empty() {
+                return Err(format!(
+                    "orchestration '{}' has an empty `extends`. Name the orchestration to inherit \
                      from, or drop the key.",
-                        this.name
-                    ));
-                }
-                // Duplicate orchestration names are only a WARNING in
-                // `validate_config`, so a file can legally carry two blocks called
-                // `mixed` — and `position` would silently inherit from whichever was
-                // written first. Without `extends` a duplicate name is merely
-                // confusing (two chips wearing one label); with it, it silently
-                // decides WHICH AGENTS RUN, which is the same position-decides-in-
-                // silence failure issue #704 is about. Refuse instead (Greptile P1 on
-                // PR #711).
-                if raw.iter().filter(|o| o.name == *parent).count() > 1 {
-                    return Err(format!(
-                        "orchestration '{}' extends '{parent}', but '{parent}' names more than one \
+                    this.name
+                ));
+            }
+            // Duplicate orchestration names are only a WARNING in
+            // `validate_config`, so a file can legally carry two blocks called
+            // `mixed` — and `position` would silently inherit from whichever was
+            // written first. Without `extends` a duplicate name is merely
+            // confusing (two chips wearing one label); with it, it silently
+            // decides WHICH AGENTS RUN, which is the same position-decides-in-
+            // silence failure issue #704 is about. Refuse instead (Greptile P1 on
+            // PR #711).
+            if raw.iter().filter(|o| o.name == *parent).count() > 1 {
+                return Err(format!(
+                    "orchestration '{}' extends '{parent}', but '{parent}' names more than one \
                      `[[orchestrations]]` block in this file, so which one it inherits would be \
                      decided by their order. Give them distinct names.",
-                        this.name
-                    ));
-                }
-                let parent_index = raw.iter().position(|o| o.name == *parent).ok_or_else(|| {
-                    let defined: Vec<&str> = raw
-                        .iter()
-                        .filter(|o| !o.name.is_empty())
-                        .map(|o| o.name.as_str())
-                        .collect();
-                    format!(
-                        "orchestration '{}' extends '{parent}', which is not defined in this \
-                         file{}",
-                        this.name,
-                        if defined.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" (defined: {})", defined.join(", "))
-                        }
-                    )
-                })?;
-                stack.push(index);
-                let outcome = resolve_orchestration_at(raw, parent_index, resolved, stack);
-                stack.pop();
-                outcome?;
-                let (parent, parent_subscriptions) = resolved[parent_index]
-                    .as_ref()
-                    .expect("the parent was just resolved");
-                (parent.roles.clone(), parent_subscriptions.clone())
+                    this.name
+                ));
             }
-        };
+            let parent_index = raw.iter().position(|o| o.name == *parent).ok_or_else(|| {
+                let defined: Vec<&str> = raw
+                    .iter()
+                    .filter(|o| !o.name.is_empty())
+                    .map(|o| o.name.as_str())
+                    .collect();
+                format!(
+                    "orchestration '{}' extends '{parent}', which is not defined in this \
+                         file{}",
+                    this.name,
+                    if defined.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (defined: {})", defined.join(", "))
+                    }
+                )
+            })?;
+            stack.push(index);
+            let outcome = resolve_orchestration_at(raw, parent_index, resolved, stack);
+            stack.pop();
+            outcome?;
+            let (parent, parent_subscriptions) = resolved[parent_index]
+                .as_ref()
+                .expect("the parent was just resolved");
+            (
+                parent.roles.clone(),
+                parent_subscriptions.clone(),
+                parent.on_demand,
+            )
+        }
+    };
 
     let roles = apply_role_patches(&this.name, base, &this.roles)?;
     let subscriptions = apply_subscription_patches(base_subscriptions, this);
@@ -722,6 +746,7 @@ fn resolve_orchestration_at(
         OrchestrationConfig {
             name: this.name.clone(),
             default: this.default,
+            on_demand: this.on_demand.unwrap_or(base_on_demand),
             roles,
         },
         subscriptions,
@@ -1144,6 +1169,7 @@ mod tests {
         let config = OrchestrationConfig {
             name: "team".to_string(),
             default: false,
+            on_demand: false,
             roles: vec![role("orchestrator", true), role("coder", false)],
         };
         assert_eq!(

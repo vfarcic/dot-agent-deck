@@ -212,6 +212,9 @@ pub(crate) struct AgentView {
     /// says a pane's command exited, so a role moves from `records` to here
     /// only on a full fetch.
     ended_roles: Vec<dot_agent_deck::ended_role::EndedRole>,
+    /// Issue #929: the ids of the records that are on-demand instances, from
+    /// the same reply, replayed on the cached path beside them.
+    on_demand_instance_agents: Vec<String>,
     /// PRD #1666 part 2 (G-fix4): the daemon process the same reply came from,
     /// stamped on every row rendered from `records` so an action on one of
     /// them reaches that process or nothing. Rows an event fold changes keep
@@ -264,6 +267,7 @@ impl Default for AgentView {
             records: Vec::new(),
             schedule_revision: None,
             ended_roles: Vec::new(),
+            on_demand_instance_agents: Vec::new(),
             incarnation: None,
             fold: AppState::default(),
             due: Some(FetchReason::Initial),
@@ -300,6 +304,7 @@ impl AgentView {
         // from a number this view is no longer entitled to report.
         self.schedule_revision = None;
         self.ended_roles.clear();
+        self.on_demand_instance_agents.clear();
         self.incarnation = None;
         // PRD #1258 M4: a new subscription may be a different daemon process.
         self.host_metrics = None;
@@ -527,6 +532,7 @@ impl AgentView {
             records,
             schedule_revision,
             ended_roles,
+            on_demand_instance_agents,
             incarnation,
         } = listing;
         let mut fold = AppState::default();
@@ -552,6 +558,7 @@ impl AgentView {
         self.records = records;
         self.schedule_revision = schedule_revision;
         self.ended_roles = ended_roles;
+        self.on_demand_instance_agents = on_demand_instance_agents;
         self.incarnation = incarnation;
         self.due = None;
         self.fetched_at = Some(now);
@@ -597,6 +604,11 @@ impl AgentView {
         &self.ended_roles
     }
 
+    /// Issue #929: which agents of the current list are on-demand instances.
+    pub(crate) fn on_demand_instance_agents(&self) -> &[String] {
+        &self.on_demand_instance_agents
+    }
+
     /// PRD #1666 part 2 (G-fix4): the daemon process the reply that installed
     /// the current list came from — see the field.
     pub(crate) fn incarnation(&self) -> Option<&Incarnation> {
@@ -636,6 +648,7 @@ mod tests {
             records,
             schedule_revision: None,
             ended_roles: Vec::new(),
+            on_demand_instance_agents: Vec::new(),
             incarnation: None,
         }
     }
@@ -753,13 +766,17 @@ mod tests {
                 records: Vec::new(),
                 schedule_revision: None,
                 ended_roles: vec![ended.clone()],
+                on_demand_instance_agents: vec!["7".into()],
                 incarnation: None,
             },
             now,
         );
         assert_eq!(view.ended_roles(), std::slice::from_ref(&ended));
+        // Issue #929: the cached path replays which agents are instances too.
+        assert_eq!(view.on_demand_instance_agents(), ["7".to_string()]);
         view.resubscribed();
         assert!(view.ended_roles().is_empty());
+        assert!(view.on_demand_instance_agents().is_empty());
     }
 
     /// Scenario: install one agent that has sent no hook, then receive the
@@ -1490,6 +1507,7 @@ mod tests {
                 records: vec![record("7", "pane-7")],
                 schedule_revision: Some(4),
                 ended_roles: Vec::new(),
+                on_demand_instance_agents: Vec::new(),
                 incarnation: None,
             },
             now,
@@ -1516,6 +1534,7 @@ mod tests {
                 records: vec![record("7", "pane-7")],
                 schedule_revision: Some(9),
                 ended_roles: Vec::new(),
+                on_demand_instance_agents: Vec::new(),
                 incarnation: None,
             },
             now,
