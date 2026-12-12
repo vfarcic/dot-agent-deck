@@ -516,9 +516,11 @@ pub(crate) fn agent_env(
 }
 
 /// The program `name` in the first directory of the host's own `path` that
-/// has it. Only absolute directories count, and never the agent's work
-/// directory: what this finds is run as the host's user, root in an actor,
-/// and the agent can put a program of any name where it works.
+/// has it. Only its absolute entries are searched: a relative one is skipped,
+/// so the work directory is not searched merely for being the current one.
+/// What this finds is run as the host's user, root in an actor, and nothing
+/// here checks who can write to an entry: a custom image must keep the
+/// directories on its `PATH` non-writable by the agent's user.
 pub(super) fn host_program(name: &str, path: &str) -> Result<String, String> {
     use std::os::unix::fs::PermissionsExt as _;
     std::env::split_paths(path)
