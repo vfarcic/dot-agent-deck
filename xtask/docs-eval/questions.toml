@@ -955,3 +955,21 @@ all = ["dot-agent-deck substrate allow", "--deck"]
 any = []
 none = []
 regex = []
+
+[[question]]
+id = "substrate-work-01"
+page = "substrate-work"
+question = "Which dot-agent-deck command saves the work of an agent running in Agent Substrate into my repository right now?"
+all = ["dot-agent-deck pane work", "--fetch"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "substrate-work-02"
+page = "substrate-work"
+question = "Which dot-agent-deck setting raises the size limit for the commits sent to an agent running in Agent Substrate?"
+all = ["checkout.max_bundle"]
+any = []
+none = []
+regex = []

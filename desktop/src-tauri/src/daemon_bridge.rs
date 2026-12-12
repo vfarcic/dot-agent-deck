@@ -7112,13 +7112,18 @@ mod tests {
             "deck-ffffffffffffffff",
             &remote_agent,
             &incarnation,
-            false,
+            crate::StopHow::default(),
         )
         .await;
         let after_unknown = (live_ids(&local), live_ids(&remote));
-        let stopped =
-            crate::stop_agent_action(&state, &remote_wire, &remote_agent, &incarnation, false)
-                .await;
+        let stopped = crate::stop_agent_action(
+            &state,
+            &remote_wire,
+            &remote_agent,
+            &incarnation,
+            crate::StopHow::default(),
+        )
+        .await;
         let on_local = live_ids(&local);
         let on_remote = live_ids(&remote);
         local.shutdown();
@@ -7188,11 +7193,21 @@ mod tests {
             },
         ];
 
-        let (unknown_scope, unknown) =
-            crate::stop_orchestration_action(&state, "deck-ffffffffffffffff", &roles, false).await;
+        let (unknown_scope, unknown) = crate::stop_orchestration_action(
+            &state,
+            "deck-ffffffffffffffff",
+            &roles,
+            crate::StopHow::default(),
+        )
+        .await;
         let after_unknown = live_ids(&remote).len();
-        let (scope, closed) =
-            crate::stop_orchestration_action(&state, &remote_wire, &roles, false).await;
+        let (scope, closed) = crate::stop_orchestration_action(
+            &state,
+            &remote_wire,
+            &roles,
+            crate::StopHow::default(),
+        )
+        .await;
         let on_local = live_ids(&local);
         let on_remote = live_ids(&remote);
         local.shutdown();

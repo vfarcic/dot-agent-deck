@@ -158,6 +158,11 @@ title = "Credentials and Network for Agents in Substrate"
 description = "Give agents running in Agent Substrate their model and git credentials from Kubernetes Secrets without the agent holding them (anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts), what each agent gets, the namespace-policy grant, what is not offered yet (subscriptions, cloud identities), which sites an agent can reach (package registries, network.allow, network.defaults, a role's network), and how to allow a blocked site from the card in the TUI (b) or the desktop app, by voice, or with dot-agent-deck substrate allow."
 
 [[page]]
+slug = "substrate-work"
+title = "Work on a Project in Agent Substrate"
+description = "How an agent in Agent Substrate works on your project: the checkout it starts in (unpushed commits are sent, uncommitted changes are not, checkout.max_bundle, git_hosts, private repositories), where its commits and uncommitted work come back to in your repository (refs/dot-agent-deck/substrate/<pane>/), the Work saved and Work not saved lines, dot-agent-deck pane work, Stop anyway, and what survives a crash or a daemon restart."
+
+[[page]]
 slug = "keyboard-shortcuts"
 title = "Keyboard Shortcuts"
 description = "Every DOT Deck TUI keyboard shortcut and mouse action, the prompt-editing keys shared with the desktop app, and how to customize them in keybindings.toml."

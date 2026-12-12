@@ -534,12 +534,24 @@ async fn a_stop_after_a_swap_cannot_hit_the_replacements_reused_id() {
         crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
         let state = crate::terminal::DesktopState::default();
         let wire = crate::dto::deck_wire_id(&deck.endpoint());
-        let stopped =
-            crate::stop_agent_action(&state, &wire, REUSED_ID, &listed_process(), false).await;
+        let stopped = crate::stop_agent_action(
+            &state,
+            &wire,
+            REUSED_ID,
+            &listed_process(),
+            crate::StopHow::default(),
+        )
+        .await;
         if served {
-            crate::stop_agent_action(&state, &wire, REUSED_ID, &listed_process(), false)
-                .await
-                .expect("a repeated card stop against the same build");
+            crate::stop_agent_action(
+                &state,
+                &wire,
+                REUSED_ID,
+                &listed_process(),
+                crate::StopHow::default(),
+            )
+            .await
+            .expect("a repeated card stop against the same build");
         }
         let outcome = deck.finish();
         assert_admitted(
@@ -555,12 +567,20 @@ async fn a_stop_after_a_swap_cannot_hit_the_replacements_reused_id() {
         let deck = ReplacedDeck::start("g3-rollback", SwapAt::FirstConnection, replacement);
         let links = DaemonLinks::default();
         let daemon = held(&links, &deck.endpoint()).await;
-        let stopped =
-            OrchestrationDaemon::stop_orchestration_agent(&*daemon.client, REUSED_ID, false).await;
+        let stopped = OrchestrationDaemon::stop_orchestration_agent(
+            &*daemon.client,
+            REUSED_ID,
+            crate::StopHow::default(),
+        )
+        .await;
         if served {
-            OrchestrationDaemon::stop_orchestration_agent(&*daemon.client, REUSED_ID, false)
-                .await
-                .expect("a repeated rollback stop against the same build");
+            OrchestrationDaemon::stop_orchestration_agent(
+                &*daemon.client,
+                REUSED_ID,
+                crate::StopHow::default(),
+            )
+            .await
+            .expect("a repeated rollback stop against the same build");
         }
         let outcome = deck.finish();
         assert_admitted(
@@ -763,9 +783,15 @@ async fn connect_anyway_admits_acting_requests_a_break_behind_but_not_another_pr
                 .await,
             Ok(AnswerReport::Answered)
         );
-        let stopped = crate::stop_agent_action(&state, &wire, REUSED_ID, &listed_process(), false)
-            .await
-            .is_ok();
+        let stopped = crate::stop_agent_action(
+            &state,
+            &wire,
+            REUSED_ID,
+            &listed_process(),
+            crate::StopHow::default(),
+        )
+        .await
+        .is_ok();
         let outcome = deck.finish();
         let results = [posted, answered, stopped];
         assert_eq!(

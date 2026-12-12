@@ -772,6 +772,7 @@ pub(crate) mod tests {
                 "restore_interrupted".to_string(),
                 "send_saved_task".to_string(),
                 "allow_blocked_host".to_string(),
+                "fetch_agent_work".to_string(),
                 "switch_deck".to_string(),
                 "voice_off".to_string(),
                 "list_commands".to_string(),

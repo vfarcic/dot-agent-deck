@@ -271,6 +271,60 @@ pub async fn run_allow(client: &DaemonClient, host: &str, pane: Option<&str>) ->
     }
 }
 
+/// How long `pane work` waits: the deck gives an agent 30 seconds for its
+/// work, and may have to wake it first.
+const WORK_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// PRD #2662 M5b: `pane work <pane> [--fetch]`: where the agent's work is
+/// kept. Exit 1 when `--fetch` did not bring it all back, with what there is
+/// printed all the same.
+pub async fn run_work(client: &DaemonClient, pane: &str, fetch: bool, as_json: bool) -> CliOutput {
+    match within(WORK_TIMEOUT, client.fetch_agent_work(pane, fetch)).await {
+        Ok(GatedQuery::Answered(work)) => {
+            let code = u8::from(fetch && work.error.is_some());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            out(
+                if as_json {
+                    json(&work)
+                } else {
+                    render_work(&work, now)
+                },
+                code,
+            )
+        }
+        Ok(GatedQuery::Unsupported) => err(
+            "The running daemon does not keep agents' work: it is older than this command. Restart \
+             it on this version (`dot-agent-deck daemon restart`), then try again."
+                .into(),
+            2,
+        ),
+        Err(e) => client_error(e, false),
+    }
+}
+
+/// An agent's kept work as `pane work` prints it.
+pub fn render_work(work: &crate::daemon_protocol::AgentWork, now: u64) -> String {
+    let mut text = match work.saved_at {
+        Some(at) => format!(
+            "Saved {} in {}\n",
+            super::saved_work::ago(at, now),
+            work.repo
+        ),
+        None => format!("Nothing saved yet in {}\n", work.repo),
+    };
+    let width = work.refs.iter().map(|r| r.name.len()).max().unwrap_or(0);
+    for kept in &work.refs {
+        let commit = kept.commit.get(..12).unwrap_or(&kept.commit);
+        text.push_str(&format!("  {:width$}  {commit}\n", kept.name));
+    }
+    if let Some(error) = &work.error {
+        text.push_str(&format!("not saved: {error}\n"));
+    }
+    text
+}
+
 /// How long `substrate allow` waits: the daemon rewrites agents' network
 /// policies in the cluster.
 const ALLOW_TIMEOUT: Duration = Duration::from_secs(60);
@@ -297,6 +351,40 @@ pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Dura
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use spec::spec;
+
+    /// Scenario: `dot-agent-deck pane work <pane>` for an agent whose work was saved two minutes ago and whose last save failed, and for one with nothing saved yet. The first prints when and where it was saved, each ref with its commit, and why the last save failed; the second says nothing is saved yet.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_pane_work_prints_where_the_work_is() {
+        use crate::daemon_protocol::{AgentWork, AgentWorkRef};
+        let prefix = "refs/dot-agent-deck/substrate/p1/";
+        let kept = |name: &str, digit: &str| AgentWorkRef {
+            name: format!("{prefix}{name}"),
+            commit: digit.repeat(40),
+        };
+        let mut work = AgentWork {
+            repo: "/src/widgets".into(),
+            prefix: Some(prefix.into()),
+            refs: vec![kept("main", "a"), kept("wip", "b")],
+            saved_at: Some(1_000),
+            error: Some("the link to its host is down".into()),
+            lost: None,
+        };
+        assert_eq!(
+            render_work(&work, 1_120),
+            "Saved 2m ago in /src/widgets\n  \
+             refs/dot-agent-deck/substrate/p1/main  aaaaaaaaaaaa\n  \
+             refs/dot-agent-deck/substrate/p1/wip   bbbbbbbbbbbb\n\
+             not saved: the link to its host is down\n"
+        );
+        work.refs.clear();
+        (work.saved_at, work.error) = (None, None);
+        assert_eq!(
+            render_work(&work, 1_120),
+            "Nothing saved yet in /src/widgets\n"
+        );
+    }
 
     /// A daemon that accepts the connection and never answers: every
     /// subcommand ends with a finite error, in the text and the JSON form,

@@ -1150,6 +1150,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .new-agent-unset { color: var(--faint); font-family: inherit; font-weight: 400; }
 .new-agent-field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 9px; font-size: var(--text-base); }
 .new-agent-field > span { color: var(--muted); font-weight: 650; }
+.new-agent-field > .new-agent-hint { grid-column: 2; }
 .new-agent-field > strong { min-width: 0; overflow: hidden; font-family: "JetBrains Mono", monospace; font-size: var(--text-base); text-overflow: ellipsis; white-space: nowrap; }
 .new-agent-field input[data-testid="new-agent-command"] { font-family: "JetBrains Mono", monospace; }
 .new-agent-chips { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -1981,6 +1982,12 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .agent-card-blocked { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .agent-card-blocked-line { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
 span.agent-card-blocked-line { cursor: default; }
+/* PRD #2662 M5b: when the work of an agent in Substrate was last saved, or why it is not. */
+.agent-card-work-line, .overview-work-line { min-width: 0; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); }
+.agent-card-work-line { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-work-line { order: 1; flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; }
+.agent-card-work-line.failed, .overview-work-line.failed { color: var(--red); }
+.overview-agent-name:has(.overview-work-line) { flex-wrap: wrap; }
 /* PR #2491 review — one box around every set of action icons, drawn the same on a card, in the selection bar and in an overlay's batch row, so the actions are found in the same place everywhere; each icon keeps its own outline and focus ring inside it. */
 .action-icon-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; justify-self: start; width: fit-content; min-width: 0; max-width: 100%; padding: 1px; border: 1px solid var(--teal-rim); border-radius: 6px; background: var(--teal-soft); }
 .agent-card-action-icons { flex: none; flex-wrap: nowrap; }

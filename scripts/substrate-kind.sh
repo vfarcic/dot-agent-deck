@@ -43,7 +43,9 @@
 #             its name in the env file (DAD_SUBSTRATE_KIND_DUMMY_SECRET)
 #   stub      for the same test: an in-cluster stub upstream (namespace
 #             dad-stub) that logs the credential headers each request
-#             carries and answers 401, one Service per credential host
+#             carries and answers 401, except for a one-commit git repository
+#             (fixture.git) it serves to the dummy git credential, with one
+#             Service per credential host
 #             (api-anthropic-com, api-openai-com, github-com, api-github-com),
 #             run from the agent image; its DNS suffix goes in the env file
 #             (DAD_SUBSTRATE_KIND_STUB). stub-delete removes it
@@ -969,9 +971,41 @@ cmd_secret_delete() {
 
 # The stub upstream's code: logs each request's credential headers (dummy
 # values only) as one JSON line, and answers 401 so nothing mistakes it for a
-# provider.
+# provider. A path through fixture.git is the exception: with the dummy git
+# credential it serves a one-commit repository over git's smart HTTP, whose
+# commit the test makes again on its side (same content, author and dates).
 STUB_JS='const http = require("http");
+const { execSync, spawn } = require("child_process");
+execSync(`rm -rf /tmp/git && mkdir -p /tmp/git/fixture && cd /tmp/git/fixture &&
+  git init -q -b main && echo pushed > pushed.txt && git add pushed.txt && git commit -q -m fixture`,
+  { env: { ...process.env, HOME: "/tmp", GIT_AUTHOR_NAME: "DOT Deck", GIT_COMMITTER_NAME: "DOT Deck",
+    GIT_AUTHOR_EMAIL: "dot-deck@example.invalid", GIT_COMMITTER_EMAIL: "dot-deck@example.invalid",
+    GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" } });
+function git(q, r, path, query) {
+  const child = spawn("git", ["http-backend"], { env: { ...process.env, HOME: "/tmp",
+    GIT_PROJECT_ROOT: "/tmp/git", GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: "/fixture/.git" + path,
+    QUERY_STRING: query || "", REQUEST_METHOD: q.method, CONTENT_TYPE: q.headers["content-type"] || "",
+    HTTP_CONTENT_ENCODING: q.headers["content-encoding"] || "", GIT_PROTOCOL: q.headers["git-protocol"] || "" },
+    stdio: ["pipe", "pipe", "inherit"] });
+  child.stdin.on("error", () => {});
+  q.pipe(child.stdin);
+  const out = [];
+  child.stdout.on("data", (d) => out.push(d));
+  child.on("close", () => {
+    const all = Buffer.concat(out), end = all.indexOf("\r\n\r\n");
+    const head = Object.fromEntries(all.subarray(0, end).toString().split("\r\n").map((l) => l.split(/: */, 2)));
+    const status = parseInt(head.Status || "200", 10);
+    delete head.Status;
+    r.writeHead(status, head);
+    r.end(all.subarray(end + 4));
+  });
+}
 http.createServer((q, r) => {
+  const repo = /^[^?]*\/fixture\.git(\/[^?]*)(?:\?(.*))?$/.exec(q.url);
+  if (repo && q.headers["authorization"] === "Basic RFVNTVktR0lULUlOSkVDVEVE") {
+    console.log(JSON.stringify({ method: q.method, host: q.headers.host, url: q.url, authorization: q.headers["authorization"] }));
+    return git(q, r, repo[1], repo[2]);
+  }
   q.resume();
   q.on("end", () => {
     const h = q.headers;
@@ -995,7 +1029,8 @@ stub_objects() {
 # refused before anything is applied.
 cmd_stub() {
   require_owned_cluster "deploy the stub in"
-  local image ns_state host object state
+  local image ns_state host object state code
+  code="$(sha256sum <<<"${STUB_JS}" | cut -d' ' -f1)"
   # `|| true`: with no such line the message below says what to run.
   image="$(grep '^DAD_SUBSTRATE_KIND_IMAGE=' "${ENV_FILE}" | cut -d= -f2- || true)"
   [[ -n "${image}" ]] || die "the env file names no agent image; run $0 image first"
@@ -1022,7 +1057,10 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: dad-stub}}
   template:
-    metadata: {labels: {app: dad-stub}}
+    metadata:
+      labels: {app: dad-stub}
+      # The stub reads its code once, so a change to it starts a new pod.
+      annotations: {dot-agent-deck/stub-code: "${code}"}
     spec:
       containers:
       - name: stub

@@ -1,10 +1,11 @@
 import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
-import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
+import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom, UnsavedWorkError } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
 import { NO_WORKTREE_CLOSE_REPORT, worktreeKeptNotice, type WorktreeCloseReport } from "./worktreeClose";
 import { agentKey, boundAgentKey } from "./agentKey";
+import { workFromDto } from "./agentWork";
 import { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN } from "./agentIdentity";
 import { getTerminal } from "./terminalRegistry";
 import { applyHandoffEvent, mapDaemonEvent, metadataOf, MAX_LIVE_EVIDENCE, type DaemonHookEvent } from "./daemonEvents";
@@ -56,6 +57,7 @@ import type { HandoffEdge,
   AgentCardsSnapshot,
   FleetControlRequest,
   FleetDelivery,
+  ClosingWork,
   FleetViewMessageRequest,
   FleetViewRequestAnswer,
   FleetViews,
@@ -488,6 +490,9 @@ export interface DesktopAgentDto {
   blockedLine?: string | null;
   /** PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force for the agent's network. */
   networkNote?: string | null;
+  /** PRD #2662 M5b — when the agent's work was last saved (Unix seconds), and why its latest is not. */
+  workSavedAt?: number | null;
+  workError?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2057,8 +2062,8 @@ type DesktopRunActionDto =
   | { type: "bootstrap"; startIfMissing?: boolean }
   | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; runsIn?: "substrate" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
-  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
-  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
+  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork }
+  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean; work?: ClosingWork }
   | { type: "attach_terminal"; agentId: string; onOutput: import("@tauri-apps/api/core").Channel<ArrayBuffer>; incarnation?: string }
   | { type: "detach_terminal"; sessionId: string }
   | { type: "stop_daemon"; deckId: string; force?: boolean }
@@ -2801,6 +2806,10 @@ export interface DeckBridge {
    * allowed, else the sentence saying why not.
    */
   allowSubstrateHost?(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined>;
+  /** PRD #2662 M5b — bring agent `agentId`'s work into deck `deckId`'s repository now (`substrate_fetch_work`): `undefined` once it is there, else why not. */
+  fetchAgentWork?(deckId: string, agentId: string, incarnation?: string): Promise<string | undefined>;
+  /** PRD #2662 M5b — what an agent in Substrate does not get of directory `path` (`substrate_project_note`). */
+  projectNote?(deckId: string, path: string): Promise<string | undefined>;
   dispose(): Promise<void>;
 }
 
@@ -3481,6 +3490,8 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     // PRD #2662 M5a — the blocked hosts and the card's line for them.
     ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
     ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
+    // PRD #2662 M5b — the agent's saved work.
+    ...workFromDto(agent.workSavedAt, agent.workError),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -4021,6 +4032,20 @@ class FixtureDeckBridge implements DeckBridge {
   async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
     return this.interrupted.startOver(target, id, agent, dryRun);
   }
+  /** PRD #2662 M5b — the preview's save: the agent's work is in the repository, unless the scene says its sandbox cannot hand it over. */
+  async fetchAgentWork(deckId: string, agentId: string): Promise<string | undefined> {
+    const deck = this.fleet.find((candidate) => candidate.connection.deckId === deckId);
+    const agent = deck?.agents.find((one) => one.id === agentId);
+    if (!deck || !agent?.placement) return `agent ${agentId} does not run in Substrate`;
+    if (agent.workError) return `the work was not saved: ${agent.workError}`;
+    deck.agents = deck.agents.map((one) => one.id === agentId ? { ...one, workSavedAt: Math.floor(Date.now() / 1000) } : one);
+    this.emitSnapshot();
+    return undefined;
+  }
+  /** PRD #2662 M5b — `project-note=<text>` in the preview's URL is what the deck says of every directory. */
+  async projectNote(): Promise<string | undefined> {
+    return (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("project-note")) ?? undefined;
+  }
   /**
    * PRD #2662 M5a — the preview's allow: the host leaves the agent's blocked
    * list, or every agent's on the deck, as the daemon clears it.
@@ -4288,6 +4313,14 @@ class FixtureDeckBridge implements DeckBridge {
       return this.startAgent(action);
     }
     if (action.type === "start_orchestration") return this.startOrchestration(action);
+    if ((action.type === "stop_agent" || action.type === "stop_orchestration") && action.work === "save") {
+      /* PRD #2662 M5b: the crate's refusal, in the crate's words, for an agent whose work did not come back. */
+      const ids = action.type === "stop_agent" ? [action.agentId] : action.roles.map((role) => role.agentId);
+      const lost = this.connectedDeck(action.deckId).agents
+        .filter((agent) => ids.includes(agent.id) && agent.workError)
+        .map((agent) => `None of the agent's work is saved (${agent.workError}), and stopping it now loses all of it.`);
+      if (lost.length > 0) throw new UnsavedWorkError(lost);
+    }
     if (action.type === "stop_agent") return this.stopAgents(action.deckId, [{ agentId: action.agentId, name: action.agentId }]);
     if (action.type === "stop_orchestration") return this.stopAgents(action.deckId, action.roles);
     this.emitSnapshot();
@@ -7282,6 +7315,24 @@ export class TauriDeckBridge implements DeckBridge {
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
+  }
+
+  async fetchAgentWork(deckId: string, agentId: string, incarnation?: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    try {
+      const reply = await invoke<unknown>("substrate_fetch_work", { deckId, agentId, incarnation: incarnation ?? null });
+      if (typeof reply === "object" && reply !== null && (reply as { state?: unknown }).state === "answered") return undefined;
+      const message = typeof reply === "object" && reply !== null ? (reply as { message?: unknown }).message : undefined;
+      return typeof message === "string" && message.trim() !== "" ? message : "The deck did not save the agent's work.";
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  async projectNote(deckId: string, path: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    const note = await invoke<unknown>("substrate_project_note", { deckId, path });
+    return typeof note === "string" && note.trim() !== "" ? displayText(note, DISPLAY_LIMITS.prompt) : undefined;
   }
 
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {

@@ -48,9 +48,26 @@ export class StopRefusedError extends Error {
 }
 
 /**
+ * PRD #2662 M5b — a close that would lose work an agent in Substrate did not
+ * hand over (`DesktopActionError::UnsavedWork`). Nothing was stopped: the
+ * close dialog asks again with these sentences, as the TUI's does.
+ */
+export class UnsavedWorkError extends Error {
+  /** What closing loses, a sentence per agent. Never empty. */
+  readonly lost: readonly string[];
+
+  constructor(lost: readonly string[]) {
+    super(lost.join(" "));
+    this.name = "UnsavedWorkError";
+    this.lost = lost;
+  }
+}
+
+/**
  * What a `desktop_run_action` rejection should be rethrown as: a
  * {@link LaunchCleanupError} for the crate's structured launch failure, a
- * {@link StopRefusedError} for a refused Stop daemon, and the rejection
+ * {@link StopRefusedError} for a refused Stop daemon, an
+ * {@link UnsavedWorkError} for a close that would lose work, and the rejection
  * itself, untouched, for everything else — so no existing caller sees a
  * different value than it did before the structured shapes existed.
  */
@@ -60,6 +77,10 @@ export function actionErrorFrom(cause: unknown): unknown {
   if (typeof record.message === "string" && typeof record.summary === "string" && Array.isArray(record.stopHeldBy)) {
     const heldBy = record.stopHeldBy.filter((line): line is string => typeof line === "string");
     return new StopRefusedError(record.message, record.summary, heldBy);
+  }
+  if (Array.isArray(record.unsavedWork)) {
+    const lost = record.unsavedWork.filter((line): line is string => typeof line === "string");
+    if (lost.length > 0) return new UnsavedWorkError(lost);
   }
   const stops = record.unconfirmedStops;
   if (typeof record.message !== "string" || !Array.isArray(stops) || stops.length === 0) return cause;

@@ -251,6 +251,13 @@ fn work_002_an_agents_work_comes_back_when_its_turn_ends() {
     };
     assert_eq!(work.refs.len(), 2, "{work:?}");
     assert_eq!((work.error, work.lost), (None, None));
+    let said = deck.run_deck_cli(deck.workdir(), &["pane", "work", "work-002", "--fetch"]);
+    assert!(said.status.success(), "{said:?}");
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert!(
+        said.contains("refs/dot-agent-deck/substrate/work-002/main") && said.contains(&main[..12]),
+        "{said}"
+    );
 
     type_line(
         &rt,
@@ -332,4 +339,48 @@ fn work_003_the_tui_asks_before_a_close_that_loses_work() {
         "Stop anyway stops it"
     );
     assert_eq!(kept(&project, "work-003"), saved);
+}
+
+/// Scenario: In the TUI, open the New agent form on a git repository with an uncommitted file. Nothing is said while Run in is Local; choosing Substrate shows that the uncommitted changes stay on this machine. Start a shell there: its checkout has the committed file and not the uncommitted one.
+#[spec("substrate/work/004")]
+#[test]
+fn work_004_the_new_agent_form_says_what_stays_behind() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    // The form opens on the deck's own folder.
+    let project = deck.workdir();
+    git(project, &["init", "-q", "-b", "main"]);
+    std::fs::write(project.join("readme.txt"), "hello\n").unwrap();
+    git(project, &["add", "readme.txt"]);
+    git(project, &["commit", "-q", "-m", "first"]);
+    std::fs::write(project.join("draft-2662.txt"), "draft\n").unwrap();
+
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("Run in:");
+    deck.send_keys(b"\t\t");
+    deck.send_keys(b"sh");
+    deck.send_keys(b"\t");
+    assert!(!deck.snapshot_grid().contains("Uncommitted"));
+    deck.send_keys(b"\x1b[C");
+    deck.wait_for_string("Uncommitted changes stay on this machine");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Substrate");
+    let agents = || common::agent_records_on(deck.attach_socket_path());
+    assert!(common::wait_until(LIMIT, || agents().len() == 1));
+    let pane = agents()[0].pane_id_env.clone().expect("the agent's pane");
+    let work = host_dir(&deck, &pane).join("work");
+    let checkout = || {
+        std::fs::read_dir(&work)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.join("readme.txt").is_file())
+    };
+    assert!(common::wait_until(LIMIT, || checkout().is_some()));
+    assert!(!checkout().unwrap().join("draft-2662.txt").exists());
 }

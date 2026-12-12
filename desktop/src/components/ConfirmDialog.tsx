@@ -27,9 +27,15 @@ export interface ConfirmRefusal {
 /**
  * A confirmation's act. Most ignore the choice; a close that can keep its
  * worktree reads it. One that resolves to a {@link ConfirmRefusal} keeps the
- * dialog open to show it; any other outcome closes the dialog.
+ * dialog open to show it, and one that resolves to {@link ConfirmAgain} asks
+ * that question in its place; any other outcome closes the dialog.
  */
-export type ConfirmAction = (choice: ConfirmChoice) => Promise<void | ConfirmRefusal>;
+export type ConfirmAction = (choice: ConfirmChoice) => Promise<void | ConfirmRefusal | ConfirmAgain>;
+
+/** PRD #2662 M5b — an act that was not done, and the question to ask about it (a close that would lose work: Stop anyway). */
+export interface ConfirmAgain {
+  again: ConfirmState;
+}
 
 /**
  * One irreversible-enough act, described in the terms the user needs to decide.
@@ -78,7 +84,10 @@ export interface ConfirmState {
  * cannot reach into it. Behaviour is unchanged — same markup, same
  * `alertdialog` role, same busy latch.
  */
-export function ConfirmDialog({ state, onClose }: { state: ConfirmState; onClose: () => void }) {
+export function ConfirmDialog({ state: opened, onClose }: { state: ConfirmState; onClose: () => void }) {
+  /* The question an act of `opened` came back with; a newer confirmation shows its own. */
+  const [followUp, setFollowUp] = useState<{ opened: ConfirmState; state: ConfirmState }>();
+  const state = followUp?.opened === opened ? followUp.state : opened;
   const [busy, setBusy] = useState<"confirm" | "alternative">();
   const [preview, setPreview] = useState<{ state: ConfirmState; report: WorktreeCloseReport | null }>();
   /* The box's answer, for the confirmation it was given on: a newer one starts unticked. */
@@ -125,7 +134,10 @@ export function ConfirmDialog({ state, onClose }: { state: ConfirmState; onClose
     void action({ keepWorktree }).then(
       (outcome) => {
         if (shown.current !== asked) return;
-        if (outcome) {
+        if (outcome && "again" in outcome) {
+          setFollowUp({ opened, state: outcome.again });
+          setBusy(undefined);
+        } else if (outcome) {
           setRefused({ state: asked, refusal: outcome });
           setBusy(undefined);
         } else onClose();

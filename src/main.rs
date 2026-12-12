@@ -745,6 +745,25 @@ enum PaneCmd {
         /// Worker role name to spawn (as declared in .dot-agent-deck.toml).
         role: String,
     },
+    /// Print where the work of an agent in Substrate is kept: the git refs in
+    /// the deck's copy of its repository, and when they were last updated.
+    ///
+    /// The deck brings an agent's commits and uncommitted changes back after
+    /// each of its turns. Run from an agent's pane, this is refused.
+    ///
+    /// Exit status: 0 it was printed; 1 the agent has no such work, or it
+    /// could not be brought back; 2 the running daemon is too old; 3 no
+    /// daemon could be reached.
+    Work {
+        /// The agent's pane (or agent) id.
+        pane: String,
+        /// Bring the work back now, waking the agent if it is asleep.
+        #[arg(long)]
+        fetch: bool,
+        /// Print it as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3236,6 +3255,11 @@ fn main() -> ExitCode {
                     );
                     ExitCode::FAILURE
                 }
+            }
+            PaneCmd::Work { pane, fetch, json } => {
+                print_cli_output(run_card_attach(move |client| async move {
+                    dot_agent_deck::substrate::cli::run_work(&client, &pane, fetch, json).await
+                }))
             }
             PaneCmd::Spawn { role } => {
                 let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {

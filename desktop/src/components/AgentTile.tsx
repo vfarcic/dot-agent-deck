@@ -25,6 +25,7 @@ import { terminalInputState, type AgentRecordFreshness, type NoTerminalState } f
 import { blockedReasonText } from "../lib/blockedReason";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_ATTENTION_TUI_HINT, INBOX_WORDS } from "../lib/inboxWords";
+import { workLine } from "../lib/agentWork";
 import { displayBackgroundWork, displayUptime } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
@@ -259,7 +260,9 @@ export function AgentTile({
      been answered since, and an age counted from a past reading would claim
      a wait nobody can vouch for. */
   const question = held ? undefined : agent.pendingQuestion;
-  const now = useTileClock(counting || background?.sinceMs !== undefined || question?.raisedAtMs !== undefined);
+  const now = useTileClock(counting || background?.sinceMs !== undefined || question?.raisedAtMs !== undefined || agent.workSavedAt !== undefined);
+  // PRD #2662 M5b: what became of its work on its project.
+  const work = workLine(agent, now);
   const uptime = counting ? displayUptime(agent.spawnedAtMs, now) : undefined;
   const backgroundText = displayBackgroundWork(background, now);
   // Issue #2411: the daemon's word, the one the TUI's card uses (CLAUDE.md
@@ -528,6 +531,10 @@ export function AgentTile({
                 it too. */}
             {agent.blockedLine && (
               <p className="agent-delivery-notice" data-testid={`blocked-line-${agent.id}`}>{agent.blockedLine}</p>
+            )}
+            {/* PRD #2662 M5b: the TUI card's saved-work line. Display only. */}
+            {work && (
+              <p className={work.failed ? "agent-delivery-notice" : "agent-background-work"} data-testid={`work-line-${agent.id}`}>{work.text}</p>
             )}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}

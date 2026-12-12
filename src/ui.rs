@@ -1240,6 +1240,9 @@ struct NewPaneFormState {
     run_in_offered: Arc<std::sync::atomic::AtomicBool>,
     /// PRD #2662 M2: the "Run in" choice. Sent only while the row shows.
     runs_in: crate::daemon_protocol::RunsIn,
+    /// PRD #2662 M5b: what an agent in Substrate does not get of the form's
+    /// directory, once the daemon has said ([`crate::substrate::work::ProjectPreview::note`]).
+    project_note: Arc<std::sync::OnceLock<String>>,
 }
 
 impl NewPaneFormState {
@@ -1288,6 +1291,7 @@ impl NewPaneFormState {
             name_prefill,
             run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runs_in: crate::daemon_protocol::RunsIn::Local,
+            project_note: Arc::default(),
         }
     }
 
@@ -1311,6 +1315,13 @@ impl NewPaneFormState {
         } else {
             crate::daemon_protocol::RunsIn::Local
         }
+    }
+
+    /// PRD #2662 M5b: the line under "Run in" while Substrate is chosen.
+    fn project_note(&self) -> Option<&str> {
+        (self.effective_runs_in() == crate::daemon_protocol::RunsIn::Substrate)
+            .then(|| self.project_note.get().map(String::as_str))
+            .flatten()
     }
 
     /// PRD #2662 M2: flip the "Run in" choice (`◀`/`▶` on the row).
@@ -1498,6 +1509,7 @@ impl NewPaneFormState {
             // PRD #2662 M2: a schedule's agent runs here; no "Run in" row.
             run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runs_in: crate::daemon_protocol::RunsIn::Local,
+            project_note: Arc::default(),
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -12123,6 +12135,8 @@ fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
     };
     let offered = Arc::clone(&form.run_in_offered);
     let client = link.client.clone();
+    let note = Arc::clone(&form.project_note);
+    let dir = form.dir.to_str().map(str::to_string);
     link.runtime.spawn(async move {
         let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, async {
             match client.new_agent_options().await {
@@ -12135,8 +12149,23 @@ fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
         .await
         .unwrap_or(false);
         offered.store(answer, std::sync::atomic::Ordering::Relaxed);
+        // PRD #2662 M5b: git may take a while in a big repository, so the row
+        // does not wait for it.
+        let Some(dir) = dir.filter(|_| answer) else {
+            return;
+        };
+        let preview = tokio::time::timeout(PROJECT_NOTE_TIMEOUT, client.project_preview(&dir));
+        if let Ok(Ok(crate::daemon_client::GatedQuery::Answered(Some(preview)))) = preview.await
+            && let Some(text) = preview.note()
+        {
+            let _ = note.set(text);
+        }
     });
 }
+
+/// How long the form's note about the directory may take to arrive; the form
+/// works without it.
+const PROJECT_NOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Issue #1540: the `Ctrl+n` form's Command pre-fill, read from the attached
 /// daemon when it keeps the deck's last command. Skips the daemon entirely when
@@ -30537,7 +30566,8 @@ fn render_new_pane_form(
     // PRD #2662 M2: the "Run in" row and its spacing row, while the deck offers
     // Substrate for a plain agent.
     let run_in_visible = form.run_in_visible();
-    let run_in_rows: u16 = if run_in_visible { 2 } else { 0 };
+    let project_note = form.project_note();
+    let run_in_rows: u16 = if run_in_visible { 2 } else { 0 } + u16::from(project_note.is_some());
     // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
     // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
@@ -30581,7 +30611,12 @@ fn render_new_pane_form(
     // PRD #140 M4.0: the warning block widens the modal when its copy is wider
     // than the chip row (`warning_w` is 0 when no warning shows, so the width is
     // unchanged in every other state).
-    let desired_w = chip_row_w.max(warning_w).saturating_add(4).max(56);
+    let note_w = project_note.map_or(0, |note| note.chars().count() as u16 + 2);
+    let desired_w = chip_row_w
+        .max(warning_w)
+        .max(note_w)
+        .saturating_add(4)
+        .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
     // settled before the height — the chip rows, and with them the Mode block's
     // height, depend on it.
@@ -30751,6 +30786,13 @@ fn render_new_pane_form(
             spans.push(Span::styled(format!("[{}]", choice.label()), style));
         }
         lines.push(Line::from(spans));
+        // PRD #2662 M5b: what the agent does not get of this directory.
+        if let Some(note) = project_note {
+            lines.push(Line::styled(
+                format!("  {note}"),
+                Style::default().fg(Color::Yellow),
+            ));
+        }
     }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
     // the action row — the last thing read before Enter — and is purely
@@ -50618,6 +50660,37 @@ mod tests {
         assert!(!f.run_in_visible());
         assert_eq!(f.effective_runs_in(), crate::daemon_protocol::RunsIn::Local);
         assert_eq!(build_new_pane_request(&f, "").runs_in, None);
+    }
+
+    /// Scenario: The New agent form is open on a project with uncommitted changes, on a deck that offers Substrate. With Run in: Local chosen it says nothing about them; with Substrate chosen a line under Run in says that they stay on this machine, and it is not cut off; choosing a mode, which runs here, hides it.
+    #[spec::spec("substrate/work/004")]
+    #[test]
+    fn work_004_the_form_notes_what_an_agent_in_substrate_does_not_get() {
+        let note = "Uncommitted changes stay on this machine (12 files)";
+        let mut form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        form.run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        form.project_note.set(note.to_string()).unwrap();
+        let render = |form: &NewPaneFormState| {
+            buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+                let area = frame.area();
+                render_new_pane_form(frame, area, form);
+            }))
+        };
+        assert!(!render(&form).contains("Uncommitted"));
+        form.toggle_runs_in();
+        let text = render(&form);
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines.iter().position(|l| l.contains("Run in:")).unwrap();
+        assert!(lines[at + 1].contains(note), "{text}");
+        assert!(text.contains("Submit"), "the buttons still fit: {text}");
+        form.select_next_mode();
+        assert!(!render(&form).contains("Uncommitted"));
     }
 
     /// PRD #2662 M2: the form draws "Run in: [Local] [Substrate]" under

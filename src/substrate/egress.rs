@@ -247,7 +247,8 @@ pub fn credential_uri(secret: &str) -> Option<String> {
 /// `dad-stub.svc.cluster.local`). Each credential host's rule gets a
 /// cleartext twin on `<host with dots as dashes>.<suffix>` carrying the same
 /// headers, so the KinD test's stub upstream (`scripts/substrate-kind.sh
-/// stub`) sees what the gateway injects (`substrate/kind/004`).
+/// stub`) sees what the gateway injects (`substrate/kind/004`). The agent's
+/// project is cloned from the twin of its remote's host too.
 pub const E2E_CREDENTIAL_STUB_ENV: &str = "DOT_AGENT_DECK_E2E_CREDENTIAL_STUB";
 
 /// The stub host standing in for `host` under `suffix`.
@@ -274,17 +275,28 @@ pub fn stub_rules(rules: &[api::EgressRule], suffix: &str) -> Vec<api::EgressRul
         .collect()
 }
 
-/// The agent's egress policy in `atespace`: one `https` rule per pattern of
-/// [`allow_list`], each credential host's carrying the headers the gateway
-/// injects there. Refused when it would hold more rules than Substrate takes.
-pub fn policy(atespace: &str, inputs: Inputs<'_>) -> Result<api::EgressPolicy, String> {
+/// The suffix [`E2E_CREDENTIAL_STUB_ENV`] names; `None` outside e2e builds.
+pub(crate) fn e2e_stub() -> Option<String> {
     #[cfg(feature = "e2e")]
     let stub = std::env::var(E2E_CREDENTIAL_STUB_ENV)
         .ok()
         .filter(|s| !s.is_empty());
     #[cfg(not(feature = "e2e"))]
     let stub: Option<String> = None;
-    policy_with_stub(atespace, inputs, stub.as_deref())
+    stub
+}
+
+/// `url`, a git remote over HTTPS, on the [`stub_host`] of its host.
+pub(crate) fn stub_url(url: &str, suffix: &str) -> Option<String> {
+    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    Some(format!("http://{}/{path}", stub_host(host, suffix)))
+}
+
+/// The agent's egress policy in `atespace`: one `https` rule per pattern of
+/// [`allow_list`], each credential host's carrying the headers the gateway
+/// injects there. Refused when it would hold more rules than Substrate takes.
+pub fn policy(atespace: &str, inputs: Inputs<'_>) -> Result<api::EgressPolicy, String> {
+    policy_with_stub(atespace, inputs, e2e_stub().as_deref())
 }
 
 /// [`policy`], with a [`stub_rules`] twin for each credential host when

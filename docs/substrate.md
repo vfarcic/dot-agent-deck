@@ -72,6 +72,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
 | `anthropic_key_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | — | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
 | `network.allow`, `network.defaults` | no | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
+| `checkout.max_bundle` | no | `256Mi` | [The size limit](substrate-work.md#the-size-limit) on a project's commits. |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
@@ -186,12 +187,11 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 **What happens to the agent when a client or the deck goes away:**
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
-- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, including the files it wrote.
+- Stopping the agent, or closing its pane, deletes its sandbox, once its work on your project is saved ([Work on a Project in Agent Substrate](substrate-work.md)).
 - Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. The daemon waits a few seconds for the deletes; a sandbox it could not delete in that time, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster: list them with `kubectl ate get actors -a <atespace>` and delete them with `kubectl ate delete actor <name> -a <atespace>`.
 
 **What does not work in Substrate yet:**
 
-- Working on your project's files: the agent starts in an empty folder in its sandbox, `/deck/work`. The directory chosen in the form is not copied into the sandbox, and the agent does not run in it.
 - `dispatch --dir`, `dispatch --list-targets --dir`, `schedule list` and adding, changing or removing schedules, from an agent in Substrate: each names files on the deck's machine, and is refused. `dispatch` without `--dir` works, and starts the unit from the project the deck started the agent for, on the deck's machine. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent. A `delegate` or `dispatch` sent while that connection is down fails instead of reporting success; it may still arrive once the connection is back, so check before sending it again.
 - Status for agents other than Claude Code: Codex and OpenCode get their API keys ([Credentials and Network for Agents in Substrate](substrate-credentials.md)), but the deck does not set them up to report their status yet, and another agent gets neither.
 

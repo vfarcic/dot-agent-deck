@@ -254,6 +254,47 @@ pub(crate) async fn allow(
 /// PRD #2662 M5a: what an allow says to a daemon too old to take one.
 pub(crate) const ALLOW_OLDER_DAEMON: &str = "This deck's daemon cannot allow hosts: it is older than this app. Restart it on this version (dot-agent-deck daemon restart), then try again.";
 
+/// PRD #2662 M5b: longer than the deck's own 30 seconds for an agent's work,
+/// so its answer arrives.
+const WORK_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// PRD #2662 M5b: what fetching work says to a daemon too old for it.
+pub(crate) const WORK_OLDER_DAEMON: &str = "This deck's daemon does not keep agents' work: it is older than this app. Restart it on this version (dot-agent-deck daemon restart), then try again.";
+
+/// PRD #2662 M5b: bring agent `agent`'s work into the deck's repository now.
+/// An error says why it is not all there.
+pub(crate) async fn fetch_work(
+    client: &DaemonClient,
+    agent: &str,
+) -> Result<SubstrateReply<bool>, String> {
+    match tokio::time::timeout(WORK_TIMEOUT, client.fetch_agent_work(agent, true)).await {
+        Ok(Ok(GatedQuery::Answered(work))) => match work.error {
+            None => Ok(SubstrateReply::Answered { answer: true }),
+            Some(why) => Err(safe_message(format!("the work was not saved: {why}"))),
+        },
+        Ok(Ok(GatedQuery::Unsupported)) => Ok(SubstrateReply::Unsupported {
+            message: WORK_OLDER_DAEMON.to_string(),
+        }),
+        Ok(Err(error)) => Err(reason(error)),
+        Err(_) => Err(format!(
+            "the deck did not answer within {}s",
+            WORK_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// PRD #2662 M5b: how long the New agent form waits for its note.
+const NOTE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// PRD #2662 M5b: what an agent in Substrate does not get of directory
+/// `path`. The form works without it, so a deck that cannot say is `None`.
+pub(crate) async fn project_note(client: &DaemonClient, path: &str) -> Option<String> {
+    match tokio::time::timeout(NOTE_TIMEOUT, client.project_preview(path)).await {
+        Ok(Ok(GatedQuery::Answered(Some(preview)))) => preview.note(),
+        _ => None,
+    }
+}
+
 /// Run the connection check on the deck's daemon.
 pub(crate) async fn test(
     client: &DaemonClient,

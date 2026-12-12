@@ -3462,7 +3462,13 @@ mod tests {
         // The row the scripted deck listed carries the process its `Hello`
         // names (PRD #1666 part 2, G-fix4/G-fix5).
         let listed = fixture_incarnation();
-        let stopping = crate::stop_agent_action(&state, &wire_a, "planner", &listed, false);
+        let stopping = crate::stop_agent_action(
+            &state,
+            &wire_a,
+            "planner",
+            &listed,
+            crate::StopHow::default(),
+        );
         let moving = async {
             stop_arrived_rx
                 .await
@@ -3507,6 +3513,86 @@ mod tests {
             "the deck that merely became SELECTED mid-stop keeps its terminal — its \
              agent was never stopped"
         );
+    }
+
+    /// Scenario: close an orchestration of three agents in Substrate on a deck that says one's work did not come back, one's did, and the third has no such work. The close is refused with what the one loses, as a sentence of its own, every agent was asked to hand its work over, and the deck was sent no stop. With only the other two, the close may go ahead.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn work_003_a_close_that_would_lose_work_is_refused_before_any_stop() {
+        use dot_agent_deck::daemon_protocol::{AgentWork, AttachResponse, KIND_RESP};
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let (_dir, socket) = scratch_socket("dad-unsaved-work");
+        let (listener, _local_deck) = bind_local_deck(&socket);
+        crate::dto::apply_settings_selection(&fleet_settings(&[]));
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((stream, _peer)) = listener.accept().await {
+                let seen = seen_tx.clone();
+                tokio::spawn(async move {
+                    let (reader, writer) = stream.into_split();
+                    let mut reader =
+                        dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
+                    let mut writer = TransportWriteHalf::new(writer);
+                    while let Ok(Some((_, payload))) = read_frame(&mut reader).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        let reply = if request["op"] == "hello" {
+                            matching_hello().with_capabilities()
+                        } else {
+                            let _ = seen.send(request.clone());
+                            match request["id"].as_str() {
+                                Some("lost") => AttachResponse {
+                                    agent_work: Some(AgentWork {
+                                        lost: Some("the work of coder is not saved".into()),
+                                        ..Default::default()
+                                    }),
+                                    ..AttachResponse::ok()
+                                },
+                                Some("saved") => AttachResponse {
+                                    agent_work: Some(AgentWork::default()),
+                                    ..AttachResponse::ok()
+                                },
+                                _ => AttachResponse::err("agent here does not run in Substrate"),
+                            }
+                        };
+                        let reply = serde_json::to_vec(&reply).unwrap();
+                        if write_frame(&mut writer, KIND_RESP, &reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let state = DesktopState::default();
+        let deck = crate::dto::deck_wire_id(&crate::dto::selected_endpoint());
+        let role = |id: &str| crate::dto::StopOrchestrationRole {
+            agent_id: id.to_string(),
+            name: id.to_string(),
+            incarnation: fixture_incarnation(),
+        };
+        let refused =
+            crate::save_work_first(&state, &deck, &[role("lost"), role("saved"), role("here")])
+                .await
+                .expect_err("the close would lose work");
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            serde_json::json!({
+                "message": "The work of coder is not saved.",
+                "unsavedWork": ["The work of coder is not saved."],
+            })
+        );
+        let mut asked: Vec<(String, String)> = std::iter::from_fn(|| seen_rx.try_recv().ok())
+            .map(|request| {
+                assert_eq!(request["fetch"], true, "{request}");
+                let of = |name: &str| request[name].as_str().unwrap().to_string();
+                (of("op"), of("id"))
+            })
+            .collect();
+        asked.sort();
+        let ask = |id: &str| ("fetch-agent-work".to_string(), id.to_string());
+        assert_eq!(asked, [ask("here"), ask("lost"), ask("saved")]);
+        crate::save_work_first(&state, &deck, &[role("saved"), role("here")])
+            .await
+            .expect("nothing is lost");
     }
 
     /// Issue #1116 BLOCKER 2, at the caller — the publication boundary.

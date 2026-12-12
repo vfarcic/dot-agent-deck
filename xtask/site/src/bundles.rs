@@ -64,6 +64,7 @@ pub const AREAS: &[Area] = &[
             "daemon-service",
             "substrate",
             "substrate-credentials",
+            "substrate-work",
         ],
     },
     Area {

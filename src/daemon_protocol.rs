@@ -1475,9 +1475,9 @@ pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
 /// Capability string for PRD #2662 M5b's work: the daemon brings back the
 /// work of an agent in Substrate, fills
 /// [`crate::agent_pty::PlacementView::work_saved_at`], answers
-/// [`AttachRequest::FetchAgentWork`] and reads `StopAgent.discard_work`. A
-/// client sends either only to a daemon whose `Hello` named this, so no
-/// [`PROTOCOL_VERSION`] bump. Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
+/// [`AttachRequest::FetchAgentWork`], and reads `StopAgent.discard_work` and
+/// `ListDirectories.project`. A client sends each only to a daemon whose
+/// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
 pub const CAP_SUBSTRATE_WORK: &str = "substrate-work";
 
 /// PRD #2662 M5b: how a stop refused because the agent's last work did not
@@ -3921,6 +3921,12 @@ pub enum AttachRequest {
         /// describes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<String>,
+        /// PRD #2662 M5b: say what an agent started in Substrate for the
+        /// directory gets of it ([`crate::directory_listing::DirectoryListing::project`]).
+        /// **Sent only to a daemon advertising [`CAP_SUBSTRATE_WORK`]**, and
+        /// omitted when `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        project: bool,
     },
     /// PRD #1223 M2: what a new-agent form needs to know about this deck — its
     /// configured default command, the agent registry it was built with and
@@ -12032,6 +12038,7 @@ async fn handle_connection(
             include_hidden,
             include_symlinks,
             filter,
+            project,
         } => {
             let options = crate::directory_listing::DirectoryListingOptions {
                 include_hidden,
@@ -12039,7 +12046,13 @@ async fn handle_connection(
                 filter,
             };
             let resp = match crate::new_agent_options::run_new_agent_query(move || {
-                crate::directory_listing::list_directories(path.as_deref(), &options)
+                let mut listing =
+                    crate::directory_listing::list_directories(path.as_deref(), &options)?;
+                if project {
+                    let dir = std::path::Path::new(&listing.path);
+                    listing.project = crate::substrate::work::preview(dir);
+                }
+                Ok::<_, String>(listing)
             })
             .await
             {
@@ -18902,6 +18915,55 @@ mod tests {
         assert!(resp.ok);
     }
 
+    /// PRD #2662 M5b: what the work verbs add is omitted from the wire when
+    /// unset, so a request or an answer without them is byte for byte what an
+    /// older build reads and writes, and one without them decodes as unset.
+    #[test]
+    fn the_work_fields_are_omitted_when_unset() {
+        let wire = |request: AttachRequest| serde_json::to_value(request).unwrap();
+        let stop = |discard_work| AttachRequest::StopAgent {
+            id: "a1".into(),
+            keep_worktree: false,
+            discard_work,
+        };
+        assert_eq!(
+            wire(stop(false)),
+            serde_json::json!({"op": "stop-agent", "id": "a1"})
+        );
+        assert_eq!(
+            wire(stop(true)),
+            serde_json::json!({"op": "stop-agent", "id": "a1", "discard_work": true})
+        );
+        let fetch = |fetch| AttachRequest::FetchAgentWork {
+            id: "p1".into(),
+            fetch,
+        };
+        assert_eq!(
+            wire(fetch(false)),
+            serde_json::json!({"op": "fetch-agent-work", "id": "p1"})
+        );
+        assert_eq!(
+            wire(fetch(true)),
+            serde_json::json!({"op": "fetch-agent-work", "id": "p1", "fetch": true})
+        );
+        let mut listing = plain_listing_request(Some("/srv"));
+        if let AttachRequest::ListDirectories { project, .. } = &mut listing {
+            *project = true;
+        }
+        assert_eq!(
+            wire(listing),
+            serde_json::json!({"op": "list-directories", "path": "/srv", "project": true})
+        );
+        let answer = serde_json::to_value(AttachResponse::ok()).unwrap();
+        assert!(answer.get("agent_work").is_none(), "{answer}");
+        let old = serde_json::json!({"path": "/srv", "parent": "/", "entries": []});
+        let old: crate::directory_listing::DirectoryListing = serde_json::from_value(old).unwrap();
+        assert_eq!(old.project, None);
+        assert!(serde_json::to_value(&old).unwrap().get("project").is_none());
+        #[cfg(unix)]
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_SUBSTRATE_WORK));
+    }
+
     /// Issue #1958 (U1): `keep_worktree` is omitted from the wire when
     /// `false`, so a plain stop or close is byte-for-byte what an older daemon
     /// already reads, and a request without it decodes as `false`.
@@ -20322,6 +20384,7 @@ mod tests {
             include_hidden: false,
             include_symlinks: false,
             filter: None,
+            project: false,
         }
     }
 
@@ -20337,6 +20400,7 @@ mod tests {
             include_hidden: true,
             include_symlinks: true,
             filter: Some("work".into()),
+            project: false,
         };
         let json = serde_json::to_value(&set).unwrap();
         assert_eq!(
@@ -20390,6 +20454,7 @@ mod tests {
                 include_hidden: false,
                 include_symlinks: false,
                 filter: None,
+                project: false,
             }
         ));
         let decoded: AttachRequest =

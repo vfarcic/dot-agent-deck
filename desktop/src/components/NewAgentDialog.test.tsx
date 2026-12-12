@@ -2690,6 +2690,21 @@ describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
     expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: LOCAL, runsIn: "substrate" }));
   });
 
+  /** Scenario: on a project with uncommitted changes, the form says nothing about them while Local is chosen; choosing Substrate asks the deck about that directory and shows that they stay on its machine, and going back to Local hides it. */
+  it("substrate/work/004: says what an agent in Substrate does not get of the project", async () => {
+    const note = "Uncommitted changes stay on this machine (2 files)";
+    const projectNote = vi.fn(async (_deckId: string, _path: string): Promise<string | undefined> => note);
+    renderDialog({ ...fakeRuntime({ newAgentOptions: substrate() }), projectNote });
+    await reachForm();
+    await screen.findByTestId("new-agent-run-in");
+    expect(projectNote).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("new-agent-run-in-substrate"));
+    expect(await screen.findByTestId("new-agent-project-note")).toHaveTextContent(note);
+    expect(projectNote).toHaveBeenCalledExactlyOnceWith(LOCAL, expect.stringMatching(/^\//));
+    fireEvent.click(screen.getByTestId("new-agent-run-in-local"));
+    expect(screen.queryByTestId("new-agent-project-note")).toBeNull();
+  });
+
   /** Scenario: "run in substrate" and "run locally" choose the chips by voice; with no Substrate offered, the voice command says so and changes nothing. */
   it("chooses Run in by voice, and refuses when the row is not offered", async () => {
     const runtime = fakeRuntime({ newAgentOptions: substrate() });

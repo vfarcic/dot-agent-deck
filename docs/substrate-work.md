@@ -1,0 +1,81 @@
+# Work on a Project in Agent Substrate
+
+An agent that DOT Deck (`dot-agent-deck`) runs in [Agent Substrate](substrate.md) works on your project in its own checkout, inside its sandbox, and its work comes back into your repository after each of its turns. To start one, choose the project's directory in the **New agent** form and **Run in: Substrate**. Then read its work with `dot-agent-deck pane work <pane>`, or merge it with `git` like any other branch.
+
+This works the same for every agent, because the deck does the git work itself.
+
+## What the agent starts with
+
+The agent starts in `/deck/work/<project>` in its sandbox: a checkout of the commit your directory is on, on the same branch. When you choose a subdirectory of the repository, the agent starts in that subdirectory. An orchestration role with `runs_in = "substrate"` gets a checkout of the orchestration's project in the same way, and keeps it when the role restarts.
+
+- **Commits you have not pushed** are sent along.
+- **Uncommitted changes are not.** They stay on the deck's machine, and the form says so under **Run in**: `Uncommitted changes stay on this machine (3 files)`. Commit what the agent needs before you start it.
+- **A directory with no git commit** starts the agent in an empty folder, `/deck/work`, and the form says that too.
+- **Submodules and Git LFS files** are not fetched.
+
+The sandbox clones the project from its remote over HTTPS, so:
+
+- The remote has to be on a git host the agent can reach. An SSH remote (`git@github.com:owner/repo.git`) is cloned from `https://github.com/owner/repo.git`. `github.com` is allowed by default; add another host to `git_hosts`.
+- A private repository needs `git_token_secret`: see [Credentials and Network for Agents in Substrate](substrate-credentials.md).
+- A repository with no remote the sandbox can reach is sent whole from the deck's machine.
+
+If the checkout fails, the agent does not start, and its pane shows git's reason.
+
+### The size limit
+
+The commits sent with a start, and the uncommitted changes that come back, can each take up to 256 MiB. Past that, the start is refused, or the card says the work is not saved. Push your commits, or raise the limit with the `checkout.max_bundle` setting:
+
+```bash
+dot-agent-deck substrate set checkout.max_bundle 512Mi
+```
+
+## Where the agent's work goes
+
+The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, and when the agent exits or you stop it. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
+
+Your branches, your files and your index do not change. The work is kept under names of its own:
+
+| Name | What it holds |
+| --- | --- |
+| `refs/dot-agent-deck/substrate/<pane>/<branch>` | The agent's branch `<branch>`, such as `…/main` or `…/fix/login`. |
+| `refs/dot-agent-deck/substrate/<pane>/HEAD` | The agent's commits when it is on no branch. |
+| `refs/dot-agent-deck/substrate/<pane>/wip` | What the agent has not committed yet, new files included, as one commit. |
+
+The agent's card and row say how recent it is, in the TUI and the desktop app: `Work saved 2m ago`, or `Work not saved since 14:02:` and the reason. The deck tries a failed save again by itself.
+
+To see the names, and to save the work now, run these on the deck's machine with the pane id that `dot-agent-deck daemon status` prints:
+
+```bash
+dot-agent-deck pane work <pane>
+dot-agent-deck pane work <pane> --fetch
+```
+
+`--fetch` wakes a sleeping agent. `--json` prints the same for a script. In the desktop app, say "save the agent's work". Only you can ask for it: run from an agent's pane, the command is refused.
+
+Then use the work with git, from your repository:
+
+```bash
+git log refs/dot-agent-deck/substrate/<pane>/main
+git merge refs/dot-agent-deck/substrate/<pane>/main
+```
+
+The agent can also push and open a pull request itself from its sandbox, when the deck has a `git_token_secret`.
+
+### Deleting saved work
+
+The deck never deletes saved work, also not when the agent is gone. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
+
+```bash
+git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pane>/ | git update-ref --stdin
+```
+
+## Closing an agent whose work is not saved
+
+Closing an agent, or its whole orchestration, saves its work first, which can take up to 30 seconds. If that fails, the close asks again: it says since when the work is not saved and why, and offers **Stop anyway** and **Cancel**. **Stop anyway** deletes the sandbox with the work that is not saved. `dot-agent-deck close` refuses instead, with `unsaved-work`, and `--force` closes it all the same.
+
+## What survives a crash
+
+- **The agent's sandbox is lost** (it crashed, or the cluster removed it): everything up to the last save is in your repository. The last line of the pane says up to when, and under which name.
+- **The deck's daemon stops or restarts:** its agents in Substrate stop and their sandboxes are deleted, without a last save. What an agent did since the time on its card is lost, so run `dot-agent-deck pane work <pane> --fetch` first.
+
+To go on from saved work, merge or check out the saved name, then start a new agent in the same directory.

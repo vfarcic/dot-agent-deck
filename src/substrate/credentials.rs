@@ -421,9 +421,17 @@ pub fn deck_git_config(env: &[(String, String)]) -> Vec<(String, String)> {
                 .strip_prefix(GIT_HEADER_VALUE_PREFIX)
                 .is_some_and(is_placeholder)
         {
-            let n = entries.len() / 2;
-            entries.push((format!("GIT_CONFIG_KEY_{n}"), key));
-            entries.push((format!("GIT_CONFIG_VALUE_{n}"), value));
+            // In e2e builds only: the same header for the host's stub.
+            let twin = super::egress::e2e_stub().and_then(|stub| {
+                let url = key.strip_prefix("http.")?.strip_suffix(".extraheader")?;
+                let url = super::egress::stub_url(url, &stub)?;
+                Some((format!("http.{url}.extraheader"), value.clone()))
+            });
+            for (key, value) in std::iter::once((key, value)).chain(twin) {
+                let n = entries.len() / 2;
+                entries.push((format!("GIT_CONFIG_KEY_{n}"), key));
+                entries.push((format!("GIT_CONFIG_VALUE_{n}"), value));
+            }
         }
     }
     if !entries.is_empty() {

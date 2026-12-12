@@ -4363,6 +4363,7 @@ impl DaemonClient {
                 include_hidden: options.include_hidden,
                 include_symlinks: options.include_symlinks,
                 filter: options.filter.clone(),
+                project: false,
             },
         )
         .await?;
@@ -4385,6 +4386,36 @@ impl DaemonClient {
             return Ok(GatedQuery::Unsupported);
         }
         Ok(GatedQuery::Answered(listing))
+    }
+
+    /// PRD #2662 M5b: what an agent started in Substrate for directory `path`
+    /// gets of it, for the New agent form; `None` when the deck cannot say.
+    /// **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_WORK`].**
+    pub async fn project_preview(
+        &self,
+        path: &str,
+    ) -> Result<GatedQuery<Option<crate::substrate::work::ProjectPreview>>, ClientError> {
+        let req = AttachRequest::ListDirectories {
+            path: Some(path.to_string()),
+            include_hidden: false,
+            include_symlinks: false,
+            filter: None,
+            project: true,
+        };
+        match self
+            .substrate_request_gated(
+                &req,
+                "list-directories",
+                crate::daemon_protocol::CAP_SUBSTRATE_WORK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => Ok(GatedQuery::Answered(
+                resp.directories.and_then(|listing| listing.project),
+            )),
+        }
     }
 
     /// PRD #1223 M2 — what a new-agent form needs to know about this deck: its
@@ -10587,6 +10618,7 @@ mod tests {
                             server_listings.fetch_add(1, Ordering::SeqCst);
                             let mut resp = AttachResponse::ok();
                             resp.directories = Some(crate::directory_listing::DirectoryListing {
+                                project: None,
                                 path: "/".into(),
                                 parent: None,
                                 entries: Vec::new(),

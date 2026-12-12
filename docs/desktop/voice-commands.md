@@ -154,6 +154,10 @@ What you say acts on the dialog as it was on screen while you said it. If the di
 
 **Send saved task.** When a restart started an agent over without its saved task ([What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)), say "send saved task" on the dashboard, or "send fix-login its saved task" when several are waiting.
 
+## Agents in Substrate
+
+Say "save the agent's work" on the dashboard to bring the work of an agent that runs in [Agent Substrate](../substrate-work.md) into your repository now, or name the agent ("save fix-login's work") when several are on screen. Its row then says `Work saved just now`.
+
 ## When a voice command does not work
 
 Setup and recognition problems are in [Voice Control → When it does not work](voice.md#when-it-does-not-work).

@@ -1664,6 +1664,9 @@ pub enum DesktopAction {
         /// an ordinary stop.
         #[serde(default)]
         keep_worktree: bool,
+        /// PRD #2662 M5b: what becomes of the work of an agent in Substrate.
+        #[serde(default)]
+        work: ClosingWork,
     },
     /// PRD #1223 U4 — close a whole orchestration: stop every role the
     /// webview's fleet entry lists for it, on the deck `deck_id` names,
@@ -1679,6 +1682,9 @@ pub enum DesktopAction {
         /// Absent means false.
         #[serde(default)]
         keep_worktree: bool,
+        /// PRD #2662 M5b: what becomes of the work of its agents in Substrate.
+        #[serde(default)]
+        work: ClosingWork,
     },
     /// Stop the daemon of the deck `deck_id` names (issue #1073). It read the
     /// applied selection until then, so the overview could not stop a deck it
@@ -1734,6 +1740,22 @@ pub struct StopOrchestrationRole {
     pub incarnation: Incarnation,
 }
 
+/// PRD #2662 M5b: what a close does about the work its agents in Substrate
+/// have not handed over yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClosingWork {
+    /// Nothing first: none of them runs in Substrate. A deck still refuses
+    /// the stop of one whose work did not come back.
+    #[default]
+    Unasked,
+    /// Bring it back first; what does not come back rejects the close with
+    /// [`DesktopActionError::UnsavedWork`], and nothing is stopped.
+    Save,
+    /// The person was told what is lost, and chose Stop anyway.
+    Discard,
+}
+
 /// What the close dialog learns before it asks (issue #717 / #1958): the
 /// dispatched worktree a close would leave holding uncommitted work, and
 /// whether to offer "keep worktree".
@@ -1772,6 +1794,20 @@ pub enum DesktopActionError {
     /// PRD #1790 review R10: a refused Stop daemon, as the lines the TUI's
     /// Stop dialog shows for the same refusal (CLAUDE.md rule 22).
     StopRefused(DesktopStopRefusal),
+    /// PRD #2662 M5b: a close that would lose work, which asks again.
+    UnsavedWork(DesktopUnsavedWork),
+}
+
+/// A close of agents in Substrate whose work did not all come back — see
+/// [`DesktopActionError::UnsavedWork`]. Nothing was stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUnsavedWork {
+    /// Every sentence on one string.
+    pub message: String,
+    /// What the close would lose, a sentence per agent, as the TUI's dialog
+    /// words it. The key the webview tells this rejection by.
+    pub unsaved_work: Vec<String>,
 }
 
 /// A refused Stop daemon — see [`DesktopActionError::StopRefused`]. Built from
@@ -1888,7 +1924,24 @@ impl DesktopActionError {
             Self::Message(message) => message,
             Self::LaunchCleanup(failure) => &failure.message,
             Self::StopRefused(refusal) => &refusal.message,
+            Self::UnsavedWork(unsaved) => &unsaved.message,
         }
+    }
+
+    /// PRD #2662 M5b: a close that would lose `lost`, a sentence per agent.
+    pub fn unsaved_work(lost: Vec<String>) -> Self {
+        let lost: Vec<String> = lost
+            .into_iter()
+            .map(|one| {
+                let mut chars = one.chars();
+                let first = chars.next().map(|c| c.to_uppercase().to_string());
+                safe_message(format!("{}{}.", first.unwrap_or_default(), chars.as_str()))
+            })
+            .collect();
+        Self::UnsavedWork(DesktopUnsavedWork {
+            message: lost.join(" "),
+            unsaved_work: lost,
+        })
     }
 
     /// A launch failure, as the variant its cleanup calls for.

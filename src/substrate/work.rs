@@ -38,6 +38,86 @@ pub enum NoCheckout {
     NoCommit,
 }
 
+/// What an agent started in Substrate for a directory gets of it, for the New
+/// agent form to say before the start.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectPreview {
+    /// The directory is in a git repository with a commit, which the agent
+    /// gets a checkout of.
+    pub checkout: bool,
+    /// The files with uncommitted changes, which stay on the deck's machine;
+    /// `None` where they could not be counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<u32>,
+}
+
+impl ProjectPreview {
+    /// The form's line under **Run in: Substrate**, in both clients; `None`
+    /// when the agent gets everything there is.
+    pub fn note(&self) -> Option<String> {
+        if !self.checkout {
+            return Some(
+                "No git commit in this directory: the agent starts in an empty folder".into(),
+            );
+        }
+        match self.uncommitted {
+            Some(0) => None,
+            Some(1) => Some("Uncommitted changes stay on this machine (1 file)".into()),
+            Some(n) => Some(format!(
+                "Uncommitted changes stay on this machine ({n} files)"
+            )),
+            None => Some("Uncommitted changes stay on this machine".into()),
+        }
+    }
+}
+
+/// [`ProjectPreview`] of `dir`. Blocking: it runs git, for at most
+/// [`PREVIEW_LIMIT`] per command, and takes no lock in the repository. A
+/// repository git cannot read is `None`: the start itself says why.
+pub fn preview(dir: &Path) -> Option<ProjectPreview> {
+    let mut out = Vec::new();
+    let none = ProjectPreview {
+        checkout: false,
+        uncommitted: None,
+    };
+    let args = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+    match run(dir, &args, &mut out, 64 << 10, PREVIEW_LIMIT).ok()? {
+        Ran::Done { ok: true, .. } => {}
+        // Quiet about a repository with no commit, and not about no repository.
+        Ran::Done { stderr, .. }
+            if stderr.is_empty() || stderr.contains("not a git repository") =>
+        {
+            return Some(none);
+        }
+        _ => return None,
+    }
+    // The whole repository's files, as the checkout is the whole repository.
+    // No fsmonitor: it is a program the repository's settings name.
+    let args = [
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain",
+        "--no-renames",
+        "--untracked-files=all",
+    ];
+    let mut out = Vec::new();
+    let uncommitted = match run(dir, &args, &mut out, 4 << 20, PREVIEW_LIMIT) {
+        // A name with a line end in it is quoted, so a line is a file.
+        Ok(Ran::Done { ok: true, .. }) => {
+            u32::try_from(out.iter().filter(|b| **b == b'\n').count()).ok()
+        }
+        _ => None,
+    };
+    Some(ProjectPreview {
+        checkout: true,
+        uncommitted,
+    })
+}
+
+/// How long the form waits for each git command of [`preview`].
+const PREVIEW_LIMIT: Duration = Duration::from_secs(5);
+
 /// A checkout to send: what the host is told, and the bundle it is sent.
 #[derive(Debug)]
 pub struct CheckoutPlan {
@@ -72,7 +152,15 @@ pub fn for_start(
         return Ok(None);
     };
     Ok(match plan(dir, settings.max_bundle(), allow)? {
-        Seed::Checkout(plan) => Some(*plan),
+        Seed::Checkout(mut plan) => {
+            // In e2e builds only, and only when the test names a stub.
+            if let Some(stub) = super::egress::e2e_stub()
+                && let Some(url) = &plan.spec.url
+            {
+                plan.spec.url = super::egress::stub_url(url, &stub);
+            }
+            Some(*plan)
+        }
         Seed::Empty(why) => {
             tracing::info!(dir = %dir.display(), ?why, "Substrate: an agent starts without a project");
             None
@@ -558,6 +646,47 @@ mod tests {
         git(dir, root, &["add", "-A"]);
         git(dir, root, &["commit", "-q", "-m", file]);
         git(dir, root, &["rev-parse", "HEAD"])
+    }
+
+    /// Scenario: The New agent form asks about a folder with no git repository, a repository with no commit, a clean one, one with one uncommitted file, and one with an untracked folder of two files beside it, from inside a subfolder. The form's line says the agent starts empty for the first two, nothing for the clean one, and how many files stay on the machine for the others.
+    #[spec("substrate/work/004")]
+    #[test]
+    fn work_004_the_note_says_what_stays_behind() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let note = |dir: &Path| preview(dir).expect("git answers").note();
+        let empty = Some("No git commit in this directory: the agent starts in an empty folder");
+        let plain = root.join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert_eq!(note(&plain).as_deref(), empty);
+        let unborn = root.join("unborn");
+        std::fs::create_dir(&unborn).unwrap();
+        git(&unborn, &root, &["init", "-q", "-b", "main"]);
+        assert_eq!(note(&unborn).as_deref(), empty);
+
+        let (dir, _) = repo(&root, "project");
+        assert_eq!(note(&dir), None);
+        std::fs::write(dir.join("one.txt"), "changed").unwrap();
+        assert_eq!(
+            note(&dir).as_deref(),
+            Some("Uncommitted changes stay on this machine (1 file)")
+        );
+        std::fs::create_dir(dir.join("new")).unwrap();
+        std::fs::write(dir.join("new/a"), "a").unwrap();
+        std::fs::write(dir.join("new/b"), "b").unwrap();
+        assert_eq!(
+            note(&dir.join("new")).as_deref(),
+            Some("Uncommitted changes stay on this machine (3 files)"),
+            "a subfolder's agent gets the whole repository"
+        );
+        let uncounted = ProjectPreview {
+            checkout: true,
+            uncommitted: None,
+        };
+        assert_eq!(
+            uncounted.note().as_deref(),
+            Some("Uncommitted changes stay on this machine")
+        );
     }
 
     /// `dir` has the remote `url`, whose `main` is at `at`.

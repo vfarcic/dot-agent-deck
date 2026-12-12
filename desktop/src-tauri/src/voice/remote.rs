@@ -856,6 +856,7 @@ mod tests {
                 "restore_interrupted",
                 "send_saved_task",
                 "allow_blocked_host",
+                "fetch_agent_work",
                 "switch_deck",
                 "voice_off",
                 "list_commands",

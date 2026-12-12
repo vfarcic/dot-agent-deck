@@ -1092,6 +1092,29 @@ try_saying  = "allow the blocked site"
   kind     = "agent_ref"
   optional = true
 
+# PRD #2662 M5b — save the work of an agent in Substrate now. The deck does it
+# after each turn, so no client draws a button: this is `pane work --fetch`.
+[[commands]]
+id          = "fetch_agent_work"
+description = """Save the work of an agent running in Substrate now: bring its commits and uncommitted changes
+from its sandbox into the project's repository on the deck's machine. Its dashboard row says Work
+saved, or Work not saved. Use for save the agent's work, fetch the agent's work, bring its work
+back. When the user names the agent, set `agent` the way `open_agent` does; otherwise leave `agent`
+out, and the one agent on screen that works on a project in Substrate is used. It neither commits,
+pushes nor stops anything."""
+invoke      = "fetchAgentWork"
+screens     = ["overview"]
+requires    = ["new_agent_dialog_closed"]
+unavailable_hint = "an agent's work is saved from the agent dashboard, once the agent's pane and the New agent dialog are closed"
+report      = "Saving the agent's work."
+asks_to     = "save the work of an agent in Substrate"
+try_saying  = "save the agent's work"
+
+  [[commands.params]]
+  name     = "agent"
+  kind     = "agent_ref"
+  optional = true
+
 # PRD #1195 M3 — the Deck selector at the top of the overview, by
 # voice. The drop-down dispatches through the same registry entry
 # (`switchDeck`), so this row exposes the click rather than a second route to

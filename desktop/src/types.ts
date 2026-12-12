@@ -1672,6 +1672,10 @@ export interface AgentSession {
    * TUI's Blocked hosts list shows. Absent when nothing.
    */
   networkNote?: string;
+  /** HONEST. PRD #2662 M5b — when the newest of this agent's work in its deck's repository was asked for, in Unix seconds; absent until there is any. */
+  workSavedAt?: number;
+  /** HONEST. PRD #2662 M5b — why its latest work is not saved, in its deck's words; absent when it is. */
+  workError?: string;
   /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
@@ -1956,7 +1960,7 @@ export type DeckAction =
    * resolves as it resolves a start's: never from the selection, so an agent on
    * another deck can be stopped from the overview under All Decks.
    */
-  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
+  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork }
   /**
    * PRD #1223 U4 — close a whole orchestration: stop every one of `roles` on the
    * deck `deckId` names, concurrently. There is no orchestration-wide daemon
@@ -1965,7 +1969,15 @@ export type DeckAction =
    * rejection, which arrives as a `LaunchCleanupError`; `name` is what it is
    * named as.
    */
-  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean };
+  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean; work?: ClosingWork };
+
+/**
+ * PRD #2662 M5b — what a close does about the work of its agents in
+ * Substrate: `save` brings it back first and rejects with an
+ * `UnsavedWorkError` when some does not come back, stopping nothing;
+ * `discard` is the person's Stop anyway after that.
+ */
+export type ClosingWork = "save" | "discard";
 
 /**
  * Whether an agent's pane takes input. The terminal reads `history-only` and
@@ -2295,6 +2307,10 @@ export interface DeckRuntimeState {
   sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
   /** PRD #2662 M5a — allow a blocked host for the agent, or with `deck` for every agent on its deck: `undefined` once allowed, else why not. */
   allowSubstrateHost?: (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
+  /** PRD #2662 M5b — bring the agent's work into its deck's repository now: `undefined` once it is there, else why not. */
+  fetchAgentWork?: (target: BlockedHostTarget) => Promise<string | undefined>;
+  /** PRD #2662 M5b — what an agent started in Substrate for directory `path` of the deck does not get of it; `undefined` when that is nothing, or the deck cannot say. */
+  projectNote?: (deckId: string, path: string) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**

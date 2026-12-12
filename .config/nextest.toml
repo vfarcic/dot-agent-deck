@@ -1130,3 +1130,9 @@ substrate-kind = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'binary(e2e_substrate_kind) | binary(e2e_substrate_live)'
 test-group = 'substrate-kind'
+
+# PRD #2662 M5b: `substrate/live/004` waits for a real model's turn (its own
+# bound is 240 s) after a start, a checkout and a prompt of up to 60 s each.
+[[profile.default.overrides]]
+filter = 'test(live_004_haiku_commits_in_its_checkout_and_the_work_comes_back)'
+slow-timeout = { period = "60s", terminate-after = 8 }

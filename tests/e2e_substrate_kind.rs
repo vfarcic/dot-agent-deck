@@ -555,6 +555,34 @@ fn kind_004_fixture(cluster: &KindCluster) -> Result<(String, String), String> {
     Ok((secret, stub))
 }
 
+/// The project `kind/004`'s agent works on, in `dir`: the commit the stub's
+/// git server serves, made here again (the same content, author and dates
+/// give it the same id), and one more that was never pushed.
+fn stub_project(dir: &std::path::Path, nonce: &str) {
+    let git = |args: &[&str]| {
+        let mut command = common::fixture_git(dir, dir.parent().unwrap());
+        for who in ["AUTHOR", "COMMITTER"] {
+            command
+                .env(format!("GIT_{who}_NAME"), "DOT Deck")
+                .env(format!("GIT_{who}_EMAIL"), "dot-deck@example.invalid")
+                .env(format!("GIT_{who}_DATE"), "1700000000 +0000");
+        }
+        let out = command.args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out));
+    };
+    std::fs::create_dir_all(dir).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("pushed.txt"), "pushed\n").unwrap();
+    git(&["add", "pushed.txt"]);
+    git(&["commit", "-q", "-m", "fixture"]);
+    let remote = format!("https://github.com/{nonce}/fixture.git");
+    git(&["remote", "add", "origin", &remote]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(dir.join("unpushed.txt"), "unpushed\n").unwrap();
+    git(&["add", "unpushed.txt"]);
+    git(&["commit", "-q", "-m", "not pushed"]);
+}
+
 /// The stub's log lines for this run, as JSON.
 fn stub_log(cluster: &KindCluster, nonce: &str) -> Vec<serde_json::Value> {
     let kubectl = cluster.kubeconfig.parent().unwrap().join("bin/kubectl");
@@ -579,7 +607,7 @@ fn stub_log(cluster: &KindCluster, nonce: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Scenario: with a Secret of dummy values and a stub upstream in the KinD cluster, start a shell agent (as OpenCode, so it gets every credential) in a real actor with the curated registries off. The agent's environment holds only placeholders; its curl calls with the Anthropic, OpenAI and gh placeholders, git's placeholder header and a real `claude -p` all reach the stub with the Secret's dummy value in place of the placeholder. A lookup of pypi.org is refused, so the record lists pypi.org as blocked; allowing it for the agent clears it, rewrites the actor's egress policy, and the agent then reaches pypi.org. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
+/// Scenario: with a Secret of dummy values and a stub upstream in the KinD cluster, start a shell agent (as OpenCode, so it gets every credential) in a real actor with the curated registries off. The agent's environment holds only placeholders; its curl calls with the Anthropic, OpenAI and gh placeholders, git's placeholder header and a real `claude -p` all reach the stub with the Secret's dummy value in place of the placeholder. A lookup of pypi.org is refused, so the record lists pypi.org as blocked; allowing it for the agent clears it, rewrites the actor's egress policy, and the agent then reaches pypi.org. The agent works on a git project: its pushed commit is cloned in the actor from the stub's git server, which takes the injected git credential only, its unpushed one comes from the deck, and a commit the agent makes comes back to the project's own repository under the agent's refs. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
 #[spec("substrate/kind/004")]
 #[test]
 fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
@@ -629,8 +657,11 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
     // Each probe prints a marker; the agent then runs each typed line.
     // The stub and the nonce are in the script: a pane's own variables stay
     // on this machine.
+    let project = cwd.join("widgets");
+    stub_project(&project, &nonce);
     let script = format!("S='{stub}'; N='{nonce}'\n")
-        + r#"printf 'kind4-strangers-%s\n' "${KIND4_STRANGER:-none}"
+        + r#"printf 'kind4-checkout-%s\n' "$(cat pushed.txt unpushed.txt | tr '\n' '-')"
+printf 'kind4-strangers-%s\n' "${KIND4_STRANGER:-none}"
 printf 'kind4-dummies-in-env-%s\n' "$(env | grep -c DUMMY-)"
 for v in "ANTHROPIC_API_KEY=sk-ant-dad-placeholder-" "OPENAI_API_KEY=sk-dad-placeholder-" "GH_TOKEN=dad-placeholder-"; do
   name="${v%%=*}"; want="${v#*=}"; eval "got=\"\${$name}\""
@@ -656,7 +687,7 @@ while IFS= read -r line; do sh -c "$line"; done
         .block_on(client.start_placed_form_agent(
             StartAgentOptions {
                 command: Some(format!("sh -c {}", shlex::try_quote(&script).unwrap())),
-                cwd: Some(cwd.to_string_lossy().into()),
+                cwd: Some(project.to_string_lossy().into()),
                 agent_type: Some(dot_agent_deck::event::AgentType::OpenCode),
                 env: vec![
                     ("DOT_AGENT_DECK_PANE_ID".into(), "kind-004".into()),
@@ -703,6 +734,10 @@ while IFS= read -r line; do sh -c "$line"; done
         &mut seen,
     );
 
+    assert!(
+        seen.contains("kind4-checkout-pushed-unpushed-"),
+        "the agent starts in its project: {seen}"
+    );
     assert!(
         seen.contains("kind4-strangers-none"),
         "a variable no role names reached the sandbox: {seen}"
@@ -757,6 +792,11 @@ while IFS= read -r line; do sh -c "$line"; done
         !git.is_empty() && git.iter().all(|v| v == "Basic RFVNTVktR0lULUlOSkVDVEVE"),
         "git's header: {lines:?}"
     );
+    let clone = header("github-com.", "/fixture.git/", "authorization");
+    assert!(
+        clone.len() > 1 && clone.iter().all(|v| v == "Basic RFVNTVktR0lULUlOSkVDVEVE"),
+        "the clone's header: {lines:?}"
+    );
     let claude = header("api-anthropic-com.", "/v1/messages", "x-api-key");
     assert!(
         !claude.is_empty() && claude.iter().all(|v| v == "DUMMY-ANTHROPIC-INJECTED"),
@@ -767,6 +807,37 @@ while IFS= read -r line; do sh -c "$line"; done
             .iter()
             .any(|l| l.to_string().contains("dad-placeholder")),
         "no placeholder reached the stub: {lines:?}"
+    );
+
+    // The agent's own commit comes back to the person's repository.
+    rt.block_on(attached.write_input(
+        b"echo made > made.txt; git add made.txt; git commit -qm made; printf 'kind4-%s-%s\\n' committed \"$?\"\n",
+    ))
+    .expect("type");
+    read_until(
+        &mut attached,
+        "kind4-committed-0",
+        remaining(Duration::from_secs(30)),
+        &mut seen,
+    );
+    let work = rt
+        .block_on(client.fetch_agent_work("kind-004", true))
+        .expect("the work comes back");
+    let GatedQuery::Answered(work) = work else {
+        panic!("{work:?}");
+    };
+    let shown = common::fixture_git(&project, &cwd)
+        .args([
+            "show",
+            "refs/dot-agent-deck/substrate/kind-004/main:made.txt",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        "made\n",
+        "{work:?}: {}",
+        text(&shown)
     );
 
     let blocked = |records: &[dot_agent_deck::agent_pty::AgentRecord]| -> Vec<String> {

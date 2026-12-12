@@ -21786,8 +21786,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/004 — In a real actor, every credential reaches the stub upstream as the Secret's dummy value, and a blocked host can be allowed.
 - **Layer:** L2 headless daemon with an attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the developer KinD cluster, its image, the dummy Secret (`scripts/substrate-kind.sh secret --dummy`) or the stub (`scripts/substrate-kind.sh stub`), and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell started as OpenCode (so it is granted every credential), in an actor from the deck's image, running curl, git and a real `claude -p`; no real credential, only the dummy Secret.
-- **Asserts:** the actor's environment holds no dummy value and holds the Anthropic, OpenAI and gh placeholders; the stub sees `x-api-key`, `Bearer`, `token` and git's `Basic` each as the Secret's dummy value and no placeholder, `claude -p` included; with the registries off, a lookup of pypi.org fails and the record lists pypi.org as blocked; an allow for the agent clears it, and the agent then reaches pypi.org through the rewritten policy; stopping deletes the actor (a failed run stops the agent so its actor is deleted too).
-- **Does not assert:** a real provider accepting an injected key, Codex or OpenCode CLIs in an actor (the image carries Claude Code only), a Bedrock API key, a deck-wide allow in a real cluster (`substrate/net/004` drives it on the direct host), or a git clone (M5b).
+- **Asserts:** the agent starts in a checkout of its git project, whose pushed commit the actor cloned from the stub's git server with the injected git credential and whose unpushed commit came from the deck; a commit it makes comes back to the project's repository under the agent's refs; the actor's environment holds no dummy value and holds the Anthropic, OpenAI and gh placeholders; the stub sees `x-api-key`, `Bearer`, `token` and git's `Basic` each as the Secret's dummy value and no placeholder, `claude -p` included; with the registries off, a lookup of pypi.org fails and the record lists pypi.org as blocked; an allow for the agent clears it, and the agent then reaches pypi.org through the rewritten policy; stopping deletes the actor (a failed run stops the agent so its actor is deleted too).
+- **Does not assert:** a real provider accepting an injected key, Codex or OpenCode CLIs in an actor (the image carries Claude Code only), a Bedrock API key, a deck-wide allow in a real cluster (`substrate/net/004` drives it on the direct host), or a clone over HTTPS from a real git host.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
 #### substrate/secret
@@ -22025,18 +22025,25 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux; the plan's tests also on windows; the L2 test on linux.
 
 ##### substrate/work/002 — The work of an agent in Substrate comes back to the deck's repository after its turn.
-- **Layer:** fast unit (`src/agent_host/repo.rs` with `src/substrate/saved_work.rs`, `src/agent_pty.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+- **Layer:** fast unit (`src/agent_host/repo.rs` with `src/substrate/saved_work.rs`, `src/agent_pty.rs`, `src/substrate/cli.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_work.rs`).
 - **Agent:** none; shell scripts and local git repositories, with no credential.
-- **Asserts:** the agent's branches, its detached commit and its uncommitted files (as a commit of their own) land under `refs/dot-agent-deck/substrate/<pane>/`, whatever its branches are called, and the person's branches, index, files and status do not change; a second return sends only what is new; an answer naming a commit its bundle does not hold changes no ref; uncommitted files past `checkout.max_bundle` do not hold back the commits; a failed return says why, keeps what came back before and the time of it; an agent that exits by itself leaves its last commit behind; and once the host is gone the pane's last line says up to when the work was kept and where. With the daemon: the end of a turn is enough for it, the agent's placement carries `work_saved_at`, and `fetch-agent-work` answers the refs. The card's line words are pinned, and a reader predating the two fields ignores them.
-- **Does not assert:** an agent crashing in a real actor (`substrate/kind/004`), or a real agent's commits (`substrate/live/004`).
+- **Asserts:** the agent's branches, its detached commit and its uncommitted files (as a commit of their own) land under `refs/dot-agent-deck/substrate/<pane>/`, whatever its branches are called, and the person's branches, index, files and status do not change; a second return sends only what is new; an answer naming a commit its bundle does not hold changes no ref; uncommitted files past `checkout.max_bundle` do not hold back the commits; a failed return says why, keeps what came back before and the time of it; an agent that exits by itself leaves its last commit behind; and once the host is gone the pane's last line says up to when the work was kept and where. With the daemon: the end of a turn is enough for it, the agent's placement carries `work_saved_at`, `fetch-agent-work` answers the refs, and `dot-agent-deck pane work` prints them, with `--fetch` after bringing the work back. The card's line words are pinned, and a reader predating the two fields ignores them.
+- **Does not assert:** work coming back from a real actor (`substrate/kind/004`), the cluster losing a real actor, or a real agent's commits (`substrate/live/004`).
 - **Platform coverage:** mac+linux; the L2 test on linux.
 
 ##### substrate/work/003 — A close that would lose an agent's work asks first.
 - **Layer:** L2 PTY (`tests/e2e_substrate_work.rs`), the TUI on the direct host stand-in.
 - **Agent:** none; a shell script.
 - **Asserts:** the card reads `Work saved …` after a turn and `Work not saved since …` once its checkout broke; `dot-agent-deck close` without `--force` refuses with `unsaved-work` and stops nothing; Ctrl+W and Close bring the dialog back with what the close loses and `Stop anyway`; Cancel keeps the agent; `Stop anyway` stops it, and the work saved before is still in the repository.
-- **Does not assert:** the desktop's dialog (`desktop/src/components/ConfirmDialog.test.tsx`).
+- **Does not assert:** the desktop's close, which `desktop/src/components/SubstrateWork.test.tsx` and `desktop/src-tauri/src/terminal.rs` cover.
 - **Platform coverage:** linux.
+
+##### substrate/work/004 — The New agent form says what an agent in Substrate does not get of its project.
+- **Layer:** fast unit (`src/substrate/work.rs`), L1 TUI render (`src/ui.rs`), Vitest (`desktop/src/components/NewAgentDialog.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+- **Agent:** none; a shell and a local git repository.
+- **Asserts:** the note for a folder with no repository or no commit, a clean repository, one uncommitted file and several, counted over the whole repository from a subfolder; the form shows it only while Substrate is chosen, uncut; an agent started from the form has the committed file and not the uncommitted one.
+- **Does not assert:** a repository whose files take longer than the limit to count.
+- **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
 #### substrate/live
 
@@ -22060,3 +22067,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** Claude completes an initial turn through its real hooks; the unviewed worker's card says Substrate · asleep and its host remains suspended for four seconds; a delegate wakes it before a client shows it; a directive writes a unique sentinel, visibly passes through Thinking, Working/Bash and Idle, and produces a correlated work-done report read in the orchestrator's terminal; exactly one report for the task arrives, and the worker's inbox has nothing queued, fetched or claimed afterwards (review R5-10).
 - **Does not assert:** real cluster suspension, Substrate's credential gateway, or an in-cluster real agent.
 - **Platform coverage:** linux with an authenticated Claude Code; not run on macOS (no `/proc`).
+
+##### substrate/live/004 — A real Haiku works on a project in Substrate and its commit comes back to the repository.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_work_live.rs`), with the direct host.
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001, with the developer's scratch OAuth credentials in its isolated host HOME.
+- **Asserts:** the New agent form, opened on a git repository with an uncommitted file, says with Substrate chosen that the uncommitted changes stay on this machine; Claude starts in the checkout; asked to write and commit a uniquely named sentinel, its card shows Working, then Idle, then Work saved; the sentinel is in `refs/dot-agent-deck/substrate/<pane>/main` of the person's repository, whose branch and files are unchanged; `dot-agent-deck pane work` prints that ref.
+- **Does not assert:** a cluster, a clone through Substrate's gateway (`substrate/kind/004`), or an agent other than Claude Code.
+- **Platform coverage:** linux with an authenticated Claude Code.
