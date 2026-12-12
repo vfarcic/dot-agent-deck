@@ -11,7 +11,7 @@
 //! ([`crate::agent_link::frame::Frame::NetBlocked`]).
 //!
 //! Substrate rewrites `/etc/resolv.conf` on every restore, so the host points
-//! it at the stub again on every attach ([`point_resolv_conf`]); a lookup in
+//! it at the stub again on every attach ([`repoint`]); a lookup in
 //! the moment between a restore and the next attach goes straight to the
 //! relay, and only its signal is lost, never the block.
 //!
@@ -40,6 +40,17 @@ pub const FORWARD_LIMIT: Duration = Duration::from_secs(5);
 
 /// The most names the table keeps; a further name is not counted.
 pub const MAX_NAMES: usize = 256;
+
+/// The most UDP queries forwarded at once; one past it is dropped, and the
+/// agent's resolver asks again.
+pub const MAX_UDP: usize = 128;
+
+/// The most TCP connections served at once; one past it is closed.
+pub const MAX_TCP: usize = 32;
+
+/// How long the stub waits after its listener fails (out of descriptors, for
+/// one) before it listens again.
+const LISTENER_BACKOFF: Duration = Duration::from_millis(100);
 
 /// The DNS response code for a name that does not exist.
 pub const NXDOMAIN: u8 = 3;
@@ -181,12 +192,25 @@ pub fn first_nameserver(text: &str) -> Option<IpAddr> {
     })
 }
 
-/// `text` with its nameservers replaced by the stub's, every other line
-/// kept.
-pub fn pointed_at_stub(text: &str) -> String {
-    let mut out = format!("nameserver {}\n", STUB_ADDR.ip());
+/// How the line that records the relay in a resolver file pointed at the
+/// stub starts: a comment to every resolver, read back by a host that starts
+/// with the file already pointed ([`recorded_relay`]).
+const RELAY_NOTE: &str = "# dot-agent-deck relay:";
+
+/// The relay [`pointed_at_stub`] recorded in `text`. The file is root's in an
+/// actor, so the agent, another user, cannot have written it.
+fn recorded_relay(text: &str) -> Option<IpAddr> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(RELAY_NOTE)?.trim().parse().ok())
+        .filter(|ip| *ip != STUB_ADDR.ip())
+}
+
+/// `text` with its nameservers replaced by the stub's and `relay`, the one
+/// the stub forwards to, recorded in a comment; every other line kept.
+pub fn pointed_at_stub(text: &str, relay: IpAddr) -> String {
+    let mut out = format!("nameserver {}\n{RELAY_NOTE} {relay}\n", STUB_ADDR.ip());
     for line in text.lines() {
-        if line.split_whitespace().next() != Some("nameserver") {
+        if line.split_whitespace().next() != Some("nameserver") && !line.starts_with(RELAY_NOTE) {
             out.push_str(line);
             out.push('\n');
         }
@@ -194,17 +218,34 @@ pub fn pointed_at_stub(text: &str) -> String {
     out
 }
 
-/// Point the resolver configuration at `path` to the stub. Answers the
-/// nameserver it named before when that was not already the stub (the
-/// upstream to forward to), `None` when it already pointed at the stub.
-pub fn point_resolv_conf(path: &Path) -> std::io::Result<Option<IpAddr>> {
+/// Point the resolver configuration at `path` to the stub, which forwards
+/// to the nameserver the file named: `upstream` is set before the file is
+/// written, so the resolver never names a stub with nowhere to forward.
+///
+/// A file that already names the stub (an earlier host process pointed it)
+/// keeps `upstream`, or gives a host that has none the relay recorded in it.
+/// `Err`, with the file left as it was, when no relay is known either way.
+pub fn repoint(path: &Path, upstream: &Upstream) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path)?;
-    let upstream = first_nameserver(&text);
-    if upstream == Some(STUB_ADDR.ip()) {
-        return Ok(None);
+    let set = |relay: IpAddr| {
+        *upstream.lock().unwrap_or_else(|e| e.into_inner()) = Some(SocketAddr::new(relay, 53));
+    };
+    let none = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
+    match first_nameserver(&text) {
+        Some(named) if named == STUB_ADDR.ip() => {
+            if upstream_of(upstream).is_none() {
+                set(recorded_relay(&text).ok_or_else(|| {
+                    none("it names only this host's own stub, and not the relay to forward to")
+                })?);
+            }
+            Ok(())
+        }
+        Some(relay) => {
+            set(relay);
+            std::fs::write(path, pointed_at_stub(&text, relay))
+        }
+        None => Err(none("it names no nameserver to forward to")),
     }
-    std::fs::write(path, pointed_at_stub(&text))?;
-    Ok(upstream)
 }
 
 /// Whether this host runs the stub: as root, in an actor (it has a claim
@@ -239,15 +280,29 @@ pub async fn serve(
     let udp = Arc::new(tokio::net::UdpSocket::bind(addr).await?);
     let tcp = tokio::net::TcpListener::bind(addr).await?;
     let (w, u) = (Arc::clone(&watch), Arc::clone(&upstream));
+    // Each query or connection holds a permit for as long as it has a socket
+    // of its own, so a burst or a silent upstream cannot take the descriptors
+    // the agent's terminal and the deck's link need.
+    let udp_room = Arc::new(tokio::sync::Semaphore::new(MAX_UDP));
+    let tcp_room = Arc::new(tokio::sync::Semaphore::new(MAX_TCP));
     tokio::spawn(async move {
         let mut buf = vec![0u8; 4096];
         loop {
-            let Ok((n, from)) = udp.recv_from(&mut buf).await else {
+            let (n, from) = match udp.recv_from(&mut buf).await {
+                Ok(got) => got,
+                Err(e) => {
+                    tracing::debug!(error = %e, "agent host: the DNS stub could not read a query");
+                    tokio::time::sleep(LISTENER_BACKOFF).await;
+                    continue;
+                }
+            };
+            let Ok(permit) = Arc::clone(&udp_room).try_acquire_owned() else {
                 continue;
             };
             let query = buf[..n].to_vec();
             let (udp, w, u) = (Arc::clone(&udp), Arc::clone(&w), Arc::clone(&u));
             tokio::spawn(async move {
+                let _permit = permit;
                 if let Some(answer) = forward_udp(&query, &u).await {
                     note(&w, &answer);
                     let _ = udp.send_to(&answer, from).await;
@@ -257,11 +312,20 @@ pub async fn serve(
     });
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = tcp.accept().await else {
+            let stream = match tcp.accept().await {
+                Ok((stream, _)) => stream,
+                Err(e) => {
+                    tracing::debug!(error = %e, "agent host: the DNS stub could not accept a connection");
+                    tokio::time::sleep(LISTENER_BACKOFF).await;
+                    continue;
+                }
+            };
+            let Ok(permit) = Arc::clone(&tcp_room).try_acquire_owned() else {
                 continue;
             };
             let (w, u) = (Arc::clone(&watch), Arc::clone(&upstream));
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = tokio::time::timeout(FORWARD_LIMIT * 4, serve_tcp(stream, &w, &u)).await;
             });
         }
@@ -516,24 +580,130 @@ mod tests {
             "search ns.svc\nnameserver 169.254.17.1\noptions ndots:5\n",
         )
         .unwrap();
-        assert_eq!(
-            point_resolv_conf(&conf).unwrap(),
-            Some("169.254.17.1".parse().unwrap())
-        );
+        let relay: SocketAddr = "169.254.17.1:53".parse().unwrap();
+        let upstream: Upstream = Arc::new(Mutex::new(None));
+        repoint(&conf, &upstream).unwrap();
+        assert_eq!(upstream_of(&upstream), Some(relay));
         let text = std::fs::read_to_string(&conf).unwrap();
         assert_eq!(
             text,
-            "nameserver 127.0.0.1\nsearch ns.svc\noptions ndots:5\n"
+            "nameserver 127.0.0.1\n# dot-agent-deck relay: 169.254.17.1\nsearch ns.svc\noptions ndots:5\n"
         );
+        repoint(&conf, &upstream).unwrap();
+        assert_eq!(upstream_of(&upstream), Some(relay), "already the stub's");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), text);
+        std::fs::write(&conf, "nameserver 169.254.17.2\n").unwrap();
+        repoint(&conf, &upstream).unwrap();
         assert_eq!(
-            point_resolv_conf(&conf).unwrap(),
-            None,
-            "already the stub's"
+            upstream_of(&upstream),
+            Some("169.254.17.2:53".parse().unwrap())
         );
-        std::fs::write(&conf, "nameserver 169.254.17.1\n").unwrap();
-        assert_eq!(
-            point_resolv_conf(&conf).unwrap(),
-            Some("169.254.17.1".parse().unwrap())
+    }
+
+    /// The stub on an unused loopback port, forwarding to `upstream`.
+    async fn stub_to(upstream: SocketAddr) -> SocketAddr {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stub = probe.local_addr().unwrap();
+        drop(probe);
+        let upstream: Upstream = Arc::new(Mutex::new(Some(upstream)));
+        serve(stub, Arc::new(NetWatch::default()), upstream)
+            .await
+            .unwrap();
+        stub
+    }
+
+    /// Scenario: an agent asks the host's DNS stub 600 names at once over UDP while the upstream never answers (Qodo 4896924967). The stub forwards at most its limit at a time and drops the rest, so a burst cannot use up the descriptors the agent's terminal and control link need.
+    #[spec("substrate/net/002")]
+    #[tokio::test]
+    async fn net_002_a_udp_burst_to_a_silent_upstream_is_bounded() {
+        let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let stub = stub_to(upstream.local_addr().unwrap()).await;
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for i in 0..600 {
+            let query = message(&format!("n{i}.example.test"), None);
+            client.send_to(&query, stub).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        let mut askers = std::collections::BTreeSet::new();
+        let mut buf = vec![0u8; 512];
+        while let Ok(got) =
+            tokio::time::timeout(Duration::from_millis(500), upstream.recv_from(&mut buf)).await
+        {
+            askers.insert(got.unwrap().1);
+        }
+        assert!(!askers.is_empty(), "queries are forwarded");
+        assert!(askers.len() <= MAX_UDP, "{} sockets at once", askers.len());
+    }
+
+    /// Scenario: an agent opens 100 TCP connections to the host's DNS stub and leaves them open (Qodo 4896924967). The stub serves at most its limit, closing the rest, and opens no more connections to the upstream than it serves; once the open ones end, a new one is served again.
+    #[spec("substrate/net/002")]
+    #[tokio::test]
+    async fn net_002_tcp_connections_are_bounded_and_served_again() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stub = stub_to(upstream.local_addr().unwrap()).await;
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::clone(&opened);
+        tokio::spawn(async move {
+            loop {
+                let (conn, _) = upstream.accept().await.unwrap();
+                held.lock().unwrap().push(conn);
+            }
+        });
+        let mut clients = Vec::new();
+        for _ in 0..100 {
+            clients.push(tokio::net::TcpStream::connect(stub).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let count = opened.lock().unwrap().len();
+        assert!(
+            count > 0 && count <= MAX_TCP,
+            "{count} upstream connections"
         );
+        drop(clients);
+        opened.lock().unwrap().clear();
+        for _ in 0..50 {
+            let _client = tokio::net::TcpStream::connect(stub).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if !opened.lock().unwrap().is_empty() {
+                return;
+            }
+        }
+        panic!("the stub serves nothing after its connections ended");
+    }
+
+    /// Scenario: the agent host starts in a sandbox whose resolver file an earlier host process already pointed at the stub, then in one whose file names no nameserver at all (Qodo 4896924971). In the first it finds the relay again from the note the earlier process left in the file; in the second it leaves the file as it was and says it found no nameserver, rather than pointing the agent at a stub that can forward nothing. A file pointed at the stub with no note is reported too.
+    #[spec("substrate/net/002")]
+    #[test]
+    fn net_002_the_resolver_is_pointed_only_at_a_stub_that_can_forward() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let conf = dir.path().join("resolv.conf");
+        let relay: SocketAddr = "169.254.17.1:53".parse().unwrap();
+        let fresh = || -> Upstream { Arc::new(Mutex::new(None)) };
+
+        std::fs::write(&conf, "search ns.svc\nnameserver 169.254.17.1\n").unwrap();
+        let first = fresh();
+        repoint(&conf, &first).unwrap();
+        assert_eq!(upstream_of(&first), Some(relay));
+        let pointed = std::fs::read_to_string(&conf).unwrap();
+        assert_eq!(first_nameserver(&pointed), Some(STUB_ADDR.ip()));
+        assert!(pointed.contains("search ns.svc"), "{pointed}");
+
+        let restarted = fresh();
+        repoint(&conf, &restarted).unwrap();
+        assert_eq!(upstream_of(&restarted), Some(relay), "found again");
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), pointed);
+
+        for text in ["search ns.svc\n", "", "nameserver not-an-address\n"] {
+            std::fs::write(&conf, text).unwrap();
+            let none = fresh();
+            assert!(repoint(&conf, &none).is_err(), "{text:?}");
+            assert_eq!(upstream_of(&none), None);
+            assert_eq!(std::fs::read_to_string(&conf).unwrap(), text, "left alone");
+        }
+        std::fs::write(&conf, "nameserver 127.0.0.1\n").unwrap();
+        assert!(repoint(&conf, &fresh()).is_err(), "no relay is known");
+        // A host that knows its relay keeps forwarding to it.
+        repoint(&conf, &first).unwrap();
+        assert_eq!(upstream_of(&first), Some(relay));
     }
 }

@@ -245,15 +245,13 @@ impl Host {
         let Some(upstream) = &self.dns_upstream else {
             return;
         };
-        match dns::point_resolv_conf(std::path::Path::new(dns::RESOLV_CONF)) {
-            Ok(Some(found)) => {
-                *upstream.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(std::net::SocketAddr::new(found, 53));
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "agent host: cannot point the resolver at the DNS stub")
-            }
+        if let Err(e) = dns::repoint(std::path::Path::new(dns::RESOLV_CONF), upstream) {
+            tracing::warn!(
+                error = %e,
+                file = dns::RESOLV_CONF,
+                "agent host: the resolver could not be pointed at the DNS stub, so blocked hosts \
+                 may not be reported"
+            );
         }
     }
 
