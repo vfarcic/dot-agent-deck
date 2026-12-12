@@ -1,27 +1,34 @@
 //! PRD #2662 M5b: the daemon's end of an agent's project.
 //!
 //! **Out:** the host asks for the bundle its `START` named over a logical
-//! connection ([`ConnKind::BundleIn`]); [`Core::send_bundle`] answers it from
-//! the plan's file. It is read by position, so a restart that asks again gets
-//! it whole.
+//! connection ([`ConnKind::BundleIn`]); [`Core::push_bundle`] answers it from
+//! the plan's file, once for each generation and as one of the pane's
+//! connections ([`Core::open_conn`]), so it ends with that connection or that
+//! generation. The file is read by position, so a restart that asks again
+//! gets it whole.
 //!
 //! **Back:** [`WorkState`] is one agent's project and what came back of it.
 //! One task per session ([`Core::return_work`]) asks the host for the work
 //! and keeps it in the project's repository
 //! ([`crate::substrate::saved_work`]); whoever wants the work returned asks
 //! that task ([`WorkState::ask`]), so two returns never overlap and an ask
-//! made while one runs gets one that started after it. No lock is held while
-//! the host, git or a file answers. A return that failed keeps the time of
-//! the last one that did not.
+//! made while one runs gets one that started after it. A return that failed
+//! keeps the time of the last one that did not.
+//!
+//! An answer on its way has one owner for each part of it: the link's frames
+//! move [`Answer`], which says what each one means and waits for nothing, and
+//! the return that asked ([`Core::receive`]) owns the file and the waiting.
+//! Between them is a queue of [`PIECES`], which holds the link back while the
+//! file is behind. No lock is held while the host, git or a file answers.
 //!
 //! [`ConnKind::BundleIn`]: crate::agent_link::frame::ConnKind::BundleIn
 
 use std::io::Write as _;
 use std::os::unix::fs::FileExt as _;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 use super::{Core, LinkState, RemoteLaunch, WakeTrigger};
 use crate::agent_link::frame::{CONN_CHUNK, Frame, Returned, Sequenced, WorkAsk, unix_now};
@@ -40,12 +47,38 @@ const RETURN_EVERY: Duration = Duration::from_secs(300);
 /// How soon a return that failed is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// How long the host may take to start answering an ask: git reads the
-/// project first.
+/// How long the host may take to say it has an ask, which it does at once by
+/// opening a connection, before it is asked again: the ask is not in the
+/// link's log, so one sent as the link drops is lost.
+const ASK_AGAIN: Duration = Duration::from_secs(3);
+
+/// How long an ask the host never says it has is made again.
+const UNHEARD: Duration = Duration::from_secs(20);
+
+// A host that hears nothing holds up no later ask for longer than a stop
+// waits for its own.
+const _: () = assert!(UNHEARD.as_secs() < STOP_LIMIT.as_secs());
+
+/// How long the host may take to answer an ask it has: git reads the project
+/// first.
 const FIRST_BYTE: Duration = Duration::from_secs(120);
 
-/// How long the host may then pause.
+/// How long the host may then pause, and one piece may take to be written.
 const STALL: Duration = Duration::from_secs(60);
+
+/// How often a return looks at those limits.
+const LIMIT_TICK: Duration = Duration::from_millis(250);
+
+/// How many pieces of an answer, each at most [`CONN_CHUNK`], wait for the
+/// file.
+const PIECES: usize = 8;
+
+/// For how long after a return ended a stop of a connected agent takes it for
+/// its own. A client brings the work back and then stops the agent, and
+/// nothing is gained by asking twice. Not longer: the link sees an agent do
+/// something only when it prints or talks to the deck, and a program it runs
+/// can write files without either.
+const JUST_KEPT: Duration = Duration::from_secs(10);
 
 /// The longest first line of an answer.
 const MAX_LINE: usize = 1 << 20;
@@ -60,10 +93,8 @@ pub const STOP_LIMIT: Duration = Duration::from_secs(30);
 pub(super) struct WorkState {
     pub(super) plan: CheckoutPlan,
     inner: Mutex<Inner>,
-    /// The answer to the ask that is out. Apart from [`Self::inner`], since
-    /// its file is written under it: only the link's frames and the wait for
-    /// them take it, never a client.
-    arriving: Mutex<Option<Arriving>>,
+    /// The answer to the ask that is out.
+    arriving: Mutex<Option<Answer>>,
     /// Wakes the task that returns the work.
     asked: Notify,
     /// How many asks are answered; closed once nobody answers any more.
@@ -82,79 +113,142 @@ struct Inner {
     done: u64,
     closed: bool,
     req: u32,
+    /// The newest generation whose host was sent the bundle: it is sent once
+    /// to each.
+    sent_to: u32,
     /// Where this agent's work is kept, once any came back.
     prefix: Option<String>,
     refs: Vec<SavedRef>,
     /// When the newest work that was kept was asked for, in Unix seconds.
     saved_at: Option<u64>,
-    /// The link's activity count then.
+    /// What was kept then is the commits alone: the uncommitted changes were
+    /// over the limit.
+    commits_only: bool,
+    /// The link's activity count then, and when that return ended.
     saved_mark: u64,
-    /// Why the latest return failed; `None` once one succeeds.
+    kept_at: Option<Instant>,
+    /// Why the latest return failed, or did not bring everything; `None` once
+    /// one does.
     error: Option<String>,
 }
 
-/// The answer to the ask that is out.
-struct Arriving {
+/// What a return that did not fail kept.
+enum Kept {
+    All,
+    /// The commits, and why not the uncommitted changes.
+    CommitsOnly(String),
+}
+
+/// The answer to the ask that is out, as the link's frames tell it.
+struct Answer {
     req: u32,
+    /// The connection it comes on, once the host opened one.
     conn: Option<u32>,
     /// The first line, until it is whole.
     line: Vec<u8>,
+    /// What the first line said; only ever an answer to [`Self::req`].
     returned: Option<Returned>,
-    bundle: tempfile::NamedTempFile,
+    /// The bundle's bytes so far, and the most the deck takes.
     bytes: u64,
-    /// The most the daemon takes.
     max: u64,
-    /// Counts each frame, for the wait's limits.
-    frames: watch::Sender<u64>,
-    done: oneshot::Sender<Result<(Returned, tempfile::NamedTempFile), String>>,
+    /// To the return that asked.
+    to: mpsc::Sender<Piece>,
 }
 
-impl Arriving {
-    /// The next bytes of the answer.
-    fn take(&mut self, mut bytes: &[u8]) -> Result<(), String> {
+/// What [`Answer`] hands the return that asked.
+enum Piece {
+    Bytes(Vec<u8>),
+    /// The answer is all here.
+    Whole(Box<Returned>),
+    Failed(String),
+}
+
+/// What became of a connection with a frame of it.
+enum Step {
+    /// Nothing for the return yet.
+    Nothing,
+    Piece(Piece),
+    /// It answers an earlier ask: the answer to this one is still to come,
+    /// on another connection.
+    Earlier,
+}
+
+impl Answer {
+    /// The host opened `conn`: whether the answer comes on it. A host that
+    /// opens another has given up the one before it, unless that one's answer
+    /// is this ask's and began: it goes on, and the other is refused.
+    fn opened(&mut self, conn: u32) -> bool {
+        if self.returned.is_some() {
+            return false;
+        }
+        self.conn = Some(conn);
+        self.line.clear();
+        true
+    }
+
+    /// The host ended the connection with nothing for this ask on it.
+    fn let_go(&mut self) {
+        self.conn = None;
+        self.line.clear();
+    }
+
+    /// Take a frame of [`Self::conn`].
+    fn frame(&mut self, body: Sequenced) -> Step {
+        let failed = |why: &str| Step::Piece(Piece::Failed(why.to_string()));
+        match body {
+            Sequenced::ConnData { bytes, .. } => self.data(bytes),
+            Sequenced::ConnEof { .. } => match &self.returned {
+                Some(returned) if returned.bundle.unwrap_or(0) == self.bytes => {
+                    Step::Piece(Piece::Whole(Box::new(returned.clone())))
+                }
+                _ => failed("the agent's sandbox stopped sending it before the end"),
+            },
+            // Closed before it said which ask it answers: the host gave an
+            // earlier one up.
+            _ if self.returned.is_none() => {
+                self.let_go();
+                Step::Earlier
+            }
+            _ => failed("the agent's sandbox stopped sending it"),
+        }
+    }
+
+    fn data(&mut self, mut bytes: Vec<u8>) -> Step {
+        let failed = |why: String| Step::Piece(Piece::Failed(why));
         if self.returned.is_none() {
+            let unreadable = "the agent's sandbox sent an answer the deck cannot read";
             let end = bytes.iter().position(|b| *b == b'\n');
-            let (line, rest) = match end {
-                Some(end) => (&bytes[..end], &bytes[end + 1..]),
-                None => (bytes, &[][..]),
-            };
+            let line = &bytes[..end.unwrap_or(bytes.len())];
             if self.line.len() + line.len() > MAX_LINE {
-                return Err("the agent's sandbox sent an answer the deck cannot read".into());
+                return failed(unreadable.into());
             }
             self.line.extend_from_slice(line);
-            if end.is_none() {
-                return Ok(());
+            let Some(end) = end else {
+                return Step::Nothing;
+            };
+            let returned: Returned = match serde_json::from_slice(&self.line) {
+                Ok(returned) => returned,
+                Err(e) => return failed(format!("{unreadable}: {e}")),
+            };
+            if returned.req != self.req {
+                self.let_go();
+                return Step::Earlier;
             }
-            let returned: Returned = serde_json::from_slice(&self.line).map_err(|e| {
-                format!("the agent's sandbox sent an answer the deck cannot read: {e}")
-            })?;
-            let announced = returned.bundle.unwrap_or(0);
-            let ours = returned.req == self.req;
+            if returned.bundle.unwrap_or(0) > self.max {
+                return failed("the agent's sandbox sent more than the deck takes".into());
+            }
             self.returned = Some(returned);
-            if !ours {
-                return Err("an answer to an earlier ask".into());
-            }
-            if announced > self.max {
-                return Err("the agent's sandbox sent more than the deck takes".into());
-            }
-            bytes = rest;
+            bytes.drain(..=end);
         }
         let announced = self.returned.as_ref().and_then(|r| r.bundle).unwrap_or(0);
         self.bytes += bytes.len() as u64;
         if self.bytes > announced {
-            return Err("the agent's sandbox sent more than it said".into());
+            return failed("the agent's sandbox sent more than it said".into());
         }
-        self.bundle
-            .write_all(bytes)
-            .map_err(|e| format!("it cannot be kept on the deck's machine: {e}"))
-    }
-
-    /// Whether the answer is all here.
-    fn whole(&self) -> Result<(), String> {
-        match &self.returned {
-            Some(returned) if returned.bundle.unwrap_or(0) == self.bytes => Ok(()),
-            _ => Err("the agent's sandbox stopped sending it before the end".into()),
+        if bytes.is_empty() {
+            return Step::Nothing;
         }
+        Step::Piece(Piece::Bytes(bytes))
     }
 }
 
@@ -198,7 +292,7 @@ impl WorkState {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn lock_arriving(&self) -> std::sync::MutexGuard<'_, Option<Arriving>> {
+    fn lock_arriving(&self) -> std::sync::MutexGuard<'_, Option<Answer>> {
         self.arriving.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -209,15 +303,29 @@ impl WorkState {
         inner.pane = pane.unwrap_or_default();
     }
 
-    /// Nobody answers asks any more: the session ended.
+    /// Nobody answers asks any more: the session ended. The task that returns
+    /// the work ends too, with the return it is in the middle of.
     pub(super) fn close(&self) {
         self.lock().closed = true;
+        *self.lock_arriving() = None;
+        self.asked.notify_one();
         self.answered.send_modify(|_| {});
+    }
+
+    /// Whether `generation`'s host may be sent the bundle, which it then was:
+    /// there is one, and it was not sent to that host before.
+    pub(super) fn begin_sending(&self, generation: u32) -> bool {
+        let mut inner = self.lock();
+        let first = self.plan.bundle.is_some() && inner.sent_to < generation;
+        if first {
+            inner.sent_to = generation;
+        }
+        first
     }
 
     /// Ask for a return that starts after now; the number to wait for. Asks
     /// made while one runs share the next.
-    fn ask(&self) -> u64 {
+    pub(super) fn ask(&self) -> u64 {
         let ticket = {
             let mut inner = self.lock();
             if inner.asked <= inner.taken {
@@ -237,21 +345,36 @@ impl WorkState {
 
     /// Whether the agent did nothing since its work was last kept, its
     /// session's activity count being `mark`.
-    fn all_kept(&self, mark: u64) -> bool {
+    pub(super) fn all_kept(&self, mark: u64) -> bool {
         let inner = self.lock();
         inner.error.is_none() && inner.saved_at.is_some() && inner.saved_mark == mark
     }
 
+    /// [`Self::all_kept`], and the return that kept it ended just now
+    /// ([`JUST_KEPT`]).
+    pub(super) fn just_kept(&self, mark: u64) -> bool {
+        let lately = self
+            .lock()
+            .kept_at
+            .is_some_and(|at| at.elapsed() < JUST_KEPT);
+        lately && self.all_kept(mark)
+    }
+
     /// What the return numbered `ticket`, asked for at `at` and activity
     /// count `mark`, came to.
-    fn finished(&self, ticket: u64, at: u64, mark: u64, kept: Result<(), String>) {
+    fn finished(&self, ticket: u64, at: u64, mark: u64, kept: Result<Kept, String>) {
         {
             let mut inner = self.lock();
             match kept {
-                Ok(()) => {
+                Ok(kept) => {
                     inner.saved_at = Some(at);
                     inner.saved_mark = mark;
-                    inner.error = None;
+                    inner.kept_at = Some(Instant::now());
+                    inner.error = match kept {
+                        Kept::All => None,
+                        Kept::CommitsOnly(why) => Some(why),
+                    };
+                    inner.commits_only = inner.error.is_some();
                 }
                 Err(why) => inner.error = Some(why),
             }
@@ -263,7 +386,7 @@ impl WorkState {
 
     /// Wait until the ask `ticket` is answered: why the work was not kept,
     /// when it was not.
-    async fn answer(&self, ticket: u64) -> Result<(), String> {
+    pub(super) async fn answer(&self, ticket: u64) -> Result<(), String> {
         let mut answered = self.answered.subscribe();
         loop {
             {
@@ -299,6 +422,27 @@ impl WorkState {
         }
     }
 
+    /// What stopping the agent loses when its work could not be brought back
+    /// because of `why`.
+    pub(super) fn lost(&self, why: &str) -> String {
+        let inner = self.lock();
+        match inner.saved_at {
+            Some(at) if inner.commits_only => format!(
+                "the agent's commits up to {} are saved, and its uncommitted changes are not \
+                 ({why}): stopping it now loses them",
+                clock(at)
+            ),
+            Some(at) => format!(
+                "the agent's work since {} is not saved ({why}), and stopping it now loses that \
+                 work",
+                clock(at)
+            ),
+            None => format!(
+                "none of the agent's work is saved ({why}), and stopping it now loses all of it"
+            ),
+        }
+    }
+
     /// What outlives the agent, for the last line of its pane when its
     /// sandbox is gone; `None` when it never started.
     pub(super) fn left(&self) -> Option<String> {
@@ -307,11 +451,19 @@ impl WorkState {
             return None;
         }
         Some(match (inner.saved_at, &inner.prefix) {
-            (Some(at), Some(prefix)) => format!(
-                "its work up to {} is in {prefix} of {}",
-                clock(at),
-                self.plan.repo.display()
-            ),
+            (Some(at), Some(prefix)) => {
+                let (what, but) = if inner.commits_only {
+                    ("commits", ", without its uncommitted changes")
+                } else {
+                    ("work", "")
+                };
+                format!(
+                    "its {what} up to {} {} in {prefix} of {}{but}",
+                    clock(at),
+                    if inner.commits_only { "are" } else { "is" },
+                    self.plan.repo.display()
+                )
+            }
             _ => "none of its work had come back".to_string(),
         })
     }
@@ -337,6 +489,17 @@ impl RemoteLaunch {
     /// repository, and for an agent with no project. A sleeping agent is
     /// woken for it, unless it did nothing since its work was last kept.
     pub async fn save_work(&self, limit: Duration) -> Result<(), String> {
+        self.save(limit, false).await
+    }
+
+    /// [`Self::save_work`] before the agent is stopped: a return that ended
+    /// just now, with nothing done since, is the one the stop needs
+    /// ([`JUST_KEPT`]).
+    pub async fn save_work_to_stop(&self, limit: Duration) -> Result<(), String> {
+        self.save(limit, true).await
+    }
+
+    async fn save(&self, limit: Duration, to_stop: bool) -> Result<(), String> {
         let Some(work) = &self.work else {
             return Ok(());
         };
@@ -350,6 +513,9 @@ impl RemoteLaunch {
         // Not for a wake, which may be what keeps the session.
         drop(session);
         let saved = async {
+            if to_stop && work.just_kept(core.activity_mark()) {
+                return Ok(());
+            }
             if core.link_state() != LinkState::Connected {
                 // Nothing it did is missing, asleep or cut off.
                 if work.all_kept(core.activity_mark()) {
@@ -378,7 +544,7 @@ impl RemoteLaunch {
     /// [`STOP_LIMIT`] to come back; `None` when that is nothing: it came
     /// back, the agent has no project, or its sandbox is gone already.
     pub async fn unsaved_work(&self) -> Option<String> {
-        let why = self.save_work(STOP_LIMIT).await.err()?;
+        let why = self.save_work_to_stop(STOP_LIMIT).await.err()?;
         self.lost(&why)
     }
 
@@ -389,16 +555,7 @@ impl RemoteLaunch {
         if work.lock().closed || self.live_session().is_none() {
             return None;
         }
-        Some(match self.work()?.saved_at {
-            Some(at) => format!(
-                "the agent's work since {} is not saved ({why}), and stopping it now loses that \
-                 work",
-                clock(at)
-            ),
-            None => format!(
-                "none of the agent's work is saved ({why}), and stopping it now loses all of it"
-            ),
-        })
+        Some(work.lost(why))
     }
 }
 
@@ -411,7 +568,13 @@ impl Core {
             return;
         };
         loop {
-            let failed = work.lock().error.is_some();
+            let (failed, closed) = {
+                let inner = work.lock();
+                (inner.error.is_some(), inner.closed)
+            };
+            if closed {
+                return;
+            }
             let pause = if failed { RETRY_AFTER } else { RETURN_EVERY };
             tokio::select! {
                 () = work.asked.notified() => {}
@@ -436,7 +599,7 @@ impl Core {
             };
             let (at, mark) = (unix_now(), self.activity_mark());
             let kept = self.bring_back(&work).await;
-            if let Err(why) = &kept {
+            if let Err(why) | Ok(Kept::CommitsOnly(why)) = &kept {
                 tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent's work did not come back");
             }
             work.finished(ticket, at, mark, kept);
@@ -445,7 +608,7 @@ impl Core {
     }
 
     /// One return: ask, receive, keep.
-    async fn bring_back(self: &Arc<Self>, work: &Arc<WorkState>) -> Result<(), String> {
+    async fn bring_back(self: &Arc<Self>, work: &Arc<WorkState>) -> Result<Kept, String> {
         if self.link_state() != LinkState::Connected {
             return Err("the deck is not connected to the agent's sandbox".into());
         }
@@ -489,14 +652,15 @@ impl Core {
             inner.prefix = Some(prefix);
             inner.refs = refs;
         }
-        if returned.uncommitted_too_large {
-            return Err(format!(
+        Ok(if returned.uncommitted_too_large {
+            Kept::CommitsOnly(format!(
                 "its uncommitted changes are over the limit of {} (checkout.max_bundle), so only \
-                 its commits came back",
+                 its commits are saved",
                 crate::substrate::work::mib(max)
-            ));
-        }
-        Ok(())
+            ))
+        } else {
+            Kept::All
+        })
     }
 
     /// Ask the host and take its answer.
@@ -506,42 +670,103 @@ impl Core {
         have: Vec<String>,
         max: u64,
     ) -> Result<(Returned, tempfile::NamedTempFile), String> {
-        let bundle = tempfile::NamedTempFile::new()
-            .map_err(|e| format!("it cannot be kept on the deck's machine: {e}"))?;
-        let (done, mut arrived) = oneshot::channel();
-        let (frames, mut moved) = watch::channel(0u64);
-        let req = {
-            let mut inner = work.lock();
-            inner.req = inner.req.wrapping_add(1);
-            inner.req
-        };
-        *work.lock_arriving() = Some(Arriving {
-            req,
+        /// The answer nobody waits for any more is forgotten, and the host
+        /// told, however the wait for it ends.
+        struct Waiting<'a>(&'a Arc<Core>, &'a WorkState);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                let answer = self.1.lock_arriving().take();
+                if let Some(conn) = answer.and_then(|answer| answer.conn) {
+                    self.0.tell_closed(conn);
+                }
+            }
+        }
+        let repo = work.plan.repo.clone();
+        let mut bundle = off_the_executor(move || saved_work::scratch_file(&repo)).await?;
+        let (to, mut pieces) = mpsc::channel(PIECES);
+        *work.lock_arriving() = Some(Answer {
+            req: 0,
             conn: None,
             line: Vec::new(),
             returned: None,
-            bundle,
             bytes: 0,
             max,
-            frames,
-            done,
+            to,
         });
-        self.end.control(Frame::Work(WorkAsk { req, have, max }));
-        let mut limit = FIRST_BYTE;
+        let _waiting = Waiting(self, work);
+        let ask = || {
+            let req = {
+                let mut inner = work.lock();
+                inner.req = inner.req.wrapping_add(1);
+                inner.req
+            };
+            // Numbered anew each time: an answer to the ask before it, which
+            // was not lost after all, is told from this one's.
+            if let Some(answer) = work.lock_arriving().as_mut() {
+                answer.req = req;
+            }
+            let have = have.clone();
+            self.end.control(Frame::Work(WorkAsk { req, have, max }));
+        };
+        ask();
+        let late = || Err("the agent's sandbox did not send it in time".to_string());
+        // When it was last asked, last had a connection open for the answer
+        // or not, and last sent some of it.
+        let mut asked = Instant::now();
+        let (mut unheard, mut opened, mut heard) = (asked, None, None);
         loop {
             tokio::select! {
                 biased;
-                answer = &mut arrived => {
-                    return answer.unwrap_or_else(|_| Err("the answer was cut off".into()));
-                }
-                Ok(()) = moved.changed() => limit = STALL,
-                () = tokio::time::sleep(limit) => {
-                    // Dropped with the lock let go: its file goes with it.
-                    let given_up = work.lock_arriving().take();
-                    if let Some(conn) = given_up.and_then(|a| a.conn) {
-                        self.tell_closed(conn);
+                piece = pieces.recv() => match piece {
+                    None => return Err("the agent's sandbox is gone".into()),
+                    Some(Piece::Whole(returned)) => return Ok((*returned, bundle)),
+                    Some(Piece::Failed(why)) => return Err(why),
+                    Some(Piece::Bytes(bytes)) => {
+                        let write = off_the_executor(move || {
+                            bundle.write_all(&bytes).map(|()| bundle).map_err(|e| {
+                                format!("it cannot be kept on the deck's machine: {e}")
+                            })
+                        });
+                        bundle = match tokio::time::timeout(STALL, write).await {
+                            Ok(written) => written?,
+                            Err(_) => return Err(
+                                "it took too long to keep on the deck's machine".into()
+                            ),
+                        };
+                        heard = Some(Instant::now());
                     }
-                    return Err("the agent's sandbox did not send it in time".into());
+                },
+                () = tokio::time::sleep(LIMIT_TICK) => {
+                    let now = Instant::now();
+                    let Some((open, began)) = work
+                        .lock_arriving()
+                        .as_ref()
+                        .map(|answer| (answer.conn.is_some(), answer.returned.is_some()))
+                    else {
+                        // Its end is among the pieces, or the session's is.
+                        continue;
+                    };
+                    if !open {
+                        opened = None;
+                        if now - unheard > UNHEARD {
+                            return Err("the agent's sandbox does not answer".into());
+                        }
+                        if now - asked > ASK_AGAIN && self.link_state() == LinkState::Connected {
+                            asked = now;
+                            ask();
+                        }
+                        continue;
+                    }
+                    unheard = now;
+                    let since = *opened.get_or_insert(now);
+                    let (since, limit) = if began {
+                        (heard.map_or(since, |heard: Instant| heard.max(since)), STALL)
+                    } else {
+                        (since, FIRST_BYTE)
+                    };
+                    if now - since > limit {
+                        return late();
+                    }
                 }
             }
         }
@@ -551,16 +776,9 @@ impl Core {
     /// is out. One nobody waits for is closed.
     pub(super) fn take_returned(self: &Arc<Self>, conn: u32) {
         let taken = self.work.as_ref().is_some_and(|work| {
-            match work.lock_arriving().as_mut() {
-                // A host that opens another has given the one before it up.
-                Some(arriving) => {
-                    arriving.conn = Some(conn);
-                    arriving.line.clear();
-                    arriving.returned = None;
-                    arriving.bytes == 0
-                }
-                None => false,
-            }
+            work.lock_arriving()
+                .as_mut()
+                .is_some_and(|answer| answer.opened(conn))
         });
         if !taken {
             self.tell_closed(conn);
@@ -578,110 +796,89 @@ impl Core {
         self.work.as_ref().is_some_and(|work| {
             work.lock_arriving()
                 .as_ref()
-                .is_some_and(|arriving| arriving.conn == Some(*conn))
+                .is_some_and(|answer| answer.conn == Some(*conn))
         })
     }
 
-    /// Take `body`, which [`Self::is_returned`]. Written here, before the
-    /// frame is acknowledged, so the host sends no faster than the daemon
-    /// keeps it.
-    pub(super) fn returned_frame(self: &Arc<Self>, body: Sequenced) {
-        let (Sequenced::ConnData { conn, .. }
-        | Sequenced::ConnEof { conn }
-        | Sequenced::ConnClose { conn }) = &body
-        else {
-            return;
-        };
-        let conn = *conn;
+    /// Take `body`, which [`Self::is_returned`]. Waits while the return is
+    /// [`PIECES`] behind, which holds the pump, so the host sends no faster
+    /// than the deck keeps it; the return gives up after [`STALL`], which
+    /// ends the wait.
+    pub(super) async fn returned_frame(self: &Arc<Self>, body: Sequenced) {
         let Some(work) = &self.work else {
             return;
         };
-        let mut slot = work.lock_arriving();
-        let Some(arriving) = slot.as_mut().filter(|a| a.conn == Some(conn)) else {
-            return;
+        let by_host = matches!(body, Sequenced::ConnClose { .. });
+        let (conn, step, to) = {
+            let mut slot = work.lock_arriving();
+            let Some(answer) = slot.as_mut() else {
+                return;
+            };
+            let Some(conn) = answer.conn else {
+                return;
+            };
+            let step = answer.frame(body);
+            let to = answer.to.clone();
+            if matches!(step, Step::Piece(Piece::Whole(_) | Piece::Failed(_))) {
+                *slot = None;
+            }
+            (conn, step, to)
         };
-        arriving.frames.send_modify(|n| *n += 1);
-        let ended = match &body {
-            Sequenced::ConnData { bytes, .. } => match arriving.take(bytes) {
-                Ok(()) => return,
-                Err(why) => Err(why),
-            },
-            Sequenced::ConnEof { .. } => arriving.whole(),
-            _ => Err("the agent's sandbox stopped sending it".to_string()),
-        };
-        // A reply to an earlier ask, which the host had not seen replaced.
-        let stale = matches!(&arriving.returned, Some(r) if r.req != arriving.req);
-        if stale {
-            arriving.conn = None;
-            arriving.line.clear();
-            arriving.returned = None;
-            drop(slot);
-            return self.tell_closed(conn);
-        }
-        let arriving = slot.take().expect("looked up above");
-        drop(slot);
-        if ended.is_err() {
+        let ended_early = matches!(step, Step::Earlier | Step::Piece(Piece::Failed(_)));
+        if ended_early && !by_host {
             self.tell_closed(conn);
         }
-        let answer = ended.map(|()| (arriving.returned.unwrap_or_default(), arriving.bundle));
-        let _ = arriving.done.send(answer);
+        if let Step::Piece(piece) = step {
+            let _ = to.send(piece).await;
+        }
     }
 
-    /// The host's `BundleIn` connection `conn`: send `generation`'s bundle
-    /// over it and half-close, in the background. Each piece waits for room
-    /// in the log, which comes as the host keeps the ones before it, so the
-    /// bundle never fills the log ahead of a signal. A connection for a
-    /// generation that is not the newest running one, or a pane without a
-    /// bundle, is closed.
-    pub(super) fn send_bundle(self: &Arc<Self>, conn: u32, generation: u32) {
-        let work = self.work.clone().filter(|work| {
-            work.plan.bundle.is_some() && self.identity_of(Some(generation)).is_some()
-        });
-        let Some(work) = work else {
-            tracing::warn!(
-                conn,
-                generation,
-                "agent link: the host asked for a project the deck does not send it"
-            );
-            return self.tell_closed(conn);
+    /// Send `generation`'s bundle over the host's connection `conn` and
+    /// half-close; whether all of it went. One piece is read at a time, and
+    /// waits for room in the log, which comes as the host keeps the ones
+    /// before it, so the bundle never fills the log ahead of a signal.
+    /// Dropped to end it ([`Core::open_conn`]).
+    pub(super) async fn push_bundle(&self, conn: u32, generation: u32) -> bool {
+        let Some(work) = self.work.clone() else {
+            return false;
         };
-        let core = Arc::clone(self);
-        tokio::spawn(async move {
-            let mut at = 0u64;
-            loop {
-                let reading = Arc::clone(&work);
-                let read = tokio::task::spawn_blocking(move || {
-                    let file = reading.plan.bundle.as_ref().expect("checked above");
-                    let mut bytes = vec![0u8; CONN_CHUNK];
-                    file.read_at(&mut bytes, at).map(|n| {
-                        bytes.truncate(n);
-                        bytes
-                    })
-                })
-                .await;
-                let bytes = match read {
-                    Ok(Ok(bytes)) => bytes,
-                    failed => {
-                        tracing::warn!(
-                            conn,
-                            ?failed,
-                            "agent link: the project's bundle could not be read"
-                        );
-                        return core.tell_closed(conn);
-                    }
-                };
-                at += bytes.len() as u64;
-                let last = bytes.is_empty();
-                let body = if last {
-                    Sequenced::ConnEof { conn }
-                } else {
-                    Sequenced::ConnData { conn, bytes }
-                };
-                if !core.push_for(generation, body).await || last {
-                    return;
+        let mut at = 0u64;
+        loop {
+            let reading = Arc::clone(&work);
+            let read = tokio::task::spawn_blocking(move || {
+                let file = reading.plan.bundle.as_ref()?;
+                let mut bytes = vec![0u8; CONN_CHUNK];
+                Some(file.read_at(&mut bytes, at).map(|n| {
+                    bytes.truncate(n);
+                    bytes
+                }))
+            })
+            .await;
+            let bytes = match read {
+                Ok(Some(Ok(bytes))) => bytes,
+                failed => {
+                    tracing::warn!(
+                        conn,
+                        ?failed,
+                        "agent link: the project's bundle could not be read"
+                    );
+                    return false;
                 }
+            };
+            at += bytes.len() as u64;
+            let last = bytes.is_empty();
+            let body = if last {
+                Sequenced::ConnEof { conn }
+            } else {
+                Sequenced::ConnData { conn, bytes }
+            };
+            if !self.push_for(generation, body).await {
+                return false;
             }
-        });
+            if last {
+                return true;
+            }
+        }
     }
 
     /// Whether the agent's project is on its way to it or back. Suspending

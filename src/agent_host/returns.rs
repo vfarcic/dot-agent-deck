@@ -6,7 +6,8 @@
 //! writes what the deck does not have; this module carries that over a
 //! logical connection ([`ConnKind::BundleOut`]), sending no faster than the
 //! daemon acknowledges. One return runs at a time: a later ask ends the one
-//! before it, which the daemon has given up on.
+//! before it, which the daemon has given up on, and begins once that one's git
+//! is gone and its connection closed.
 //!
 //! [`Frame::Work`]: crate::agent_link::frame::Frame::Work
 
@@ -44,8 +45,16 @@ pub struct Returns {
 struct Inner {
     /// The newest start whose project was checked out.
     project: Option<Arc<StartSpec>>,
-    /// Ends the return running now, and its connection's number.
-    running: Option<(watch::Sender<bool>, u32)>,
+    running: Option<Running>,
+}
+
+/// The newest return asked for.
+struct Running {
+    /// Its connection's number.
+    conn: u32,
+    stop: watch::Sender<bool>,
+    /// Ends once the return has, and every one before it.
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Returns {
@@ -62,8 +71,8 @@ impl Returns {
     /// then ends.
     pub(super) fn closed(&self, conn: u32) -> bool {
         match &self.lock().running {
-            Some((stop, running)) if *running == conn => {
-                let _ = stop.send(true);
+            Some(running) if running.conn == conn => {
+                let _ = running.stop.send(true);
                 true
             }
             _ => false,
@@ -83,25 +92,30 @@ impl Returns {
 pub(super) fn answer(host: &Arc<Host>, ask: WorkAsk) {
     let conn = host.next_conn();
     let (stop, stopped) = watch::channel(false);
-    let project = {
-        let mut inner = host.returns.lock();
-        if let Some((before, _)) = inner.running.replace((stop, conn)) {
-            let _ = before.send(true);
-        }
-        inner.project.clone()
-    };
-    let host = Arc::clone(host);
-    tokio::spawn(async move {
-        tokio::select! {
-            biased;
-            () = told(stopped) => host.push(Sequenced::ConnClose { conn }),
-            () = give(&host, conn, project, ask) => {}
-        }
-        let mut inner = host.returns.lock();
-        if inner.running.as_ref().is_some_and(|(_, at)| *at == conn) {
-            inner.running = None;
+    let mut inner = host.returns.lock();
+    let before = inner.running.take();
+    if let Some(before) = &before {
+        let _ = before.stop.send(true);
+    }
+    let project = inner.project.clone();
+    let task = tokio::spawn({
+        let host = Arc::clone(host);
+        async move {
+            if let Some(before) = before {
+                let _ = before.task.await;
+            }
+            // Given up before it began: the daemon never heard of `conn`.
+            if *stopped.borrow() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                () = told(stopped) => host.push(Sequenced::ConnClose { conn }),
+                () = give(&host, conn, project, ask) => {}
+            }
         }
     });
+    inner.running = Some(Running { conn, stop, task });
 }
 
 /// Open `conn`, send the work over it and end it.

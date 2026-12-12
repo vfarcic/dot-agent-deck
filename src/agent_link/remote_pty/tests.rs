@@ -4051,3 +4051,441 @@ fn work_001_an_agent_is_not_put_to_sleep_while_its_project_is_checked_out() {
     assert!(!session.core.work_in_flight());
     session.end();
 }
+
+/// A session for an agent with a project, over a link that carries nothing
+/// by itself: the test is the host. What the deck sends is in the link's
+/// queues, and what the test puts in `host` is taken as the host's frames.
+struct ProjectLink {
+    session: Arc<super::LinkSession>,
+    host: tokio::sync::mpsc::Sender<crate::agent_link::session::Inbound>,
+    runtime: tokio::runtime::Runtime,
+    root: std::path::PathBuf,
+    _scratch: tempfile::TempDir,
+}
+
+/// Longer than any of these takes, and shorter than each limit of the deck's
+/// that a frame taken wrongly would run into.
+const SOON: Duration = Duration::from_secs(15);
+
+impl ProjectLink {
+    /// `bundle`: what the start has for the host to ask for.
+    fn new(bundle: Option<std::fs::File>) -> Self {
+        use crate::agent_link::session;
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let repo = root.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        fixture(&repo, &root, &["init", "-q", "-b", "main"]);
+        let commit = fixture_commit(&repo, &root, "a.txt");
+        let plan = crate::substrate::work::CheckoutPlan {
+            spec: crate::agent_link::frame::Checkout {
+                name: "proj".into(),
+                url: None,
+                commit,
+                branch: Some("main".into()),
+                bundle: bundle.as_ref().map(|f| f.metadata().unwrap().len()),
+                subdir: None,
+            },
+            bundle,
+            repo,
+        };
+        let session = super::LinkSession::open(
+            Arc::new(NeverAnswers),
+            None,
+            None,
+            Box::new(|| {}),
+            (24, 80),
+            Arc::new(std::sync::Mutex::new(None)),
+            None,
+            false,
+            None,
+            Arc::new(super::NetState::default()),
+            Some(Arc::new(super::work::WorkState::new(plan))),
+        )
+        .expect("the session opens");
+        drop(
+            session
+                .start_generation(identity_spec(1, "pane", "agent", "token"), None)
+                .unwrap(),
+        );
+        session.core.set_link(super::LinkState::Connected);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (host, frames) = session::deliver_queue();
+        let inlet = Arc::new(super::Inlet::new(frames));
+        runtime.spawn(Arc::clone(&session.core).consume(inlet));
+        Self {
+            session,
+            host,
+            runtime,
+            root,
+            _scratch: scratch,
+        }
+    }
+
+    fn says(&self, body: crate::agent_link::frame::Sequenced) {
+        self.host
+            .blocking_send(crate::agent_link::session::Inbound::Seq(body))
+            .expect("the deck takes frames");
+    }
+
+    /// The deck's next ask for the agent's work.
+    fn asked(&self) -> crate::agent_link::frame::WorkAsk {
+        use crate::agent_link::frame::Frame;
+        self.runtime.block_on(async {
+            tokio::time::timeout(SOON, async {
+                let mut sent = self.session.core.end.control_rx_for_test().lock().await;
+                loop {
+                    if let Some(Frame::Work(ask)) = sent.recv().await {
+                        return ask;
+                    }
+                }
+            })
+            .await
+            .expect("the deck asks for the work")
+        })
+    }
+
+    /// The agent started and commits `b.txt`; the host's whole answer to an
+    /// ask that lacks it, for any ask number.
+    fn answer(&self) -> impl Fn(u32) -> Vec<u8> {
+        let work = self.session.core.work.as_ref().unwrap();
+        work.started(Some("pane".into()));
+        let theirs = self.root.join("theirs");
+        let repo = self.root.join("proj");
+        fixture(
+            &self.root,
+            &self.root,
+            &["clone", "-q", repo.to_str().unwrap(), "theirs"],
+        );
+        let seed = fixture(&theirs, &self.root, &["rev-parse", "HEAD"]);
+        let commit = fixture_commit(&theirs, &self.root, "b.txt");
+        fixture(
+            &theirs,
+            &self.root,
+            &["update-ref", "refs/work/heads/main", &commit],
+        );
+        let file = self.root.join("b.bundle");
+        fixture(
+            &theirs,
+            &self.root,
+            &[
+                "bundle",
+                "create",
+                "-q",
+                file.to_str().unwrap(),
+                "refs/work/heads/main",
+                "--not",
+                &seed,
+            ],
+        );
+        let bundle = std::fs::read(file).unwrap();
+        move |req| {
+            let returned = crate::agent_link::frame::Returned {
+                req,
+                branches: vec![crate::agent_link::frame::ReturnedBranch {
+                    name: "main".into(),
+                    commit: commit.clone(),
+                }],
+                bundle: Some(bundle.len() as u64),
+                ..Default::default()
+            };
+            let mut bytes = serde_json::to_vec(&returned).unwrap();
+            bytes.push(b'\n');
+            bytes.extend(&bundle);
+            bytes
+        }
+    }
+
+    /// Ask for the work, as a turn's end does; what came of it.
+    fn save(&self) -> std::sync::mpsc::Receiver<Result<(), String>> {
+        let work = Arc::clone(self.session.core.work.as_ref().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(work.answer(work.ask()).await);
+        });
+        rx
+    }
+
+    /// The agent's `b.txt`, where its work is kept.
+    fn kept(&self) -> String {
+        fixture(
+            &self.root.join("proj"),
+            &self.root,
+            &["show", "refs/dot-agent-deck/substrate/pane/main:b.txt"],
+        )
+    }
+}
+
+impl Drop for ProjectLink {
+    fn drop(&mut self) {
+        self.session.end();
+    }
+}
+
+fn fixture(dir: &std::path::Path, root: &std::path::Path, args: &[&str]) -> String {
+    let out = crate::git_env::fixture_git(dir, root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn fixture_commit(dir: &std::path::Path, root: &std::path::Path, file: &str) -> String {
+    std::fs::write(dir.join(file), file).unwrap();
+    fixture(dir, root, &["add", "-A"]);
+    fixture(dir, root, &["commit", "-q", "-m", file]);
+    fixture(dir, root, &["rev-parse", "HEAD"])
+}
+
+fn bundle_out(conn: u32) -> crate::agent_link::frame::Sequenced {
+    crate::agent_link::frame::Sequenced::ConnOpen {
+        conn,
+        kind: crate::agent_link::frame::ConnKind::BundleOut,
+        generation: 1,
+    }
+}
+
+/// Scenario: The host is half way through sending an agent's work when it opens a second connection for the same thing. The first one goes on to its end and the work is kept; the second changes nothing.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_a_second_connection_does_not_disturb_the_work_arriving() {
+    use crate::agent_link::frame::Sequenced;
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    let saved = link.save();
+    let bytes = answer(link.asked().req);
+    let (first, rest) = bytes.split_at(bytes.len() - 20);
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData {
+        conn: 7,
+        bytes: first.to_vec(),
+    });
+    link.says(bundle_out(8));
+    link.says(Sequenced::ConnData {
+        conn: 8,
+        bytes: b"{\"req\":1}\n".to_vec(),
+    });
+    link.says(Sequenced::ConnClose { conn: 8 });
+    link.says(Sequenced::ConnData {
+        conn: 7,
+        bytes: rest.to_vec(),
+    });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    assert_eq!(saved.recv_timeout(SOON), Ok(Ok(())));
+    assert_eq!(link.kept(), "b.txt");
+}
+
+/// Scenario: The deck asks for an agent's work, and what reaches it first belongs to an ask the host gave up before: a connection opened and closed with nothing in it, one cut off inside its first line, and one whose answer names the earlier ask. The answer that comes after them is taken, and the work is kept.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_what_is_left_of_an_earlier_ask_does_not_fail_the_next() {
+    use crate::agent_link::frame::Sequenced;
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    let saved = link.save();
+    let req = link.asked().req;
+    link.says(bundle_out(10));
+    link.says(Sequenced::ConnClose { conn: 10 });
+    link.says(bundle_out(11));
+    link.says(Sequenced::ConnData {
+        conn: 11,
+        bytes: b"{\"re".to_vec(),
+    });
+    link.says(Sequenced::ConnClose { conn: 11 });
+    link.says(bundle_out(12));
+    link.says(Sequenced::ConnData {
+        conn: 12,
+        bytes: answer(req.wrapping_sub(1)),
+    });
+    link.says(Sequenced::ConnClose { conn: 12 });
+    link.says(bundle_out(13));
+    link.says(Sequenced::ConnData {
+        conn: 13,
+        bytes: answer(req),
+    });
+    link.says(Sequenced::ConnEof { conn: 13 });
+    assert_eq!(saved.recv_timeout(SOON), Ok(Ok(())));
+    assert_eq!(link.kept(), "b.txt");
+}
+
+/// Scenario: The deck's ask for an agent's work is lost on the way, as one sent while the connection drops is. The deck asks again by itself, well before the 30 seconds a stop waits, and the work is kept.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_an_ask_that_is_lost_is_made_again() {
+    use crate::agent_link::frame::Sequenced;
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    let saved = link.save();
+    let lost = link.asked();
+    let again = link.asked();
+    assert_eq!(again.have, lost.have);
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData {
+        conn: 7,
+        bytes: answer(again.req),
+    });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    assert_eq!(saved.recv_timeout(SOON), Ok(Ok(())));
+    assert_eq!(link.kept(), "b.txt");
+}
+
+/// A bundle larger than the link's log takes, so its sender waits.
+fn large_bundle() -> std::fs::File {
+    let file = tempfile::tempfile().unwrap();
+    file.set_len(64 << 20).unwrap();
+    file
+}
+
+/// What `count` says once it has said the same for a while: the session's own
+/// tasks are running by then.
+fn steady(count: impl Fn() -> usize) -> usize {
+    let (mut last, mut since) = (count(), Instant::now());
+    while since.elapsed() < Duration::from_millis(300) {
+        std::thread::sleep(Duration::from_millis(10));
+        let now = count();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+    }
+    last
+}
+
+/// Wait until `count` says no more than `most`; what it said last.
+fn settles(count: impl Fn() -> usize, most: usize) -> usize {
+    let by = Instant::now() + Duration::from_secs(2);
+    loop {
+        let now = count();
+        if now <= most || Instant::now() > by {
+            return now;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Scenario: A host asks for its project's commits forty times over, and takes none of them. One transfer runs, the others are refused, and when the host closes that one it ends at once, with nothing left running for any of them.
+#[spec("substrate/work/001")]
+#[test]
+fn work_001_a_host_gets_one_transfer_of_its_project_and_can_end_it() {
+    use crate::agent_link::frame::{ConnKind, Sequenced};
+    let link = ProjectLink::new(Some(large_bundle()));
+    let core = Arc::clone(&link.session.core);
+    let running = || Arc::strong_count(&core);
+    let before = steady(running);
+    for conn in 0..40 {
+        link.says(Sequenced::ConnOpen {
+            conn,
+            kind: ConnKind::BundleIn,
+            generation: 1,
+        });
+    }
+    // The refusals' own tasks end once the log has room for them.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(core.conns.lock().unwrap().len(), 1, "one transfer");
+    for conn in 0..40 {
+        link.says(Sequenced::ConnClose { conn });
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(core.conns.lock().unwrap().len(), 0, "and then none");
+    core.end.ack_for_test(u64::MAX);
+    assert!(settles(running, before) <= before, "a transfer still runs");
+}
+
+/// Scenario: An agent's pane closes while the deck is still sending its project's commits to a host that takes none. The transfer ends with the agent, at once.
+#[spec("substrate/work/001")]
+#[test]
+fn work_001_closing_the_pane_ends_the_transfer_of_its_project() {
+    use crate::agent_link::frame::{ConnKind, Sequenced};
+    let link = ProjectLink::new(Some(large_bundle()));
+    let core = Arc::clone(&link.session.core);
+    let running = || Arc::strong_count(&core);
+    let before = steady(running);
+    link.says(Sequenced::ConnOpen {
+        conn: 1,
+        kind: ConnKind::BundleIn,
+        generation: 1,
+    });
+    let by = Instant::now() + Duration::from_secs(5);
+    while running() == before {
+        assert!(Instant::now() < by, "the transfer never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    core.finish(1, portable_pty::ExitStatus::with_exit_code(0), None);
+    assert!(
+        settles(running, before) <= before,
+        "the transfer still runs"
+    );
+}
+
+/// Scenario: An agent's uncommitted changes are over the limit, so a save brings its commits alone. The deck says when the commits were saved and that the uncommitted changes were not, and what a stop loses, and what is left once the sandbox is gone, name the commits as saved rather than calling all of its work lost. It is not taken for a save of everything.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_commits_saved_without_the_uncommitted_changes_are_said_to_be_saved() {
+    use crate::agent_link::frame::{Returned, Sequenced};
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    let work = Arc::clone(link.session.core.work.as_ref().unwrap());
+    let saved = link.save();
+    let whole = answer(link.asked().req);
+    let end = whole.iter().position(|b| *b == b'\n').unwrap();
+    let mut returned: Returned = serde_json::from_slice(&whole[..end]).unwrap();
+    returned.uncommitted_too_large = true;
+    let mut bytes = serde_json::to_vec(&returned).unwrap();
+    bytes.extend(&whole[end..]);
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData { conn: 7, bytes });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    let why = saved.recv_timeout(SOON).unwrap().unwrap_err();
+    assert!(
+        why.contains("checkout.max_bundle") && why.contains("only its commits are saved"),
+        "{why}"
+    );
+    assert_eq!(link.kept(), "b.txt");
+    let view = work.view();
+    assert!(view.saved_at.is_some(), "the commits were saved: {view:?}");
+    assert_eq!(view.error.as_deref(), Some(why.as_str()));
+    let lost = work.lost(&why);
+    assert!(
+        lost.contains("commits up to") && !lost.contains("none of"),
+        "{lost}"
+    );
+    let left = work.left().unwrap();
+    assert!(
+        left.contains("its commits up to")
+            && left.contains("refs/dot-agent-deck/substrate/pane/")
+            && left.contains("without its uncommitted changes"),
+        "{left}"
+    );
+    assert!(!work.all_kept(link.session.core.activity_mark()));
+}
+
+/// Scenario: An agent's work is saved, and then the agent is stopped with nothing done in between. The save counts for the stop. Once the agent did something, it does not.
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_save_counts_for_a_stop_until_the_agent_does_something() {
+    use crate::agent_link::frame::Sequenced;
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    let core = Arc::clone(&link.session.core);
+    let work = Arc::clone(core.work.as_ref().unwrap());
+    assert!(
+        !work.just_kept(core.activity_mark()),
+        "nothing is saved yet"
+    );
+    let saved = link.save();
+    let req = link.asked().req;
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData {
+        conn: 7,
+        bytes: answer(req),
+    });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    assert_eq!(saved.recv_timeout(SOON), Ok(Ok(())));
+    assert!(work.just_kept(core.activity_mark()));
+    core.bump_activity();
+    assert!(!work.just_kept(core.activity_mark()));
+}

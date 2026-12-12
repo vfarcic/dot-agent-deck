@@ -588,7 +588,7 @@ impl Host {
                     | Sequenced::ConnEof { .. }
                     | Sequenced::ConnClose { .. }),
                 ) => {
-                    let Some(body) = self.bundles.deliver(body) else {
+                    let Some(body) = self.bundles.deliver(body).await else {
                         continue;
                     };
                     if matches!(&body, Sequenced::ConnClose { conn } if self.returns.closed(*conn))

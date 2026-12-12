@@ -409,3 +409,37 @@ fn work_002_a_failed_return_keeps_what_came_back_before() {
         "{rest:?}"
     );
 }
+
+/// Scenario: A client saves an agent's work and then stops the agent, as every close does. The host is held still in between, so a second save would run out its time: the stop asks for none, and finds nothing unsaved. Once the host goes on and the agent commits more, the next stop saves that first.
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_stop_right_after_a_save_does_not_save_again() {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let launch = host.launch(planned(&repo));
+    let mut pty = launch
+        .start(start(&format!(
+            "echo ready-$((40+2)); read go; echo more > more.txt; {COMMIT}; echo made-$((40+2)); sleep 60"
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut *pty.reader, &mut seen, "ready-42");
+    let rt = runtime();
+    rt.block_on(launch.save_work(Duration::from_secs(60)))
+        .unwrap();
+    // SAFETY: `kill(2)` on the host this test started and has not reaped.
+    unsafe { libc::kill(host.child.id() as libc::pid_t, libc::SIGSTOP) };
+    let lost = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), launch.unsaved_work()).await
+    });
+    // SAFETY: as above.
+    unsafe { libc::kill(host.child.id() as libc::pid_t, libc::SIGCONT) };
+    assert_eq!(lost, Ok(None), "the stop asked for the work again");
+
+    pty.writer.write_all(b"go\r").unwrap();
+    read_until(&mut *pty.reader, &mut seen, "made-42");
+    assert_eq!(rt.block_on(launch.unsaved_work()), None);
+    let at = "refs/dot-agent-deck/substrate/p-work/feature/x";
+    assert_eq!(show(&repo, at, "more.txt"), "more");
+    pty.child.kill().unwrap();
+}

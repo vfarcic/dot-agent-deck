@@ -937,7 +937,7 @@ struct Core {
     /// refused names update.
     net: Arc<NetState>,
     /// PRD #2662 M5b: the project the agent is given, whose bundle the host
-    /// asks for ([`Core::send_bundle`]), and its work, which the host sends
+    /// asks for ([`Core::push_bundle`]), and its work, which the host sends
     /// back ([`Core::return_work`]).
     work: Option<Arc<work::WorkState>>,
     /// Whether the host reports the keystrokes it is done with, so the
@@ -2703,7 +2703,7 @@ impl Core {
                     body @ (Sequenced::ConnData { .. }
                     | Sequenced::ConnEof { .. }
                     | Sequenced::ConnClose { .. }),
-                ) if self.is_returned(&body) => self.returned_frame(body),
+                ) if self.is_returned(&body) => self.returned_frame(body).await,
                 Inbound::Seq(Sequenced::ConnOpen {
                     conn,
                     kind,

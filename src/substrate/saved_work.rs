@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use super::work::{Ran, read, run_git};
+use super::work::{Ran, git_dir, read, run_git};
 use crate::agent_link::frame::{BUNDLE_BRANCHES, BUNDLE_DETACHED, BUNDLE_UNCOMMITTED, Returned};
 
 /// The refs the deck keeps agents' work under.
@@ -99,6 +99,39 @@ pub fn list(repo: &Path, prefix: &str) -> Result<Vec<SavedRef>, String> {
             })
         })
         .collect())
+}
+
+/// What a file of [`scratch_file`] is named.
+const SCRATCH: &str = "dot-agent-deck-return-";
+
+/// How old a file of an earlier daemon's is before it is taken for left over.
+const LEFT_OVER: Duration = Duration::from_secs(24 * 3600);
+
+/// A file for work on its way into the repository at `repo`, in its git
+/// folder: the disk the work ends up on, where the system's own folder for
+/// such files is often memory.
+pub fn scratch_file(repo: &Path) -> Result<tempfile::NamedTempFile, String> {
+    let dir = git_dir(repo)?;
+    // A daemon that was killed leaves its file behind.
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(SCRATCH);
+        let age = entry.metadata().and_then(|m| m.modified()).ok();
+        let old = age
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > LEFT_OVER);
+        if ours && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    tempfile::Builder::new()
+        .prefix(SCRATCH)
+        .tempfile_in(&dir)
+        .map_err(|e| {
+            format!(
+                "it cannot be kept on the deck's machine: {}: {e}",
+                dir.display()
+            )
+        })
 }
 
 /// Where a branch is kept, under an agent's prefix: its own name, or beside

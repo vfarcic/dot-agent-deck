@@ -358,6 +358,14 @@ pub fn plan(dir: &Path, max_bundle: u64, allow: &[String]) -> Result<Seed, Strin
     )
 }
 
+/// The git folder of the repository at `dir`: its work tree's own, for a
+/// linked one.
+pub(super) fn git_dir(dir: &Path) -> Result<PathBuf, String> {
+    read(dir, &["rev-parse", "--absolute-git-dir"])?
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{} cannot be read as a git repository", dir.display()))
+}
+
 fn head(dir: &Path) -> Result<Option<String>, String> {
     read(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
 }
@@ -420,7 +428,11 @@ fn bundle_of(
     if list(&["--max-count=1"])?.is_none_or(|one| one.is_empty()) {
         return Ok(None);
     }
-    let mut file = tempfile::tempfile()
+    // On the repository's own disk, where the system's folder for such files
+    // is often memory; that one all the same when this one cannot be written.
+    let mut file = git_dir(dir)
+        .and_then(|at| tempfile::tempfile_in(at).map_err(|e| e.to_string()))
+        .or_else(|_| tempfile::tempfile())
         .map_err(|e| format!("cannot keep the project's commits on the deck's machine: {e}"))?;
     let mut args = vec!["bundle", "create", "--quiet", "-"];
     args.extend(&range);

@@ -203,9 +203,6 @@ impl Admission {
 impl Core {
     /// The host's [`Sequenced::ConnOpen`].
     pub(super) fn open_conn(self: &Arc<Self>, conn: u32, kind: ConnKind, generation: u32) {
-        if kind == ConnKind::BundleIn {
-            return self.send_bundle(conn, generation);
-        }
         if kind == ConnKind::BundleOut {
             return self.take_returned(conn);
         }
@@ -228,6 +225,19 @@ impl Core {
         };
         if self.lock_conns().len() >= CONNS_PER_PANE {
             return refuse("the pane holds as many connections as it may");
+        }
+        if kind == ConnKind::BundleIn {
+            // Once for each generation, so a host that goes on asking gets
+            // one transfer. It takes none of the relays, which are for the
+            // daemon's own sockets: a start would fail while they are busy.
+            if !self
+                .work
+                .as_ref()
+                .is_some_and(|work| work.begin_sending(generation))
+            {
+                return refuse("the deck has no project to send it, or sent it already");
+            }
+            return self.send_bundle(conn, generation);
         }
         let Some(pane_id) = owner.pane_id.clone() else {
             return refuse("the link knows no pane");
@@ -295,6 +305,49 @@ impl Core {
             handle,
             permit,
         ));
+    }
+
+    /// Send `generation`'s project over `conn` ([`Core::push_bundle`]), as a
+    /// connection like any other: it ends at once when the host closes it or
+    /// the generation ends.
+    fn send_bundle(self: &Arc<Self>, conn: u32, generation: u32) {
+        let handle = Arc::new(ConnHandle::default());
+        self.lock_conns().insert(
+            conn,
+            OpenConn {
+                generation,
+                // The host sends nothing on it.
+                tx: mpsc::channel(1).0,
+                handle: Arc::clone(&handle),
+            },
+        );
+        // As for a relay: either `finish` sees this one, or this its exit.
+        if self.identity_of(Some(generation)).is_none() {
+            handle.cancel.notify_one();
+        }
+        let core = Arc::clone(self);
+        tokio::spawn(async move {
+            let sent = tokio::select! {
+                biased;
+                () = handle.cancel.notified() => false,
+                sent = core.push_bundle(conn, generation) => sent,
+            };
+            core.forget_conn(conn, &handle);
+            if !sent && !handle.by_host.load(Ordering::SeqCst) {
+                core.tell_closed(conn);
+            }
+        });
+    }
+
+    /// Take `conn` off the table, unless another has its number by now.
+    fn forget_conn(&self, conn: u32, handle: &Arc<ConnHandle>) {
+        let mut conns = self.lock_conns();
+        if conns
+            .get(&conn)
+            .is_some_and(|open| Arc::ptr_eq(&open.handle, handle))
+        {
+            conns.remove(&conn);
+        }
     }
 
     /// PRD #2662 M3: what the host tells the daemon about its agent's mail.
@@ -484,15 +537,7 @@ async fn relay(
         Ok(Err(why)) => tracing::debug!(conn, why, "agent link: a connection ended early"),
         Err(_) => tracing::warn!(conn, "agent link: a connection outlived its limit"),
     }
-    {
-        let mut conns = core.lock_conns();
-        if conns
-            .get(&conn)
-            .is_some_and(|open| Arc::ptr_eq(&open.handle, &handle))
-        {
-            conns.remove(&conn);
-        }
-    }
+    core.forget_conn(conn, &handle);
     if !handle.by_host.load(Ordering::SeqCst) {
         core.tell_closed(conn);
     }

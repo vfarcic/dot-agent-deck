@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, watch};
 
 use super::Host;
 use super::repo::Request;
@@ -35,6 +35,11 @@ use crate::agent_link::frame::{Checkout, ConnKind, Sequenced, StartSpec};
 
 /// How long one checkout may take, its bundle included.
 pub const CHECKOUT_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// How many pieces of a bundle wait for its file, and for how long a piece
+/// waits for room: past it, the disk has stalled and the checkout fails.
+const PIECES: usize = 8;
+const WRITE_LIMIT: Duration = Duration::from_secs(60);
 
 /// The most of the git child's stderr kept for its error.
 const STDERR_KEPT: u64 = 16 << 10;
@@ -74,12 +79,18 @@ pub(super) fn cwd(host: &Host, checkout: &Checkout) -> PathBuf {
         .unwrap_or_else(|| work.clone())
 }
 
-/// One bundle arriving from the daemon.
+/// One bundle arriving from the daemon. Its file is [`receive`]'s alone.
 struct Arriving {
-    file: std::fs::File,
     /// How many of the bytes the `START` announced are still to come.
     left: u64,
-    done: oneshot::Sender<Result<std::fs::File, String>>,
+    to: mpsc::Sender<Piece>,
+}
+
+/// What [`Bundles::deliver`] hands [`receive`].
+enum Piece {
+    Bytes(Vec<u8>),
+    /// The bundle is all here, or why it will not be.
+    End(Result<(), String>),
 }
 
 /// The bundles arriving now, by their logical connection's number.
@@ -94,9 +105,9 @@ impl Bundles {
     }
 
     /// Take the daemon's frame when it is for a bundle; any other is handed
-    /// back. The bytes are written here, before the frame is acknowledged,
-    /// so the daemon sends no faster than the host keeps them.
-    pub(super) fn deliver(&self, body: Sequenced) -> Option<Sequenced> {
+    /// back. Waits while the file is [`PIECES`] behind, before the frame is
+    /// acknowledged, so the daemon sends no faster than the host keeps them.
+    pub(super) async fn deliver(&self, body: Sequenced) -> Option<Sequenced> {
         let (Sequenced::ConnData { conn, .. }
         | Sequenced::ConnEof { conn }
         | Sequenced::ConnClose { conn }) = &body
@@ -104,33 +115,35 @@ impl Bundles {
             return Some(body);
         };
         let conn = *conn;
-        let mut open = self.lock();
-        let Some(arriving) = open.get_mut(&conn) else {
-            return Some(body);
-        };
-        let ended = match &body {
-            Sequenced::ConnData { bytes, .. } => {
-                let n = bytes.len() as u64;
-                if n > arriving.left {
-                    Some(Err("the deck sent more of the project than it said".into()))
-                } else if let Err(e) = arriving.file.write_all(bytes) {
-                    Some(Err(format!(
-                        "the project's commits could not be kept on the agent's host: {e}"
-                    )))
-                } else {
-                    arriving.left -= n;
-                    None
+        let (to, piece) = {
+            let mut open = self.lock();
+            let Some(arriving) = open.get_mut(&conn) else {
+                return Some(body);
+            };
+            let piece = match body {
+                Sequenced::ConnData { bytes, .. } if bytes.len() as u64 > arriving.left => {
+                    Piece::End(Err("the deck sent more of the project than it said".into()))
                 }
+                Sequenced::ConnData { bytes, .. } => {
+                    arriving.left -= bytes.len() as u64;
+                    Piece::Bytes(bytes)
+                }
+                Sequenced::ConnEof { .. } if arriving.left == 0 => Piece::End(Ok(())),
+                _ => Piece::End(Err(
+                    "the deck stopped sending the project's commits before the end".into(),
+                )),
+            };
+            let to = arriving.to.clone();
+            if matches!(piece, Piece::End(_)) {
+                open.remove(&conn);
             }
-            Sequenced::ConnEof { .. } if arriving.left == 0 => Some(Ok(())),
-            _ => Some(Err(
-                "the deck stopped sending the project's commits before the end".into(),
-            )),
+            (to, piece)
         };
-        if let Some(ended) = ended
-            && let Some(arriving) = open.remove(&conn)
+        if let Err(mpsc::error::SendTimeoutError::Timeout(_)) =
+            to.send_timeout(piece, WRITE_LIMIT).await
         {
-            let _ = arriving.done.send(ended.map(|()| arriving.file));
+            // Its receiver finds nobody left to hear from.
+            self.lock().remove(&conn);
         }
         None
     }
@@ -217,7 +230,7 @@ async fn make(host: &Arc<Host>, spec: &StartSpec, helper: &HelperGroup) -> Resul
 /// Ask the daemon for the bundle of `generation`'s checkout, `bytes` long,
 /// and wait for all of it.
 async fn receive(host: &Arc<Host>, generation: u32, bytes: u64) -> Result<std::fs::File, String> {
-    let file = tempfile::tempfile_in(&host.options.state)
+    let mut file = tempfile::tempfile_in(&host.options.state)
         .map_err(|e| format!("the project's commits cannot be kept on the agent's host: {e}"))?;
     /// Ends the connection however the wait for it ends.
     struct Open<'a>(&'a Host, u32);
@@ -228,24 +241,33 @@ async fn receive(host: &Arc<Host>, generation: u32, bytes: u64) -> Result<std::f
         }
     }
     let conn = host.next_conn();
-    let (done, arrived) = oneshot::channel();
-    host.bundles.lock().insert(
-        conn,
-        Arriving {
-            file,
-            left: bytes,
-            done,
-        },
-    );
+    let (to, mut pieces) = mpsc::channel(PIECES);
+    host.bundles
+        .lock()
+        .insert(conn, Arriving { left: bytes, to });
     let _open = Open(host, conn);
     host.push(Sequenced::ConnOpen {
         conn,
         kind: ConnKind::BundleIn,
         generation,
     });
-    let mut file = arrived
-        .await
-        .map_err(|_| "the project's commits were not received".to_string())??;
+    loop {
+        match pieces.recv().await {
+            Some(Piece::Bytes(bytes)) => {
+                file = tokio::task::spawn_blocking(move || file.write_all(&bytes).map(|()| file))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| {
+                        format!("the project's commits could not be kept on the agent's host: {e}")
+                    })?;
+            }
+            Some(Piece::End(ended)) => {
+                ended?;
+                break;
+            }
+            None => return Err("the project's commits were not received".into()),
+        }
+    }
     file.rewind()
         .map_err(|e| format!("the project's commits could not be read back: {e}"))?;
     Ok(file)
