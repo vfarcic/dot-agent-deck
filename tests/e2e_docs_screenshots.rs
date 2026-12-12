@@ -317,7 +317,12 @@ fn capture_unless(
     let Some(mut page) = page else {
         return false;
     };
-    if scenario == "new-agent" {
+    let shown_dir = match scenario {
+        "new-agent" => Some("Dir: /home/dev/demo-project"),
+        "on-demand-entry" => Some("Dir: /home/dev/storefront"),
+        _ => None,
+    };
+    if let Some(display) = shown_dir {
         // The form shows the harness's random temp path. Replace only its
         // visible Dir field, before the HTML becomes a published PNG, while
         // keeping the same cell width and the rest of the real frame intact.
@@ -329,7 +334,6 @@ fn capture_unless(
                 .find("</span>")
                 .expect("Dir field ends in a rendered span");
         let width = page[start..end].chars().count();
-        let display = "Dir: /home/dev/demo-project";
         assert!(
             display.len() <= width,
             "Dir field is too narrow for the docs path"
@@ -4166,14 +4170,15 @@ fn on_demand_cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) {
 /// How far an on-demand scene goes before its capture.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OnDemandStep {
+    FormFilled,
     Opened,
     TwoInstances,
     CloseAsked,
     Closed,
 }
 
-/// Stage an on-demand scene: open the orchestration through the New Agent
-/// form, then, as far as `step` asks, have the orchestrator delegate two
+/// Stage an on-demand scene: fill the New Agent form in for the orchestration
+/// and, past [`OnDemandStep::FormFilled`], open it, then, as far as `step` asks, have the orchestrator delegate two
 /// tasks to `reviewer`, mark reviewer-2 working, select reviewer-1's card and
 /// press Ctrl+W, and confirm Close.
 fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
@@ -4192,6 +4197,9 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
     // The suggested name carries the sandbox directory's random name.
     deck.send_keys(&[0x7f; 80]);
     deck.send_keys(ON_DEMAND_TAB.as_bytes());
+    if step == OnDemandStep::FormFilled {
+        return deck;
+    }
     deck.send_keys(b"\r"); // open it
     deck.wait_for_string(ON_DEMAND_ORCHESTRATOR_LINE);
     let orchestrator = wait_for_record(&deck, "orchestrator", |_| true);
@@ -4248,6 +4256,22 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
         !on_demand_card(grid, "reviewer-1") && on_demand_card(grid, "reviewer-2")
     });
     deck
+}
+
+/// Scenario: Press Ctrl+N, choose the project's directory, move Mode to the
+/// on_demand orchestration and type a name. The New Agent form shows both,
+/// and nothing has been opened.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_on_demand_entry() {
+    html_dir();
+    let deck = stage_on_demand(OnDemandStep::FormFilled);
+    capture(&deck, "on-demand-entry", |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains(&format!("Orch: {ON_DEMAND_ORCHESTRATION}"))
+            && grid.contains(ON_DEMAND_TAB)
+            && !on_demand_card(grid, "orchestrator")
+    });
 }
 
 /// Scenario: Open the on_demand orchestration `on-demand` from the New Agent

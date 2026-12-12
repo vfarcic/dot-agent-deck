@@ -1,6 +1,6 @@
 import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 
-import { desktopScenario } from "./support";
+import { desktopScenario, SHOT_OPTIONS } from "./support";
 
 /**
  * The desktop half of the docs screenshots (issue #1322): the production web
@@ -890,6 +890,71 @@ desktopScenario("orchestration", async (page) => {
   await page.keyboard.press("Escape");
   await expect(page.getByText("ORCHESTRATOR", { exact: true })).toBeVisible();
   await expect(page.locator(".overview-row")).toHaveCount(6);
+});
+
+// PRD #929 — an on-demand orchestration on the Dashboard, from the preview
+// data of `on-demand=<scene>`: its rows, in the order the Dashboard puts them.
+async function onDemandOverview(page: Page, scene: "open" | "instances" | "crashed", rows: readonly string[]): Promise<void> {
+  await overview(page, "docs", `&on-demand=${scene}`);
+  await expectOnDemandRows(page, rows);
+}
+
+// The live rows only: an exited role's row is asserted where it is shown.
+async function expectOnDemandRows(page: Page, names: readonly string[]): Promise<void> {
+  const live = page.locator(".overview-row:not(.overview-row-ended)");
+  await expect(live).toHaveCount(names.length);
+  for (const [index, name] of names.entries()) await expect(live.nth(index)).toHaveAccessibleName(`Open ${name} agent`);
+  await expect(page.getByText("checkout-review", { exact: true }).first()).toBeVisible();
+}
+
+desktopScenario("on-demand-open", async (page) => {
+  await onDemandOverview(page, "open", ["orchestrator"]);
+});
+
+desktopScenario("on-demand-instances", async (page) => {
+  await onDemandOverview(page, "instances", ["orchestrator", "reviewer-1", "reviewer-2", "reviewer-10"]);
+});
+
+desktopScenario("on-demand-crashed", async (page) => {
+  await onDemandOverview(page, "crashed", ["orchestrator", "reviewer-1"]);
+  const ended = page.getByTestId("overview-ended-role");
+  await expect(ended).toHaveCount(1);
+  await expect(ended).toContainText("reviewer-2");
+  await expect(ended).toContainText("Exited");
+  await expect(ended).toContainText("its command exited (code 1)");
+});
+
+// The row's own Close button, under the pointer.
+desktopScenario("on-demand-stop-control", async (page) => {
+  await onDemandOverview(page, "instances", ["orchestrator", "reviewer-1", "reviewer-2", "reviewer-10"]);
+  // The shot hides the preview's banner, which moves the rows up: hide it
+  // before hovering, so the pointer is still on this row in the image.
+  await page.addStyleTag({ content: SHOT_OPTIONS.style });
+  await expect(page.locator(".fixture-bar")).toBeHidden();
+  const close = page.getByRole("button", { name: "Close reviewer-2 agent" });
+  await close.hover();
+  expect(await close.evaluate((node) => node.matches(":hover"))).toBe(true);
+}, { hover: true });
+
+async function askToStopReviewer2(page: Page): Promise<Locator> {
+  await onDemandOverview(page, "instances", ["orchestrator", "reviewer-1", "reviewer-2", "reviewer-10"]);
+  await page.getByRole("button", { name: "Close reviewer-2 agent" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("reviewer-2");
+  await expect(dialog.getByRole("button", { name: "Close agent" })).toBeVisible();
+  return dialog;
+}
+
+desktopScenario("on-demand-stop-confirm", async (page) => {
+  await askToStopReviewer2(page);
+});
+
+desktopScenario("on-demand-stopped", async (page) => {
+  const dialog = await askToStopReviewer2(page);
+  await dialog.getByRole("button", { name: "Close agent" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expectOnDemandRows(page, ["orchestrator", "reviewer-1", "reviewer-10"]);
+  await expect(page.getByTestId("overview-ended-role")).toHaveCount(0);
 });
 
 // PRD #1885 — the same review the TUI `project-trust` image shows: `team` in
