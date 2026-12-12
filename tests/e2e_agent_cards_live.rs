@@ -67,6 +67,7 @@ fn live_003_a_batch_action_makes_an_interactive_agent_write_its_sentinel() {
         let response = common::attach_request_on(
             deck.attach_socket_path(),
             &AttachRequest::StartAgent {
+                runs_in: None,
                 command: Some(command.into()),
                 cwd: Some(repo.to_string_lossy().into_owned()),
                 rows: 36,
@@ -373,6 +374,7 @@ fn live_001_a_real_agent_publishes_its_card_and_acts_on_a_card_action() {
             client_seeded_kind: None,
             remember_command: false,
             from_snapshot: false,
+            runs_in: None,
         },
     )
     .expect("start interactive Haiku");
@@ -645,6 +647,7 @@ fn live_002_a_real_agents_reported_pull_request_is_checked_by_the_deck() {
             client_seeded_kind: None,
             remember_command: false,
             from_snapshot: false,
+            runs_in: None,
         },
     )
     .expect("start interactive Haiku");

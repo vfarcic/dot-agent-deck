@@ -398,6 +398,18 @@ enum Commands {
         #[command(subcommand)]
         action: CardAction,
     },
+    /// Connect this deck to an Agent Substrate cluster, which can run its
+    /// agents: `show` prints the settings, `set` changes one, `test` checks
+    /// the connection piece by piece. The settings belong to the deck's
+    /// daemon, which reaches the cluster from its own machine.
+    ///
+    /// Exit status: 0 done (for `test`: every piece passed); 1 refused, a
+    /// piece failed, or the daemon stopped answering; 2 the running daemon
+    /// does not support Substrate; 3 no deck daemon could be reached.
+    Substrate {
+        #[command(subcommand)]
+        action: SubstrateAction,
+    },
     /// The fleet view: a dispatcher's picture of the work it runs and of what
     /// needs the user. `catalog` prints the components a view may use;
     /// `send` sends this dispatcher's view to the deck.
@@ -576,6 +588,47 @@ enum Commands {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// PRD #2662 M2: run one deck agent for a daemon elsewhere — the process
+    /// a Substrate actor runs. Not run by hand: it boots empty and serves the
+    /// agent link on `--listen` until the daemon that claims it starts the
+    /// agent.
+    #[command(hide = true)]
+    AgentHost {
+        /// `tcp:<address>:<port>` or `unix:<absolute path>`.
+        #[arg(long)]
+        listen: String,
+        /// The host's own files (its listen address, its e2e controls).
+        #[arg(long)]
+        state: std::path::PathBuf,
+        /// The socket the agent's hooks connect to.
+        #[arg(long)]
+        hook_socket: Option<std::path::PathBuf>,
+        /// The agent's `HOME`.
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+        /// The agent's working directory.
+        #[arg(long)]
+        work: Option<std::path::PathBuf>,
+        /// Run the agent as this uid (through `setpriv`).
+        #[arg(long)]
+        agent_uid: Option<u32>,
+        /// The deck binary the agent's hooks run; this one by default.
+        #[arg(long)]
+        exe: Option<std::path::PathBuf>,
+        /// Exit, ending the agent, once the process that started the host is
+        /// gone.
+        #[arg(long)]
+        exit_with_parent: bool,
+        /// A file holding the actor's name, whose last `-` part commits to
+        /// the session key the provisioning daemon attaches with.
+        #[arg(long)]
+        claim_file: Option<std::path::PathBuf>,
+    },
+    /// PRD #2662 M2: seed an agent's home as the user running it — the
+    /// agent's, dropped to by the agent host through `setpriv`. Reads its
+    /// request as JSON on stdin. Not run by hand.
+    #[command(hide = true)]
+    AgentHostSeed,
 }
 
 #[derive(Subcommand)]
@@ -1112,6 +1165,59 @@ enum FleetAction {
         /// The view: a JSON array of A2UI v1.0 messages (`-` for stdin).
         #[arg(long, value_name = "PATH")]
         file: String,
+    },
+}
+
+/// PRD #2662: `dot-agent-deck substrate …`. See [`dot_agent_deck::substrate::cli`].
+#[derive(Subcommand)]
+enum SubstrateAction {
+    /// Print each Substrate setting with its value, and whether it is set,
+    /// a default, or missing.
+    Show {
+        /// Print the settings as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set one setting; an empty value clears it. Keys: control_api, router,
+    /// kubeconfig, context, token_file, atespace, image,
+    /// anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts,
+    /// network.allow, network.defaults (on or off), size.cpu, size.memory,
+    /// size.disk, sleep_after (90s, 5m, 1h or off).
+    /// Paths are on the daemon's machine; no key holds a secret (the
+    /// *_secret keys name a Kubernetes Secret).
+    Set {
+        /// The setting to change.
+        key: String,
+        /// Its new value, or "" to clear it.
+        value: String,
+        /// Print the settings after the change as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Allow a host (a name such as pypi.org, or *.example.com) through the
+    /// network of the agent in one pane (--pane, until it ends) or of every
+    /// agent on the deck (--deck, added to network.allow). The host leaves
+    /// the agents' blocked lists. Refused from an agent's pane.
+    Allow {
+        /// The host to allow.
+        host: String,
+        /// The pane (or agent id) whose agent may reach it.
+        #[arg(long, conflicts_with = "deck", required_unless_present = "deck")]
+        pane: Option<String>,
+        /// Every agent on the deck may reach it.
+        #[arg(long)]
+        deck: bool,
+    },
+    /// Check the connection from the daemon's machine: settings, kubeconfig,
+    /// cluster, control API, atespace, router identity and router, each with
+    /// what to do when it fails. It changes no setting and starts no actor;
+    /// in the cluster it has a control API token minted (unless token_file
+    /// is set) and creates a certificate request for the router identity,
+    /// which it deletes again. Refused from an agent's pane.
+    Test {
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1761,9 +1867,87 @@ fn send_signal_and_report_ack(json: &str, verb: &str, subject: &str) -> ExitCode
             eprintln!("Failed to send {verb} signal to daemon socket.");
             ExitCode::FAILURE
         }
+        // PRD #2662 M3: see `delegate`'s arm for why no answer is a failure
+        // from a Substrate actor.
+        SocketReply::NoReply if dot_agent_deck::agent_link::in_agent_host() => {
+            eprintln!("{}", unconfirmed_from_actor(subject));
+            ExitCode::FAILURE
+        }
         SocketReply::NoReply => ExitCode::SUCCESS,
         SocketReply::Line(line) => report_signal_ack_line(&line, subject),
     }
+}
+
+/// PRD #2662 M3: how long a request from a Substrate actor over the attach
+/// protocol (`inbox send`, `roles`, `card list`/`catalog`/`act`) waits for the
+/// deck's answer through the agent host's link before it fails as
+/// unconfirmed. Outside an actor these commands wait as they always did.
+const ACTOR_REPLY_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// PRD #2662 M3: [`ACTOR_REPLY_LIMIT`] for `close`, whose answer follows the
+/// agents' own teardown.
+const ACTOR_CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// PRD #2662 M3: `run`, bounded by `limit` when this agent runs in a
+/// Substrate actor. A request the deck does not answer in time is a failure,
+/// never a success: a change (`changes`) may or may not have been made, and a
+/// read reports that it got no answer.
+async fn bounded_in_actor(
+    what: &str,
+    changes: bool,
+    limit: std::time::Duration,
+    run: impl std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
+) -> dot_agent_deck::roles_cli::CliOutput {
+    match unanswered_in_actor(what, changes, limit, run).await {
+        Ok(output) => output,
+        Err(stderr) => dot_agent_deck::roles_cli::CliOutput {
+            stdout: String::new(),
+            stderr,
+            code: 1,
+        },
+    }
+}
+
+/// [`bounded_in_actor`] for any output: `Err` carries what to print on
+/// stderr when the deck did not answer in time.
+async fn unanswered_in_actor<T>(
+    what: &str,
+    changes: bool,
+    limit: std::time::Duration,
+    run: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    if !dot_agent_deck::agent_link::in_agent_host() {
+        return Ok(run.await);
+    }
+    tokio::time::timeout(limit, run).await.map_err(|_| {
+        format!(
+            "{}\n",
+            if changes {
+                unconfirmed_from_actor(what)
+            } else {
+                unanswered_from_actor(what)
+            }
+        )
+    })
+}
+
+/// PRD #2662 M3: what a read from a Substrate actor says when the deck did not
+/// answer it.
+fn unanswered_from_actor(what: &str) -> String {
+    format!(
+        "Error: the deck did not answer this {what}. This agent runs in a Substrate actor, and \
+         its link to the deck may be down. Try again later."
+    )
+}
+
+/// PRD #2662 M3: what a command from a Substrate actor says when the deck did
+/// not answer it: it may or may not have arrived.
+fn unconfirmed_from_actor(what: &str) -> String {
+    format!(
+        "Error: the deck did not confirm this {what}. This agent runs in a Substrate actor, and \
+         its link to the deck may be down. It may or may not have arrived: check before sending \
+         it again."
+    )
 }
 
 /// What a signal's acknowledgement line means for the exit status: only a
@@ -2440,6 +2624,18 @@ fn main() -> ExitCode {
                 // double-dispatches the worker. Exit 0 with no output is the
                 // "do not resend" signal; the record of the broken write is
                 // the `warn!` `request_from_socket_at_detailed` logs.
+                // PRD #2662 M3: from a Substrate actor, an answer is always
+                // owed (the deck carrying the actor's commands answers this
+                // verb), so none means the deck could not be reached through
+                // the agent host's link in time. That is not a success; it is
+                // not a proven failure either, and the words say both.
+                SocketReply::NoReply if dot_agent_deck::agent_link::in_agent_host() => {
+                    eprintln!(
+                        "{}",
+                        unconfirmed_from_actor(&format!("delegate to {}", signal_roles.join(", ")))
+                    );
+                    return ExitCode::FAILURE;
+                }
                 SocketReply::NoReply => return ExitCode::SUCCESS,
                 SocketReply::Line(line) => line,
             };
@@ -2480,6 +2676,17 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // PRD #2662 M3: `--dir` names a folder on the daemon's machine,
+            // which an agent in a Substrate actor has no view of: refused here,
+            // before anything is sent (the daemon refuses it from an actor too).
+            if dir.is_some() && dot_agent_deck::agent_link::in_agent_host() {
+                eprintln!(
+                    "Error: --dir names a folder on the deck's machine, and this agent runs in a \
+                     Substrate actor, which cannot use one. Run `dispatch` without --dir: the \
+                     deck dispatches from this pane's own project."
+                );
+                return ExitCode::FAILURE;
+            }
             // PRD #468: `--dir` is resolved HERE, against this process's own
             // directory, because that is what a path typed at this shell
             // means (`--dir .` is where the caller stands). The daemon gets an
@@ -2649,6 +2856,7 @@ fn main() -> ExitCode {
             run_work_done(pane_id, task, done, task_id)
         }
         Some(Commands::Card { action }) => run_card_cli(action),
+        Some(Commands::Substrate { action }) => run_substrate_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
         Some(Commands::SendSavedTask { agent_id }) => run_send_saved_task_cli(agent_id),
@@ -3351,6 +3559,28 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(Commands::AgentHost {
+            listen,
+            state,
+            hook_socket,
+            home,
+            work,
+            agent_uid,
+            exe,
+            exit_with_parent,
+            claim_file,
+        }) => run_agent_host(
+            listen,
+            state,
+            hook_socket,
+            home,
+            work,
+            agent_uid,
+            exe,
+            exit_with_parent,
+            claim_file,
+        ),
+        Some(Commands::AgentHostSeed) => run_agent_host_seed(),
         Some(Commands::Wrap { agent, command }) => {
             // Issue #243: the wrapper LOGS. Until this call it did not — the
             // subcommand went straight into `run_wrap`, so the two `tracing`
@@ -4820,7 +5050,21 @@ async fn run_close_cli(args: dot_agent_deck::close_cli::CloseArgs) -> ExitCode {
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    let output = dot_agent_deck::close_cli::run_close(&client, &args, &identity).await;
+    let output = match unanswered_in_actor(
+        "close",
+        true,
+        ACTOR_CLOSE_LIMIT,
+        dot_agent_deck::close_cli::run_close(&client, &args, &identity),
+    )
+    .await
+    {
+        Ok(output) => output,
+        Err(stderr) => dot_agent_deck::close_cli::CloseOutput {
+            stdout: String::new(),
+            stderr,
+            code: 1,
+        },
+    };
     print!("{}", output.stdout);
     eprint!("{}", output.stderr);
     ExitCode::from(output.code)
@@ -5026,9 +5270,13 @@ fn run_card_cli(action: CardAction) -> ExitCode {
             },
             daemon_card_catalog,
         ),
-        CardAction::List => run_card_attach(|client| async move { cli::run_list(&client).await }),
+        CardAction::List => run_card_attach_bounded("card list", false, |client| async move {
+            cli::run_list(&client).await
+        }),
         CardAction::Catalog { json } => {
-            run_card_attach(move |client| async move { cli::run_catalog(&client, json).await })
+            run_card_attach_bounded("card catalog", false, move |client| async move {
+                cli::run_catalog(&client, json).await
+            })
         }
         CardAction::Act {
             entry,
@@ -5051,11 +5299,115 @@ fn run_card_cli(action: CardAction) -> ExitCode {
                 json,
             };
             let in_pane = std::env::var(DOT_AGENT_DECK_PANE_ID).is_ok_and(|v| !v.trim().is_empty());
-            run_card_attach(move |client| async move {
+            run_card_attach_bounded("card action", true, move |client| async move {
                 cli::run_act(&client, &args, in_pane, std::io::stdin()).await
             })
         }
     };
+    print_cli_output(output)
+}
+
+/// `dot-agent-deck agent-host` — PRD #2662 M2.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn run_agent_host(
+    listen: String,
+    state: std::path::PathBuf,
+    hook_socket: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+    work: Option<std::path::PathBuf>,
+    agent_uid: Option<u32>,
+    exe: Option<std::path::PathBuf>,
+    exit_with_parent: bool,
+    claim_file: Option<std::path::PathBuf>,
+) -> ExitCode {
+    use dot_agent_deck::agent_host;
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("DOT_AGENT_DECK_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+    let listen = match listen.parse::<agent_host::Listen>() {
+        Ok(listen) => listen,
+        Err(e) => {
+            eprintln!("dot-agent-deck agent-host: --listen {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let exe = exe
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from(agent_host::IMAGE_EXE));
+    agent_host::run(agent_host::HostOptions {
+        listen,
+        state,
+        hook_socket: hook_socket
+            .unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_HOOK_SOCKET)),
+        home: home.unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_HOME)),
+        work: work.unwrap_or_else(|| std::path::PathBuf::from(agent_host::DEFAULT_WORK)),
+        agent_uid,
+        exe,
+        exit_with_parent,
+        claim_file,
+    })
+}
+
+/// `dot-agent-deck agent-host-seed` — PRD #2662 M2.
+#[cfg(unix)]
+fn run_agent_host_seed() -> ExitCode {
+    match dot_agent_deck::agent_host::home::seed_from_stdin() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `dot-agent-deck agent-host-seed` — PRD #2662 M2: Unix only.
+#[cfg(not(unix))]
+fn run_agent_host_seed() -> ExitCode {
+    eprintln!("dot-agent-deck agent-host-seed: not supported on Windows");
+    ExitCode::from(2)
+}
+
+/// `dot-agent-deck agent-host` — PRD #2662 M2: the agent host runs in a
+/// Linux actor (or on a Unix test machine), never on Windows.
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+fn run_agent_host(
+    _listen: String,
+    _state: std::path::PathBuf,
+    _hook_socket: Option<std::path::PathBuf>,
+    _home: Option<std::path::PathBuf>,
+    _work: Option<std::path::PathBuf>,
+    _agent_uid: Option<u32>,
+    _exe: Option<std::path::PathBuf>,
+    _exit_with_parent: bool,
+    _claim_file: Option<std::path::PathBuf>,
+) -> ExitCode {
+    eprintln!("dot-agent-deck agent-host: not supported on Windows; it runs in a Linux container");
+    ExitCode::from(2)
+}
+
+/// `dot-agent-deck substrate …` — PRD #2662. Connect-only, like `card`.
+fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
+    use dot_agent_deck::substrate::cli;
+    let output = run_card_attach(move |client| async move {
+        match action {
+            SubstrateAction::Show { json } => cli::run_show(&client, json).await,
+            SubstrateAction::Set { key, value, json } => {
+                cli::run_set(&client, &key, &value, json).await
+            }
+            SubstrateAction::Test { json } => cli::run_test(&client, json).await,
+            SubstrateAction::Allow {
+                host,
+                pane,
+                deck: _,
+            } => cli::run_allow(&client, &host, pane.as_deref()).await,
+        }
+    });
     print_cli_output(output)
 }
 
@@ -5086,6 +5438,27 @@ where
     run(DaemonClient::new(client_attach_socket_path())).await
 }
 
+/// [`run_card_attach`], bounded by [`ACTOR_REPLY_LIMIT`] from a Substrate
+/// actor ([`bounded_in_actor`]).
+#[tokio::main]
+async fn run_card_attach_bounded<F, Fut>(
+    what: &str,
+    changes: bool,
+    run: F,
+) -> dot_agent_deck::roles_cli::CliOutput
+where
+    F: FnOnce(DaemonClient) -> Fut,
+    Fut: std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
+{
+    bounded_in_actor(
+        what,
+        changes,
+        ACTOR_REPLY_LIMIT,
+        run(DaemonClient::new(client_attach_socket_path())),
+    )
+    .await
+}
+
 /// `dot-agent-deck roles` — issue #1947. See [`dot_agent_deck::roles_cli`].
 #[tokio::main]
 async fn run_roles_cli(
@@ -5093,7 +5466,15 @@ async fn run_roles_cli(
     address: dot_agent_deck::orchestrator_address::MessageAddress,
 ) -> ExitCode {
     let client = DaemonClient::new(client_attach_socket_path());
-    print_cli_output(dot_agent_deck::roles_cli::run_roles(&client, json, &address).await)
+    print_cli_output(
+        bounded_in_actor(
+            "roles request",
+            false,
+            ACTOR_REPLY_LIMIT,
+            dot_agent_deck::roles_cli::run_roles(&client, json, &address),
+        )
+        .await,
+    )
 }
 
 /// `dot-agent-deck inbox send` — issue #1947. Connect-only, like `close`:
@@ -5122,7 +5503,15 @@ async fn run_inbox_send_cli(
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    print_cli_output(dot_agent_deck::roles_cli::run_send(&client, &identity, address, text).await)
+    print_cli_output(
+        bounded_in_actor(
+            "message",
+            true,
+            ACTOR_REPLY_LIMIT,
+            dot_agent_deck::roles_cli::run_send(&client, &identity, address, text),
+        )
+        .await,
+    )
 }
 
 #[tokio::main]
@@ -5169,6 +5558,10 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
         }
         Ok(dot_agent_deck::daemon_stop::StopOutcome::ForceKilled { pid }) => {
             println!("daemon force-killed via SIGKILL (pid {pid})");
+            ExitCode::SUCCESS
+        }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
+            println!("the deck accepted the stop");
             ExitCode::SUCCESS
         }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
@@ -5219,6 +5612,10 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
             println!(
                 "daemon force-killed via SIGKILL (pid {pid}); next invocation will spawn a fresh daemon"
             );
+            ExitCode::SUCCESS
+        }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
+            println!("the deck accepted the stop");
             ExitCode::SUCCESS
         }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
@@ -5385,7 +5782,23 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
         ScheduleAction::RunNow { name } => {
             use dot_agent_deck::daemon_client::RunNowOutcome;
             let client = DaemonClient::new(client_attach_socket_path());
-            return match client.run_now(name).await {
+            // Review S3: bounded from a Substrate actor, as its other
+            // requests to the deck are.
+            let ran = match unanswered_in_actor(
+                "schedule run-now",
+                true,
+                ACTOR_REPLY_LIMIT,
+                client.run_now(name),
+            )
+            .await
+            {
+                Ok(ran) => ran,
+                Err(stderr) => {
+                    eprint!("{stderr}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match ran {
                 // PRD #127 C5: report skipped distinctly (still exit 0 — the
                 // task is registered and the request succeeded).
                 Ok(RunNowOutcome::Started) => {
@@ -5404,7 +5817,21 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
         }
         ScheduleAction::Reload => {
             let client = DaemonClient::new(client_attach_socket_path());
-            return match client.reload_schedules().await {
+            let reloaded = match unanswered_in_actor(
+                "schedule reload",
+                true,
+                ACTOR_REPLY_LIMIT,
+                client.reload_schedules(),
+            )
+            .await
+            {
+                Ok(reloaded) => reloaded,
+                Err(stderr) => {
+                    eprint!("{stderr}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match reloaded {
                 Ok(names) => {
                     println!("reloaded; registered: {}", names.join(", "));
                     ExitCode::SUCCESS
@@ -5416,6 +5843,16 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             };
         }
         ScheduleAction::List => {
+            // Review S3: the actor's own schedules file is not the deck's;
+            // listing it would answer "No schedules." about the wrong machine.
+            if dot_agent_deck::agent_link::in_agent_host() {
+                eprintln!(
+                    "Error: this agent runs in a Substrate actor, and schedules are kept on the \
+                     deck's machine: they cannot be listed from here. Ask the person running the \
+                     deck, or run `dot-agent-deck schedule list` there."
+                );
+                return ExitCode::FAILURE;
+            }
             let loaded = LoadedSchedules::load();
             for err in &loaded.errors {
                 eprintln!("warning: skipped malformed entry: {}", err.message);
@@ -5431,6 +5868,18 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         _ => {}
+    }
+
+    // PRD #2662 M3: a schedule is the deck's, kept on the deck's machine; an
+    // agent in a Substrate actor would only write a file in its own actor,
+    // which no deck reads. Refused before anything is read or written.
+    if dot_agent_deck::agent_link::in_agent_host() {
+        eprintln!(
+            "Error: this agent runs in a Substrate actor, and schedules are kept on the deck's \
+             machine: a schedule cannot be added, changed or removed from here. Ask the person \
+             running the deck to do it."
+        );
+        return ExitCode::FAILURE;
     }
 
     // Mutating subcommands: load → apply → atomic write → reload trigger.

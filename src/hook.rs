@@ -987,14 +987,7 @@ fn send_lines_and_drain(lines: &str) -> Option<()> {
     stream.write_all(format!("{lines}\n").as_bytes()).ok()?;
     stream.flush().ok()?;
     stream.shutdown_write().ok()?;
-    let deadline = std::time::Instant::now() + SIGNAL_ACK_TIMEOUT;
-    let mut buf = [0u8; 1024];
-    while std::time::Instant::now() < deadline {
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-    }
+    read_until_closed_within(&mut stream, SIGNAL_ACK_TIMEOUT);
     Some(())
 }
 
@@ -4007,6 +4000,13 @@ pub fn send_and_await_signal_ack(json: &str) -> SocketReply {
     request_from_socket_inner(json, Some(SIGNAL_ACK_TIMEOUT))
 }
 
+/// Send one line to the deck's hook socket, from a process that exits once it
+/// has sent it: the `hook` subcommand and `agent-event`. `None` when it could
+/// not be written. Inside an agent host ([`crate::agent_link::in_agent_host`]),
+/// once it was written the process stays until the host closes the connection
+/// ([`wait_until_closed`]), so it is still there when the host checks who sent
+/// it; on the daemon's machine it returns at once, as it always has. A sender
+/// that outlives the send uses [`send_to_socket_unwaited`].
 pub fn send_to_socket(json: &str) -> Option<()> {
     send_to_socket_at(&client_socket_path(), json)
 }
@@ -4016,12 +4016,91 @@ pub fn send_to_socket(json: &str) -> Option<()> {
 /// at this path" by passing a temp-dir path directly, instead of mutating the
 /// process-global `DOT_AGENT_DECK_SOCKET` env var that production
 /// `client_socket_path()` reads.
-fn send_to_socket_at(path: &std::path::Path, json: &str) -> Option<()> {
+pub(crate) fn send_to_socket_at(path: &std::path::Path, json: &str) -> Option<()> {
+    let mut stream = write_to_socket_at(path, json)?;
+    #[cfg(unix)]
+    if crate::agent_link::in_agent_host() {
+        let _ = wait_until_closed(&mut stream);
+    }
+    #[cfg(not(unix))]
+    let _ = &mut stream;
+    Some(())
+}
+
+/// [`send_to_socket`] for a sender that outlives the send — the wrapper's tee
+/// threads, which must not wait on the deck — so nothing is gained by waiting
+/// for the other end to close: the wrapper is still there whenever it checks.
+pub fn send_to_socket_unwaited(json: &str) -> Option<()> {
+    write_to_socket_at(&client_socket_path(), json).map(drop)
+}
+
+/// Connect to `path` and write `json` as one line, with no bound on either
+/// ([`send_to_socket_bounded`] says why).
+fn write_to_socket_at(
+    path: &std::path::Path,
+    json: &str,
+) -> Option<crate::platform::ipc::IpcClient> {
     let mut stream = crate::platform::ipc::IpcClient::connect(path).ok()?;
     let msg = format!("{json}\n");
     stream.write_all(msg.as_bytes()).ok()?;
     stream.flush().ok()?;
+    Some(stream)
+}
+
+/// Half-close `stream` and read whatever comes back until the other end
+/// closes, within [`SIGNAL_ACK_TIMEOUT`]. PRD #2662 M3: the agent host checks
+/// a hook connection's peer — that it descends from the running generation's
+/// leader, and its ancestry — from the process table, on a task of its own
+/// after `accept`. A hook process that wrote, closed and was reaped by its
+/// parent before that check has no ancestry left to read, so it was refused
+/// and its hook lost (`substrate/host/014`). Waiting here keeps it there until
+/// the host has checked it and closed: with no daemon attached the host closes
+/// as soon as it has read the line, and otherwise once the daemon has handled
+/// it. Only a sender inside an agent host waits, so a wedged daemon on the
+/// daemon's own machine costs a hook nothing it did not cost before.
+///
+/// Unix only: a Windows named pipe has no half-close
+/// (`IpcClient::shutdown_write` does nothing there), so the deck would never
+/// see the end of the line and this would wait out the whole bound.
+#[cfg(unix)]
+fn wait_until_closed(stream: &mut crate::platform::ipc::IpcClient) -> Option<()> {
+    wait_until_closed_within(stream, SIGNAL_ACK_TIMEOUT)
+}
+
+/// [`wait_until_closed`] within `bound`.
+#[cfg(unix)]
+fn wait_until_closed_within(
+    stream: &mut crate::platform::ipc::IpcClient,
+    bound: std::time::Duration,
+) -> Option<()> {
+    stream.shutdown_write().ok()?;
+    read_until_closed_within(stream, bound);
     Some(())
+}
+
+/// Read and drop whatever `stream` sends until the other end closes, within
+/// `bound` in all. Review R4-2: each read waits only for what is left of the
+/// bound, so a peer that sends a few bytes just before the end and then
+/// neither sends more nor closes cannot stretch the wait to twice it.
+fn read_until_closed_within(
+    stream: &mut crate::platform::ipc::IpcClient,
+    bound: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + bound;
+    let mut buf = [0u8; 1024];
+    while let Some(left) = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|left| !left.is_zero())
+    {
+        // A read that could not be bounded is not one to make.
+        if stream.set_timeouts(left).is_err() {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Issue #243 audit F3: [`send_to_socket`] with every blocking step bounded by
@@ -4676,6 +4755,36 @@ fn is_transient_read_error(err: &std::io::Error, deadline: Option<std::time::Ins
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// Scenario: A hook sent from inside an agent host waits for the other end to close its connection, within a bound. The other end sends a few bytes just before the bound runs out and then neither sends more nor closes; the hook stops waiting when the bound runs out, not a whole bound later.
+    #[cfg(unix)]
+    #[spec("substrate/host/017")]
+    #[test]
+    fn host_017_a_hook_waits_no_longer_than_its_bound_for_the_close() {
+        use std::io::Write as _;
+        let bound = std::time::Duration::from_millis(1000);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hook.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let _ = conn.write_all(b"x");
+            // Neither more bytes nor a close until the test is done.
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+        });
+        let mut stream = crate::platform::ipc::IpcClient::connect(&path).unwrap();
+        let started = std::time::Instant::now();
+        assert!(wait_until_closed_within(&mut stream, bound).is_some());
+        let waited = started.elapsed();
+        let _ = release_tx.send(());
+        peer.join().unwrap();
+        assert!(
+            waited < bound + std::time::Duration::from_millis(400),
+            "waited {waited:?} for a {bound:?} bound"
+        );
+    }
 
     /// PRD #211: a captured Antigravity hook payload.
     fn agy(name: &str) -> String {

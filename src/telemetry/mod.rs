@@ -80,7 +80,7 @@ pub mod span;
 pub mod tracker;
 
 pub use config::{Protocol, TelemetryConfig};
-pub use exporter::{DispatchNaming, PreparedRun, Telemetry};
+pub use exporter::{AgentHost, DispatchNaming, PreparedRun, Telemetry};
 pub use tracker::{EndReason, OrchestrationInfo, RunStart, RunTracker};
 
 use std::sync::Arc;
@@ -330,7 +330,17 @@ fn prepare_run_for_spawn(
     );
     // PRD #1889: the work this attempt serves, decided by the spawn path.
     start.work_id = opts.work_id.as_ref().map(ToString::to_string);
-    let run = telemetry.prepare_run(start, &opts.env, opts.cwd.map(std::path::PathBuf::from))?;
+    let host = if opts.placement.is_remote() {
+        AgentHost::Remote
+    } else {
+        AgentHost::Daemon
+    };
+    let run = telemetry.prepare_run_on(
+        start,
+        &opts.env,
+        opts.cwd.map(std::path::PathBuf::from),
+        host,
+    )?;
     opts.env.extend(run.env.iter().cloned());
     Some(run)
 }

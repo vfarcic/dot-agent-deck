@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tty
 import uuid
+import threading
+import time
 
 root, deck = pathlib.Path(sys.argv[1]), sys.argv[2]
 pane = os.environ["DOT_AGENT_DECK_PANE_ID"]
@@ -133,6 +135,53 @@ def connected(request, endpoint):
     return stream
 
 
+def mail_proxy(phase):
+    """Pause real receipt traffic at a handover boundary, without forging it."""
+    endpoint = pathlib.Path(os.environ["DOT_AGENT_DECK_SOCKET"]).with_name("m-" + phase[0])
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(endpoint))
+    listener.listen(1)
+
+    def serve():
+        front, _ = listener.accept()
+        back = socket.socket(socket.AF_UNIX)
+        back.connect(os.environ["DOT_AGENT_DECK_SOCKET"])
+
+        def forward(source, destination, returning):
+            try:
+                for line in source.makefile("rb"):
+                    value = json.loads(line)
+                    if returning:
+                        write_json("mail-answer", {"refused": value.get("refused"),
+                                                   "error": value.get("error"),
+                                                   "registered": bool(value.get("registered"))})
+                    at_boundary = ((phase == "grant" and returning and value.get("grant"))
+                                   or (phase == "commit" and not returning and value.get("committed")))
+                    if at_boundary:
+                        write_json("boundary", {"phase": phase})
+                        release = root / ("release-" + pane)
+                        deadline = time.monotonic() + 20
+                        while not release.exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        # Deliberately lose the connection at this actual
+                        # protocol boundary, never synthesize an ACK/receipt.
+                        return
+                    destination.sendall(line)
+            finally:
+                for stream in (front, back):
+                    try:
+                        stream.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        threading.Thread(target=forward, args=(front, back, False), daemon=True).start()
+        forward(back, front, True)
+        listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return str(endpoint)
+
+
 if len(sys.argv) > 3 and sys.argv[3] == "person-handoff":
     print(json.dumps(raw(json.loads(sys.argv[4]))))
     sys.exit(0)
@@ -142,14 +191,21 @@ if not os.environ.get("CONTROL_PLANE_NO_HOOK"):
     hook("UserPromptSubmit", prompt="CONTROL-PLANE-PRIVATE-PROMPT-1886")
 write_json("ready", {"agent": os.environ["DOT_AGENT_DECK_AGENT_ID"],
                      "pane": pane, "pid": os.getpid(),
+                     "host_pid": os.getppid(),
+                     "capability": os.environ.get("DOT_AGENT_DECK_PANE_CAPABILITY"),
                      "session": session, "argv": sys.argv[3:],
                      "attach": os.environ.get("DOT_AGENT_DECK_ATTACH_SOCKET")})
 tty.setraw(0)
-print("CONTROL-PLANE-READY\r", flush=True)
+print("CONTROL-PLANE-READY:" + os.environ["DOT_AGENT_DECK_AGENT_ID"] + "\r", flush=True)
 
 
 request_path = root / ("request-" + pane + ".json")
+running = None
 while True:
+    if running is not None and running.poll() is not None:
+        stdout, stderr = running.communicate()
+        write_json("reply", {"code": running.returncode, "stdout": stdout, "stderr": stderr})
+        running = None
     if request_path.is_file():
         request = json.loads(request_path.read_text())
         request_path.unlink()
@@ -190,7 +246,29 @@ while True:
                     env["DOT_AGENT_DECK_ATTACH_SOCKET"] = request["endpoint"]
                 if request.get("stop_hello"):
                     env["DOT_AGENT_DECK_E2E_STOP_HELLO"] = request["stop_hello"]
+                env.update(request.get("env", {}))
+                if "task_content" in request:
+                    task_file = pathlib.Path(os.environ["HOME"]) / "actor-report.md"
+                    task_file.write_text(request["task_content"])
+                    request["args"] = [str(task_file) if arg == "@actor-task" else arg
+                                       for arg in request["args"]]
+                if request.get("mail_proxy"):
+                    env["DOT_AGENT_DECK_SOCKET"] = mail_proxy(request["mail_proxy"])
+                if request.get("async"):
+                    # A native waiter must keep running while the parent can
+                    # capture any terminal input and answer other probes.
+                    assert running is None
+                    running = subprocess.Popen([deck] + request["args"], env=env,
+                                               cwd=request.get("cwd"), stdin=subprocess.PIPE,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                               text=True)
+                    running.stdin.write(request.get("stdin", ""))
+                    running.stdin.close()
+                    running.stdin = None
+                    write_json("child", {"pid": running.pid})
+                    continue
                 cli = subprocess.run([deck] + request["args"], env=env,
+                                     cwd=request.get("cwd"), input=request.get("stdin"),
                                      capture_output=True, text=True, timeout=45)
                 result = {"code": cli.returncode, "stdout": cli.stdout, "stderr": cli.stderr}
                 # PTY-attached tests assert the actual visible result too.

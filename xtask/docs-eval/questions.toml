@@ -919,3 +919,39 @@ all = ["pmset", "sleep 0"]
 any = []
 none = []
 regex = ['\bpmset\b.{0,30}\bsleep\s+0\b']
+
+[[question]]
+id = "substrate-01"
+page = "substrate"
+question = "Which dot-agent-deck command checks whether my deck can reach the Agent Substrate cluster it is configured for?"
+all = ["dot-agent-deck substrate test"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "substrate-02"
+page = "substrate"
+question = "In the dot-agent-deck TUI, which key on the dashboard opens the Substrate connection settings?"
+all = []
+any = []
+none = []
+regex = ['(^|[^a-z]),([^a-z]|$)|\bcomma\b']
+
+[[question]]
+id = "substrate-credentials-01"
+page = "substrate-credentials"
+question = "Which dot-agent-deck setting names the Kubernetes Secret that holds the OpenAI API key for Codex agents running in Agent Substrate?"
+all = ["openai_key_secret"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "substrate-credentials-02"
+page = "substrate-credentials"
+question = "Which dot-agent-deck command lets an agent running in Agent Substrate reach a site its network blocked, for every agent on the deck?"
+all = ["dot-agent-deck substrate allow", "--deck"]
+any = []
+none = []
+regex = []

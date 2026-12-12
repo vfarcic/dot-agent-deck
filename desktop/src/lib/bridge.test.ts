@@ -180,6 +180,254 @@ describe("TauriDeckBridge", () => {
     expect(invoke).toHaveBeenCalledWith("desktop_terminal_detach", { sessionId: "session-7" });
   });
 
+  /** Scenario: show agent-1's terminal, then agent-2's, then agent-1's again (PRD #2662 M4, substrate/sleep/012). The terminal left on screen stays attached but is told to the daemon as hidden, so its agent may sleep; showing it again tells the daemon it is shown, which wakes it; a fresh attach needs no such call. */
+  it("tells the daemon which attached terminals are on screen", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      return { ok: true };
+    });
+    const shownCalls = () => invoke.mock.calls.filter(([command]) => command === "desktop_terminal_set_shown").map(([, args]) => args);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+
+    await bridge.setShownTerminals([on("agent-1")]);
+    expect(shownCalls()).toEqual([]);
+    await bridge.setShownTerminals([on("agent-2")]);
+    expect(shownCalls()).toEqual([{ sessionId: "session-agent-1", shown: false }]);
+    await bridge.setShownTerminals([on("agent-1")]);
+    expect(shownCalls()).toEqual([
+      { sessionId: "session-agent-1", shown: false },
+      { sessionId: "session-agent-2", shown: false },
+      { sessionId: "session-agent-1", shown: true },
+    ]);
+    // Nothing shown flushes every warm terminal: detached, not hidden.
+    invoke.mockClear();
+    await bridge.setShownTerminals([]);
+    expect(shownCalls()).toEqual([]);
+    expect(invoke).toHaveBeenCalledWith("desktop_terminal_detach", { sessionId: "session-agent-1" });
+    await bridge.dispose();
+  });
+
+  /** Scenario: show agent-1's terminal and, while its attach is still on its way, show agent-2's instead (PRD #2662 M4, substrate/sleep/012, review R5-6). Once agent-1's attach completes, the daemon is told its terminal is hidden, so a terminal that went warm mid-attach does not keep its agent awake. */
+  it("tells the daemon a terminal that went warm while attaching is hidden", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    let finishFirst: (() => void) | undefined;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        const result = { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+        if (agentId === "agent-1") {
+          return new Promise((resolve) => {
+            finishFirst = () => resolve(result);
+          });
+        }
+        return result;
+      }
+      return { ok: true };
+    });
+    const shownCalls = () => invoke.mock.calls.filter(([command]) => command === "desktop_terminal_set_shown").map(([, args]) => args);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+
+    const first = bridge.setShownTerminals([on("agent-1")]);
+    await vi.waitFor(() => expect(finishFirst).toBeDefined());
+    await bridge.setShownTerminals([on("agent-2")]);
+    expect(shownCalls()).toEqual([]);
+    finishFirst?.();
+    await first;
+    await vi.waitFor(() => expect(shownCalls()).toEqual([{ sessionId: "session-agent-1", shown: false }]));
+    await bridge.dispose();
+  });
+
+  /** Scenario: show agent-1's terminal, switch to agent-2 and straight back to agent-1 while the daemon is still answering the hide (PRD #2662 M4, Qodo finding 12). The show is sent only once the hide is answered, so the daemon ends with agent-1's terminal shown rather than hidden. */
+  it("sends one terminal's hide and show in order, the latest last", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    // What the daemon last recorded per session, as each call lands.
+    const recorded = new Map<string, boolean>();
+    const held: Array<() => void> = [];
+    let holdNext = false;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown") {
+        const land = () => recorded.set(String(args?.sessionId), Boolean(args?.shown));
+        if (holdNext) {
+          holdNext = false;
+          return new Promise((resolve) => held.push(() => { land(); resolve({ ok: true }); }));
+        }
+        land();
+      }
+      return { ok: true };
+    });
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+
+    holdNext = true;
+    const away = bridge.setShownTerminals([on("agent-2")]);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const back = bridge.setShownTerminals([on("agent-1")]);
+    await Promise.resolve();
+    held.shift()?.();
+    await away;
+    await back;
+    await vi.waitFor(() => expect(recorded.get("session-agent-1")).toBe(true));
+    const sent = invoke.mock.calls.filter(([command, args]) => command === "desktop_terminal_set_shown" && args.sessionId === "session-agent-1").map(([, args]) => args.shown);
+    expect(sent).toEqual([false, true]);
+    await bridge.dispose();
+  });
+
+  /** Scenario: switch away from agent-1's terminal and back, and the call telling the daemon it is shown again fails once (PRD #2662 M4, Qodo finding 11). With nothing else happening on screen, the desktop app sends it again shortly and the daemon records the terminal as shown. */
+  it("sends a failed shown update again without another switch", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    let failShow = 1;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown" && args?.shown === true && failShow > 0) {
+        failShow -= 1;
+        throw new Error("the daemon did not answer");
+      }
+      return { ok: true };
+    });
+    const shownCalls = () => invoke.mock.calls.filter(([command]) => command === "desktop_terminal_set_shown").map(([, args]) => args);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+    await bridge.setShownTerminals([on("agent-2")]);
+    await bridge.setShownTerminals([on("agent-1")]);
+    await vi.waitFor(
+      () => expect(shownCalls().filter((args) => args.sessionId === "session-agent-1" && args.shown === true)).toHaveLength(2),
+      { timeout: 3000 },
+    );
+    await bridge.dispose();
+  });
+
+  /** Scenario: switch away from agent-1's terminal while the daemon keeps failing the call that hides it, so the desktop app is waiting out a growing backoff before trying the hide again; then switch back to agent-1 (review R8-5). The show is sent at once rather than after the backoff, and switching back resolves without waiting it out. */
+  it("sends a show at once when it arrives during a failed hide's backoff", async () => {
+    const { TauriDeckBridge, SHOWN_RETRY_FIRST_MS } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown" && args?.sessionId === "session-agent-1" && args?.shown === false) {
+        throw new Error("the daemon did not answer");
+      }
+      return { ok: true };
+    });
+    const agentOneCalls = () => invoke.mock.calls.filter(([command, args]) => command === "desktop_terminal_set_shown" && args.sessionId === "session-agent-1").map(([, args]) => args.shown);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+    await bridge.setShownTerminals([on("agent-2")]);
+    // Three failed hides: the worker now waits 4 × the first wait.
+    await vi.waitFor(() => expect(agentOneCalls().filter((shown) => shown === false)).toHaveLength(3), { timeout: 5000 });
+    const asked = Date.now();
+    await bridge.setShownTerminals([on("agent-1")]);
+    const took = Date.now() - asked;
+    expect(agentOneCalls().at(-1)).toBe(true);
+    expect(took).toBeLessThan(SHOWN_RETRY_FIRST_MS * 2);
+    await bridge.dispose();
+  });
+
+  /** Scenario: switch away from agent-1's terminal and the daemon never answers the hide, then switch back to agent-1 while the hide is still waiting (Qodo finding 4883751554). The hide gives up at its deadline, and the show is sent straight after it rather than after a retry wait, so agent-1's terminal ends shown. */
+  it("sends a show at once when the hide before it timed out", async () => {
+    const { TauriDeckBridge, SHOWN_RETRY_FIRST_MS } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    let timeOutHide: (() => void) | undefined;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown" && args?.sessionId === "session-agent-1" && args?.shown === false) {
+        // No reply from the daemon: the Rust side gives up at its deadline.
+        return new Promise((_resolve, reject) => {
+          timeOutHide = () => reject(new Error("the deck did not answer the visibility update in time"));
+        });
+      }
+      return { ok: true };
+    });
+    const agentOneCalls = () => invoke.mock.calls.filter(([command, args]) => command === "desktop_terminal_set_shown" && args.sessionId === "session-agent-1").map(([, args]) => args.shown);
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+    const away = bridge.setShownTerminals([on("agent-2")]);
+    await vi.waitFor(() => expect(timeOutHide).toBeDefined());
+    const back = bridge.setShownTerminals([on("agent-1")]);
+    await Promise.resolve();
+    expect(agentOneCalls()).toEqual([false]);
+    timeOutHide?.();
+    await vi.waitFor(() => expect(agentOneCalls()).toEqual([false, true]), { timeout: SHOWN_RETRY_FIRST_MS / 2, interval: 5 });
+    await away;
+    await back;
+    await bridge.dispose();
+  });
+
+  /** Scenario: switch away from agent-1's terminal while the daemon has not yet answered the hide, then close the deck window so its terminals are let go, and the hide then fails (review R9-3). Nothing is left waiting to try the hide again for a terminal that is gone. */
+  it("arms no retry for a failed shown update whose terminal was let go meanwhile", async () => {
+    const { TauriDeckBridge, SHOWN_RETRY_FIRST_MS } = await import("./bridge");
+    const two = structuredClone(snapshot);
+    two.agents.push({ ...structuredClone(snapshot.agents[0]), id: "agent-2", paneId: "pane-2", displayName: "Reviewer" });
+    let failHide: (() => void) | undefined;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "desktop_bootstrap") return two;
+      if (command === "desktop_terminal_attach") {
+        const agentId = String(args?.agentId);
+        return { sessionId: `session-${agentId}`, agentId, generation: 1, reused: false };
+      }
+      if (command === "desktop_terminal_set_shown" && args?.sessionId === "session-agent-1" && args?.shown === false) {
+        return new Promise((_resolve, reject) => {
+          failHide = () => reject(new Error("the deck did not answer the visibility update in time"));
+        });
+      }
+      return { ok: true };
+    });
+    const bridge = new TauriDeckBridge();
+    const updates = () => (bridge as unknown as { shownUpdates: Map<string, unknown> }).shownUpdates;
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    await bridge.setShownTerminals([on("agent-1")]);
+    const away = bridge.setShownTerminals([on("agent-2")]);
+    await vi.waitFor(() => expect(failHide).toBeDefined());
+    await bridge.dispose();
+    failHide?.();
+    await away;
+    await vi.waitFor(() => expect(updates().size).toBe(0), { timeout: SHOWN_RETRY_FIRST_MS / 2, interval: 5 });
+  });
+
   // Issue #953's driver tier caught this in the real window: typing
   // `echo dad-driver-…` reached bash as `echo dadd-river-…`. Every keystroke is
   // its own `desktop_terminal_write` command, and Tauri runs each async command

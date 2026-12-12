@@ -225,6 +225,16 @@ export const FORM_MOVED_ON = "The New agent form moved on while that was being w
 /** The chip is not in the Mode row any more. */
 export const MODE_NOT_OFFERED = "That mode is not offered on this form any more, so the mode was not changed.";
 
+/** PRD #2662 M2 — where a plain agent runs, as the TUI form's Run in row offers it. */
+export type RunIn = "local" | "substrate";
+/** PRD #2662 M2 — the Run in row's chips, in the TUI's order and words. */
+export const RUN_IN_CHOICES: readonly { id: RunIn; label: string }[] = [
+  { id: "local", label: "Local" },
+  { id: "substrate", label: "Substrate" },
+];
+/** PRD #2662 M2 — a spoken Run in the form does not offer: a deck without Substrate, or a mode chosen. */
+export const RUN_IN_NOT_OFFERED = "This form does not offer Run in: the deck has no Substrate connection, or a Mode other than No mode is chosen.";
+
 /*
   PR #1451 round 3, change 4 — the two lists this dialog pages while voice is
   on. A directory row is one cell of a grid that fills the space the browser
@@ -410,6 +420,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [options, setOptions] = useState<NewAgentOptions>();
   const [optionsError, setOptionsError] = useState<string>();
   const [modeChoice, setModeChoice] = useState<ModeId>(NO_MODE.id);
+  /** PRD #2662 M2 — the Run in row's choice; read only while the row is shown. */
+  const [runIn, setRunIn] = useState<RunIn>("local");
   /**
    * A Mode page voice turned to since the Mode row last changed, with the row
    * it was turned on. Every reset of the mode drops it, even one back to the
@@ -520,6 +532,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
     setModeChoice(NO_MODE.id);
+    setRunIn("local");
     setModeTurn(undefined);
     setFormError(undefined);
     setFormCleanup(undefined);
@@ -962,6 +975,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setTarget({ path, displayPath });
     if (!nameTouched.current) setName(directoryLabel(path));
     setModeChoice(NO_MODE.id);
+    setRunIn("local");
     setModeTurn(undefined);
     pendingMode.current = restoring && restoring.mode !== NO_MODE.id ? restoring.mode : undefined;
     setOrchestrations(undefined);
@@ -1197,6 +1211,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     selectMode(chip.id);
     return undefined;
   };
+  /** PRD #2662 M2 — the Run in row by voice: the chip's own click. */
+  const voiceRunIn = (place: RunIn) => (dispatch: VoiceDispatchTarget): string | undefined => {
+    const refused = formMovedOn(dispatch);
+    if (refused !== undefined) return refused;
+    if (!runInShown) return RUN_IN_NOT_OFFERED;
+    setRunIn(place);
+    return undefined;
+  };
   const voiceChooseAgentType = (dispatch: VoiceDispatchTarget): string | undefined => {
     const refused = formMovedOn(dispatch);
     if (refused !== undefined) return refused;
@@ -1310,6 +1332,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       chooseNewAgentType: voiceChooseAgentType,
       nameNewAgent: voiceNameNewAgent,
       setNewAgentCommand: voiceSetCommand,
+      runNewAgentInSubstrate: voiceRunIn("substrate"),
+      runNewAgentLocally: voiceRunIn("local"),
       startNewAgent: voiceStart,
       discardNewAgent: requestDiscard,
       instance: instanceId.current,
@@ -1359,6 +1383,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const orchestrationEnd = 1 + orchestrationChips.length;
   /** The chip in force — `No mode` whenever the chosen one is not (or no longer) offered. */
   const mode: ModeId = modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : NO_MODE.id;
+  /*
+    PRD #2662 M2 — the Run in row, as the TUI form shows it: only when the deck
+    offers Substrate (its daemon advertises it and its settings are complete)
+    and the Mode is No mode, since an authoring agent or an orchestration in
+    Substrate is a later milestone.
+  */
+  const runInShown = options?.kind === "deck" && options.substrate === true && mode === NO_MODE.id;
+  const placedIn: RunIn = runInShown ? runIn : "local";
   const selectedOrchestration: DaemonOrchestration | undefined = orchestrationChips.find((chip) => chip.id === mode)?.orchestration;
   const authoringKind: AuthoringKind | undefined = AUTHORING_MODES.find((candidate) => candidate.kind === mode)?.kind;
   const defaultCommand = options?.kind === "deck" ? options.defaultCommand : undefined;
@@ -1625,6 +1657,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         ...(startCommand.trim() ? { command: startCommand } : {}),
         ...(agentName ? { displayName: agentName } : {}),
         ...(authoringKind ? { authoringKind } : {}),
+        ...(placedIn === "substrate" ? { runsIn: "substrate" as const } : {}),
       });
       // PRD #211: a start the deck accepted counts towards the Antigravity
       // notice when it starts Antigravity — the crate decides that from the
@@ -2228,6 +2261,27 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
+      {/* PRD #2662 M2 — the TUI form's Run in row, after Command, in its words. */}
+      {runInShown && (
+        <div className="new-agent-field">
+          <span id={`${titleId}-run-in`}>Run in</span>
+          <div className="new-agent-chips" role="group" aria-labelledby={`${titleId}-run-in`} data-testid="new-agent-run-in">
+            {RUN_IN_CHOICES.map((choice) => (
+              <button
+                key={choice.id}
+                type="button"
+                className={`new-agent-chip${choice.id === runIn ? " is-active" : ""}`}
+                aria-pressed={choice.id === runIn}
+                data-testid={`new-agent-run-in-${choice.id}`}
+                disabled={formDisabled}
+                onClick={() => setRunIn(choice.id)}
+              >
+                {choice.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {formCleanup && formCleanup.length > 0 && <CleanupWarning stops={formCleanup} testId="new-agent-cleanup-warning" className="new-agent-error new-agent-cleanup" />}
       {formError && <p className="new-agent-error" role="alert" data-testid="new-agent-error">{displayText(formError, DISPLAY_LIMITS.message)}</p>}
       {formError && displayText(formError, DISPLAY_LIMITS.detail) !== displayText(formError, DISPLAY_LIMITS.message) && (

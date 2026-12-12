@@ -21,7 +21,7 @@ import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } f
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
+import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type BlockedHostTarget, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -829,6 +829,11 @@ export function useDeckRuntime(): DeckRuntimeState {
       return refused;
     }
     : undefined), [bridge, interruptedWork]);
+  /* PRD #2662 M5a — allow a blocked host for one agent (bound to the process
+     that listed it) or, with `deck`, for every agent on its deck. */
+  const allowSubstrateHost = useMemo(() => (typeof bridge.allowSubstrateHost === "function"
+    ? (target: BlockedHostTarget & { host: string }, deck: boolean): Promise<string | undefined> => bridge.allowSubstrateHost!(target.deckId, target.host, deck ? undefined : { agentId: target.agentId, incarnation: target.incarnation })
+    : undefined), [bridge]);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
     ? (target: AgentCardTarget, actionId: string, options: CardActionOptions) => bridge.invokeCardAction!(target, actionId, options)
     : undefined), [bridge]);
@@ -881,6 +886,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(editCardCatalog ? { editCardCatalog } : {}),
     ...(interruptedWork ? { interruptedWork } : {}),
     ...(sendSavedTask ? { sendSavedTask } : {}),
+    ...(allowSubstrateHost ? { allowSubstrateHost } : {}),
     sendTerminalInput,
     resizeTerminal,
     previewWorktreeClose,
@@ -906,6 +912,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),
     testEndpoint,
+    ...(bridge.substrate ? { substrate: bridge.substrate } : {}),
     secretStatus,
     storeSecret,
     forgetSecret,

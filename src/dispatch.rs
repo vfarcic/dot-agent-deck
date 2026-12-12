@@ -3174,6 +3174,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 }],
             }),
         };
@@ -4226,6 +4229,9 @@ mod tests {
                 role_name: name.to_string(),
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
+                runs_in: Default::default(),
+                network: Vec::new(),
+                env_passthrough: Vec::new(),
             };
             let req = SpawnRequest {
                 work_id: None,
@@ -4247,6 +4253,9 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            runs_in: Default::default(),
+                            network: Vec::new(),
+                            env_passthrough: Vec::new(),
                         }],
                     }),
                 }),
@@ -4477,6 +4486,9 @@ mod tests {
                 role_name: name.to_string(),
                 command: "sleep 30".to_string(),
                 is_start_role: idx == 0,
+                runs_in: Default::default(),
+                network: Vec::new(),
+                env_passthrough: Vec::new(),
             };
             let resolved_target = if orchestration {
                 SpawnTarget::Orchestration {
@@ -4493,6 +4505,9 @@ mod tests {
                             description: None,
                             prompt_template: None,
                             clear: false,
+                            runs_in: Default::default(),
+                            network: Vec::new(),
+                            env_passthrough: Vec::new(),
                         }],
                     }),
                 }
@@ -5145,6 +5160,7 @@ mod tests {
         membership: Option<crate::agent_pty::TabMembership>,
     ) -> crate::agent_pty::AgentRecord {
         crate::agent_pty::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

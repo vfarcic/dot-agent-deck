@@ -754,6 +754,9 @@ pub(crate) mod tests {
                 "clear_dashboard_filter".to_string(),
                 "close".to_string(),
                 "open_settings".to_string(),
+                "open_substrate_settings".to_string(),
+                "test_substrate_connection".to_string(),
+                "set_agent_sleep".to_string(),
                 "add_daemon".to_string(),
                 "add_deck_with_agent".to_string(),
                 "show_host_metrics".to_string(),
@@ -768,6 +771,7 @@ pub(crate) mod tests {
                 "previous_interrupted_reports".to_string(),
                 "restore_interrupted".to_string(),
                 "send_saved_task".to_string(),
+                "allow_blocked_host".to_string(),
                 "switch_deck".to_string(),
                 "voice_off".to_string(),
                 "list_commands".to_string(),
@@ -803,6 +807,8 @@ pub(crate) mod tests {
                 "choose_deck".to_string(),
                 "start_new_agent".to_string(),
                 "discard_new_agent".to_string(),
+                "run_new_agent_in_substrate".to_string(),
+                "run_new_agent_locally".to_string(),
                 "approve_project_commands".to_string(),
                 "keep_deck_stop_to_me".to_string(),
                 "let_agents_stop_deck".to_string(),
@@ -887,6 +893,9 @@ pub(crate) mod tests {
                 "agent_type".to_string(),
                 "daemon".to_string(),
                 "text".to_string(),
+                // PRD #2662 M4: `set_agent_sleep`'s `delay`, below the
+                // Substrate settings rows.
+                "delay".to_string(),
                 "deck".to_string(),
                 // PRD #1790 stage 2: the interrupted work rows' `item`, below
                 // the Host and counters rows.

@@ -635,6 +635,12 @@ reason = "New agent: picks the mode; voice picks it with `choose_mode`."
 
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"
+handler = "onClick"
+code = "() => setRunIn(choice.id)"
+reason = "New agent: picks where the agent runs (PRD #2662); voice picks it with `run_new_agent_in_substrate` and `run_new_agent_locally`."
+
+[[site]]
+file = "desktop/src/components/NewAgentDialog.tsx"
 handler = "onChange"
 code = "(event) => { nameTouched.current = true; setName(event.target.value); }"
 reason = "New agent: typing the name; voice names the agent with `name_new_agent`."
@@ -776,6 +782,32 @@ file = "desktop/src/components/SettingsSheet.tsx"
 handler = "onClick"
 code = "() => setActiveId(section.id)"
 reason = "Settings section tab (Appearance, Voice, GitHub…): in-sheet navigation once `open_settings` has opened it; no row selects a section."
+
+# --- desktop/src/components/SubstratePanel.tsx ---
+
+[[site]]
+file = "desktop/src/components/SubstratePanel.tsx"
+handler = "onChange"
+code = "(event) => setDeckId(event.target.value)"
+reason = "The Substrate section's Deck picker, shown when the app lists several decks: it chooses which deck's settings the section shows. Voice already acts on the deck it has selected, and Open Substrate settings opens this section for it; picking a deck by spoken name inside a settings form is not a separate capability."
+
+[[site]]
+file = "desktop/src/components/SubstratePanel.tsx"
+handler = "onSubmit"
+code = "(event) => { event.preventDefault(); save(); }"
+reason = "Saves the free-text value typed into a Substrate setting's edit field. The edit is kept off voice by `editSubstrateSetting`'s no_voice reason: addresses, paths and image references are mangled by transcription, and a misheard value would be saved into the daemon's settings."
+
+[[site]]
+file = "desktop/src/components/SubstratePanel.tsx"
+handler = "onChange"
+code = "(event) => setEdit({ ...editing, value: event.target.value, refusal: undefined })"
+reason = "A keystroke into a Substrate setting's edit field: a field edit inside a form, not a capability."
+
+[[site]]
+file = "desktop/src/components/SubstratePanel.tsx"
+handler = "onClick"
+code = "() => setEdit(undefined)"
+reason = "Cancel on a Substrate setting's edit field: dismisses the edit in progress without saving, not a capability."
 
 # --- desktop/src/components/UpgradeDialog.tsx ---
 
@@ -1104,3 +1136,9 @@ file = "desktop/src/components/UpgradeAllDialog.tsx"
 handler = "onClick"
 code = "onClose"
 reason = "Upgrade all results Close: a dismissal."
+
+[[site]]
+file = "desktop/src/components/BlockedHostsDialog.tsx"
+handler = "onChange"
+code = "() => setSelected(host.host)"
+reason = "PRD #2662 M5a: picks which listed host the list's allow buttons act on, inside the blocked hosts list; it allows nothing. Voice allows a host only when the agent has exactly one, since host names are not dictated, so there is nothing for voice to pick"

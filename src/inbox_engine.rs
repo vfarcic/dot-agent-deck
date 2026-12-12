@@ -594,13 +594,23 @@ pub(super) fn generation_mut<'a>(
         // may have run before the generation's first registration.
         let mut model = AttemptModel::new(limits, 1);
         model.turn(Instant::now(), turn);
+        let evidence = Arc::new(Evidence {
+            store: Mutex::new(EvidenceStore::default()),
+            scanner: Mutex::new(scanner),
+        });
+        // PRD #2662 M3 (audit H2): a generation on an agent host checks the
+        // records its host relays against this store before writing them.
+        if let Some(mirror) = spool.as_ref().and_then(|spool| spool.mirror()) {
+            let weak = Arc::downgrade(&evidence);
+            mirror.evidence(Arc::new(move |body| match weak.upgrade() {
+                Some(evidence) => evidence.store().check(body),
+                None => crate::inbox_receipt::Admission::NotIssued,
+            }));
+        }
         Gen {
             model,
             spool,
-            evidence: Arc::new(Evidence {
-                store: Mutex::new(EvidenceStore::default()),
-                scanner: Mutex::new(scanner),
-            }),
+            evidence,
             links: HashMap::new(),
             degraded,
             paused: false,
@@ -899,10 +909,16 @@ fn render_for(
     render_marked(message, within, marked, attempt)
 }
 
+/// How often a hand-out holding a long message for its copy looks again
+/// whether the agent host said the copy is written (review Q9).
+const COPY_POLL: Duration = Duration::from_millis(50);
+
 /// T1 for each candidate that fits `budget`, bound to `rx`. Returns the
 /// rendered hand-outs, each with its attempt and caps. A `one_shot`
 /// receiver's blocks name their attempt in the opener (`delivery A.e`,
-/// part 2 §1.1), measured with it before issue.
+/// part 2 §1.1), measured with it before issue. With `hold_copies`, a long
+/// message whose copy is still on its way to an agent host waits for it
+/// (review Q9); a fetch, which cannot wait, takes it without the copy.
 #[allow(clippy::too_many_arguments)]
 fn issue_to(
     st: &mut HubState,
@@ -912,6 +928,7 @@ fn issue_to(
     budget: Option<InboxBudget>,
     consumer: Consumer,
     one_shot: bool,
+    hold_copies: bool,
     now: Instant,
 ) -> Vec<InboxDelivery> {
     let mut out = Vec::new();
@@ -926,10 +943,37 @@ fn issue_to(
         .get(key)
         .and_then(|generation| generation.links.get(&rx))
         .is_some_and(|link| link.verbatim && link.kind == LinkKind::Stream);
+    let remote = crate::agent_link::mail::on_agent_host(&key.0, &key.1);
     for id in ids.iter().take(crate::inbox_prompt::MAX_IDS) {
-        let Some(message) = st.inbox.get(id, &key.0).cloned() else {
+        let Some(mut message) = st.inbox.get(id, &key.0).cloned() else {
             continue;
         };
+        // PRD #2662 M3: the file a long body was saved to is on this machine,
+        // which an agent on an agent host cannot read. Its host keeps a copy
+        // in the agent's own home instead, sent ahead of this hand-over, and
+        // the hand-over names that once the host said it wrote it (review
+        // Q9); with none, a hand-over too long for its receiver says how much
+        // did not fit. A pushed hand-over waits for the host's answer, a
+        // short while at most, holding this message and those after it so
+        // they keep their order; the ticker hands them out again.
+        if remote && message.spill_path.is_some() {
+            let text = || match message.body_trust {
+                crate::inbox::BodyTrust::Trusted => message.body.to_string(),
+                crate::inbox::BodyTrust::Untrusted => {
+                    crate::state::frame_untrusted_report_for_file(&message.body)
+                }
+            };
+            use crate::agent_link::mail::CopyName;
+            message.spill_path = match crate::agent_link::mail::copy_for(&key.0, &key.1, id, text) {
+                CopyName::Written(path) => Some(path),
+                CopyName::Pending { until } if hold_copies => {
+                    let poll = (now + COPY_POLL).min(until);
+                    st.copy_poll_at = Some(st.copy_poll_at.map_or(poll, |at| at.min(poll)));
+                    break;
+                }
+                CopyName::Pending { .. } | CopyName::Unnamed => None,
+            };
+        }
         let offer = matches!(message.kind, crate::inbox::MessageKind::Offer { .. });
         let Some(generation) = st.receipts.gens.get_mut(key) else {
             return out;
@@ -1067,7 +1111,7 @@ pub(super) fn dispatch(st: &mut HubState, key: &AgentKey, now: Instant, out: &mu
     } else {
         Consumer::Stream { conn_id }
     };
-    let batch = issue_to(st, key, rx, &ids, Some(budget), consumer, once, now);
+    let batch = issue_to(st, key, rx, &ids, Some(budget), consumer, once, true, now);
     if !batch.is_empty() {
         if once {
             spend(st, key, rx, conn_id, permit, batch, now);
@@ -1351,7 +1395,7 @@ pub(super) fn hook_fetch(
     {
         return Vec::new();
     }
-    let batch = issue_to(st, key, rx, &ids, budget, consumer, true, now);
+    let batch = issue_to(st, key, rx, &ids, budget, consumer, true, false, now);
     apply(st, key, now, out);
     batch
 }
@@ -1463,6 +1507,7 @@ pub(super) fn doorbell_fetch(
         &ids,
         budget,
         Consumer::Stream { conn_id },
+        false,
         false,
         now,
     );
@@ -1829,6 +1874,9 @@ pub(super) fn note_turn(st: &mut HubState, key: &AgentKey, seen: TurnSeen, now: 
 pub(super) struct Check {
     pub(super) key: AgentKey,
     pub(super) evidence: Arc<Evidence>,
+    /// PRD #2662 M3: the host's copy of the spool, when the generation runs
+    /// on an agent host ([`crate::inbox_receipt::SpoolMirror::covers`]).
+    pub(super) mirror: Option<Arc<dyn crate::inbox_receipt::SpoolMirror>>,
     /// The lapse candidates the spool lookup must clear.
     pub(super) candidates: Vec<LapseCheck>,
     /// The ended messages' fenced attempts the lookup must verify.
@@ -1849,6 +1897,10 @@ pub(super) fn lapse_checks(st: &HubState, now: Instant) -> Vec<Check> {
                 .then(|| Check {
                     key: key.clone(),
                     evidence: Arc::clone(&generation.evidence),
+                    mirror: generation
+                        .spool
+                        .as_ref()
+                        .and_then(|spool| spool.mirror().cloned()),
                     candidates,
                     verify,
                 })

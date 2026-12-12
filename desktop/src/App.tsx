@@ -6,7 +6,7 @@ import {
   Star as StarIcon,
   X,
   } from "lucide-react";
-import { AgentOverview, CONFIRMATION_ALREADY_OPEN, DASHBOARD_COVERED, GENERATE_CONFIG_NO_PANE, GENERATE_CONFIRMATION_ALREADY_OPEN, GENERATE_FOR_THIS_AGENT, GENERATE_TARGET_GONE, GENERATE_TARGET_RESTARTED, generateConfigConfirmation, modalOpen, orchestrationOf, STOP_TARGET_GONE, STOP_TARGET_RESTARTED, stopAgentConfirmation, toOverviewAgent } from "./components/AgentOverview";
+import { AgentOverview, CONFIRMATION_ALREADY_OPEN, DASHBOARD_COVERED, GENERATE_CONFIG_NO_PANE, GENERATE_CONFIRMATION_ALREADY_OPEN, GENERATE_FOR_THIS_AGENT, GENERATE_TARGET_GONE, GENERATE_TARGET_RESTARTED, generateConfigConfirmation, modalOpen, orchestrationOf, cardPlacement, STOP_TARGET_GONE, STOP_TARGET_RESTARTED, stopAgentConfirmation, toOverviewAgent } from "./components/AgentOverview";
 import { type WorktreeKeptEntry } from "./lib/worktreeClose";
 import { KeptWorktreeText } from "./components/KeptWorktreeText";
 import { NavigationRail, type RailContext } from "./components/NavigationRail";
@@ -31,6 +31,7 @@ import { tauriSelfUpgradeApi } from "./lib/selfUpgrade";
 import { fixtureSelfUpgradeApi } from "./data/fixture";
 import { useSelfUpgradeCheck } from "./hooks/useSelfUpgradeCheck";
 import { SettingsBridgeProvider } from "./lib/settingsBridge";
+import { substrateDeckChoices } from "./lib/substrate";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayText, sanitizeText } from "./lib/displayText";
 import { voicePaneAgent } from "./lib/promptKeys";
 import { localUpgradeAtStart, upgradeKindOf } from "./lib/upgrade";
@@ -1410,6 +1411,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     /* PRD #2374 — the cards' two closed sets, resolved Rust-side: the view
        (`table` or `cards`) and the Needs you filter (`on` or `off`). */
     const namedOverviewMode = outcome.params.find((param) => param.kind === "overview_mode");
+    const namedSleepDelay = outcome.params.find((param) => param.kind === "sleep_delay");
     const namedNeedsYouFilter = outcome.params.find((param) => param.kind === "needs_you_filter");
     /* PRD #2374 — a card action's label and a reply's words. The crate sends
        them as their own kinds (`card_action`, held to the transcript like the
@@ -1466,6 +1468,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       ...(outcome.invoke === FILTER_DASHBOARD_INVOKE ? { dashboardFilter: dashboardFilterFromParams(outcome.params) } : {}),
       ...(namedOverviewMode && (namedOverviewMode.value === "table" || namedOverviewMode.value === "cards" || namedOverviewMode.value === "fleet") ? { overviewMode: namedOverviewMode.value } : {}),
       ...(namedNeedsYouFilter && (namedNeedsYouFilter.value === "on" || namedNeedsYouFilter.value === "off") ? { needsYouOnly: namedNeedsYouFilter.value === "on" } : {}),
+      ...(namedSleepDelay ? { sleepAfter: namedSleepDelay.value } : {}),
       /* The action's label as the user said it (a `card_action`, held to the
          transcript), and a reply's words (a `reply_text`: the transcript's
          own slice), each for its own row only. */
@@ -1707,7 +1710,15 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           one live `TerminalViewport` for the agent, which is the property M3
           actually requires.
         */}
-        {agentView && cardBackedPane && <EndedCardPane view={agentView} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} onTabShown={setPaneTab} onClose={closeAgentView} />}
+        {/*
+          PRD #2662 M3: this pane mounts only for a card whose agent the deck no
+          longer lists, so `placementOf`, which reads placement from the listed
+          agents (`cardPlacement`), finds none for it. The pane then takes the
+          placement the daemon kept with the ended role (`endedFor(card)`), so
+          an ended Substrate role's header and Card tab keep its mark, as its
+          card and the TUI's do.
+        */}
+        {agentView && cardBackedPane && <EndedCardPane view={agentView} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} onTabShown={setPaneTab} onClose={closeAgentView} placementOf={(card) => (paneDeck ? cardPlacement(paneDeck.agents, card.entry) : undefined)} />}
         {agentView && paneDeck && paneAgentShown && !paneAgentReplaced && !cardBackedPane && <OverviewAgentPane runtime={runtime} view={agentView} deck={paneDeck} agent={paneAgentShown} held={heldPaneAgent} attached={paneDeckAttachable} onClose={closeAgentView} stopContext={agentStopContext} generateConfig={paneGenerateConfig} onTabShown={setPaneTab} paneCards={paneCards} tab={overviewPaneTab} onTabChange={changePaneTab} />}
         {/*
           PRD #1223 audit W2 — the runtime's last failure, on THIS screen too.
@@ -1906,7 +1917,7 @@ function OverviewAgentPane({ runtime, view, deck, agent, held, attached, onClose
   const cardTab = offersCard
     ? {
       needsYou: card?.entry.needs_you === true,
-      panel: <AgentCardPanel card={card} name={agent.displayName} results={card ? cards.resultsFor(card) : {}} tree={withCards && cards.treeFor(view.deckId)} ended={card ? cards.endedFor(card) : undefined} notice={withCards ? cards.notice : undefined} section={view.cardSection} controls={cards.controls} cardActions={withCards && (cards.cardActionsFor?.(view.deckId) ?? false)} />,
+      panel: <AgentCardPanel card={card} name={agent.displayName} results={card ? cards.resultsFor(card) : {}} tree={withCards && cards.treeFor(view.deckId)} ended={card ? cards.endedFor(card) : undefined} placement={agent.placement} notice={withCards ? cards.notice : undefined} section={view.cardSection} controls={cards.controls} cardActions={withCards && (cards.cardActionsFor?.(view.deckId) ?? false)} />,
     }
     : undefined;
   return (
@@ -2164,9 +2175,26 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       return apply ? apply(() => runtimeRename(deck, name)) : runtimeRename(deck, name);
     };
   }, [runtimeRename, apply]);
+  // PRD #2662: the decks the Substrate panel offers — the ones the app shows,
+  // the selected deck first, which the panel opens on.
+  const substrateSelected = runtime.snapshot.connection.deckId;
+  const substrateDeckKey = runtime.fleet.map((deck) => `${deck.connection.deckId ?? ""}\u0000${deckName(deck.connection)}`).join("\u0001");
+  const substrateDecks = useMemo(
+    () =>
+      substrateDeckChoices(
+        substrateDeckKey
+          .split("\u0001")
+          .map((row) => row.split("\u0000"))
+          .map(([id, label]) => ({ id: id || undefined, label })),
+        substrateSelected,
+      ),
+    [substrateDeckKey, substrateSelected],
+  );
   const settingsBridge = useMemo(
     () => ({
       testEndpoint: runtime.testEndpoint,
+      substrate: runtime.substrate,
+      substrateDecks,
       secretStatus: runtime.secretStatus,
       storeSecret: runtime.storeSecret,
       forgetSecret: runtime.forgetSecret,
@@ -2174,7 +2202,7 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       defaultDeckName,
       checkDeckName,
     }),
-    [runtime.testEndpoint, runtime.secretStatus, runtime.storeSecret, runtime.forgetSecret, renameDeck, defaultDeckName, checkDeckName],
+    [runtime.testEndpoint, runtime.substrate, substrateDecks, runtime.secretStatus, runtime.storeSecret, runtime.forgetSecret, renameDeck, defaultDeckName, checkDeckName],
   );
   return (
     <SettingsBridgeProvider value={settingsBridge}>

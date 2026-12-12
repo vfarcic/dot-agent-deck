@@ -17,6 +17,12 @@ compile_error!(
 // `devin_hooks_manage`, `antigravity_hooks_manage`); nothing outside the
 // crate calls it.
 mod agent_hook_config;
+// PRD #2662 M2: `dot-agent-deck agent-host`, the process that runs an agent
+// for a daemon elsewhere. Unix only.
+#[cfg(unix)]
+pub mod agent_host;
+// PRD #2662 M2: the wire between the daemon and an agent host.
+pub mod agent_link;
 pub mod agent_notice;
 pub mod agent_permission_prompt;
 pub mod agent_permissions;
@@ -249,6 +255,8 @@ pub mod scheduler;
 pub mod self_upgrade;
 pub mod spawn;
 pub mod state;
+// PRD #2662: connecting a deck to Agent Substrate (settings, check, clients).
+pub mod substrate;
 // PRD #211: agent status read from OSC 7501 sequences in a pane's output.
 pub mod status_osc;
 pub mod submitted_prompt;

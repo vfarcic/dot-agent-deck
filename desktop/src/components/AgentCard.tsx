@@ -8,7 +8,7 @@ import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle, domIdentity
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
 import { CardActionIcon, cardActionHover, cardIconName, hoverCutsPrompt } from "../lib/cardIcons";
 import { endedRoleLine } from "../lib/endedRoles";
-import type { AgentCardAction, AgentCardCheckedRef, AgentCardEntry, AgentCardRollup, EndedRole } from "../types";
+import type { AgentCardAction, AgentCardCheckedRef, AgentCardEntry, AgentCardRollup, BlockedHostTarget, EndedRole } from "../types";
 import { ActionIconGroup, ActionTipButton } from "./ActionTipButton";
 import { PullRequestBadge } from "./PullRequestBadge";
 
@@ -347,13 +347,28 @@ export interface CardPlace {
  * like every other, so a report arriving never resizes the card; the Card tab
  * shows the reason and the last output in full.
  */
-export function AgentCard({ card, controls, results, place, ended }: {
+/**
+ * PRD #2662 M5a — the hosts a card's agent's network refused: its table row's
+ * `Blocked:` line, and, while the deck offers allows, what opens the agent's
+ * blocked hosts list from it, as the row's line does (review R11-2).
+ */
+export interface CardBlocked {
+  line: string;
+  target: BlockedHostTarget;
+  controls?: Pick<VoiceActionContext, "openBlockedHosts">;
+}
+
+export function AgentCard({ card, controls, results, place, ended, placement, blocked }: {
   card: PlacedCard;
   controls: CardControls;
   results?: CardResults;
   place: CardPlace;
   /** Issue #1965 — the exited orchestration role this card is for, when its agent exited on its own. */
   ended?: EndedRole;
+  /** PRD #2662 — where the card's agent runs, in the words its table row and the TUI's card use; absent for a local agent. */
+  placement?: string;
+  /** PRD #2662 M5a — the agent's Blocked line; absent when its network refused nothing. */
+  blocked?: CardBlocked;
 }) {
   const { entry } = card;
   const name = displayIdentity(entry.name, DISPLAY_LIMITS.name, entry.pane_id);
@@ -386,7 +401,12 @@ export function AgentCard({ card, controls, results, place, ended }: {
   const icons = iconActions.slice(0, CARD_ICON_LIMIT);
   const moreActions = iconActions.length - icons.length;
   const endedText = ended ? endedRoleLine(ended) : undefined;
-  const metaTitle = `${place.kind} · ${statusText}${endedText ? ` · ${endedText}` : ""} — show ${name}'s card`;
+  /* PRD #2662 M3: an ended role's card keeps where its agent ran, which the deck no longer lists. */
+  const shownPlacement = placement ?? ended?.placement;
+  const placementText = shownPlacement ? displayText(shownPlacement, DISPLAY_LIMITS.name) : undefined;
+  const placementVerb = placement ? "runs in" : "ran in";
+  const blockedControls = blocked?.controls;
+  const metaTitle = `${place.kind} · ${statusText}${placementText ? ` · ${placementVerb} ${placementText}` : ""}${endedText ? ` · ${endedText}` : ""} — show ${name}'s card`;
   return (
     <article
       className={`agent-card tone-${tone}${entry.needs_you ? " needs-you" : ""}${place.faded ? " is-faded" : ""}${place.selected ? " is-selected" : ""}`}
@@ -454,9 +474,10 @@ export function AgentCard({ card, controls, results, place, ended }: {
       <div className="agent-card-meta-row">
         {/* No handler of its own: its click (a press of Enter or Space included) is the card's, which opens the agent's pane on its Terminal tab.
             Its name starts with the kind and status it shows, so a screen reader announces them and a spoken label of what is visible matches it (round 2 review). */}
-        <button type="button" className="agent-card-meta" data-testid="agent-card-details" aria-label={`${place.kind} ${statusText}${endedText ? `, ${endedText}` : ""}: open ${name}`} title={displayTitle(metaTitle)}>
+        <button type="button" className={`agent-card-meta${placementText ? " has-placement" : ""}`} data-testid="agent-card-details" aria-label={`${place.kind} ${statusText}${placementText ? `, ${placementVerb} ${placementText}` : ""}${endedText ? `, ${endedText}` : ""}: open ${name}`} title={displayTitle(metaTitle)}>
           <span className="agent-card-kind" data-testid="agent-card-kind">{place.kind}</span>
           <span className={`status-label card-status ${cardStatusClass(entry.status)}`} data-testid="agent-card-status">{statusText}</span>
+          {placementText && <span className="placement-badge" data-testid="agent-card-placement">{placementText}</span>}
           {ended && endedText && <span className="agent-card-ended" data-testid="agent-card-ended" title={displayTitle(ended.headline)}>{endedText}</span>}
         </button>
       </div>
@@ -469,6 +490,21 @@ export function AgentCard({ card, controls, results, place, ended }: {
       {/* Issue #2399 review 2 — the bottom row: the roll-up where the card has one, and the action icons at its right end. Drawn on every card, empty or not, so a report never resizes one. */}
       <div className="agent-card-foot" data-testid="agent-card-foot">
         {place.tree && (rollup ? <CardRollup rollup={rollup} /> : <div className="agent-card-rollup-block is-empty" aria-hidden="true" />)}
+        {/* PRD #2662 M5a (review R11-2) — the Blocked line, in the bottom row every card draws, so it appearing never resizes a card; it opens the agent's blocked hosts list, as the table row's line and the TUI's `b` do. */}
+        {blocked && (blockedControls
+          ? (
+            <span className="agent-card-control agent-card-blocked" onClick={(event) => event.stopPropagation()}>
+              <button
+                type="button"
+                className="agent-card-blocked-line"
+                data-testid="agent-card-blocked-line"
+                aria-label={`${blocked.line}: open ${name}'s blocked hosts`}
+                title={displayTitle(`${blocked.line} — open the list to allow a host`)}
+                onClick={() => VOICE_ACTIONS.openBlockedHosts.run(blockedControls, blocked.target)}
+              >{displayText(blocked.line, DISPLAY_LIMITS.name)}</button>
+            </span>
+          )
+          : <span className="agent-card-blocked agent-card-blocked-line" data-testid="agent-card-blocked-line" title={displayTitle(blocked.line)}>{displayText(blocked.line, DISPLAY_LIMITS.name)}</span>)}
         {icons.length > 0 && (
           <span className="agent-card-control agent-card-foot-actions" onClick={(event) => event.stopPropagation()}>
             <CardActionIconRow card={card} actions={icons} controls={controls} label={`${name}'s actions`}>

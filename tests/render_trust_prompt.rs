@@ -28,6 +28,9 @@ fn role(name: &str, command: &str, prompt: &str) -> OrchestrationRoleConfig {
         description: Some(format!("The {name} of the team")),
         prompt_template: Some(prompt.to_string()),
         clear: false,
+        runs_in: Default::default(),
+        network: Vec::new(),
+        env_passthrough: Vec::new(),
     }
 }
 

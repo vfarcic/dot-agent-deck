@@ -1,5 +1,5 @@
 import type { VoiceCommandDto, VoiceReadingStateDto, VoiceResolvedParamDto, VoiceResultDto, VoiceScreen, VoiceStatusDto, VoiceTranscriptionDto } from "../lib/bridge";
-import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
+import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
 import type { PendingQuestionDto, QuestionResultDto } from "../lib/voiceQuestion";
 import type { ProjectTrustRole } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
@@ -572,6 +572,20 @@ export const FIXTURE_DEFAULT_COMMANDS: Readonly<Record<string, string>> = {
  * deck's picker. Claude Code and Codex unless the URL's `installed` names
  * others (`installed=claude,codex,opencode`), or none (`installed=`).
  */
+/**
+ * PRD #2662 M2 — the preview's Substrate: `?substrate=1` makes every fixture
+ * deck offer "Run in: Substrate", and an agent started there wears the badge
+ * the crate sends (`Substrate`); `?substrate=reconnecting` (or `starting`)
+ * shows that link state instead, for the docs' screenshots. Absent, no deck
+ * offers it, as a deck with no Substrate settings does not.
+ */
+export function fixtureSubstrateBadge(): string | undefined {
+  const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
+  if (requested === null || requested.trim() === "" || requested === "0") return undefined;
+  const state = requested.trim().toLowerCase();
+  return state === "reconnecting" || state === "starting" ? `Substrate · ${state}` : "Substrate";
+}
+
 export function fixtureInstalledAgents(): string[] {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("installed");
   if (requested === null) return ["claude", "codex"];
@@ -802,6 +816,132 @@ function launcherBypassedDocsAgents(): AgentSession[] {
       activeToolDetail: undefined,
       ...(agent.displayName === "Contract review" ? { restoreWarning: "it was started outside the deck's launcher." } : {}),
     }));
+}
+
+/**
+ * PRD #2662 M3 — the mixed team the `substrate-team*` docs scenes show
+ * (`substrate-team=reconnecting` or `substrate-team=starting` in the URL):
+ * `checkout-team` in `storefront`, whose `orchestrator` runs on this machine
+ * and whose `coder` and `reviewer` run in Substrate (`runs_in`). With
+ * `reconnecting`, all three are at work, the coder while the deck reconnects
+ * to its sandbox; with `starting`, the deck has not reached either Substrate
+ * role's sandbox yet, so neither has an agent to report; with `link-lost`, the
+ * deck gave up reaching them, so both ended and only the orchestrator is at
+ * work; with `asleep` (PRD #2662 M4), the orchestrator and the coder are at
+ * work and the reviewer, idle with nobody viewing it, sleeps; with `blocked`
+ * (PRD #2662 M5a), all three are at work and the coder's network refused two
+ * sites; with `missed`, the reviewer's refused one, and a deck-wide allow of
+ * it does not reach the coder. The TUI's images run the same team (`SUBSTRATE_TEAM_CONFIG` in
+ * `tests/e2e_docs_screenshots.rs`); change the two together.
+ */
+export type SubstrateTeamScene = "reconnecting" | "starting" | "link-lost" | "asleep" | "blocked" | "missed";
+
+/** PRD #2662 M3 — the `substrate-team` scene this page shows, if any. */
+export function substrateTeamScene(): SubstrateTeamScene | undefined {
+  if (sceneParam("substrate-team", "reconnecting")) return "reconnecting";
+  if (sceneParam("substrate-team", "starting")) return "starting";
+  if (sceneParam("substrate-team", "link-lost")) return "link-lost";
+  if (sceneParam("substrate-team", "asleep")) return "asleep";
+  if (sceneParam("substrate-team", "blocked")) return "blocked";
+  if (sceneParam("substrate-team", "missed")) return "missed";
+  return undefined;
+}
+
+/**
+ * PRD #2662 M3 — the scene's ended roles: in `link-lost`, the coder and the
+ * reviewer, each ended when the deck gave up reaching its sandbox, in the
+ * daemon's words, and marked as the daemon marks them.
+ */
+export function substrateTeamEndedRoles(scene: SubstrateTeamScene): EndedRole[] {
+  if (scene !== "link-lost") return [];
+  return SUBSTRATE_TEAM_ROLES.filter((seat) => seat.name !== "orchestrator").map((seat, index) => ({
+    paneId: `docs-pane-${seat.id}`,
+    agentId: seat.id,
+    roleIndex: index + 1,
+    roleName: seat.name,
+    orchestrationId: "checkout-team-instance",
+    orchestrationName: "checkout-team",
+    displayTitle: "checkout-team",
+    reason: "its command exited (code 1)",
+    headline: `${seat.name} exited: its command exited (code 1)`,
+    lastOutput: ["[dot-agent-deck] the agent host could not be reached within 120s: Service Unavailable"],
+    placement: "Substrate · link lost",
+  }));
+}
+
+const SUBSTRATE_TEAM_ROLES = [
+  { id: "1", name: "orchestrator", role: "Orchestrator", cli: "claude", agentType: "claude_code", prompt: "Ship the checkout retry: plan it, build it, review it.", tool: "Read", detail: "src/checkout/flow.ts", transcript: "Planning the checkout retry\r\n" },
+  { id: "2", name: "coder", role: "Coder", cli: "claude", agentType: "claude_code", prompt: "Implement the checkout retry flow.", tool: "Read", detail: "src/checkout/RetryPayment.tsx", transcript: "Implementing the checkout retry\r\n" },
+  { id: "3", name: "reviewer", role: "Reviewer", cli: "claude", agentType: "claude_code", prompt: "Review the checkout retry flow.", tool: "Read", detail: "tests/checkout_retry_test.rs", transcript: "Reviewing the checkout retry\r\n" },
+] as const;
+
+/** PRD #2662 M5a — the hosts the coder's network refused in the `blocked` scene, the most recent first; the reviewer's refused the second alone in `missed`. */
+const SUBSTRATE_TEAM_BLOCKED = [
+  { host: "docs.rs", count: 3, last: Math.floor(Date.now() / 1000) - 40 },
+  { host: "docs.example.com", count: 1, last: Math.floor(Date.now() / 1000) - 300 },
+];
+
+/** PRD #2662 M5a — what `role`'s row says about its network in the scene. */
+function substrateTeamBlocked(scene: SubstrateTeamScene, role: string): Pick<AgentSession, "blockedHosts" | "blockedLine"> {
+  if (scene === "blocked" && role === "coder") return { blockedHosts: SUBSTRATE_TEAM_BLOCKED, blockedLine: "Blocked: docs.rs (+1 more)" };
+  if (scene === "missed" && role === "reviewer") return { blockedHosts: SUBSTRATE_TEAM_BLOCKED.slice(1), blockedLine: "Blocked: docs.example.com" };
+  return {};
+}
+
+/** Each role's badge in the scene: none for the local orchestrator. */
+function substrateTeamPlacement(scene: SubstrateTeamScene, role: string): string | undefined {
+  if (role === "orchestrator" || scene === "link-lost") return undefined;
+  if (scene === "starting") return "Substrate · starting";
+  if (scene === "asleep") return role === "reviewer" ? "Substrate · asleep" : "Substrate";
+  if (scene === "blocked" || scene === "missed") return substrateTeamBlocked(scene, role).blockedHosts ? "Substrate · blocked" : "Substrate";
+  return role === "coder" ? "Substrate · reconnecting" : "Substrate";
+}
+
+/** Whether `role` has an agent at work in the scene: a Substrate role has none before the deck reaches its sandbox. */
+function substrateTeamRoleStarted(scene: SubstrateTeamScene, role: string): boolean {
+  return scene === "reconnecting" || scene === "asleep" || scene === "blocked" || scene === "missed" || role === "orchestrator";
+}
+
+/** Whether `role` is idle at its prompt in the scene: the sleeping reviewer. */
+function substrateTeamRoleIdle(scene: SubstrateTeamScene, role: string): boolean {
+  return scene === "asleep" && role === "reviewer";
+}
+
+function substrateTeamAgents(scene: SubstrateTeamScene): AgentSession[] {
+  /* With the link lost, the Substrate roles have ended: the deck lists only the orchestrator. */
+  return SUBSTRATE_TEAM_ROLES.filter((seat) => scene !== "link-lost" || seat.name === "orchestrator").map((seat, index) => {
+    const started = substrateTeamRoleStarted(scene, seat.name);
+    const idle = substrateTeamRoleIdle(scene, seat.name);
+    const placement = substrateTeamPlacement(scene, seat.name);
+    const agent = crowdedAgent({
+      id: seat.id, displayName: seat.name, role: seat.role, cli: started ? seat.cli : "", status: started && !idle ? "running" : "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 30, quietForMinutes: DOCS_QUIET_MINUTES,
+      ...(started && !idle ? { activeTool: seat.tool, activeToolDetail: seat.detail } : {}),
+      ...(started ? { lastUserPrompt: seat.prompt } : {}),
+      tab: orchestrationTab("checkout-team-instance", "checkout-team", "checkout-team", seat.name, index, index === 0, DOCS_CWD),
+    });
+    return { ...agent, worktree: "storefront", ...(started ? { transcript: seat.transcript } : {}), ...(placement ? { placement } : {}), ...substrateTeamBlocked(scene, seat.name) };
+  });
+}
+
+/** PRD #2662 M3 — the scene's cards: one per role, grouped under the orchestrator. */
+export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapshot {
+  const group = { id: "orchestration:checkout-team", kind: "orchestration", label: "checkout-team" };
+  const entries = SUBSTRATE_TEAM_ROLES.map((seat, index) => {
+    const started = substrateTeamRoleStarted(scene, seat.name);
+    const idle = substrateTeamRoleIdle(scene, seat.name);
+    /* With the link lost, the Substrate roles' cards are kept, stopped, as the daemon keeps an ended role's card. */
+    const ended = scene === "link-lost" && index > 0;
+    const counts: Record<string, number> = scene === "reconnecting" || scene === "blocked" || scene === "missed" ? { working: 2 } : scene === "asleep" ? { working: 1, idle: 1 } : scene === "link-lost" ? { stopped: 2 } : { idle: 2 };
+    return docsCard(seat.id, seat.name, {
+      agent_type: started || ended ? seat.agentType : null,
+      status: ended ? "stopped" : started && !idle ? "working" : "idle",
+      group,
+      ...(index === 0 ? { rollup: { total: 2, worst: scene === "link-lost" ? "stopped" : started ? "working" : "idle", counts, needs_you: 0 } } : { parent: "docs-pane-1/1" }),
+      relations: { orchestration: { id: "checkout-team-instance", label: "checkout-team", role: seat.name, is_orchestrator: index === 0 } },
+      ...(started && !idle ? { fields: [{ name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: `${seat.tool} ${seat.detail}` }] } : {}),
+    });
+  });
+  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true };
 }
 
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
@@ -1757,6 +1897,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         ? autoRestoredDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-team")
         ? autoRestoredTeamAgents()
+      : state === "docs" && substrateTeamScene() !== undefined
+        ? substrateTeamAgents(substrateTeamScene()!)
         /* Held: the deck brought none of them back. */
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []
@@ -1792,6 +1934,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     // The docs scenarios show the host panel the dashboard now carries; the
     // other single-deck states stay as the unit tests were written against.
     ...(docs ? { hostMetrics: fixtureHostMetrics("local") } : {}),
+    // PRD #2662 M3: the mixed team's roles that ended when the deck lost their links.
+    ...(state === "docs" && substrateTeamScene() === "link-lost" ? { endedRoles: substrateTeamEndedRoles("link-lost") } : {}),
   };
 }
 

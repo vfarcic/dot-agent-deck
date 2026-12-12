@@ -1934,3 +1934,75 @@ test.describe("desktop/agent-cards/088 — action icons are grouped in a box tha
     });
   }
 });
+
+/*
+ * PRD #2662 M3 — a card's Substrate mark is part of its status line, and the
+ * word after `Substrate` is the one that matters, so it is read without
+ * hovering: a mark too wide for the line beside the kind and the status wraps
+ * onto a line of its own, whole, and never runs past the card's edge.
+ */
+test.describe("desktop/agent-cards/147 — a long Substrate mark stays whole on the card, on a line of its own when it must", () => {
+  for (const width of [375, 1440] as const) {
+    /// Scenario: At this width, open the mixed team's Cards view (a local orchestrator, a coder in Substrate whose deck is reconnecting to it, a reviewer in Substrate) and its orchestrator's tree. The coder's status is drawn whole and its mark `Substrate · reconnecting` is drawn whole inside its card, on the status line or wrapped onto a line of its own below it, with nothing cut; the page never scrolls sideways.
+    test(`the coder's Substrate · reconnecting mark is drawn whole inside its card at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/?fixture=1&state=docs&substrate-team=reconnecting");
+      await page.getByTestId("open-overview").click();
+      await page.getByTestId("overview-mode-cards").click();
+      await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+      const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+      const badge = card.getByTestId("agent-card-placement");
+      await expect(badge).toHaveText("Substrate · reconnecting");
+      await expect(card.getByTestId("agent-card-details")).toHaveAttribute("aria-label", /runs in Substrate · reconnecting/);
+      const geometry = await card.evaluate((node) => {
+        const meta = node.querySelector<HTMLElement>("[data-testid='agent-card-details']")!;
+        const status = node.querySelector<HTMLElement>("[data-testid='agent-card-status']")!;
+        const mark = node.querySelector<HTMLElement>("[data-testid='agent-card-placement']")!;
+        const box = (element: Element) => element.getBoundingClientRect();
+        return {
+          card: box(node), meta: box(meta), status: box(status), mark: box(mark),
+          markCut: mark.scrollWidth > mark.clientWidth + 1,
+          statusCut: status.scrollWidth > status.clientWidth + 1,
+        };
+      });
+      expect(geometry.status.right, "the status is drawn whole on its line").toBeLessThanOrEqual(geometry.meta.right + TOLERANCE);
+      expect(geometry.statusCut, "the status is not cut").toBe(false);
+      expect(geometry.mark.width, "the mark is drawn").toBeGreaterThan(0);
+      expect(geometry.markCut, "the mark's text is drawn whole, with no ellipsis").toBe(false);
+      expect(geometry.mark.right, "the mark ends inside the status line").toBeLessThanOrEqual(geometry.meta.right + TOLERANCE);
+      expect(geometry.mark.bottom, "the mark is inside the card").toBeLessThanOrEqual(geometry.card.bottom + TOLERANCE);
+      expect(geometry.mark.top, "the mark is inside the status line").toBeGreaterThanOrEqual(geometry.meta.top - TOLERANCE);
+      expect(geometry.mark.bottom, "the mark is inside the status line").toBeLessThanOrEqual(geometry.meta.bottom + TOLERANCE);
+      await expectNoSidewaysScroll(page);
+    });
+
+    /// Scenario: At this width, open the Cards view of the mixed team after the deck lost the Substrate roles' sandboxes, and the orchestrator's tree. The ended coder's card shows its `Substrate · link lost` mark whole, and its ended reason is readable: either beside the rest of the status line with room for its words, or wrapped onto a line of its own, never squeezed to a sliver (badge review SF-4).
+    test(`the ended coder's reason is readable beside its Substrate · link lost mark at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/?fixture=1&state=docs&substrate-team=link-lost");
+      await page.getByTestId("open-overview").click();
+      await page.getByTestId("overview-mode-cards").click();
+      await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+      const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+      await expect(card.getByTestId("agent-card-placement")).toHaveText("Substrate · link lost");
+      await expect(card.getByTestId("agent-card-ended")).toBeVisible();
+      const geometry = await card.evaluate((node) => {
+        const meta = node.querySelector<HTMLElement>("[data-testid='agent-card-details']")!;
+        const mark = node.querySelector<HTMLElement>("[data-testid='agent-card-placement']")!;
+        const ended = node.querySelector<HTMLElement>("[data-testid='agent-card-ended']")!;
+        const box = (element: Element) => element.getBoundingClientRect();
+        return { meta: box(meta), mark: box(mark), ended: box(ended), markCut: mark.scrollWidth > mark.clientWidth + 1 };
+      });
+      expect(geometry.markCut, "the mark's text is drawn whole").toBe(false);
+      expect(geometry.ended.right, "the reason ends inside the status line").toBeLessThanOrEqual(geometry.meta.right + TOLERANCE);
+      expect(geometry.ended.bottom, "the reason is inside the status line").toBeLessThanOrEqual(geometry.meta.bottom + TOLERANCE);
+      /* Room for its first words, or the whole line's width when the card is narrower than that. */
+      const readable = Math.min(READABLE_ENDED_PX, geometry.meta.width);
+      expect(geometry.ended.width, `the reason has room to be read (${geometry.ended.width}px)`).toBeGreaterThanOrEqual(readable - TOLERANCE);
+      await expectNoSidewaysScroll(page);
+    });
+  }
+});
+
+/* The least an ended reason is drawn at beside the rest of a card's status line before it wraps onto a line of its own (badge review SF-4). */
+const READABLE_ENDED_PX = 96;

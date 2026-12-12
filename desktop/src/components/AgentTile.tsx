@@ -441,6 +441,8 @@ export function AgentTile({
                     </span>
                   )}
               {agent.isStartRole && <span className="coordinator-badge" title="Orchestration start role">ORCHESTRATOR</span>}
+              {/* PRD #2662 M2 — where the agent runs, in the TUI's words: the card and the pane's top border there. */}
+              {agent.placement && <span className="placement-badge" data-testid={`placement-badge-${agent.id}`} title={`Runs in ${agent.placement}`}>{agent.placement}</span>}
               {/* Issue #2075 — the TUI card's badge, in the same words. */}
               {question && <span className="question-badge" data-testid={`question-badge-${agent.id}`} title="A question is waiting for an answer">{questionBadgeText(question, now)}</span>}
               {/*
@@ -519,6 +521,13 @@ export function AgentTile({
                 there is nothing to act on, so no voice action (rule 23). */}
             {restoreWarningRow && !held && (
               <p className="agent-delivery-notice" data-testid={`restore-warning-${agent.id}`}>{restoreWarningRow}</p>
+            )}
+            {/* PRD #2662 M5a: hosts the agent's network refused, the TUI
+                card's line. Display here; the dashboard row's line opens the
+                list with the allows, and voice's allow_blocked_host reaches
+                it too. */}
+            {agent.blockedLine && (
+              <p className="agent-delivery-notice" data-testid={`blocked-line-${agent.id}`}>{agent.blockedLine}</p>
             )}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}

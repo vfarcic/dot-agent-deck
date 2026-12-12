@@ -2903,6 +2903,17 @@ pub struct ProjectRole {
     pub name: String,
     #[serde(default)]
     pub start: bool,
+    /// PRD #2662 M3: where the role runs (`runs_in` in the config). A client
+    /// that launches the role sends it back as the start's expected placement
+    /// ([`crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT`]), so the
+    /// daemon refuses a start whose config now says otherwise. Additive on a
+    /// response type: an older daemon's reply omits it and it reads as
+    /// [`crate::daemon_protocol::RunsIn::Local`], and it is omitted when local.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::daemon_protocol::RunsIn::is_local"
+    )]
+    pub runs_in: crate::daemon_protocol::RunsIn,
 }
 
 /// PRD #819 M2: the daemon's reply to
@@ -3592,6 +3603,16 @@ pub enum BroadcastMsg {
     /// tag as [`Self::Unknown`] and the stream survives.
     #[serde(rename = "restore_warning")]
     RestoreWarning(crate::launch_mark::RestoreWarningNotice),
+    /// PRD #2662 M2: an agent running in Substrate changed link state
+    /// (starting, connected, reconnecting, link lost). Sent once when the
+    /// agent is published and on each change, so a client can badge the
+    /// pane without listing again; the same value rides the agent's record
+    /// ([`crate::agent_pty::AgentRecord::placement`]).
+    ///
+    /// Additive, so no `PROTOCOL_VERSION` bump: a client predating it reads
+    /// the tag as [`Self::Unknown`] and the stream survives.
+    #[serde(rename = "placement")]
+    Placement(crate::agent_pty::PlacementNotice),
     /// PR #2660 fix24: an agent's display name was set through the daemon
     /// ([`crate::daemon_protocol::AttachRequest::SetAgentLabel`]), by any
     /// client: the desktop app's Rename, or a TUI's. Sent only on a

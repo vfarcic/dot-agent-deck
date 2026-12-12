@@ -512,6 +512,7 @@ fn write_ssh_wrapper(path: &Path, real: &Path, known_hosts: &Path) -> Result<(),
 fn start_stand_in(daemon: &DaemonProc, display_name: &str, pane_id: &str) {
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,

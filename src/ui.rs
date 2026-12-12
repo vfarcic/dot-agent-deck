@@ -369,6 +369,10 @@ pub enum UiMode {
     /// host sample (disk per watched role, load per core, memory).
     /// Read-only; Escape closes it.
     HostMetrics,
+    /// PRD #2662 M5a: the selected Substrate agent's blocked hosts, opened
+    /// by the `blocked_hosts` key (default `b`). Its state lives in
+    /// `UiState::blocked`.
+    BlockedHosts,
     /// Issue #1635: the upgrade dialog, opened by the `open_upgrade` key
     /// (default `u`) or a click on the footer's update badge. Its state lives
     /// in `UiState::upgrade_dialog`.
@@ -410,6 +414,11 @@ pub enum UiMode {
     /// keyboard, so nothing typed reaches the new pane behind it; closing it
     /// returns to `UiState::antigravity_notice_resume`.
     AntigravityNotice,
+    /// PRD #2662: the "Substrate connection" form — the attached deck's
+    /// Substrate settings and the connection check, opened by the
+    /// `substrate_connection` key (default `,`). Its state lives in
+    /// `UiState::substrate` ([`substrate_view`]).
+    SubstrateConnection,
 }
 
 /// Describes which panes to render and how to lay them out, based on the active tab.
@@ -1125,6 +1134,9 @@ pub enum FormField {
     Mode,
     Name,
     Command,
+    /// PRD #2662 M2: where the agent runs — Local or Substrate. Shown only
+    /// while the deck offers Substrate ([`NewPaneFormState::run_in_visible`]).
+    RunIn,
 }
 
 /// PRD #170 (unify): why the directory picker is open — which form to build
@@ -1220,6 +1232,14 @@ struct NewPaneFormState {
     /// [`Self::name_touched`] is `false`, so it can never overwrite a human
     /// edit.
     name_prefill: String,
+    /// PRD #2662 M2: whether the deck offers "Run in: Substrate" — its daemon
+    /// advertises Substrate agents and its settings can start one. Set by the
+    /// check [`transition_after_dir_pick`] starts when the form opens, so the
+    /// row appears once the daemon has answered; `false` until then, and for a
+    /// deck that does not offer it.
+    run_in_offered: Arc<std::sync::atomic::AtomicBool>,
+    /// PRD #2662 M2: the "Run in" choice. Sent only while the row shows.
+    runs_in: crate::daemon_protocol::RunsIn,
 }
 
 impl NewPaneFormState {
@@ -1266,7 +1286,39 @@ impl NewPaneFormState {
             // pre-fill below is not one.
             name_touched: false,
             name_prefill,
+            run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            runs_in: crate::daemon_protocol::RunsIn::Local,
         }
+    }
+
+    /// PRD #2662 M2: whether the "Run in" row shows — the deck offers
+    /// Substrate, and the form starts a plain agent (No mode). A mode, an
+    /// orchestration and the schedule-locked form keep their agents local in
+    /// this release.
+    fn run_in_visible(&self) -> bool {
+        !self.schedule_locked
+            && self.selection_index == 0
+            && self
+                .run_in_offered
+                .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// PRD #2662 M2: where the submitted agent runs — the choice while the
+    /// row shows, otherwise this machine.
+    fn effective_runs_in(&self) -> crate::daemon_protocol::RunsIn {
+        if self.run_in_visible() {
+            self.runs_in
+        } else {
+            crate::daemon_protocol::RunsIn::Local
+        }
+    }
+
+    /// PRD #2662 M2: flip the "Run in" choice (`◀`/`▶` on the row).
+    fn toggle_runs_in(&mut self) {
+        self.runs_in = match self.runs_in {
+            crate::daemon_protocol::RunsIn::Local => crate::daemon_protocol::RunsIn::Substrate,
+            crate::daemon_protocol::RunsIn::Substrate => crate::daemon_protocol::RunsIn::Local,
+        };
     }
 
     /// PRD #140 M4.0: attach the daemon's live-orchestration directories to the
@@ -1443,6 +1495,9 @@ impl NewPaneFormState {
             // No cycler and no orchestration on this form, so nothing ever
             // reverts to it.
             name_prefill: SCHEDULE_MODE_NAME.to_string(),
+            // PRD #2662 M2: a schedule's agent runs here; no "Run in" row.
+            run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            runs_in: crate::daemon_protocol::RunsIn::Local,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -1581,7 +1636,8 @@ impl NewPaneFormState {
                     FormField::Name
                 }
             }
-            FormField::Command => {
+            FormField::Command if self.run_in_visible() => FormField::RunIn,
+            FormField::Command | FormField::RunIn => {
                 if self.has_mode_field {
                     FormField::Mode
                 } else {
@@ -1600,7 +1656,9 @@ impl NewPaneFormState {
         let cmd_visible = self.command_visible();
         match self.focused {
             FormField::Mode => {
-                if cmd_visible {
+                if self.run_in_visible() {
+                    FormField::RunIn
+                } else if cmd_visible {
                     FormField::Command
                 } else {
                     FormField::Name
@@ -1609,6 +1667,8 @@ impl NewPaneFormState {
             FormField::Name => {
                 if self.has_mode_field {
                     FormField::Mode
+                } else if self.run_in_visible() {
+                    FormField::RunIn
                 } else if cmd_visible {
                     FormField::Command
                 } else {
@@ -1616,6 +1676,7 @@ impl NewPaneFormState {
                 }
             }
             FormField::Command => FormField::Name,
+            FormField::RunIn => FormField::Command,
         }
     }
 }
@@ -2078,6 +2139,10 @@ struct UiState {
     /// overlay's view of it and the footer row's state
     /// ([`interrupted_work_view`]).
     interrupted: interrupted_work_view::InterruptedWork,
+    /// PRD #2662: the Substrate connection form ([`substrate_view`]).
+    substrate: substrate_view::SubstrateForm,
+    /// PRD #2662 M5a: the blocked hosts list, while it is open.
+    blocked: Option<blocked_view::BlockedDialog>,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1886 part B: the open "Let agents stop the deck?" prompt.
@@ -3042,6 +3107,8 @@ impl UiState {
             last_focused_pane_id: None,
             restart_notice: None,
             interrupted: Default::default(),
+            substrate: Default::default(),
+            blocked: None,
             trust_prompt: None,
             agent_permission_prompt: None,
             agent_permission_dismissed: None,
@@ -4164,6 +4231,11 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.restore_warning.as_deref(),
         &h.incarnation,
     );
+    // PRD #2662 M2: a Substrate agent's badge, as the listing saw it; a later
+    // placement notice replaces it.
+    if let Some(placement) = h.placement.clone() {
+        st.set_pane_placement(&h.pane_id, &h.agent_id, placement);
+    }
 }
 
 /// Journal/restore/189: whether startup hydration's listing `h` comes from a
@@ -6604,6 +6676,9 @@ pub struct NewPaneRequest {
     /// the start so the daemon records it on the agent. `None` for a plain
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #2662 M2: where a plain card's agent runs, as the form's "Run in"
+    /// row chose. `None` (or `Local`) runs it on the daemon's machine.
+    runs_in: Option<crate::daemon_protocol::RunsIn>,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -6778,6 +6853,9 @@ pub enum Action {
     /// the option list (0 = "No mode", 1.. = modes/orchestrations), == the
     /// Left/Right/h/l cycler landing on it.
     FormSelectMode(usize),
+    /// PRD #2662 M2: click a "Run in" choice — select it (== ◀/▶ on the
+    /// focused row landing on it).
+    FormSelectRunIn(crate::daemon_protocol::RunsIn),
     /// PRD #80 M8: form `[Submit]` — spawn the pane from the form values
     /// (== Enter on the final field).
     FormSubmit,
@@ -6876,6 +6954,14 @@ pub enum Action {
     HideInterruptedWork,
     /// PRD #1790 stage 2: a key or click in the interrupted work list.
     InterruptedWork(interrupted_work_view::Press),
+    /// PRD #2662: open the Substrate connection form (default `,`).
+    OpenSubstrateConnection,
+    /// PRD #2662: a key or click in the Substrate connection form.
+    Substrate(substrate_view::Press),
+    /// PRD #2662 M5a: open the selected card's blocked hosts (default `b`).
+    OpenBlockedHosts,
+    /// PRD #2662 M5a: a key or click in the blocked hosts list.
+    Blocked(blocked_view::Press),
     /// PRD #1790 decision D4: send the selected card's agent its held saved
     /// task (default `T`).
     SendSavedTask,
@@ -7825,6 +7911,11 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
 /// them on; in any other mode (command mode, copy mode, a dialog) it goes
 /// nowhere.
 fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
+    // PRD #2662: a paste into the Substrate connection form's edit.
+    if ui.mode == UiMode::SubstrateConnection {
+        substrate_view::paste(ui, text);
+        return;
+    }
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
         && let Some(pane_id) = embedded.focused_pane_id()
@@ -9738,6 +9829,38 @@ pub fn card_stats_border_label(usable_width: u16, last: &str, tools: usize) -> O
     .find(|form| form.width() <= usable_width as usize)
 }
 
+/// PRD #2662 M3: a card title that ends with a Substrate mark, cut to
+/// `max_width` so the mark's state word survives: where the title is too wide,
+/// the name in `segments[yielding]` (`" · reviewer "` on a live card,
+/// `"reviewer "` on an ended one) gives way first, down to one character and
+/// an ellipsis, and only then is the line cut from its end as
+/// [`truncate_styled_segments`] cuts any title.
+fn truncate_title_keeping_mark(
+    mut segments: Vec<(String, Style)>,
+    yielding: usize,
+    max_width: usize,
+) -> Vec<Span<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let total: usize = segments.iter().map(|(text, _)| text.width()).sum();
+    if total > max_width
+        && let Some((text, _)) = segments.get_mut(yielding)
+    {
+        let lead = if text.starts_with(" · ") { " · " } else { "" };
+        let trail = if text.ends_with(' ') { " " } else { "" };
+        // A name the producer spelled as the lead itself is left to the end cut.
+        if let Some(name) = text.get(lead.len()..text.len().saturating_sub(trail.len()))
+            && lead.len() + trail.len() <= text.len()
+        {
+            let name_width = name.width();
+            let keep = name_width.saturating_sub(total - max_width).max(2);
+            if keep < name_width {
+                *text = format!("{lead}{}{trail}", truncate_with_ellipsis(name, keep));
+            }
+        }
+    }
+    truncate_styled_segments(segments, max_width)
+}
+
 /// Truncate a sequence of styled title segments so their rendered width —
 /// including the trailing `…` when one is added — is at most `max_width`
 /// **terminal columns**, while preserving each segment's style, so the coloured
@@ -10786,6 +10909,15 @@ fn handle_normal_key(
     // so it opens on an empty dashboard too.
     if pressed(KbAction::HostMetrics) {
         return Action::OpenHostMetrics;
+    }
+    // PRD #2662: the Substrate connection form. Needs no card either.
+    if kb.matches(KbAction::SubstrateConnection, &key) {
+        return Action::OpenSubstrateConnection;
+    }
+    // PRD #2662 M5a: the selected card's blocked hosts (default `b`). The
+    // dispatcher resolves the card.
+    if kb.matches(KbAction::BlockedHosts, &key) && total > 0 {
+        return Action::OpenBlockedHosts;
     }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
@@ -11941,9 +12073,11 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             } else {
                 live_orchestration_cwds_and_titles()
             };
-            NewPaneFormState::new(dir, name, command, orchestrations)
+            let form = NewPaneFormState::new(dir, name, command, orchestrations)
                 .with_live_orchestration_cwds(live_orch_cwds)
-                .with_live_orchestration_names(live_orch_names)
+                .with_live_orchestration_names(live_orch_names);
+            ask_whether_substrate_is_offered(ui, &form);
+            form
         }
         // PRD #170: the picked dir is pre-seeded as the schedule's working_dir;
         // the Command field pre-fills from the resolved authoring command so a
@@ -11960,6 +12094,32 @@ fn transition_after_dir_pick(ui: &mut UiState) {
 
     ui.new_pane_form = Some(form);
     ui.mode = UiMode::NewPaneForm;
+}
+
+/// PRD #2662 M2: ask the attached daemon, off the TUI thread, whether the
+/// form may offer "Run in: Substrate" — the same question the desktop's form
+/// asks ([`crate::daemon_client::DaemonClient::offers_substrate`]). The row
+/// appears once the answer is yes; until then, and on any failure, the form is
+/// the one it always was.
+fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
+    let Some(link) = ui.substrate.link.as_ref() else {
+        return;
+    };
+    let offered = Arc::clone(&form.run_in_offered);
+    let client = link.client.clone();
+    link.runtime.spawn(async move {
+        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, async {
+            match client.new_agent_options().await {
+                Ok(crate::daemon_client::GatedQuery::Answered(options)) => {
+                    client.offers_substrate(&options).await.unwrap_or(false)
+                }
+                _ => false,
+            }
+        })
+        .await
+        .unwrap_or(false);
+        offered.store(answer, std::sync::atomic::Ordering::Relaxed);
+    });
 }
 
 /// Issue #1540: the `Ctrl+n` form's Command pre-fill, read from the attached
@@ -12116,6 +12276,7 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
+            runs_in: None,
         };
     }
     NewPaneRequest {
@@ -12125,6 +12286,8 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
         orchestration_config: form.selected_orchestration().cloned(),
         seed_prompt: None,
         authoring_kind: None,
+        runs_in: Some(form.effective_runs_in())
+            .filter(|r| *r == crate::daemon_protocol::RunsIn::Substrate),
     }
 }
 
@@ -12208,6 +12371,12 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::Right | KeyCode::Char('l') if form.focused == FormField::Mode => {
             form.select_next_mode();
         }
+        // PRD #2662 M2: ◀/▶ flip "Run in" between Local and Substrate.
+        KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l')
+            if form.focused == FormField::RunIn =>
+        {
+            form.toggle_runs_in();
+        }
         KeyCode::Enter => match form.focused {
             FormField::Mode => {
                 form.focused = FormField::Name;
@@ -12218,7 +12387,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
             // PRD #106: when the Command field is hidden (orchestration
             // selected), pressing Enter on Name submits — there's no later
             // field to advance to.
-            FormField::Name | FormField::Command => {
+            FormField::Name | FormField::Command | FormField::RunIn => {
                 // A name a live orchestration already holds is REFUSED at
                 // submit — no SpawnPane, form stays open. Checked before
                 // building the request so a stale/resubmitted taken name
@@ -12253,7 +12422,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode => unreachable!(),
+                FormField::Mode | FormField::RunIn => unreachable!(),
             };
             field.pop();
         }
@@ -12265,7 +12434,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode => unreachable!(),
+                FormField::Mode | FormField::RunIn => unreachable!(),
             };
             field.push(c);
         }
@@ -12693,6 +12862,10 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             // PRD #1258 M3: the host overlay's [Close] button lives
             // in `modal_button_rects`, like help's.
             | UiMode::HostMetrics
+            // PRD #2662: and the Substrate connection form's.
+            | UiMode::SubstrateConnection
+            // PRD #2662 M5a: and the blocked hosts list's.
+            | UiMode::BlockedHosts
             // PRD #1666 §6.4: so do the deck-messages picker's.
             | UiMode::InboxAttention
             // PRD #1666 part 2 (G-fix7d): and the restart
@@ -12745,6 +12918,10 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::NewPaneForm
         // PRD #1258 M3: the host overlay sits over the dashboard like help.
         | UiMode::HostMetrics
+        // PRD #2662: so does the Substrate connection form.
+        | UiMode::SubstrateConnection
+        // PRD #2662 M5a: and the blocked hosts list.
+        | UiMode::BlockedHosts
         // Issue #142: the Schedules manager is a topmost modal as well.
         // The wheel over it belongs to ITS list (handled before this guard),
         // never to whatever pane the centered dialog happens to cover.
@@ -14216,6 +14393,8 @@ fn dispatch_action(
                             // authoring agent; the daemon records which.
                             authoring_kind: req.authoring_kind,
                             from_snapshot: false,
+                            // PRD #2662 M2: the form's "Run in" choice.
+                            runs_in: req.runs_in,
                         },
                     ) {
                         Ok((new_id, resolved_name)) => {
@@ -14236,6 +14415,19 @@ fn dispatch_action(
                                 st.register_pane(new_id.clone());
                                 let learned_from =
                                     attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
+                                // PRD #2662 M2: the badge reads
+                                // `starting` until the daemon's first
+                                // placement notice says otherwise, unless
+                                // that notice already arrived.
+                                let in_substrate =
+                                    req.runs_in == Some(crate::daemon_protocol::RunsIn::Substrate);
+                                if in_substrate && let Some(agent_id) = new_agent_id.as_deref() {
+                                    st.seed_pane_placement(
+                                        &new_id,
+                                        agent_id,
+                                        crate::agent_pty::PlacementView::starting_in_substrate(),
+                                    );
+                                }
                                 st.insert_placeholder_session_learned(
                                     new_id.clone(),
                                     Some(dir_str.clone()),
@@ -14247,20 +14439,25 @@ fn dispatch_action(
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
-                            adopt_opened_plain_pane(
-                                ui,
-                                &new_id,
-                                config::SavedPane {
-                                    dir: dir_str.clone(),
-                                    name: req.name.clone(),
-                                    command: req.command,
-                                    mode: None,
-                                    // PRD #89 M2b.2: capture is a later step
-                                    // (M2b.3); the schema field exists now so
-                                    // older/newer snapshots round-trip.
-                                    orchestration: None,
-                                },
-                            );
+                            // PRD #2662 M2: a Substrate agent is not part of
+                            // the saved workspace, so a restart of this TUI
+                            // never starts it again on this machine.
+                            if req.runs_in != Some(crate::daemon_protocol::RunsIn::Substrate) {
+                                adopt_opened_plain_pane(
+                                    ui,
+                                    &new_id,
+                                    config::SavedPane {
+                                        dir: dir_str.clone(),
+                                        name: req.name.clone(),
+                                        command: req.command,
+                                        mode: None,
+                                        // PRD #89 M2b.2: capture is a later step
+                                        // (M2b.3); the schema field exists now so
+                                        // older/newer snapshots round-trip.
+                                        orchestration: None,
+                                    },
+                                );
+                            }
                             // PRD #196: this is a successful INTERACTIVE spawn
                             // (the orchestration path has its own branch above);
                             // the plain card was genuinely created, so commit the
@@ -14485,6 +14682,14 @@ fn dispatch_action(
                 form.resuggest_name_for_selection();
             }
         }
+        Action::FormSelectRunIn(choice) => {
+            if let Some(form) = ui.new_pane_form.as_mut()
+                && form.run_in_visible()
+            {
+                form.runs_in = choice;
+                form.focused = FormField::RunIn;
+            }
+        }
         // [Submit] → spawn the pane from the form values (== Enter on the final
         // field). Reuses the SpawnPane arm so click and key spawn identically.
         Action::FormSubmit => {
@@ -14665,6 +14870,21 @@ fn dispatch_action(
             interrupted_work_view::send_saved_task(ui, agent.as_deref());
         }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
+        Action::OpenSubstrateConnection => substrate_view::open(ui),
+        Action::Substrate(press) => substrate_view::press(ui, press),
+        Action::OpenBlockedHosts => {
+            let pane = selected_id
+                .and_then(|sid| snapshot.sessions.get(sid))
+                .and_then(|session| session.pane_id.clone());
+            if !pane.is_some_and(|pane| blocked_view::open(ui, snapshot, &pane)) {
+                ui.status_message = Some((
+                    "This agent does not run in Substrate, so nothing it reaches is blocked."
+                        .to_string(),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
+        Action::Blocked(press) => blocked_view::press(ui, press),
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
                 // The overlay clamps it to the last screenful when it draws.
@@ -15860,6 +16080,7 @@ fn relisted_running_panes(
                 orchestrator_context_path: None,
                 incarnation: incarnation.clone(),
                 restore_warning: record.restore_warning,
+                placement: record.placement,
             })
             .collect();
         if !superseded(&listing) {
@@ -17977,6 +18198,7 @@ mod saved_restore_tests {
 
     fn pane(name: &str, dir: &str, kind: Option<AgentType>) -> crate::embedded_pane::HydratedPane {
         crate::embedded_pane::HydratedPane {
+            placement: None,
             pane_id: name.into(),
             agent_id: name.into(),
             display_name: Some(name.into()),
@@ -19615,6 +19837,8 @@ fn handle_key_event(
             UiMode::InboxAttention => handle_inbox_attention_key(key, ui, &kb),
             UiMode::RestartNotice => handle_restart_notice_key(key, ui, &kb),
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
+            UiMode::SubstrateConnection => substrate_view::handle_key(key, ui),
+            UiMode::BlockedHosts => blocked_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
             // while an upgrade runs; the running upgrade's dialog is kept so the
             // upgrade key reopens it on the same run.
@@ -19917,6 +20141,11 @@ pub fn run_tui(
         .as_any()
         .downcast_ref::<EmbeddedPaneController>()
         .map(EmbeddedPaneController::last_command_reader);
+    // PRD #2662: so does the Substrate connection form.
+    ui.substrate.link = pane
+        .as_any()
+        .downcast_ref::<EmbeddedPaneController>()
+        .map(EmbeddedPaneController::daemon_link);
     // PRD #1258 M3: the host overlay asks the same daemon, on the same client.
     ui.host_metrics_reader = pane
         .as_any()
@@ -20879,6 +21108,7 @@ pub fn run_tui(
                 cmd,
                 Some(&saved_pane.dir),
                 AgentSpawnOptions {
+                    runs_in: None,
                     display_name: saved_label.as_deref(),
                     tab_membership: None,
                     rows,
@@ -21155,6 +21385,9 @@ pub fn run_tui(
             // arrived.
             interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
             interrupted_work_view::drain(&mut ui);
+            // PRD #2662 M5a: the blocked hosts list follows the agent's
+            // placement, and takes its allows' answers.
+            blocked_view::drain(&mut ui, &snapshot);
 
             // PR #2660 fix24: names another client (or this one) set through the
             // daemon, onto those agents' cards. fix26: each onto that agent's
@@ -21243,6 +21476,8 @@ pub fn run_tui(
             // last pass is on screen in this one, not a 16 ms input poll later,
             // and its shown age starts from what the daemon reported.
             poll_host_metrics(&mut ui, std::time::Instant::now());
+            // PRD #2662: and the Substrate connection form's answers.
+            substrate_view::drain(&mut ui);
             // PRD #1885: a saved orchestration held back for approval asks now.
             open_next_trust_restore(&mut ui);
             // Issue #2330: and so does one the daemon refused to start.
@@ -21857,12 +22092,21 @@ pub fn run_tui(
                             form_action = Some(Action::FormSelectMode(idx));
                         }
                         if form_action.is_none()
-                            && let Some(&(field, _)) = ui
+                            && let Some(&(field, rect)) = ui
                                 .form_field_rects
                                 .iter()
                                 .find(|(_, r)| point_in_rect(r, col, row))
                         {
-                            form_action = Some(Action::FormFocusField(field));
+                            // PRD #2662 M2: a click on a "Run in" choice
+                            // selects it, as a Mode chip's does.
+                            form_action = Some(
+                                match (field, run_in_choice_at(col.saturating_sub(rect.x))) {
+                                    (FormField::RunIn, Some(choice)) => {
+                                        Action::FormSelectRunIn(choice)
+                                    }
+                                    _ => Action::FormFocusField(field),
+                                },
+                            );
                         }
                         if let Some(action) = form_action
                             && is_down
@@ -22633,6 +22877,19 @@ impl FrameLayout {
     /// pane column once every other slot reserves zero rows, that is simply
     /// `panes_area` (dims shared with the pane that is actually expanded this
     /// frame).
+    /// PRD #2662 M4: the panes drawn this frame: those given a non-empty
+    /// rect. A stacked layout gives every pane but the expanded one an empty
+    /// rect; the dashboard with no pane column draws none.
+    fn drawn_pane_ids(&self) -> Vec<&str> {
+        match &self.content {
+            FrameContent::Cards { pane_rects, .. } => pane_rects
+                .iter()
+                .filter(|(_, rect)| rect.height > 0 && rect.width > 0)
+                .map(|(id, _)| id.as_str())
+                .collect(),
+        }
+    }
+
     fn pane_target_dims(&self) -> Vec<(&str, u16, u16)> {
         // Inner area of a bordered pane = outer minus 1 cell on each side,
         // then bounded by what the daemon will actually give the child
@@ -23237,6 +23494,9 @@ mod deck_attention_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         vec![
             Tab::Dashboard {
@@ -23705,6 +23965,8 @@ fn render_card_grid(
     // badge. The live deck passes `AppState::orchestrator_pane_ids`; the L1
     // seams pass `None`, so their snapshots do not move.
     orchestrator_panes: Option<&HashSet<String>>,
+    // PRD #2662 M2: the live deck's placement badges; `None` in the L1 seams.
+    placements: Option<&AppState>,
 ) -> Rect {
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
@@ -23878,6 +24140,16 @@ fn render_card_grid(
                 session.pane_id.as_deref().is_some_and(|pane_id| {
                     orchestrator_panes.is_some_and(|panes| panes.contains(pane_id))
                 }),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement_badge(pane_id)))
+                    .as_deref(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_blocked_line(pane_id)))
+                    .as_deref(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -23949,6 +24221,8 @@ fn draw_frame<B: ratatui::backend::Backend>(
         );
         if let Some(embedded) = embedded_panes {
             resize_panes_to_layout(&frame_layout, embedded);
+            // PRD #2662 M4: which panes a person can see this frame.
+            embedded.set_shown_panes(&frame_layout.drawn_pane_ids());
         }
         render_frame(
             frame,
@@ -24151,6 +24425,9 @@ fn render_frame(
     // Extracted into `build_pane_status` so the join can
     // be unit-tested without a live daemon.
     let pane_status: HashMap<&str, SessionStatus> = build_pane_status(state);
+    // PRD #2662 M2: a Substrate agent's pane carries its placement badge after
+    // its name on the top border, the words its card shows.
+    let pane_titles = pane_titles_with_placement(&ui.pane_display_names, state, ui);
 
     // Destructure the content the layout pass resolved: dashboard and
     // orchestration tabs both render as the card grid.
@@ -24233,7 +24510,7 @@ fn render_frame(
                 embedded,
                 right,
                 pane_ids,
-                &ui.pane_display_names,
+                &pane_titles,
                 &pane_status,
                 &ui.selection,
                 copy_mode_shown(ui),
@@ -24304,7 +24581,7 @@ fn render_frame(
                 embedded,
                 right,
                 pane_ids,
-                &ui.pane_display_names,
+                &pane_titles,
                 &pane_status,
                 &ui.selection,
                 copy_mode_shown(ui),
@@ -24332,6 +24609,7 @@ fn render_frame(
             tick,
             wall_now,
             Some(&state.orchestrator_pane_ids),
+            Some(state),
         );
         render_stats_bar(frame, &state.aggregate_stats(), stats_area);
     }
@@ -24351,7 +24629,7 @@ fn render_frame(
             embedded,
             right,
             pane_ids,
-            &ui.pane_display_names,
+            &pane_titles,
             &pane_status,
             &ui.selection,
             copy_mode_shown(ui),
@@ -24523,6 +24801,14 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     }
     if ui.mode == UiMode::HostMetrics {
         ui.modal_button_rects = render_host_metrics_overlay(frame, area, &ui.host_metrics);
+    }
+    if ui.mode == UiMode::SubstrateConnection {
+        ui.modal_button_rects = substrate_view::render(frame, area, &ui.substrate);
+    }
+    if ui.mode == UiMode::BlockedHosts
+        && let Some(dialog) = ui.blocked.as_ref()
+    {
+        ui.modal_button_rects = blocked_view::render(frame, area, dialog);
     }
     if ui.mode == UiMode::InboxAttention
         && let Some(dialog) = ui.inbox_attention.as_ref()
@@ -25316,6 +25602,54 @@ fn record_drawn_panes(ui: &mut UiState, drawn: DrawnPanes) {
     if ui.mode != UiMode::CopyMode {
         ui.copy_mode = None;
     }
+}
+
+/// PRD #2662 M2: `names` with each Substrate agent's placement badge after
+/// its pane's name (`name · Substrate · reconnecting`), so the pane's top
+/// border says where the agent runs and how its link is.
+fn pane_titles_with_placement(
+    names: &HashMap<String, String>,
+    state: &AppState,
+    ui: &UiState,
+) -> HashMap<String, String> {
+    let mut titles = names.clone();
+    for (pane_id, badge) in state.placement_badges() {
+        let name = names
+            .get(pane_id)
+            .cloned()
+            .unwrap_or_else(|| format!("pane {pane_id}"));
+        titles.insert(pane_id.to_string(), format!("{name} · {badge}"));
+    }
+    // Badge review SF-2: a listing drops an agent that exited from the live
+    // placements, so a pane whose Substrate role ended keeps the mark its
+    // ended card shows ([`ended_role_for`]), as the desktop's ended pane does.
+    for (pane_id, name) in names {
+        if state.pane_placement_badge(pane_id).is_some() {
+            continue;
+        }
+        let session = state
+            .sessions
+            .values()
+            .find(|s| s.pane_id.as_deref() == Some(pane_id.as_str()));
+        let ended = match session {
+            Some(session) => ended_role_for(
+                ui,
+                pane_id,
+                session.agent_id.as_deref(),
+                &session.incarnation,
+            ),
+            None => ended_role_for(
+                ui,
+                pane_id,
+                None,
+                &crate::daemon_client::Incarnation::UNNAMED,
+            ),
+        };
+        if let Some(placement) = ended.and_then(|e| e.placement.as_ref()) {
+            titles.insert(pane_id.clone(), format!("{name} · {}", placement.badge()));
+        }
+    }
+    titles
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -28375,6 +28709,18 @@ fn render_help_overlay(
         Line::from(""),
         Line::from("  Panes auto-saved continuously."),
         Line::from("  Restored automatically on launch."),
+        Line::from(""),
+        // PRD #2662: a command-mode key like the Dashboard ones, listed here
+        // because the left column is already as tall as a 120x40 terminal
+        // lets Help be.
+        Line::styled("  Deck settings (command mode)", cyan),
+        Line::from(""),
+        Line::from(format!(
+            "  {:<16}Substrate connection",
+            n(KbAction::SubstrateConnection)
+        )),
+        // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
+        Line::from(format!("  {:<16}Blocked hosts", n(KbAction::BlockedHosts))),
     ];
 
     let column_width: u16 = 50;
@@ -29625,6 +29971,10 @@ fn render_dir_picker(
 /// Only the `has_mode_field` arm consults it: a collision requires a selected
 /// orchestration, and the arms below are reachable only from the mode-locked
 /// schedule form, which offers none.
+/// PRD #2662 M2: the New agent form's footer while "Run in" is focused.
+const RUN_IN_FOOTER_HINT: &str =
+    "  Tab: switch  \u{25c0}\u{25b6}: run in  Enter: submit  Esc: cancel";
+
 fn new_pane_form_footer_hint(
     has_mode_field: bool,
     name_submits: bool,
@@ -30056,6 +30406,29 @@ type FormClickTargets = (
     Vec<(Action, Rect)>,
 );
 
+/// PRD #2662 M2: the "Run in" row's label and choices, in the order the
+/// form draws them.
+const RUN_IN_LABEL: &str = "  Run in:  ";
+const RUN_IN_CHOICES: [crate::daemon_protocol::RunsIn; 2] = [
+    crate::daemon_protocol::RunsIn::Local,
+    crate::daemon_protocol::RunsIn::Substrate,
+];
+
+/// PRD #2662 M2: the "Run in" choice drawn `offset` columns into its row,
+/// if any: the `[Local]` and `[Substrate]` chips, as
+/// [`render_new_pane_form`] lays them out.
+fn run_in_choice_at(offset: u16) -> Option<crate::daemon_protocol::RunsIn> {
+    let mut x = RUN_IN_LABEL.len();
+    for choice in RUN_IN_CHOICES {
+        let width = choice.label().len() + 2;
+        if (x..x + width).contains(&usize::from(offset)) {
+            return Some(choice);
+        }
+        x += width + 1;
+    }
+    None
+}
+
 fn render_new_pane_form(
     frame: &mut Frame,
     area: Rect,
@@ -30097,6 +30470,10 @@ fn render_new_pane_form(
     // form is two rows shorter — Command's label row plus its spacing row.
     let cmd_visible = form.command_visible();
     let cmd_rows: u16 = if cmd_visible { 2 } else { 0 };
+    // PRD #2662 M2: the "Run in" row and its spacing row, while the deck offers
+    // Substrate for a plain agent.
+    let run_in_visible = form.run_in_visible();
+    let run_in_rows: u16 = if run_in_visible { 2 } else { 0 };
     // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
     // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
@@ -30173,7 +30550,8 @@ fn render_new_pane_form(
     } else {
         mode_lines + 1
     };
-    let desired_h = 9 + name_rows + mode_extra + cmd_rows + schedule_rows + warning_rows;
+    let desired_h =
+        9 + name_rows + mode_extra + cmd_rows + run_in_rows + schedule_rows + warning_rows;
     let popup_area = modal_rect(desired_w, desired_h, area, 56, 10);
 
     frame.render_widget(Clear, popup_area);
@@ -30285,6 +30663,31 @@ fn render_new_pane_form(
             ),
         ]));
     }
+    // PRD #2662 M2: "Run in: [Local] [Substrate]", the choice reversed like the
+    // selected Mode chip. ◀/▶ on the focused row flip it.
+    let mut run_in_line_idx: Option<usize> = None;
+    if run_in_visible {
+        lines.push(Line::from(""));
+        run_in_line_idx = Some(lines.len());
+        let label_style = if form.focused == FormField::RunIn {
+            focused_label
+        } else {
+            unfocused_label
+        };
+        let mut spans = vec![Span::styled(RUN_IN_LABEL, label_style)];
+        for (i, choice) in RUN_IN_CHOICES.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let style = if choice == form.runs_in {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                text_primary()
+            };
+            spans.push(Span::styled(format!("[{}]", choice.label()), style));
+        }
+        lines.push(Line::from(spans));
+    }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
     // the action row — the last thing read before Enter — and is purely
     // informational: `[Submit]` below it is untouched, so the user may proceed
@@ -30315,12 +30718,18 @@ fn render_new_pane_form(
     // Issue #589: reuse the SAME `name_collision` that dropped `[Submit]` from
     // the action row above, so the footer and the button row can never disagree
     // about whether Enter is available.
-    let footer = new_pane_form_footer_hint(
-        show_mode,
-        name_submits,
-        name_collision,
-        form.schedule_locked,
-    );
+    let footer = if form.focused == FormField::RunIn && run_in_visible {
+        // PRD #2662 M2: on the "Run in" row ◀▶ choose where the agent runs and
+        // Enter submits (it is the last field).
+        RUN_IN_FOOTER_HINT
+    } else {
+        new_pane_form_footer_hint(
+            show_mode,
+            name_submits,
+            name_collision,
+            form.schedule_locked,
+        )
+    };
     lines.push(Line::styled(footer, text_primary()));
 
     // PRD #170: the locked schedule form retitles the modal by action; otherwise
@@ -30369,6 +30778,19 @@ fn render_new_pane_form(
             Rect {
                 x: row_x,
                 y: line_y(ni),
+                width: row_width,
+                height: 1,
+            },
+        ));
+    }
+    if let Some(ri) = run_in_line_idx
+        && line_y(ri) < inner_bottom
+    {
+        field_rects.push((
+            FormField::RunIn,
+            Rect {
+                x: row_x,
+                y: line_y(ri),
                 width: row_width,
                 height: 1,
             },
@@ -30795,7 +31217,8 @@ fn card_border_glyph(is_selected: bool, mode: UiMode) -> (BorderType, Modifier) 
 /// Error colour, and the body says why ([`crate::ended_role::EndedRole::reason`])
 /// and, where rows are left, the last lines the pane showed under
 /// [`crate::ended_role::LAST_OUTPUT`]. The words are the desktop row's
-/// (`tests/fixtures/ended-role.json`).
+/// (`tests/fixtures/ended-role.json`). A role that ran in Substrate keeps its
+/// placement mark after its name (PRD #2662 M3).
 fn render_ended_role_card(
     frame: &mut Frame,
     area: Rect,
@@ -30811,13 +31234,38 @@ fn render_ended_role_card(
     let badge = format!(" {} ", crate::ended_role::STATUS);
     let badge_width = unicode_width::UnicodeWidthStr::width(badge.as_str());
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
-    let title = truncate_styled_segments(
-        vec![
-            (format!(" {sel_prefix}{num_prefix}"), title_bold),
-            (format!("{} ", ended.role_name), title_bold),
-        ],
-        max_title,
-    );
+    let mut title = vec![
+        (format!(" {sel_prefix}{num_prefix}"), title_bold),
+        (format!("{} ", ended.role_name), title_bold),
+    ];
+    // PRD #2662 M3: a Substrate role keeps its mark when it ends, the live
+    // card's words: `Substrate · link lost` when the deck lost its link for
+    // good, `Substrate` otherwise. Where the whole title does not fit beside
+    // `Exited`, the mark takes a body row of its own under the reason, as a
+    // live card's does (badge review SF-3); a card with one body row keeps
+    // it in the title, where the role name gives way before it.
+    let mark_style = Style::default()
+        .fg(palette::PLACEMENT)
+        .add_modifier(Modifier::BOLD);
+    let mark = ended
+        .placement
+        .as_ref()
+        .map(|placement| format!(" {} ", placement.badge()));
+    let title_width: usize = title
+        .iter()
+        .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+        .sum();
+    let mark_row = mark.as_ref().is_some_and(|mark| {
+        title_width + unicode_width::UnicodeWidthStr::width(mark.as_str()) > max_title
+            && area.height.saturating_sub(2) >= 2
+    });
+    let title = match &mark {
+        Some(mark) if !mark_row => {
+            title.push((mark.clone(), mark_style));
+            truncate_title_keeping_mark(title, 1, max_title)
+        }
+        _ => truncate_styled_segments(title, max_title),
+    };
     let base_border_style = if is_selected {
         Style::default().fg(palette::SELECTED)
     } else {
@@ -30847,9 +31295,12 @@ fn render_ended_role_card(
         Line::from(truncate_styled_segments(vec![(text, style)], width))
     };
     let mut lines = vec![line(ended.reason(), Style::default().fg(error))];
+    if mark_row && let Some(mark) = &mark {
+        lines.push(line(mark.trim().to_string(), mark_style));
+    }
     let output = &ended.last_output;
-    if !output.is_empty() && rows >= 2 {
-        let room = rows - 1;
+    if !output.is_empty() && rows > lines.len() {
+        let room = rows - lines.len();
         if room >= 2 {
             lines.push(line(
                 format!("{}:", crate::ended_role::LAST_OUTPUT),
@@ -30898,6 +31349,14 @@ fn render_session_card(
     // agent `inbox send` messages — so its title carries an ORCHESTRATOR
     // badge, as the desktop's tile does. Only the live card grid sets it.
     is_orchestrator: bool,
+    // PRD #2662 M2: where this pane's agent runs when that is not here, as
+    // the badge reads (`Substrate`, `Substrate · starting`, …): the words
+    // the desktop's tile shows. Only the live card grid sets it.
+    placement: Option<&str>,
+    // PRD #2662 M5a: `Blocked: pypi.org (+2 more)` while the agent's network
+    // refused a host ([`crate::agent_pty::PlacementView::blocked_line`]), the
+    // line the desktop's tile shows. Only the live card grid sets it.
+    blocked: Option<&str>,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -31041,6 +31500,29 @@ fn render_session_card(
     // `flash_dot`'s `●` is ambiguous-width, so one column), so measuring in
     // columns left this budget as it was.
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
+    // PRD #2662 M2/M3: the Substrate mark ends the agent's name in the title,
+    // ahead of an `orphaned` marker, where the whole title fits beside the
+    // status. Where it does not, it takes a row of its own below, as the
+    // ORCHESTRATOR badge does, so neither the agent's type and name nor the
+    // mark's state word is cut; a card with no row to spare keeps it in the
+    // title and cuts the name instead (decided below, once its rows are known).
+    let placement_style = Style::default()
+        .fg(palette::PLACEMENT)
+        .add_modifier(Modifier::BOLD);
+    let placement_text = placement.map(|badge| format!(" {badge} "));
+    let mut title_segments = title_segments;
+    let placement_in_title = placement_text.as_ref().is_some_and(|text| {
+        let used: usize = title_segments
+            .iter()
+            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+            .sum();
+        used + unicode_width::UnicodeWidthStr::width(text.as_str()) <= max_title
+    });
+    let placement_at = title_segments.len() - usize::from(is_orphaned);
+    if placement_in_title && let Some(text) = &placement_text {
+        title_segments.insert(placement_at, (text.clone(), placement_style));
+    }
+    let placement_wants_row = placement_text.is_some() && !placement_in_title;
     // Issue #1947: the orchestrator seat's ORCHESTRATOR badge — the desktop
     // tile's word — ends the title when the whole title still fits beside it.
     // Every title segment ends with a space, so the badge needs none of its
@@ -31055,7 +31537,6 @@ fn render_session_card(
         && title_width + unicode_width::UnicodeWidthStr::width(CARD_ORCHESTRATOR_BADGE)
             <= max_title;
     let seat_row = is_orchestrator && !seat_in_title;
-    let mut title_segments = title_segments;
     if seat_in_title {
         title_segments.push((CARD_ORCHESTRATOR_BADGE.to_string(), title_bold));
     }
@@ -31304,6 +31785,14 @@ fn render_session_card(
         ));
     }
 
+    // PRD #2662 M5a: hosts the agent's network refused; `b` lists them.
+    if !is_placeholder && let Some(blocked) = blocked {
+        attention.push((
+            blocked.to_string(),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
     // Issue #1678: background work the agent left running after its turn
     // ended, under the status rows and above the prompt. `fit_card_rows`
     // sheds the separator, prompts and `Dir:` before a status row, but it
@@ -31332,7 +31821,8 @@ fn render_session_card(
     let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(seat_row)
-        + usize::from(question_row);
+        + usize::from(question_row)
+        + usize::from(placement_wants_row);
     let notice_rows = ((inner.height as usize).saturating_sub(density.max_tools() + other_rows)
         / wraps.max(1))
     .clamp(1, CARD_AGENT_NOTICE_ROWS);
@@ -31359,6 +31849,19 @@ fn render_session_card(
         }
         None => status_lines.extend(attention.flat_map(|(i, item)| wrapped(i, item))),
     }
+    // PRD #2662 M3: the Substrate mark the title had no room for, after the
+    // attention rows, so at Minimal density a reason keeps the one row. A card
+    // whose rows are all spoken for keeps the mark in its title instead, where
+    // the agent's name gives way to it.
+    let placement_row = placement_wants_row
+        && status_lines.len() + 1 + usize::from(seat_row) + usize::from(question_row)
+            <= inner.height as usize;
+    if placement_row && let Some(text) = &placement_text {
+        status_lines.push(plain((text.trim().to_string(), placement_style)));
+    } else if placement_wants_row && let Some(text) = &placement_text {
+        title_segments.insert(placement_at, (text.clone(), placement_style));
+    }
+    let placement_cut_title = placement_wants_row && !placement_row;
     // Issue #1947: the ORCHESTRATOR badge the title had no room for, after the
     // attention rows, so at Minimal density a reason keeps the one row.
     if seat_row {
@@ -31416,7 +31919,13 @@ fn render_session_card(
         (chip_inbox, max_title)
     };
 
-    let title_spans = truncate_styled_segments(title_segments, title_budget);
+    // PRD #2662 M3: a mark kept in a title too narrow for it keeps its state
+    // word whole; the agent's name gives way before it.
+    let title_spans = if placement_cut_title {
+        truncate_title_keeping_mark(title_segments, 2, title_budget)
+    } else {
+        truncate_styled_segments(title_segments, title_budget)
+    };
     block = block.title(Line::from(title_spans)).title({
         let mut badge = vec![Span::styled(status_text, status_style)];
         if let Some(marker) = held_marker {
@@ -32597,6 +33106,8 @@ pub fn render_card_with_declared_agent_to_buffer(
                 declared_agent_type,
                 now,
                 false,
+                None,
+                None,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -32672,6 +33183,8 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
+                    None,
+                    None,
                 );
             }
         })
@@ -32760,6 +33273,7 @@ pub fn render_card_grid_to_buffer(
                 sessions.len(),
                 0,
                 now,
+                None,
                 None,
             );
         })
@@ -32875,6 +33389,34 @@ pub fn render_orchestration_frame_to_buffer(
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
+    render_orchestration_frame_with_placements_to_buffer(
+        role_names,
+        &[],
+        focused_role_index,
+        split_narrow,
+        zoomed,
+        width,
+        height,
+    )
+}
+
+/// PRD #2662 M3: [`render_orchestration_frame_to_buffer`] with where each role
+/// runs. `placements[i]` is role `i`'s placement, recorded for its pane exactly
+/// as a daemon notice records it ([`AppState::set_pane_placement`]), so its
+/// sidebar card and its pane border carry the same mark a live frame draws;
+/// `None`, or an index past the end of `placements`, is a local role, which
+/// carries none. With an empty `placements` the frame is the one
+/// [`render_orchestration_frame_to_buffer`] draws.
+#[doc(hidden)]
+pub fn render_orchestration_frame_with_placements_to_buffer(
+    role_names: &[&str],
+    placements: &[Option<crate::agent_pty::PlacementView>],
+    focused_role_index: usize,
+    split_narrow: bool,
+    zoomed: bool,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -32978,6 +33520,9 @@ pub fn render_orchestration_frame_to_buffer(
         ui.display_names.insert(session_id, (*role).to_string());
         ui.pane_display_names
             .insert(pane_ids[i].clone(), (*role).to_string());
+        if let Some(Some(placement)) = placements.get(i) {
+            state.set_pane_placement(&pane_ids[i], &i.to_string(), placement.clone());
+        }
     }
 
     let tab_view = ActiveTabView::Orchestration {
@@ -35426,6 +35971,24 @@ pub fn render_host_metrics_overlay_to_buffer(
     terminal.backend().buffer().clone()
 }
 
+/// PRD #2662 L1 seam: the Substrate connection form as the live form draws
+/// it ([`substrate_view::render`]), over a form holding `settings`, `report`
+/// and `refusal`; `supported = false` draws what a daemon that predates the
+/// settings gets.
+#[doc(hidden)]
+pub fn render_substrate_connection_to_buffer(
+    settings: Option<&crate::substrate::settings::SubstrateSettingsView>,
+    report: Option<&crate::substrate::check::SubstrateTestReport>,
+    refusal: Option<&str>,
+    supported: bool,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        substrate_view::render_seeded(frame, settings, report, refusal, supported);
+    })
+}
+
 /// PRD #1258 M3 L1 seam: start on an empty dashboard holding `report` as the
 /// attached daemon's answer, press `keys` one at a time through the production
 /// [`handle_key_event`] (key resolution from `keybindings`, the mode handlers,
@@ -36184,6 +36747,9 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -36232,6 +36798,9 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -36341,6 +36910,9 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let config = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
@@ -37191,6 +37763,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37200,6 +37775,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -37258,6 +37836,9 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                runs_in: Default::default(),
+                network: Vec::new(),
+                env_passthrough: Vec::new(),
             }],
         };
         let open = |orchestration_id: Option<&str>| {
@@ -37344,6 +37925,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37353,6 +37937,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -37568,6 +38155,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37577,6 +38167,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -37683,6 +38276,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37692,6 +38288,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -37700,6 +38299,7 @@ mod tests {
             // PRD #1885: approved, so the tab opens without the trust prompt.
             crate::project_trust::approve_orchestration_for_test(tmp.path(), &cfg(name));
             let req = NewPaneRequest {
+                runs_in: None,
                 dir: tmp.path().to_path_buf(),
                 name: name.to_string(),
                 command: String::new(),
@@ -38234,6 +38834,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38243,6 +38846,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -38948,6 +39554,7 @@ mod tests {
         membership: Option<TabMembership>,
     ) -> HydratedPane {
         HydratedPane {
+            placement: None,
             pane_id: pane_id.to_string(),
             agent_id: agent_id.to_string(),
             display_name: None,
@@ -40831,6 +41438,9 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                runs_in: Default::default(),
+                network: Vec::new(),
+                env_passthrough: Vec::new(),
             }
         }
 
@@ -41428,6 +42038,9 @@ mod tests {
                     description: Some("Coordinates".into()),
                     prompt_template: Some("You coordinate.".into()),
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -41437,6 +42050,9 @@ mod tests {
                     description: Some("Reviews code".into()),
                     prompt_template: Some("Run tests.".into()),
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -41897,6 +42513,9 @@ mod tests {
                     description: None,
                     prompt_template: Some("You coordinate the team.".to_string()),
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -41906,6 +42525,9 @@ mod tests {
                     description: Some("Implements code changes".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -41915,6 +42537,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42069,6 +42694,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42078,6 +42706,9 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42104,6 +42735,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42113,6 +42747,9 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42159,6 +42796,9 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                runs_in: Default::default(),
+                network: Vec::new(),
+                env_passthrough: Vec::new(),
             }],
         };
         let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
@@ -44539,10 +45179,20 @@ mod tests {
                 "Error: Failed to load extension".into(),
                 "Cannot find module './usage-file.ts'".into(),
             ],
+            placement: None,
         }
     }
 
     fn ended_role_card_text(width: u16, height: u16, selected: bool) -> String {
+        ended_card_text(&ended_reviewer(), width, height, selected)
+    }
+
+    fn ended_card_text(
+        ended: &crate::ended_role::EndedRole,
+        width: u16,
+        height: u16,
+        selected: bool,
+    ) -> String {
         let backend = ratatui::backend::TestBackend::new(width, height);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
@@ -44550,7 +45200,7 @@ mod tests {
                 render_ended_role_card(
                     frame,
                     Rect::new(0, 0, width, height),
-                    &ended_reviewer(),
+                    ended,
                     selected,
                     Some(2),
                     UiMode::Normal,
@@ -44558,6 +45208,150 @@ mod tests {
             })
             .unwrap();
         buffer_to_string(terminal.backend().buffer())
+    }
+
+    /// PRD #2662 M3: the reviewer as a Substrate role that ended with its link
+    /// as `link` says.
+    fn ended_substrate_reviewer(
+        link: crate::agent_pty::LinkView,
+        reason: &str,
+    ) -> crate::ended_role::EndedRole {
+        crate::ended_role::EndedRole {
+            last_output: vec![format!("[dot-agent-deck] {reason}")],
+            placement: crate::ended_role::placement_at_end(Some(crate::agent_pty::PlacementView {
+                link,
+                ..crate::agent_pty::PlacementView::starting_in_substrate()
+            })),
+            ..ended_reviewer()
+        }
+    }
+
+    /// Scenario: draw the ended card of a Substrate role whose link the deck
+    /// lost for good, 60 columns wide. Its title keeps the role's
+    /// `Substrate · link lost` mark after its name, in front of `Exited`, and
+    /// the body still says why it ended (PRD #2662 M3).
+    #[test]
+    fn an_ended_substrate_role_card_says_its_link_was_lost() {
+        let ended = ended_substrate_reviewer(
+            crate::agent_pty::LinkView::Failed,
+            "the agent host could not be reached within 120s",
+        );
+        insta::assert_snapshot!(ended_card_text(&ended, 60, 6, false), @r"
+        ┌ 2 reviewer  Substrate · link lost ─────────────── Exited ┐
+        │its command exited (code 1)                               │
+        │Last output:                                              │
+        │[dot-agent-deck] the agent host could not be reached with…│
+        │                                                          │
+        └──────────────────────────────────────────────────────────┘
+        ");
+    }
+
+    /// Scenario: draw the ended card of a Substrate role that ended any other
+    /// way: its title reads plain `Substrate`, with no link word, and a local
+    /// role's ended card carries no mark (PRD #2662 M3).
+    #[test]
+    fn an_ended_substrate_role_card_that_ended_otherwise_reads_substrate() {
+        let ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Connected, "bye");
+        let card = ended_card_text(&ended, 60, 6, false);
+        let title = card.lines().next().unwrap_or_default();
+        assert!(title.contains("reviewer  Substrate ─"), "{card}");
+        assert!(!title.contains("link lost"), "{card}");
+        let local = ended_role_card_text(60, 6, false);
+        assert!(!local.contains("Substrate"), "{local}");
+    }
+
+    /// Scenario: draw a selected ended Substrate card too narrow for its whole
+    /// title, with a long role name and one body row, which the reason takes:
+    /// the mark's `link lost` stays whole in the title and `Exited` keeps its
+    /// place, while the role name gives way with an ellipsis (PRD #2662 M3; a
+    /// card with a row to spare gives the mark a row instead, badge review
+    /// SF-3).
+    #[test]
+    fn a_cramped_ended_substrate_card_cuts_the_name_before_the_mark() {
+        let mut ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Failed, "lost");
+        ended.role_name = "security-reviewer".into();
+        let card = ended_card_text(&ended, 44, 3, true);
+        let title = card.lines().next().unwrap_or_default();
+        assert!(title.contains(" Substrate · link lost "), "{card}");
+        assert!(title.contains("Exited"), "{card}");
+        assert!(title.contains("▸ 2 secu") && title.contains('…'), "{card}");
+    }
+
+    /// Scenario: draw a selected ended Substrate card whose link was lost, at the width the orchestration sidebar gives a card in a 90- and a 120-column terminal, at the Normal density. The title has no room for the role's name and its whole mark, so the mark takes a body row of its own under the reason, whole, and the role's name stays whole in the title (badge review SF-3).
+    #[test]
+    fn a_narrow_ended_substrate_card_gives_its_mark_a_row() {
+        let ended = ended_substrate_reviewer(
+            crate::agent_pty::LinkView::Failed,
+            "the agent host could not be reached within 120s",
+        );
+        for terminal in [90u16, 120] {
+            let sidebar = ratatui::layout::Layout::horizontal([
+                ratatui::layout::Constraint::Percentage(34),
+                ratatui::layout::Constraint::Percentage(66),
+            ])
+            .split(Rect::new(0, 0, terminal, 1))[0]
+                .width;
+            let card = ended_card_text(&ended, sidebar, 8, true);
+            let mut lines = card.lines();
+            let title = lines.next().unwrap_or_default();
+            assert!(title.contains("▸ 2 reviewer "), "{terminal}: {card}");
+            assert!(!title.contains('…'), "{terminal}: {card}");
+            assert!(title.contains("Exited"), "{terminal}: {card}");
+            assert!(
+                lines
+                    .next()
+                    .is_some_and(|l| l.contains("its command exited (code 1)")),
+                "{terminal}: the reason stays first: {card}"
+            );
+            assert!(
+                lines.next().is_some_and(|l| l
+                    .trim_start_matches(['│', '┃'])
+                    .starts_with("Substrate · link lost ")),
+                "{terminal}: the whole mark on the next row: {card}"
+            );
+            assert_eq!(
+                card.matches("Substrate").count(),
+                1,
+                "{terminal}: shown once: {card}"
+            );
+        }
+    }
+
+    /// Scenario: the focused pane of a Substrate role whose link was lost keeps `coder · Substrate · link lost` on its top border after the next listing drops the ended agent from the live placements, as its ended card does; a pane whose agent still runs reads its live placement, and a local role's ended pane carries no mark (badge review SF-2).
+    #[test]
+    fn an_ended_substrate_pane_keeps_its_mark_on_its_border_after_a_resync() {
+        let mut ui = default_ui();
+        let mut st = AppState::default();
+        st.insert_placeholder_session("7".into(), Some("/work".into()), None, None);
+        let mut ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Failed, "lost");
+        ended.pane_id = "7".into();
+        ended.agent_id = "7".into();
+        ended.role_name = "coder".into();
+        remember_ended_role(
+            &mut ui,
+            "7".into(),
+            ended,
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        let mut local = ended_reviewer();
+        local.pane_id = "8".into();
+        local.agent_id = "8".into();
+        remember_ended_role(
+            &mut ui,
+            "8".into(),
+            local,
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        let names: HashMap<String, String> = [("7", "coder"), ("8", "reviewer")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let titles = pane_titles_with_placement(&names, &st, &ui);
+        assert_eq!(
+            titles.get("7").map(String::as_str),
+            Some("coder · Substrate · link lost")
+        );
+        assert_eq!(titles.get("8").map(String::as_str), Some("reviewer"));
     }
 
     /// Scenario: draw the card of an orchestration role whose command exited
@@ -44639,6 +45433,7 @@ mod tests {
                     1,
                     0,
                     Utc::now(),
+                    None,
                     None,
                 );
             })
@@ -45342,6 +46137,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -45351,6 +46149,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         }
@@ -46091,6 +46892,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46100,6 +46904,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46109,6 +46916,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -46227,6 +47037,8 @@ mod tests {
                         None,
                         Utc::now(),
                         is_orchestrator,
+                        None,
+                        None,
                     );
                 })
                 .unwrap();
@@ -46341,6 +47153,8 @@ mod tests {
                         None,
                         now,
                         false,
+                        None,
+                        None,
                     );
                 })
                 .unwrap();
@@ -46497,6 +47311,8 @@ mod tests {
                     None,
                     Utc::now(),
                     is_orchestrator,
+                    None,
+                    None,
                 );
             })
             .unwrap();
@@ -46504,6 +47320,92 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// PRD #2662 M3: a card number 1 named `name`, selected, with the
+    /// Substrate mark `placement`.
+    fn placed_card_rows(
+        session: &SessionState,
+        name: &str,
+        width: u16,
+        density: CardDensity,
+        placement: &str,
+    ) -> Vec<String> {
+        let name = name.to_string();
+        let backend = ratatui::backend::TestBackend::new(width, density.card_height());
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_session_card(
+                    frame,
+                    frame.area(),
+                    session,
+                    0,
+                    true,
+                    Some(&name),
+                    Some(1),
+                    density,
+                    UiMode::Normal,
+                    None,
+                    Utc::now(),
+                    false,
+                    Some(placement),
+                    None,
+                );
+            })
+            .unwrap();
+        buffer_to_string(terminal.backend().buffer())
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Scenario: draw a selected Substrate card (`▸ 1 ClaudeCode · reviewer`)
+    /// whose link is reconnecting, too narrow for its name and its mark on one
+    /// line, at the Minimal density with its one row taken by its Blocked
+    /// reason. With no row to spare the mark stays in the title, its
+    /// `reconnecting` whole, and the role name gives way with an ellipsis; at
+    /// the Normal density the same card keeps its name whole and gives the
+    /// mark a row (PRD #2662 M3).
+    #[test]
+    fn a_substrate_card_with_no_row_to_spare_cuts_the_name_before_the_mark() {
+        let session = make_session(SessionStatus::Blocked);
+        let minimal = placed_card_rows(
+            &session,
+            "reviewer",
+            62,
+            CardDensity::Minimal,
+            "Substrate · reconnecting",
+        );
+        let title = &minimal[0];
+        assert!(title.contains(" Substrate · reconnecting "), "{minimal:#?}");
+        assert!(
+            title.contains("▸ 1 ClaudeCode · r") && title.contains('…'),
+            "{minimal:#?}"
+        );
+        assert!(title.contains("Blocked"), "{minimal:#?}");
+        assert!(
+            minimal[1].contains('⚠'),
+            "the reason keeps the one row: {minimal:#?}"
+        );
+
+        let normal = placed_card_rows(
+            &session,
+            "reviewer",
+            62,
+            CardDensity::Normal,
+            "Substrate · reconnecting",
+        );
+        assert!(
+            normal[0].contains("▸ 1 ClaudeCode · reviewer "),
+            "{normal:#?}"
+        );
+        assert!(
+            normal[1..]
+                .iter()
+                .any(|row| row.contains("Substrate · reconnecting")),
+            "{normal:#?}"
+        );
     }
 
     /// Scenario: draw the orchestrator seat's 40-column card in its three
@@ -46898,6 +47800,8 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    None,
+                    None,
                 );
             })
             .unwrap();
@@ -49423,6 +50327,9 @@ mod tests {
                     description: None,
                     prompt_template: Some("Code.".to_string()),
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -49432,6 +50339,9 @@ mod tests {
                     description: Some("Reviews code".to_string()),
                     prompt_template: Some("Review.".to_string()),
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         }
@@ -49566,6 +50476,163 @@ mod tests {
 
         f.focused = f.prev_field();
         assert_eq!(f.focused, FormField::Command);
+    }
+
+    /// PRD #2662 M2: while the deck offers Substrate, "Run in" is the last
+    /// field — Mode, Name, Command, Run in — and ◀/▶ on it flip the choice; a
+    /// mode hides it and sends the agent nowhere but here.
+    #[test]
+    fn run_in_row_follows_command_while_substrate_is_offered() {
+        let mut f = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        assert!(!f.run_in_visible(), "hidden until the daemon offers it");
+        f.focused = FormField::Command;
+        assert_eq!(f.next_field(), FormField::Mode);
+
+        f.run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(f.run_in_visible());
+        assert_eq!(f.next_field(), FormField::RunIn);
+        f.focused = FormField::RunIn;
+        assert_eq!(f.next_field(), FormField::Mode);
+        assert_eq!(f.prev_field(), FormField::Command);
+        f.focused = FormField::Mode;
+        assert_eq!(f.prev_field(), FormField::RunIn);
+
+        assert_eq!(f.effective_runs_in(), crate::daemon_protocol::RunsIn::Local);
+        f.toggle_runs_in();
+        assert_eq!(
+            f.effective_runs_in(),
+            crate::daemon_protocol::RunsIn::Substrate
+        );
+        let req = build_new_pane_request(&f, "");
+        assert_eq!(req.runs_in, Some(crate::daemon_protocol::RunsIn::Substrate));
+
+        // A mode (here `schedule`) keeps the agent local and hides the row.
+        f.select_next_mode();
+        assert!(!f.run_in_visible());
+        assert_eq!(f.effective_runs_in(), crate::daemon_protocol::RunsIn::Local);
+        assert_eq!(build_new_pane_request(&f, "").runs_in, None);
+    }
+
+    /// PRD #2662 M2: the form draws "Run in: [Local] [Substrate]" under
+    /// Command only while the deck offers it, and the row is clickable.
+    #[test]
+    fn run_in_row_renders_only_when_offered() {
+        let form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        let render = |form: &NewPaneFormState| {
+            let mut targets = None;
+            let text = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+                let area = frame.area();
+                targets = Some(render_new_pane_form(frame, area, form));
+            }));
+            (text, targets.expect("rendered").0)
+        };
+        let (text, fields) = render(&form);
+        assert!(!text.contains("Run in:"), "got:\n{text}");
+        assert!(!fields.iter().any(|(f, _)| *f == FormField::RunIn));
+
+        form.run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (text, fields) = render(&form);
+        let line = text
+            .lines()
+            .find(|l| l.contains("Run in:"))
+            .unwrap_or_else(|| panic!("no Run in row:\n{text}"));
+        assert!(line.contains("[Local] [Substrate]"), "got: {line}");
+        let command_y = fields
+            .iter()
+            .find(|(f, _)| *f == FormField::Command)
+            .unwrap()
+            .1
+            .y;
+        let run_in_y = fields
+            .iter()
+            .find(|(f, _)| *f == FormField::RunIn)
+            .unwrap()
+            .1
+            .y;
+        assert!(run_in_y > command_y, "Run in sits under Command");
+
+        // Each chip's columns, as drawn, select it; the label only focuses.
+        let rect = fields
+            .iter()
+            .find(|(f, _)| *f == FormField::RunIn)
+            .unwrap()
+            .1;
+        let row: Vec<char> = text
+            .lines()
+            .nth(usize::from(rect.y))
+            .unwrap()
+            .chars()
+            .collect();
+        let at = |needle: &str| {
+            let needle: Vec<char> = needle.chars().collect();
+            row.windows(needle.len())
+                .position(|w| w == needle.as_slice())
+                .unwrap() as u16
+        };
+        for (chip, choice) in [
+            ("[Local]", crate::daemon_protocol::RunsIn::Local),
+            ("[Substrate]", crate::daemon_protocol::RunsIn::Substrate),
+        ] {
+            let start = at(chip) - rect.x;
+            let end = start + chip.len() as u16 - 1;
+            assert_eq!(run_in_choice_at(start), Some(choice), "{chip}");
+            assert_eq!(run_in_choice_at(end), Some(choice), "{chip}");
+        }
+        assert_eq!(run_in_choice_at(at("Run in") - rect.x), None);
+    }
+
+    /// PRD #2662 M2: clicking `[Substrate]` selects it, as clicking a Mode
+    /// chip selects that mode; clicking `[Local]` selects it back.
+    #[test]
+    fn clicking_a_run_in_chip_selects_it() {
+        let form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        form.run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut ui = UiState {
+            mode: UiMode::NewPaneForm,
+            new_pane_form: Some(form),
+            ..Default::default()
+        };
+        let pc = Arc::new(CapturingPaneController::new());
+        let mut tm = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let snapshot = AppState::default();
+        for choice in [
+            crate::daemon_protocol::RunsIn::Substrate,
+            crate::daemon_protocol::RunsIn::Local,
+        ] {
+            let _ = dispatch_action(
+                Action::FormSelectRunIn(choice),
+                &mut ui,
+                pc.as_ref(),
+                &state,
+                &mut tm,
+                &snapshot,
+                &[],
+                None,
+                Rect::new(0, 0, 200, 50),
+            );
+            let form = ui.new_pane_form.as_ref().unwrap();
+            assert_eq!(form.effective_runs_in(), choice);
+            assert_eq!(form.focused, FormField::RunIn);
+        }
     }
 
     // --- PRD #220: dispatcher mode constants and builder ---
@@ -51422,6 +52489,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -51431,6 +52501,9 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    runs_in: Default::default(),
+                    network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -51441,6 +52514,7 @@ mod tests {
         // basename (transition_after_dir_pick), so req.name = FORM_TITLE while
         // orchestration_config still carries the canonical CONFIG_NAME.
         let req = NewPaneRequest {
+            runs_in: None,
             dir: cwd.clone(),
             name: FORM_TITLE.to_string(),
             command: String::new(),
@@ -52901,6 +53975,7 @@ mod tests {
 
     fn open_request(dir: &std::path::Path, config: &OrchestrationConfig) -> Action {
         Action::SpawnPane(Box::new(NewPaneRequest {
+            runs_in: None,
             dir: dir.to_path_buf(),
             name: config.name.clone(),
             command: String::new(),
@@ -54174,6 +55249,9 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                runs_in: Default::default(),
+                network: Vec::new(),
+                env_passthrough: Vec::new(),
             }],
         };
         let (index, _) = tab_manager
@@ -54699,6 +55777,7 @@ mod tests {
     /// produces for the "regular dashboard pane" branch under test (PRD #154).
     fn plain_card_request(dir: &str) -> NewPaneRequest {
         NewPaneRequest {
+            runs_in: None,
             dir: std::path::PathBuf::from(dir),
             name: "card".to_string(),
             command: "echo hi".to_string(),
@@ -55762,6 +56841,7 @@ mod tests {
     ) {
         let (tx, mut rx) = tokio::sync::broadcast::channel(4);
         let record = crate::agent_pty::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -56295,6 +57375,9 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -56397,6 +57480,9 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -60419,6 +61505,9 @@ mod pane_closure_tests {
             description: None,
             prompt_template: None,
             clear: false,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         }
     }
 
@@ -60692,6 +61781,9 @@ mod config_drift_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         }
     }
 
@@ -61490,6 +62582,14 @@ mod panic_teardown_tests;
 // PRD #1790 stage 2: the interrupted work list, its footer row and overlay.
 #[path = "ui_interrupted_work.rs"]
 mod interrupted_work_view;
+
+// PRD #2662: the Substrate connection form.
+#[path = "ui_substrate.rs"]
+mod substrate_view;
+
+// PRD #2662 M5a: the selected Substrate agent's blocked hosts.
+#[path = "ui_blocked.rs"]
+mod blocked_view;
 
 /// Issue #1913: a deck restart that reuses an orchestration tab's pane ids.
 #[cfg(all(test, unix))]

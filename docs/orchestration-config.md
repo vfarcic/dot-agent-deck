@@ -49,6 +49,29 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `clear` | boolean | no | `true` | `true` starts a fresh agent for each task; `false` keeps the agent and its conversation ([What `clear` does to delivery](orchestration-delegation.md#what-clear-does-to-delivery)). |
 | `subscribe` | array of strings | no | `[]` | Additional announcement topics received by this role. |
 | `take_offers` | array of strings | no | `[]` | Job pools this role can take work from. |
+| `runs_in` | string | no | `"local"` | Where the role's agent runs: `"local"` on the deck's machine, or `"substrate"` in Agent Substrate. Any role can run in Substrate, the orchestrator included. See [Running a role in Substrate](#running-a-role-in-substrate). |
+| `network` | array of strings | no | `[]` | Sites the role's agent may reach in Substrate beside the deck's list, such as `["docs.rs", "*.crates.io"]`. See [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
+| `env_passthrough` | array of strings | no | `[]` | Names of environment variables the role's agent is given in Substrate, such as `["RUST_LOG"]`; it gets none of yours otherwise. See [Give a role an environment variable](substrate-credentials.md#give-a-role-an-environment-variable). |
+
+### Running a role in Substrate
+
+`runs_in = "substrate"` starts that role's agent in [Agent Substrate](substrate.md) instead of on the deck's machine, so one team can mix local and Substrate roles:
+
+```toml
+[[orchestrations.roles]]
+name = "coder"
+command = "claude"
+runs_in = "substrate"
+```
+
+- Leaving `runs_in` out, or writing `runs_in = "local"`, runs the role on the deck's machine, as before. Any other value stops the file from loading, with an error that names the role and the two accepted values.
+- The role runs in Substrate however it starts: when you open the orchestration, when it is dispatched, and with `pane spawn` and `pane restart`. A `clear = true` worker's fresh agent for each task, and `pane restart`, start the new agent in the same Substrate sandbox, so the files it keeps there stay.
+- If the deck's Substrate settings are not complete, the role does not start, and you see why (for example `the role runs in Substrate (runs_in = "substrate"), but Substrate is not set up on this deck: set … in the Substrate settings`). It does not start on the deck's machine instead, and neither does a role whose config the deck cannot read as it starts it, or whose `runs_in` changed after the orchestration was opened. When that happens while `delegate` restarts a `clear = true` role, `delegate` fails with the same reason and the task is not delivered. Set up Substrate as [Run Agents in Agent Substrate](substrate.md) describes. On a daemon too old to run roles in Substrate, the TUI refuses the role with "this deck's daemon is too old to run roles in Substrate; upgrade it" ([When the daemon is too old](substrate.md#when-the-daemon-is-too-old)).
+- The role's agent does not get your environment variables: name the ones it needs in `env_passthrough` ([Give a role an environment variable](substrate-credentials.md#give-a-role-an-environment-variable)).
+- Changing a role's `runs_in` to `"substrate"` means the orchestration must be [approved](project-trust.md) again before it starts.
+- A role in Substrate takes part in the team as a local role does: `delegate`, `work-done`, mail and the doorbell work for it, and an orchestrator in Substrate delegates to roles wherever they run. Its agent image must be built from this release of the deck or later; started from an older one, the role goes to `Substrate · link lost` and its pane says to rebuild the agent image.
+- In both clients, a role in Substrate shows a `Substrate` badge on its card and its pane, with the link's state after it while the connection is not up ([the badges](substrate.md#run-an-orchestration-role-in-substrate)); the team's local roles show none.
+- A role in Substrate has no copy of your project's files yet: its agent starts in an empty folder in its sandbox. [What does not work in Substrate yet](substrate.md#run-an-orchestration-role-in-substrate) lists the rest.
 
 ### Declaring the agent behind a launcher command
 

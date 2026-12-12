@@ -2401,6 +2401,7 @@ pub(crate) use tests::AllowanceGuard;
 mod tests {
     use super::*;
     use dot_agent_deck::daemon_client::LocalEndpoint;
+    use spec::spec;
     use std::sync::{Mutex, MutexGuard};
 
     /// The env var and the session flag are both process-global, so the tests
@@ -3890,6 +3891,7 @@ mod tests {
     #[cfg(unix)]
     fn listed_agent(id: &str, pane_id: &str) -> dot_agent_deck::daemon_client::AgentRecord {
         dot_agent_deck::daemon_client::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -6519,6 +6521,7 @@ mod tests {
     #[cfg(unix)]
     fn plain_start(name: &str) -> crate::StartAgentRequest {
         crate::StartAgentRequest {
+            runs_in: None,
             command: Some("cat".into()),
             cwd: None,
             display_name: Some(name.into()),
@@ -7784,6 +7787,7 @@ mod tests {
                                         authoring_kinds: vec!["schedule".into()],
                                         last_command: None,
                                         installed_agents: Vec::new(),
+                                        substrate: None,
                                     });
                                     reply
                                 }
@@ -8467,6 +8471,140 @@ agent = "opencode"
         let project = std::fs::canonicalize(&project).expect("canonicalize the project");
         approve_project(&project);
         project
+    }
+
+    /// A deck at a new socket in a scratch directory of its own that relays
+    /// every connection to `deck`'s, with `withheld` left out of each
+    /// `Hello` reply's capabilities: the real daemon, as an older one that
+    /// does not name that capability would look. Returns the scratch
+    /// directory, which the caller removes as every other `scratch_socket`
+    /// user does, the socket and the ops relayed. The socket is not under
+    /// `deck`'s directory: that path is already near the Unix socket length
+    /// limit, and macOS's temp root pushed a socket below it past it.
+    #[cfg(unix)]
+    fn withholding_relay(
+        deck: &RealDeck,
+        withheld: &'static str,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use dot_agent_deck::daemon_protocol::{KIND_RESP, read_frame, write_frame};
+        let (dir, socket) = scratch_socket("relay");
+        let listener =
+            crate::test_listener::bind_owner_only(&socket).expect("bind the relaying deck");
+        let upstream = deck
+            .endpoint
+            .as_local()
+            .expect("a RealDeck is local")
+            .path()
+            .to_path_buf();
+        let ops = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&ops);
+        tokio::spawn(async move {
+            while let Ok(client) = listener.accept().await {
+                let upstream = upstream.clone();
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let Ok(daemon) = tokio::net::UnixStream::connect(&upstream).await else {
+                        return;
+                    };
+                    let (mut client_rd, mut client_wr) = tokio::io::split(client);
+                    let (mut daemon_rd, mut daemon_wr) = daemon.into_split();
+                    while let Ok(Some((kind, payload))) = read_frame(&mut client_rd).await {
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&payload).unwrap_or_default();
+                        let op = request["op"].as_str().unwrap_or_default().to_string();
+                        seen.lock().unwrap().push(op.clone());
+                        if write_frame(&mut daemon_wr, kind, &payload).await.is_err() {
+                            return;
+                        }
+                        let Ok(Some((kind, mut reply))) = read_frame(&mut daemon_rd).await else {
+                            return;
+                        };
+                        if op == "hello" && kind == KIND_RESP {
+                            let mut hello: serde_json::Value =
+                                serde_json::from_slice(&reply).expect("a Hello reply");
+                            if let Some(caps) = hello["capabilities"].as_array_mut() {
+                                caps.retain(|cap| cap != withheld);
+                            }
+                            reply = serde_json::to_vec(&hello).expect("re-encode the Hello");
+                        }
+                        if write_frame(&mut client_wr, kind, &reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (dir, socket, ops)
+    }
+
+    /// Scenario (PRD #2662 M3, re-audit H1): the desktop app launches an approved orchestration on a deck routed through a relay that leaves `substrate-role-placement` out of the real daemon's Hello, so the deck reads as one that runs agents in Substrate but does not place roles. The launch is refused with the upgrade sentence before anything is prepared: no `prepare-orchestration` or role start reaches the deck, and it holds no agent. Through a relay that withholds nothing, the same launch prepares and starts.
+    #[spec("substrate/placement/009")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn placement_009_a_launch_on_a_daemon_that_cannot_place_roles_prepares_nothing() {
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("placement-009-local");
+        let remote = RealDeck::start("placement-009-remote");
+        let project = configured_orchestration_project(&remote.dir);
+        let project_wire = project.to_str().expect("a UTF-8 path").to_string();
+        let (settings, remote_endpoint) =
+            all_decks_with_one_remote_row("placement-box.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let remote_wire = deck_wire_id(&remote_endpoint);
+
+        let (withholding_dir, withholding, ops) = withholding_relay(
+            &remote,
+            dot_agent_deck::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT,
+        );
+        let state = crate::terminal::DesktopState::default();
+        state
+            .tunnels
+            .insert_route(&remote_endpoint, &withholding)
+            .await;
+        let refused = crate::start_orchestration_action(
+            &state,
+            &remote_wire,
+            orchestration_start(&project_wire, Some("placement-009-refused"), None),
+        )
+        .await;
+        let refusal = refused
+            .err()
+            .map(|error| format!("{error:?}"))
+            .unwrap_or_default();
+        assert!(
+            refusal.contains("too old to run roles in Substrate"),
+            "the launch is refused with the upgrade sentence: {refusal}"
+        );
+        let relayed = ops.lock().unwrap().clone();
+        assert!(
+            !relayed
+                .iter()
+                .any(|op| op == "prepare-orchestration" || op.starts_with("start-")),
+            "nothing was prepared or started: {relayed:?}"
+        );
+        assert!(named_records(&remote).is_empty(), "the deck holds no agent");
+
+        // Control: the same launch through a relay that withholds nothing.
+        let (open_dir, open, _) = withholding_relay(&remote, "no-such-capability");
+        let state = crate::terminal::DesktopState::default();
+        state.tunnels.insert_route(&remote_endpoint, &open).await;
+        let started = crate::start_orchestration_action(
+            &state,
+            &remote_wire,
+            orchestration_start(&project_wire, Some("placement-009-started"), None),
+        )
+        .await;
+        assert!(
+            started.is_ok(),
+            "control: the launch starts: {:?}",
+            started.err()
+        );
+        let _ = std::fs::remove_dir_all(withholding_dir);
+        let _ = std::fs::remove_dir_all(open_dir);
     }
 
     /// PRD #1223 audit V4: the same project with the orchestration name

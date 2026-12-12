@@ -202,6 +202,68 @@ impl CallerClass {
 pub struct Connection {
     pub endpoint: EndpointClass,
     pub caller: CallerClass,
+    /// PRD #2662 M3: the pane and hook capability the connection is bound
+    /// to by whoever opened it, when that is not the process table: a
+    /// connection an agent in a Substrate actor made, carried over its
+    /// pane's agent link ([`Connection::bound_agent`]). A request on it that
+    /// claims another caller is refused ([`Connection::claim_refusal`]).
+    pub bound: Option<BoundCaller>,
+}
+
+/// PRD #2662 M3: the pane an attach connection carried over an agent link is
+/// bound to: the pane the daemon started the link's agent in, and the hook
+/// capability it started that agent with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BoundCaller {
+    pub pane_id: String,
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for BoundCaller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundCaller")
+            .field("pane_id", &self.pane_id)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// What a bound connection ([`Connection::bound`]) answers a request that
+/// claims another caller with.
+pub const FOREIGN_CLAIM_REFUSED: &str =
+    "refused: this connection belongs to its own agent's pane, and the request claims another";
+
+impl Connection {
+    /// An agent endpoint connection bound to `bound`: an agent's pane,
+    /// whatever its process table would say, and never a person's.
+    pub fn bound_agent(bound: BoundCaller) -> Self {
+        Self {
+            endpoint: EndpointClass::Agent,
+            caller: CallerClass::AgentPane {
+                pane_id: Some(bound.pane_id.clone()),
+            },
+            bound: Some(bound),
+        }
+    }
+
+    /// Why `request` (an attach request's JSON) is refused on this
+    /// connection, or `None`: on a bound connection, a `caller` claim that
+    /// names another pane or presents another capability than the bound
+    /// one, or one that is not a claim at all.
+    pub fn claim_refusal(&self, request: &serde_json::Value) -> Option<&'static str> {
+        let bound = self.bound.as_ref()?;
+        let claim = match request.get("caller") {
+            None | Some(serde_json::Value::Null) => return None,
+            Some(serde_json::Value::Object(claim)) => claim,
+            Some(_) => return Some(FOREIGN_CLAIM_REFUSED),
+        };
+        let pane_ok = claim.get("pane_id").and_then(|v| v.as_str()) == Some(&bound.pane_id);
+        let token_ok = match (claim.get("token").and_then(|v| v.as_str()), &bound.token) {
+            (Some(have), Some(want)) => crate::agent_link::keys_match(have, want),
+            _ => false,
+        };
+        (!(pane_ok && token_ok)).then_some(FOREIGN_CLAIM_REFUSED)
+    }
 }
 
 /// What an agent caller may ask (design 3.1).
@@ -255,6 +317,7 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::AttachStream { .. }
         | AttachRequest::Snapshot { .. }
         | AttachRequest::Resize { .. }
+        | AttachRequest::SetViewerShown { .. }
         | AttachRequest::SetAgentLabel { .. }
         | AttachRequest::SubscribeEvents { .. }
         | AttachRequest::SubscribeEventsWithSnapshot { .. }
@@ -298,6 +361,24 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::FleetControl { .. }
         | AttachRequest::AnswerAgentPermission { .. }
         | AttachRequest::WatchAgentPermissions => Refused,
+        // PRD #2662: the deck's Substrate settings and its connection check
+        // are the settings screen's (desktop Settings → Substrate, the TUI's
+        // `,`) and the person's `dot-agent-deck substrate` command. Setting
+        // one and testing the connection change or exercise the deck's
+        // cluster access (the check runs the kubeconfig's exec credential
+        // plugin), so they are the person's. Reading them is refused too: no
+        // released workflow has an agent read them (design section 6), and
+        // they are a client screen's read like `HostMetrics` or
+        // `ProjectTrustState`, not one of the agent set's verbs; the settings
+        // hold paths and addresses, not secrets, so this is the model's
+        // default, not a secrecy claim. These three arms are the one check:
+        // their handlers do not judge the caller again.
+        // PRD #2662 M5a: allowing a host widens what agents may reach; a
+        // person decides it (design MD-O3), never an agent.
+        AttachRequest::GetSubstrateSettings
+        | AttachRequest::SetSubstrateSetting { .. }
+        | AttachRequest::AllowSubstrateHost { .. }
+        | AttachRequest::TestSubstrateConnection => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,
     }
@@ -347,6 +428,10 @@ fn directory_record(record: &AgentRecord) -> AgentRecord {
         input_discarded: None,
         project_config_exists: None,
         restore_warning: None,
+        // PRD #2662: where the agent runs and its Substrate state is the
+        // card's badge, not an address `roles`, `inbox send` or `daemon stop`
+        // reads, so it is not allowlisted.
+        placement: None,
     }
 }
 
@@ -587,6 +672,57 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    /// PRD #2662 M3: a connection bound to an agent's pane is that pane's
+    /// agent, and a request claiming any other caller is refused: another
+    /// pane, another capability, a claim with no capability, or a value that
+    /// is not a claim. A request with no claim, or the pane's own, passes.
+    #[test]
+    fn a_bound_connection_refuses_any_other_callers_claim() {
+        let conn = Connection::bound_agent(BoundCaller {
+            pane_id: "p".into(),
+            token: Some("t".into()),
+        });
+        assert_eq!(
+            conn.caller,
+            CallerClass::AgentPane {
+                pane_id: Some("p".into())
+            }
+        );
+        assert!(conn.caller.is_agent());
+        let claim = |caller: serde_json::Value| {
+            conn.claim_refusal(&serde_json::json!({"op": "addressed-message", "caller": caller}))
+        };
+        assert_eq!(
+            conn.claim_refusal(&serde_json::json!({"op": "hello"})),
+            None
+        );
+        assert_eq!(claim(serde_json::Value::Null), None);
+        assert_eq!(
+            claim(serde_json::json!({"pane_id": "p", "token": "t"})),
+            None
+        );
+        for foreign in [
+            serde_json::json!({"pane_id": "q", "token": "t"}),
+            serde_json::json!({"pane_id": "p", "token": "u"}),
+            serde_json::json!({"pane_id": "p"}),
+            serde_json::json!("p"),
+        ] {
+            assert_eq!(
+                claim(foreign.clone()),
+                Some(FOREIGN_CLAIM_REFUSED),
+                "{foreign}"
+            );
+        }
+        let unbound = Connection {
+            bound: None,
+            ..conn.clone()
+        };
+        assert_eq!(
+            unbound.claim_refusal(&serde_json::json!({"caller": {"pane_id": "q"}})),
+            None
+        );
+    }
+
     fn full_record() -> AgentRecord {
         serde_json::from_value(json!({
             "id": "7",
@@ -606,6 +742,8 @@ mod tests {
             "authoring_kind": "dispatcher",
             "project_config_exists": true,
             "restore_warning": "careful",
+            "placement": {"runs_in":"substrate","atespace":"deck-space-7",
+                "actor":"actor-seven","link":"connected"},
         }))
         .unwrap()
     }
@@ -620,7 +758,9 @@ mod tests {
             orchestration: "team".into(),
             is_orchestrator: true,
         };
-        let reply = serde_json::to_value(agent_directory(&[full_record()], vec![role])).unwrap();
+        let full = full_record();
+        assert!(full.placement.is_some(), "the input carries a placement");
+        let reply = serde_json::to_value(agent_directory(&[full], vec![role])).unwrap();
         let keys: Vec<&str> = reply
             .as_object()
             .unwrap()
@@ -657,7 +797,15 @@ mod tests {
         );
         // Not one byte of the excluded values survives.
         let text = reply.to_string();
-        for excluded in ["claude", "/ctx", "careful", "dispatcher"] {
+        for excluded in [
+            "claude",
+            "/ctx",
+            "careful",
+            "dispatcher",
+            "substrate",
+            "deck-space-7",
+            "actor-seven",
+        ] {
             assert!(!text.contains(excluded), "{excluded} leaked: {text}");
         }
     }
@@ -679,6 +827,9 @@ mod tests {
             json!({"op":"restart-daemon","expected_version":"x"}),
             json!({"op":"start-agent","command":"sh","cwd":"/"}),
             json!({"op":"answer-agent-permission","request_id":"r","key":"stop-deck","allow":true}),
+            // PRD #2662 M5a (review R11-7): an agent never widens a network.
+            json!({"op":"allow-substrate-host","id":"1","host":"pypi.org","scope":"agent"}),
+            json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
         ] {
             assert_eq!(
                 agent_access(&request(refused.clone())),
@@ -702,6 +853,22 @@ mod tests {
             agent_access(&request(json!({"op":"list-agents"}))),
             AgentAccess::AllowedScoped
         );
+    }
+
+    /// PRD #2662 under PRD #1886: the deck's Substrate settings and its
+    /// connection check are client-only, the read included, so the gate is
+    /// the one check and their handlers never see an agent caller.
+    #[test]
+    fn the_substrate_verbs_are_client_only() {
+        for op in [
+            json!({"op":"get-substrate-settings"}),
+            json!({"op":"set-substrate-setting","key":"image","value":"img:agent"}),
+            json!({"op":"test-substrate-connection"}),
+        ] {
+            let access = agent_access(&request(op.clone()));
+            assert_eq!(access, AgentAccess::Refused, "{op}");
+            assert!(!access.reaches_handler(), "{op}");
+        }
     }
 
     #[test]

@@ -550,6 +550,7 @@ fn bottom_bar_shows_in_order(grid: &str, buttons: &[&str]) -> bool {
 fn start_plain_from_desktop(daemon: &DaemonProc, cwd: String, pane_id: &str, display_name: &str) {
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some(PLAIN_COMMAND.into()),
             cwd: Some(cwd),
             rows: 24,
@@ -1341,6 +1342,7 @@ fn visibility_002_desktop_prepared_orchestration_started_during_a_stream_gap_get
     );
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,

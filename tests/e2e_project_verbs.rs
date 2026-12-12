@@ -303,6 +303,7 @@ impl Drop for CwdGuard {
 fn start_seed_agent(daemon: &DaemonProc, label: &str, cwd: &Path) {
     let resp = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: Some(wire_path(cwd)),
             rows: 24,
@@ -873,6 +874,7 @@ fn project_launch_004_empty_task_omits_the_task_section_and_preserves_the_run_ti
                 agent_type: None,
                 seed: None,
                 use_configured_command: false,
+                runs_in: None,
             })
             .expect("StartPreparedAgent over the attach socket");
         assert!(
@@ -1279,6 +1281,7 @@ fn project_launch_006_a_later_prepare_does_not_replace_a_started_launchs_context
                 agent_type: None,
                 seed: None,
                 use_configured_command: false,
+                runs_in: None,
             })
             .expect("StartPreparedAgent over the attach socket");
         assert!(
@@ -1401,6 +1404,7 @@ fn project_launch_008_ended_orchestration_removes_only_its_own_context() {
                     agent_type: None,
                     seed: None,
                     use_configured_command: false,
+                    runs_in: None,
                 })
                 .expect("StartPreparedAgent over the attach socket");
             assert!(reply.ok, "start {title} failed: {:?}", reply.error);

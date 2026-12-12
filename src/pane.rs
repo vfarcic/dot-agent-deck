@@ -313,6 +313,10 @@ pub struct AgentSpawnOptions<'a> {
     /// restore already brought the same agent back. `false` for every other
     /// start.
     pub from_snapshot: bool,
+    /// PRD #2662 M2: where a New agent form start runs. `Some(Substrate)` is
+    /// sent only to a daemon that advertises Substrate agents, and only with
+    /// `remember_command` (the form start it belongs to); `None` is local.
+    pub runs_in: Option<crate::daemon_protocol::RunsIn>,
 }
 
 impl Default for AgentSpawnOptions<'_> {
@@ -330,6 +334,7 @@ impl Default for AgentSpawnOptions<'_> {
             remember_command: false,
             authoring_kind: None,
             from_snapshot: false,
+            runs_in: None,
         }
     }
 }
@@ -383,6 +388,19 @@ impl BoundPane {
 
 pub trait PaneController: Send + Sync {
     fn focus_pane(&self, pane_id: &str) -> Result<(), PaneError>;
+
+    /// PRD #2662 M3 (review SF2): refuse an orchestration whose roles, placed
+    /// `runs_in`, include one the daemon cannot place, before any of them
+    /// starts. The daemon-backed controller asks the daemon whether it
+    /// advertises [`crate::daemon_protocol::CAP_SUBSTRATE_ROLE_PLACEMENT`]
+    /// when a role runs in Substrate. The default refuses nothing: a
+    /// controller with no daemon has nothing older to ask.
+    fn preflight_role_placement(
+        &self,
+        _runs_in: &[crate::daemon_protocol::RunsIn],
+    ) -> Result<(), PaneError> {
+        Ok(())
+    }
     /// PRD #83: the id of the pane that currently holds process-wide
     /// focus, if any. Tab-switch focus capture (`TabManager`'s
     /// switch-out path) reads this to remember which pane was focused in

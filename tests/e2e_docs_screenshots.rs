@@ -339,8 +339,62 @@ fn capture_unless(
             assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
         }
     }
+    if SANDBOX_PATH_SCENES.contains(&scenario) {
+        page = scrub_sandbox_paths(&page);
+        for leak in ["/var/tmp", "dad-tests-", "dad-e2e-"] {
+            assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
+        }
+    }
     write_page(scenario, &page);
     true
+}
+
+/// The scenes whose frame shows the harness's sandbox path outside a field
+/// [`capture_unless`] rewrites by name: the form's Dir and the status line's
+/// "Created agent … in <dir>".
+const SANDBOX_PATH_SCENES: &[&str] = &[
+    "substrate-run-in",
+    "substrate-pane",
+    "substrate-reconnecting",
+    "substrate-team",
+    "substrate-team-starting",
+    "substrate-team-link-lost",
+    "substrate-team-asleep",
+    "substrate-blocked",
+    "substrate-blocked-list",
+    "substrate-allow-pending",
+    "substrate-allow-agent",
+    "substrate-allow-deck",
+    "substrate-allow-refused",
+    "substrate-allow-still-updating",
+    "substrate-allow-deck-missed",
+    "substrate-network-not-updated",
+    "substrate-network-note",
+];
+
+/// Every sandbox path in a rendered page, from its root to the end of its
+/// run of text, replaced by the docs project's path padded to the same width,
+/// so no cell moves.
+fn scrub_sandbox_paths(page: &str) -> String {
+    const DISPLAY: &str = "/home/dev/demo-project";
+    let mut out = String::with_capacity(page.len());
+    let mut rest = page;
+    while let Some(at) = rest.find("/var/tmp/dad-e2e-") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| c == '<' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let width = tail[..end].chars().count();
+        assert!(
+            DISPLAY.len() <= width,
+            "a sandbox path is narrower than the shown one"
+        );
+        out.push_str(&format!("{DISPLAY:<width$}"));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Write a rendered frame as `<scenario>-tui.html`.
@@ -3868,6 +3922,1511 @@ fn docs_screenshot_saved_team_later_start() {
             && grid.matches("ClaudeCode").count() == TEAM_ROLES.len()
             && !grid.contains("No agent")
             && !grid.contains("was not started again")
+    });
+}
+
+/// The values the Substrate scenes set, the same in both clients' images: the
+/// desktop's docs fixture (`fixtureSubstrateApi` in
+/// `desktop/src/lib/substrate.ts`) is driven to these by
+/// `desktop/screenshots/desktop.shot.ts`.
+const SUBSTRATE_CONTROL_API: &str = "substrate.example.test:443";
+const SUBSTRATE_ROUTER: &str = "router.example.test:443";
+const SUBSTRATE_KUBECONFIG: &str = "/home/dev/.kube/config";
+/// Pinned by digest, as the `image` setting requires. Longer than the
+/// form's value column, so the TUI shows its start (or, mid-edit, its end).
+const SUBSTRATE_IMAGE: &str = "registry.example.test/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
+/// What the form shows of [`SUBSTRATE_IMAGE`] in either case.
+const SUBSTRATE_IMAGE_HEAD: &str = "registry.example.test/agent@sha256:6a1d6c1e";
+const SUBSTRATE_IMAGE_TAIL: &str = "8899aabbccddeeff001122334455";
+/// The settings file the images name, where a user's daemon keeps it.
+const SUBSTRATE_DISPLAY_FILE: &str = "/home/dev/.config/dot-agent-deck/substrate.toml";
+/// The deck id the images show in the default atespace: the desktop
+/// fixture's (`FIXTURE_ATESPACE`). A real id is eight characters too, so the
+/// swap moves nothing on screen.
+const SUBSTRATE_DISPLAY_DECK_ID: &str = "k7m2q4xa";
+
+const DOWN: &[u8] = b"\x1b[B";
+
+/// Open the Substrate connection form on a fresh deck.
+fn open_substrate_form() -> TuiDeck {
+    open_substrate_form_with(|builder| builder)
+}
+
+/// [`open_substrate_form`], with `customize` applied to the builder.
+fn open_substrate_form_with(customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBuilder) -> TuiDeck {
+    let deck = launch_with(customize);
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_for_string("size.disk");
+    deck
+}
+
+/// Move the selection down to `key`'s row, one press at a time, so a setting
+/// added above it does not move a scene onto another row.
+fn substrate_select(deck: &TuiDeck, key: &str) {
+    let selected = |grid: &str| {
+        grid.lines()
+            .find_map(|line| line.split_once("› "))
+            .and_then(|(_, rest)| rest.split_whitespace().next().map(str::to_string))
+    };
+    for _ in 0..dot_agent_deck::substrate::settings::KEYS.len() {
+        let at = selected(&deck.snapshot_grid());
+        if at.as_deref() == Some(key) {
+            return;
+        }
+        deck.send_keys(DOWN);
+        deck.wait_until_grid("the selection moved down", |grid| selected(grid) != at);
+    }
+    panic!("no row {key}:\n{}", deck.snapshot_grid());
+}
+
+/// Edit the selected row to `value` and wait for the daemon to store it.
+fn substrate_set_selected(deck: &TuiDeck, key: &str, value: &str) {
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(value.as_bytes());
+    deck.send_keys(b"\r");
+    deck.wait_for_string(&format!("Saved {key}."));
+}
+
+/// Set control_api, router and kubeconfig, leaving the required image unset;
+/// kubeconfig stays selected.
+fn substrate_fill(deck: &TuiDeck) {
+    substrate_set_selected(deck, "control_api", SUBSTRATE_CONTROL_API);
+    deck.send_keys(DOWN);
+    substrate_set_selected(deck, "router", SUBSTRATE_ROUTER);
+    deck.send_keys(DOWN);
+    substrate_set_selected(deck, "kubeconfig", SUBSTRATE_KUBECONFIG);
+}
+
+/// [`capture`] for the Substrate form, with the sandbox's settings file (when
+/// the frame shows it) and its random deck id swapped for the ones the images
+/// show, before the HTML becomes a published PNG.
+fn capture_substrate(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> bool) {
+    let (page, file, id) = deck.capture_screen_when(scenario, |screen| {
+        let grid = screen.contents();
+        if !ready(&grid) || STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)) {
+            return None;
+        }
+        let file = grid
+            .lines()
+            .map(str::trim)
+            .map(|line| line.trim_start_matches('│').trim_end_matches('│').trim())
+            .map(|line| line.trim_start_matches("Settings file:").trim())
+            .find(|line| line.starts_with('/') && line.ends_with("substrate.toml"))
+            .map(str::to_string);
+        // The sandbox deck's id, wherever the frame names its atespace. A
+        // fixture check report names the display id already, and a form
+        // scrolled to a check's end may not show the atespace row at all.
+        let mut ids: Vec<String> = grid
+            .match_indices("dot-agent-deck-")
+            .map(|(at, prefix)| grid[at + prefix.len()..].chars().take(8).collect())
+            .filter(|id: &String| id != SUBSTRATE_DISPLAY_DECK_ID)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() > 1 {
+            return None;
+        }
+        let page = render_page(
+            screen,
+            &format!("{scenario} (TUI)"),
+            &RenderOptions::default(),
+        );
+        Some((page, file, ids.pop()))
+    });
+    if let Some(id) = &id {
+        assert_eq!(
+            id.len(),
+            SUBSTRATE_DISPLAY_DECK_ID.len(),
+            "a deck id is eight characters"
+        );
+    }
+    // A form scrolled to a check's verdict no longer shows the file.
+    let page = match file {
+        Some(file) => {
+            let width = file.chars().count();
+            assert!(
+                SUBSTRATE_DISPLAY_FILE.len() <= width,
+                "the sandbox path is shorter than the shown one"
+            );
+            assert!(
+                page.contains(&file),
+                "the settings file is one run of text in the HTML"
+            );
+            page.replace(&file, &format!("{SUBSTRATE_DISPLAY_FILE:<width$}"))
+        }
+        None => page,
+    };
+    let page = match &id {
+        Some(id) => page.replace(
+            &format!("dot-agent-deck-{id}"),
+            &format!("dot-agent-deck-{SUBSTRATE_DISPLAY_DECK_ID}"),
+        ),
+        None => page,
+    };
+    for leak in ["/var/tmp", "dad-tests-", "dad-e2e-"]
+        .into_iter()
+        .chain(id.as_deref())
+    {
+        assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
+    }
+    write_page(scenario, &page);
+}
+
+/// Scenario: Launch the deck and press `?` on the dashboard. Capture the help,
+/// whose Dashboard keys name `,` for the Substrate connection form.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_entry() {
+    html_dir();
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"?");
+    capture(&deck, "substrate-entry", |grid| {
+        grid.lines()
+            .any(|line| line.contains("Substrate connection") && line.contains(','))
+    });
+}
+
+/// Scenario: Launch the deck, press `,` and set control_api, router and
+/// kubeconfig in the Substrate connection form. Capture the form showing each
+/// setting's value and whether it is set, a default or unset and required.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_settings() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    deck.send_keys(b"\x1b[A\x1b[A");
+    capture_substrate(&deck, "substrate-settings", |grid| {
+        grid.contains(SUBSTRATE_CONTROL_API)
+            && grid.contains(SUBSTRATE_ROUTER)
+            && grid.contains(SUBSTRATE_KUBECONFIG)
+            && grid.contains("› control_api")
+            && grid.contains("unset, required")
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings, select
+/// image and press Enter. Capture the form mid-edit with an image reference
+/// typed and the Save and Cancel buttons showing.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_edit() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    // kubeconfig is selected: four rows down to image.
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    capture_substrate(&deck, "substrate-edit", |grid| {
+        grid.contains(SUBSTRATE_IMAGE_TAIL) && grid.contains("[Save Enter]")
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings, select
+/// size.disk and press Enter. Capture the form mid-edit with `40Gi` typed and
+/// the selected setting's description saying Substrate 1.0.1 does not apply
+/// it yet.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_disk() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    substrate_select(&deck, "size.disk");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(b"40Gi");
+    capture_substrate(&deck, "substrate-disk", |grid| {
+        grid.contains("40Gi") && grid.contains("[Save Enter]") && grid.contains("Not applied yet")
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings and
+/// press `t`. Capture the connection check: the missing image and the
+/// kubeconfig fail with their remedies, the pieces after them are skipped,
+/// and the verdict says the deck cannot use Substrate yet.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    deck.send_keys(b"\x1b[A\x1b[A");
+    deck.send_keys(b"t");
+    capture_substrate(&deck, "substrate-check", |grid| {
+        grid.contains("[FAIL] Settings: Not set: image.")
+            && grid.contains("[FAIL] Kubeconfig")
+            && grid.contains("The deck cannot use Substrate yet")
+    });
+}
+
+/// Scenario: Launch the deck with its daemon holding settings changes back,
+/// press `,`, set the connection settings, select image, type an image pinned
+/// by digest and press Enter. Capture the form after Save was sent and before
+/// the daemon answered: the edit is saving, and the hint says it cannot be
+/// cancelled.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_saving() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let barrier = scratch.path().join("hold-substrate-saves");
+    let deck = open_substrate_form_with(|builder| {
+        builder.with_env(
+            dot_agent_deck::substrate::test_hooks::SET_BARRIER_ENV,
+            barrier.to_str().expect("a UTF-8 scratch path"),
+        )
+    });
+    substrate_fill(&deck);
+    // From here the daemon holds every save until the file goes.
+    std::fs::write(&barrier, b"").expect("hold the daemon's next save");
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    deck.send_keys(b"\r");
+    capture_substrate(&deck, "substrate-saving", |grid| {
+        grid.contains(SUBSTRATE_IMAGE_TAIL)
+            && grid.contains("  Saving…")
+            && grid.contains("so it cannot be cancelled")
+    });
+    std::fs::remove_file(&barrier).expect("let the daemon answer");
+    deck.wait_for_string("Saved image.");
+}
+
+/// Scenario: Launch the deck with its daemon dropping the answer to a
+/// settings change it has written, press `,`, set the connection settings,
+/// select image, type an image pinned by digest and press Enter. Capture the
+/// form after the lost reply: the edit is closed, the message says image was
+/// not confirmed and may or may not have been saved, and the image row shows
+/// the value read back from the daemon.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_unconfirmed() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let lost = scratch.path().join("drop-substrate-answers");
+    let deck = open_substrate_form_with(|builder| {
+        builder.with_env(
+            dot_agent_deck::substrate::test_hooks::SET_UNANSWERED_ENV,
+            lost.to_str().expect("a UTF-8 scratch path"),
+        )
+    });
+    substrate_fill(&deck);
+    // From here the daemon writes each save and answers none.
+    std::fs::write(&lost, b"").expect("drop the daemon's next answer");
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    deck.send_keys(b"\r");
+    capture_substrate(&deck, "substrate-unconfirmed", |grid| {
+        grid.contains("image was not confirmed")
+            && grid.contains(SUBSTRATE_IMAGE_HEAD)
+            && !grid.contains("Saving…")
+            && !grid.contains("Enter save")
+    });
+}
+
+/// Scenario: Launch the deck with its daemon refusing the capability
+/// exchange of new connections, press `,`, set the connection settings,
+/// select image, type an image pinned by digest and press Enter. Capture the
+/// form after the save could not be sent: the message says image was not
+/// saved because it was not sent to the deck, and the edit stays open with
+/// the typed value, to save again.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_not_sent() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let refused = scratch.path().join("refuse-follow-on-hello");
+    let deck = open_substrate_form_with(|builder| {
+        builder.with_env(
+            dot_agent_deck::substrate::test_hooks::HELLO_REFUSED_ENV,
+            refused.to_str().expect("a UTF-8 scratch path"),
+        )
+    });
+    substrate_fill(&deck);
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    // From here the daemon refuses the save's connection before it is sent.
+    std::fs::write(&refused, b"").expect("refuse the next connection");
+    deck.send_keys(b"\r");
+    capture_substrate(&deck, "substrate-not-sent", |grid| {
+        grid.contains("image was not saved:")
+            && grid.contains(SUBSTRATE_IMAGE_TAIL)
+            && grid.contains("Enter save")
+            && !grid.contains("Saving…")
+    });
+    std::fs::remove_file(&refused).expect("accept connections again");
+}
+
+/// Scenario: Launch the deck with its daemon dropping the answer to a
+/// settings change it has written and then to the reading of the settings,
+/// press `,`, set the connection settings, select image, type an image
+/// pinned by digest and press Enter. Capture the form after both: the
+/// message says image was not confirmed and may or may not have been saved,
+/// and below it that the settings could not be read.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_unconfirmed_unreadable() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let lost = scratch.path().join("drop-substrate-answers");
+    let unreadable = scratch.path().join("drop-substrate-readings");
+    let deck = open_substrate_form_with(|builder| {
+        builder
+            .with_env(
+                dot_agent_deck::substrate::test_hooks::SET_UNANSWERED_ENV,
+                lost.to_str().expect("a UTF-8 scratch path"),
+            )
+            .with_env(
+                dot_agent_deck::substrate::test_hooks::GET_UNANSWERED_ENV,
+                unreadable.to_str().expect("a UTF-8 scratch path"),
+            )
+    });
+    substrate_fill(&deck);
+    // From here the daemon writes each save and answers none, and answers
+    // no reading of the settings either.
+    std::fs::write(&lost, b"").expect("drop the daemon's next answer");
+    std::fs::write(&unreadable, b"").expect("drop the daemon's next reading");
+    deck.send_keys(&DOWN.repeat(4));
+    deck.wait_for_string("› image");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(SUBSTRATE_IMAGE.as_bytes());
+    deck.send_keys(b"\r");
+    capture_substrate(&deck, "substrate-unconfirmed-unreadable", |grid| {
+        grid.contains("image was not confirmed")
+            && grid.contains("The settings could not be read")
+            && !grid.contains("Saving…")
+    });
+}
+
+/// Launch the deck with its daemon answering the connection check with
+/// `report` from `tests/fixtures/substrate-check-reports.json`, set every
+/// required setting, and press `t`.
+fn substrate_checked_against(report: &str) -> (TuiDeck, tempfile::TempDir) {
+    substrate_checked_with(report, None)
+}
+
+/// [`substrate_checked_against`], with size.disk also set to `disk` when it
+/// is given.
+fn substrate_checked_with(report: &str, disk: Option<&str>) -> (TuiDeck, tempfile::TempDir) {
+    let (deck, scratch) = substrate_report_form(report);
+    if let Some(disk) = disk {
+        substrate_select(&deck, "size.disk");
+        substrate_set_selected(&deck, "size.disk", disk);
+    }
+    deck.send_keys(b"t");
+    (deck, scratch)
+}
+
+/// The form of a deck whose check answers `report`, with every required
+/// setting set and image selected; nothing checked yet.
+fn substrate_report_form(report: &str) -> (TuiDeck, tempfile::TempDir) {
+    let reports: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/substrate-check-reports.json"))
+            .expect("the check report fixture is JSON");
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let file = scratch.path().join("substrate-report.json");
+    std::fs::write(&file, reports[report].to_string()).expect("write the check report");
+    let deck = open_substrate_form_with(|builder| {
+        builder.with_env(
+            dot_agent_deck::substrate::test_hooks::REPORT_ENV,
+            file.to_str().expect("a UTF-8 scratch path"),
+        )
+    });
+    substrate_fill(&deck);
+    deck.send_keys(&DOWN.repeat(4));
+    substrate_set_selected(&deck, "image", SUBSTRATE_IMAGE);
+    (deck, scratch)
+}
+
+/// Scenario: Launch the deck, press `,`, set control_api, router, kubeconfig
+/// and an image pinned by digest, and press `t` against a fixture cluster
+/// that accepts the deck. Capture the check scrolled to its end: the router
+/// accepted the identity (which proves the identity and the route, not that
+/// an actor is reachable), the router identity's reach is a note, and the
+/// verdict says the deck can reach Substrate.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check_pass() {
+    html_dir();
+    let (deck, _scratch) = substrate_checked_against("router-pass");
+    capture_substrate(&deck, "substrate-check-pass", |grid| {
+        grid.contains(SUBSTRATE_IMAGE_HEAD)
+            && grid.contains("[ok  ] Router: The router at router.example.test:443 accepted")
+            && grid.contains("[note] Router identity's reach:")
+            && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings, an
+/// image pinned by digest and size.disk, and press `t` against a fixture
+/// cluster that accepts the deck. Capture the check: every piece passes, and
+/// the settings line says size.disk is not applied yet.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check_disk() {
+    html_dir();
+    let (deck, _scratch) = substrate_checked_with("disk-not-applied", Some("40Gi"));
+    capture_substrate(&deck, "substrate-check-disk", |grid| {
+        grid.contains("[ok  ] Settings:")
+            && grid.contains("not applied yet")
+            && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
+    });
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection settings and an
+/// image pinned by digest, and press `t` against a fixture cluster whose
+/// router answers 502. Capture the check scrolled to its end: every piece
+/// before the router passed, the router fails with the status it answered and
+/// a remedy, and the verdict says the deck cannot use Substrate yet.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check_router_fail() {
+    html_dir();
+    let (deck, _scratch) = substrate_checked_against("router-fail");
+    capture_substrate(&deck, "substrate-check-router-fail", |grid| {
+        grid.contains(SUBSTRATE_IMAGE_HEAD)
+            && grid.contains("[FAIL] Router: The router at router.example.test:443 did not confirm")
+            && grid.contains("[ok  ] Router identity:")
+            && grid.contains("The deck cannot use Substrate yet")
+    });
+}
+
+/// What the Substrate scenes' agent runs, on the deck's direct test host (the
+/// same agent host an actor runs, without a cluster): a stand-in that prints
+/// a line of work for each line typed to it and reports itself working.
+const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
+                                  printf 'Ready for a task.\\n'\n\
+                                  while IFS= read -r line; do\n\
+                                  printf '> %s\\nReading tests/checkout_test.rs\\nRunning cargo test checkout\\n' \"$line\"\n\
+                                  \"$DOT_AGENT_DECK_EXE\" agent-event --type running\n\
+                                  done\n";
+
+/// The New agent form of a deck that offers Substrate, through the direct
+/// test host, with the stand-in typed as its command and Run in: Substrate
+/// chosen; nothing started yet.
+fn substrate_form() -> TuiDeck {
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder
+            .with_launch_subdir(DOCS_PROJECT_DIR)
+            .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+    });
+    deck.wait_for_string("No active agents");
+    std::fs::write(
+        deck.workdir().join(DOCS_PROJECT_DIR).join("agent.sh"),
+        SUBSTRATE_STAND_IN,
+    )
+    .expect("write the stand-in");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("Run in:");
+    // Mode, Name, Command, Run in: Right picks Substrate.
+    deck.send_keys(b"\t\t");
+    deck.send_keys(b"sh agent.sh");
+    deck.send_keys(b"\t\x1b[C");
+    // The flip changes no text: the chosen value is drawn reversed.
+    assert!(
+        common::wait_until(Duration::from_secs(20), || {
+            deck.visible_text_cell_styles("[Substrate]")
+                .is_some_and(|cells| cells.iter().all(|cell| cell.inverse))
+        }),
+        "Run in did not flip to Substrate:\n{}",
+        deck.snapshot_grid()
+    );
+    deck
+}
+
+/// Whether the form shows its Run in row. The chosen value is drawn
+/// reversed, which the grid's text does not carry; [`substrate_form`] waits
+/// for Substrate's cells to be reversed before a capture.
+fn run_in_substrate_chosen(grid: &str) -> bool {
+    grid.lines()
+        .any(|line| line.contains("Run in:") && line.contains("[Substrate]"))
+}
+
+/// Scenario: Open the New agent form on a deck that offers Substrate, type a
+/// command and choose Run in: Substrate with Right. Capture the form before
+/// it starts anything.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_run_in() {
+    html_dir();
+    let deck = substrate_form();
+    capture(&deck, "substrate-run-in", |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains("sh agent.sh")
+            && run_in_substrate_chosen(grid)
+    });
+}
+
+/// Start the form's agent and give it a task, so its card reads Thinking.
+fn substrate_working(deck: &TuiDeck) {
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Ready for a task.");
+    deck.send_keys(b"Fix the flaky checkout test\r");
+    deck.wait_for_string("Running cargo test checkout");
+}
+
+/// Scenario: Start the stand-in with Run in: Substrate and type it a task.
+/// Capture the deck with the agent's pane open and its card wearing the
+/// Substrate badge while it works.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_pane() {
+    html_dir();
+    let deck = substrate_form();
+    substrate_working(&deck);
+    capture(&deck, "substrate-pane", |grid| {
+        grid.contains("Running cargo test checkout")
+            && grid.contains("Thinking")
+            && grid.contains("Substrate")
+            && !grid.contains("reconnecting")
+            && !grid.contains("starting")
+    });
+}
+
+/// Scenario: Start the stand-in with Run in: Substrate, type it a task, then
+/// cut the link to its host and hold it down. Capture the card and the pane's
+/// border reading `Substrate · reconnecting`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_reconnecting() {
+    html_dir();
+    let deck = substrate_form();
+    substrate_working(&deck);
+    let records = common::agent_records_on(deck.attach_socket_path());
+    let pane = records
+        .first()
+        .and_then(|r| r.pane_id_env.clone())
+        .expect("the agent's pane id");
+    let pointer = deck
+        .home_dir()
+        .parent()
+        .expect("the sandbox root")
+        .join("state/sd")
+        .join(format!("{pane}.current"));
+    assert!(
+        common::wait_for_path(&pointer, Duration::from_secs(20)),
+        "the direct host's pointer: {}",
+        pointer.display()
+    );
+    let host = PathBuf::from(
+        std::fs::read_to_string(&pointer)
+            .expect("read the host pointer")
+            .trim(),
+    );
+    std::fs::write(
+        host.join(dot_agent_deck::agent_host::E2E_DROP_LINK_FILE),
+        "cut",
+    )
+    .expect("cut the link");
+    capture(&deck, "substrate-reconnecting", |grid| {
+        grid.contains("Substrate · reconnecting") && grid.contains("Running cargo test checkout")
+    });
+}
+
+/// PRD #2662 M3: the mixed team the `substrate-team*` scenes start from the
+/// docs project's config. `orchestrator` runs on this machine and `coder` and
+/// `reviewer` run in Substrate (`runs_in`), placed on the deck's direct test
+/// host. Each stand-in prints one line of work and reports itself working.
+/// The desktop fixture's `substrate-team` state shows the same roles
+/// (`substrateTeamAgents` in `desktop/src/data/fixture.ts`); change the
+/// two together.
+const SUBSTRATE_TEAM_CONFIG: &str = r#"[[orchestrations]]
+name = "checkout-team"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+start = true
+command = "sh -c 'printf \"Planning the checkout retry\\n\"; exec sleep 600'"
+
+[[orchestrations.roles]]
+name = "coder"
+runs_in = "substrate"
+command = "sh -c 'printf \"Implementing the checkout retry\\n\"; exec sleep 600'"
+
+[[orchestrations.roles]]
+name = "reviewer"
+runs_in = "substrate"
+command = "sh -c 'printf \"Reviewing the checkout retry\\n\"; exec sleep 600'"
+"#;
+
+/// The team's roles, in the order its cards are drawn, each with its agent,
+/// the prompt it works on and the file its tool reads.
+const SUBSTRATE_TEAM_ROLES: [(&str, &str, &str, &str); 3] = [
+    (
+        "orchestrator",
+        "claude_code",
+        "Ship the checkout retry: plan it, build it, review it.",
+        "src/checkout/flow.ts",
+    ),
+    (
+        "coder",
+        "claude_code",
+        "Implement the checkout retry flow.",
+        "src/checkout/RetryPayment.tsx",
+    ),
+    (
+        "reviewer",
+        "claude_code",
+        "Review the checkout retry flow.",
+        "tests/checkout_retry_test.rs",
+    ),
+];
+
+/// Report `role` working, as its agent's hooks do: a session in the docs
+/// project, at work on its prompt.
+fn substrate_team_working(deck: &TuiDeck, role: &str) {
+    let (_, agent_type, prompt, detail) = SUBSTRATE_TEAM_ROLES
+        .iter()
+        .copied()
+        .find(|(name, _, _, _)| *name == role)
+        .expect("a team role");
+    let record = wait_for_record(deck, role, |r| r.pane_id_env.is_some());
+    let pane_id = record.pane_id_env.clone().expect("the role's pane id");
+    let session = format!("docs-substrate-{role}");
+    let now = Utc::now();
+    send(
+        deck,
+        serde_json::json!({
+            "session_id": session,
+            "agent_type": agent_type,
+            "event_type": "session_start",
+            "timestamp": (now - ChronoDuration::minutes(30)).to_rfc3339(),
+            "cwd": "/home/dev/demo-project",
+            "pane_id": pane_id,
+            "agent_id": record.id,
+            "metadata": { "display_name": role },
+        }),
+    );
+    send(
+        deck,
+        serde_json::json!({
+            "session_id": session,
+            "agent_type": agent_type,
+            "event_type": "tool_start",
+            "timestamp": now.to_rfc3339(),
+            "cwd": "/home/dev/demo-project",
+            "pane_id": pane_id,
+            "agent_id": record.id,
+            "user_prompt": prompt,
+            "tool_name": "Read",
+            "tool_detail": detail,
+        }),
+    );
+    wait_for_record(deck, role, |r| {
+        r.live
+            .as_ref()
+            .is_some_and(|live| live.last_user_prompt.as_deref() == Some(prompt))
+    });
+}
+
+/// Start [`SUBSTRATE_TEAM_CONFIG`]'s team from the New agent form, as a user
+/// does, on a deck whose direct test host stands in for Substrate.
+/// `hold_first_attach` keeps each Substrate role's host refusing the deck
+/// from the start, so those roles never connect.
+fn substrate_team(hold_first_attach: bool) -> TuiDeck {
+    substrate_team_with(hold_first_attach, false)
+}
+
+/// [`substrate_team`], with the direct host's stand-in sleeper switched on
+/// and a short delay when `sleepy` (PRD #2662 M4), so an idle role nobody
+/// views falls asleep within the capture.
+fn substrate_team_with(hold_first_attach: bool, sleepy: bool) -> TuiDeck {
+    substrate_team_on(
+        |builder| {
+            let builder = if sleepy {
+                builder
+                    .with_env(dot_agent_deck::agent_link::direct::SLEEP_ENV, "1")
+                    .with_env(
+                        dot_agent_deck::substrate::sleep_monitor::E2E_SLEEP_AFTER_ENV,
+                        "1000",
+                    )
+                    .with_env(
+                        dot_agent_deck::substrate::sleep_monitor::E2E_SLEEP_TICK_ENV,
+                        "200",
+                    )
+            } else {
+                builder
+            };
+            if hold_first_attach {
+                builder.with_env(
+                    dot_agent_deck::agent_link::direct::HOLD_FIRST_ATTACH_ENV,
+                    "1",
+                )
+            } else {
+                builder
+            }
+        },
+        |_| {},
+    )
+}
+
+/// The team on a deck whose builder `customize` adjusts; `prepare` runs once
+/// the deck is up and before the team starts.
+fn substrate_team_on(
+    customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBuilder,
+    prepare: impl FnOnce(&TuiDeck),
+) -> TuiDeck {
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        customize(
+            builder
+                .with_launch_subdir(DOCS_PROJECT_DIR)
+                .impersonating_pane_signals()
+                .with_env(dot_agent_deck::agent_link::direct::DIRECT_ENV, "1"),
+        )
+    });
+    let project = deck.workdir().join(DOCS_PROJECT_DIR);
+    std::fs::write(project.join(".dot-agent-deck.toml"), SUBSTRATE_TEAM_CONFIG)
+        .expect("write the mixed team's config");
+    deck.approve_project_trust(&project);
+    deck.wait_for_string("No active agents");
+    prepare(&deck);
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C");
+    deck.wait_for_string("Orch: checkout-team");
+    deck.send_keys(b"\r");
+    deck.send_keys(&[0x7f; 40]);
+    deck.send_keys(b"checkout-team");
+    deck.send_keys(b"\r");
+    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
+        wait_for_record(&deck, role, |_| true);
+    }
+    deck
+}
+
+/// The directory of the direct test host that runs `role`'s agent.
+fn substrate_team_host(deck: &TuiDeck, role: &str) -> PathBuf {
+    let pane = wait_for_record(deck, role, |r| r.pane_id_env.is_some())
+        .pane_id_env
+        .expect("the role's pane id");
+    let pointer = deck
+        .home_dir()
+        .parent()
+        .expect("the sandbox root")
+        .join("state/sd")
+        .join(format!(
+            "{}.current",
+            dot_agent_deck::agent_link::direct::host_key(&pane)
+        ));
+    assert!(
+        common::wait_for_path(&pointer, Duration::from_secs(20)),
+        "{role}'s direct host pointer: {}",
+        pointer.display()
+    );
+    PathBuf::from(
+        std::fs::read_to_string(&pointer)
+            .expect("read the host pointer")
+            .trim(),
+    )
+}
+
+/// Focus `role`'s pane by clicking its card, as a user does.
+fn focus_substrate_role(deck: &TuiDeck, role: &str) {
+    let (col, row) = deck.wait_for_in_grid(&format!("· {role}"));
+    deck.click(col, row);
+}
+
+/// The sidebar card of `role` in `grid`, from its title row to its bottom
+/// border, each row cut at the card's own right border so the pane beside it
+/// is not read.
+fn substrate_team_card(grid: &str, role: &str) -> Vec<String> {
+    let needle = format!("· {role} ");
+    let cut = |line: &str| {
+        let mut row = String::new();
+        for (i, ch) in line.chars().enumerate() {
+            row.push(ch);
+            if i > 0 && matches!(ch, '┐' | '┓' | '│' | '┃' | '┘' | '┛') {
+                break;
+            }
+        }
+        row
+    };
+    let mut rows = Vec::new();
+    for line in grid.lines().skip_while(|line| !cut(line).contains(&needle)) {
+        let row = cut(line);
+        let bottom = row.contains('┘') || row.contains('┛');
+        rows.push(row);
+        if bottom {
+            break;
+        }
+    }
+    rows
+}
+
+/// Whether `card` wears exactly the Substrate mark `badge`, after its name in
+/// its title or on a row of its own when the title has no room for it.
+fn wears_mark(card: &[String], badge: &str) -> bool {
+    let shown = card.iter().any(|row| {
+        row.contains(&format!(" {badge} "))
+            || row.trim_matches(|c: char| c.is_whitespace() || "│┃".contains(c)) == badge
+    });
+    // A plain `Substrate` is not a `Substrate · <state>` mark.
+    shown && (badge.contains('·') || !card.iter().any(|row| row.contains("Substrate ·")))
+}
+
+/// Whether the team's cards read `orchestrator` with no Substrate mark and
+/// `coder` and `reviewer` with the given badges.
+fn substrate_team_cards(grid: &str, coder: &str, reviewer: &str) -> bool {
+    let orchestrator = substrate_team_card(grid, "orchestrator");
+    !orchestrator.is_empty()
+        && !orchestrator.iter().any(|row| row.contains("Substrate"))
+        && wears_mark(&substrate_team_card(grid, "coder"), coder)
+        && wears_mark(&substrate_team_card(grid, "reviewer"), reviewer)
+}
+
+/// Scenario: Start a team whose `orchestrator` runs on this machine and
+/// whose `coder` and `reviewer` run in Substrate, cut the coder's link to its
+/// sandbox and hold it down, and focus the coder's pane. Capture the
+/// orchestrator's card with no mark, the reviewer's card saying Substrate,
+/// and the coder's card and pane border saying `Substrate · reconnecting`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team() {
+    html_dir();
+    let deck = substrate_team(false);
+    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
+        substrate_team_working(&deck, role);
+    }
+    let coder = substrate_team_host(&deck, "coder");
+    focus_substrate_role(&deck, "coder");
+    deck.wait_for_string("Implementing the checkout retry");
+    std::fs::write(
+        coder.join(dot_agent_deck::agent_host::E2E_DROP_LINK_FILE),
+        "cut",
+    )
+    .expect("cut the coder's link");
+    capture(&deck, "substrate-team", |grid| {
+        substrate_team_cards(grid, "Substrate · reconnecting", "Substrate")
+            && common::role_pane_border_title(grid, "coder").as_deref()
+                == Some("coder · Substrate · reconnecting")
+            && grid.contains("Implementing the checkout retry")
+            && grid.contains("src/checkout/RetryPayment.tsx")
+            && grid.matches("Working").count() == 3
+    });
+}
+
+/// Scenario: Start the same team on a deck whose Substrate sandboxes do not
+/// answer yet, and focus the coder's pane. Capture both Substrate roles'
+/// cards and the coder's pane border saying `Substrate · starting`, beside
+/// the local orchestrator at work.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team_starting() {
+    html_dir();
+    let deck = substrate_team(true);
+    deck.wait_for_string("Planning the checkout retry");
+    substrate_team_working(&deck, "orchestrator");
+    focus_substrate_role(&deck, "coder");
+    capture(&deck, "substrate-team-starting", |grid| {
+        substrate_team_cards(grid, "Substrate · starting", "Substrate · starting")
+            && common::role_pane_border_title(grid, "coder").as_deref()
+                == Some("coder · Substrate · starting")
+    });
+}
+
+/// How long the deck keeps trying to reach a Substrate agent's sandbox
+/// before its link is lost (`FIRST_ATTACH_LIMIT`, 120s), with room to spare
+/// inside the capture's nextest window (`.config/nextest.toml`).
+const SUBSTRATE_FIRST_ATTACH_WAIT: Duration = Duration::from_secs(170);
+
+/// Whether `role`'s card is its ended card, marked `Substrate · link lost`
+/// and saying the deck could not reach its sandbox.
+fn substrate_role_lost(grid: &str, role: &str) -> bool {
+    let mut lines = grid.lines().skip_while(|line| {
+        !(line.contains(&format!(" {role}  Substrate · link lost ")) && line.contains("Exited"))
+    });
+    lines.next().is_some()
+        && lines
+            .take(4)
+            .any(|line| line.contains("the agent host could not be reached"))
+}
+
+/// Scenario: Start the same team on a deck whose Substrate sandboxes never
+/// answer, and wait until the deck gives up reaching them. Capture what the
+/// user sees then: the local orchestrator still at work, and both Substrate
+/// roles' cards ended, each marked `Substrate · link lost` and saying its
+/// sandbox could not be reached.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team_link_lost() {
+    html_dir();
+    let deck = substrate_team(true);
+    deck.wait_for_string("Planning the checkout retry");
+    substrate_team_working(&deck, "orchestrator");
+    let lost = |grid: &str| {
+        substrate_role_lost(grid, "coder")
+            && substrate_role_lost(grid, "reviewer")
+            && grid.contains("Planning the checkout retry")
+    };
+    assert!(
+        deck.wait_for_grid_predicate_within(SUBSTRATE_FIRST_ATTACH_WAIT, lost),
+        "the deck did not give up on the Substrate roles:\n{}",
+        deck.snapshot_grid()
+    );
+    capture(&deck, "substrate-team-link-lost", lost);
+}
+
+/// Report `role` idle at its prompt, as its agent's hooks do once its turn
+/// ends: a session in the docs project that worked on its prompt and stopped.
+/// Its one caller, the asleep screenshot, runs on Linux only (review R8-1).
+#[cfg(target_os = "linux")]
+fn substrate_team_idle(deck: &TuiDeck, role: &str) {
+    let (_, agent_type, prompt, _) = SUBSTRATE_TEAM_ROLES
+        .iter()
+        .copied()
+        .find(|(name, _, _, _)| *name == role)
+        .expect("a team role");
+    let record = wait_for_record(deck, role, |r| r.pane_id_env.is_some());
+    let pane_id = record.pane_id_env.clone().expect("the role's pane id");
+    let session = format!("docs-substrate-{role}");
+    let now = Utc::now();
+    // The prompt rides on the turn's end only, so the card lists it once.
+    for (event_type, at, prompt) in [
+        ("session_start", now - ChronoDuration::minutes(30), None),
+        ("idle", now, Some(prompt)),
+    ] {
+        send(
+            deck,
+            serde_json::json!({
+                "session_id": session,
+                "agent_type": agent_type,
+                "event_type": event_type,
+                "timestamp": at.to_rfc3339(),
+                "cwd": "/home/dev/demo-project",
+                "pane_id": pane_id,
+                "agent_id": record.id,
+                "user_prompt": prompt,
+                "metadata": { "display_name": role },
+            }),
+        );
+    }
+}
+
+/// Scenario: Start the same team on a deck whose stand-in Substrate can
+/// sleep, with the orchestrator and the coder at work and the coder's pane
+/// open, and the reviewer idle at its prompt with nobody viewing it. Capture
+/// the reviewer's card once the deck has put it to sleep, reading
+/// `Substrate · asleep`, beside the coder's card and pane border saying
+/// `Substrate` and the local orchestrator with no mark.
+// Linux only: the stand-in host that sleeps reads `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_team_asleep() {
+    html_dir();
+    let deck = substrate_team_with(false, true);
+    substrate_team_working(&deck, "orchestrator");
+    substrate_team_working(&deck, "coder");
+    focus_substrate_role(&deck, "coder");
+    deck.wait_for_string("Implementing the checkout retry");
+    substrate_team_idle(&deck, "reviewer");
+    let asleep = |grid: &str| {
+        substrate_team_cards(grid, "Substrate", "Substrate · asleep")
+            && common::role_pane_border_title(grid, "coder").as_deref() == Some("coder · Substrate")
+            && grid.contains("Implementing the checkout retry")
+    };
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(60), asleep),
+        "the deck did not put the idle reviewer to sleep:\n{}",
+        deck.snapshot_grid()
+    );
+    capture(&deck, "substrate-team-asleep", asleep);
+}
+
+// PRD #2662 M5a — the blocked hosts of an agent in Substrate. The direct test
+// host runs the stand-in egress policy (`direct::NETWORK_ENV`), whose list is
+// the real one the deck's settings make, and a test file plays what the
+// sandbox's DNS stub reports. The desktop fixture's `substrate-team=blocked`
+// and `substrate-team=missed` states show the same team and hosts
+// (`desktop/src/data/fixture.ts`); change the two together.
+
+/// The sites the scenes' agents looked up and were refused: neither is in
+/// the package registries an agent reaches by default.
+const SUBSTRATE_BLOCKED_DOCS_RS: &str = "docs.rs";
+const SUBSTRATE_BLOCKED_DOCS: &str = "docs.example.com";
+
+/// Why the stand-in cluster refuses a write of an agent's network.
+const SUBSTRATE_CLUSTER_DOWN: &str = "tcp connect error: Connection refused (os error 111)";
+
+/// The team at work in Substrate with the stand-in egress policy, the
+/// coder's pane focused and then left for the dashboard, so its card is the
+/// one `b` opens. `allow` is the deck's `network.allow`, set first when given.
+fn substrate_network_team(allow: Option<&str>) -> TuiDeck {
+    let deck = substrate_team_on(
+        |builder| builder.with_env(dot_agent_deck::agent_link::direct::NETWORK_ENV, "1"),
+        |deck| {
+            if let Some(allow) = allow {
+                let set = deck.run_deck_cli(
+                    deck.workdir(),
+                    &["substrate", "set", "network.allow", allow],
+                );
+                assert!(set.status.success(), "{set:?}");
+            }
+        },
+    );
+    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
+        substrate_team_working(&deck, role);
+    }
+    deck
+}
+
+/// Report `role`'s lookups as refused by its network, one line per lookup.
+fn substrate_refuse_lookups(deck: &TuiDeck, role: &str, lookups: &[&str]) {
+    let host = substrate_team_host(deck, role);
+    std::fs::write(
+        host.join(dot_agent_deck::agent_host::E2E_NET_BLOCKED_FILE),
+        lookups.join("\n"),
+    )
+    .expect("report the refused lookups");
+}
+
+/// The coder's network refused a docs site once, then docs.rs three times,
+/// and its card, the selected one, says so.
+fn substrate_coder_blocked(deck: &TuiDeck) {
+    substrate_refuse_lookups(deck, "coder", &[SUBSTRATE_BLOCKED_DOCS]);
+    deck.wait_until_grid("the coder's first refused site", |grid| {
+        grid.contains(&format!("Blocked: {SUBSTRATE_BLOCKED_DOCS}"))
+    });
+    // The list puts the most recent first, by the second, so docs.rs is
+    // refused in a later second than the one that lookup was recorded in.
+    let second = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_secs()
+    };
+    let recorded_by = second();
+    assert!(
+        common::wait_until(Duration::from_secs(5), || second() > recorded_by),
+        "the clock did not reach the next second"
+    );
+    substrate_refuse_lookups(deck, "coder", &[SUBSTRATE_BLOCKED_DOCS_RS; 3]);
+    deck.wait_until_grid("the coder's blocked sites", |grid| {
+        grid.contains("Blocked: docs.rs (+1 more)")
+    });
+    substrate_select_role(deck, "coder");
+}
+
+/// Select `role`'s card with the keyboard on the dashboard, as `b` needs. A
+/// click from a pane moves the keyboard to the role's pane, which Ctrl+D then
+/// leaves; a click from the dashboard keeps it there, and Ctrl+D, which goes
+/// both ways, would take it away.
+fn substrate_select_role(deck: &TuiDeck, role: &str) {
+    focus_substrate_role(deck, role);
+    deck.wait_until_grid("the role's pane is open", |grid| {
+        common::role_pane_border_title(grid, role).is_some_and(|title| title.starts_with(role))
+            && (substrate_mode(grid, "TYPING") || substrate_mode(grid, "COMMAND"))
+    });
+    if substrate_mode(&deck.snapshot_grid(), "TYPING") {
+        deck.send_keys(b"\x04");
+        deck.wait_until_grid("the dashboard has the keyboard", |grid| {
+            substrate_mode(grid, "COMMAND")
+        });
+    }
+}
+
+/// Whether the footer says the keyboard is in `mode`.
+fn substrate_mode(grid: &str, mode: &str) -> bool {
+    grid.lines()
+        .any(|line| line.split_whitespace().next() == Some(mode))
+}
+
+/// Press `b` on the selected card and wait for its Blocked hosts list.
+fn substrate_open_blocked(deck: &TuiDeck) {
+    deck.send_keys(b"b");
+    deck.wait_until_grid("the Blocked hosts list", |grid| {
+        grid.contains("┌ Blocked hosts") && grid.contains("Allow on this deck")
+    });
+}
+
+/// `grid`'s text with the box borders and line breaks gone, so a sentence
+/// wrapped in a dialog reads as one.
+fn unwrapped(grid: &str) -> String {
+    grid.lines()
+        .filter_map(|line| {
+            let start = line.find('│').map(|at| at + '│'.len_utf8())?;
+            Some(line[start..].to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['│', '┃'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Scenario: Start the team, whose coder in Substrate looks up two sites its
+/// network does not allow. Capture the coder's card, selected, saying which
+/// site was blocked and wearing `Substrate · blocked`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_blocked() {
+    html_dir();
+    let deck = substrate_network_team(None);
+    substrate_coder_blocked(&deck);
+    capture(&deck, "substrate-blocked", |grid| {
+        substrate_team_cards(grid, "Substrate · blocked", "Substrate")
+            && grid.contains("Blocked: docs.rs (+1 more)")
+            && grid.contains("Implementing the checkout retry")
+            && !grid.contains("COMMAND MODE")
+    });
+}
+
+/// Scenario: Launch the deck and press `?` on the dashboard. Capture the help,
+/// whose Dashboard keys name `b` for the Blocked hosts list.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_blocked_help() {
+    html_dir();
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"?");
+    capture(&deck, "substrate-blocked-help", |grid| {
+        grid.contains("Blocked hosts")
+    });
+}
+
+/// Scenario: With the coder's card selected, press `b` and move down to the
+/// second site. Capture the Blocked hosts list: each site with how often and
+/// when it was blocked, the second selected, the role hint, and the buttons
+/// of both allows with their keys.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_blocked_list() {
+    html_dir();
+    let deck = substrate_network_team(None);
+    substrate_coder_blocked(&deck);
+    substrate_open_blocked(&deck);
+    deck.send_keys(DOWN);
+    capture(&deck, "substrate-blocked-list", |grid| {
+        grid.contains("docs.rs  3 times, last")
+            && grid.contains("> docs.example.com  1 time, last")
+            && grid.contains("Allow for this agent")
+            && grid.contains("Allow on this deck")
+    });
+}
+
+/// Scenario: In the coder's Blocked hosts list, press `a` while the stand-in
+/// cluster is slow to write the agent's network. Capture the list saying the
+/// site is being allowed, with both allows disabled until it answers.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_allow_pending() {
+    html_dir();
+    let deck = substrate_network_team(None);
+    substrate_coder_blocked(&deck);
+    substrate_hold_network(&deck, "coder");
+    substrate_open_blocked(&deck);
+    deck.send_keys(b"a");
+    capture(&deck, "substrate-allow-pending", |grid| {
+        grid.contains("> docs.rs  3 times, last") && grid.contains("Allowing docs.rs…")
+    });
+}
+
+/// Hold every write of `role`'s network at its stand-in cluster.
+fn substrate_hold_network(deck: &TuiDeck, role: &str) {
+    let host = substrate_team_host(deck, role);
+    std::fs::write(
+        host.join(dot_agent_deck::agent_link::direct::NET_HOLD_FILE),
+        "held",
+    )
+    .expect("hold the network write");
+}
+
+/// Scenario: In the coder's Blocked hosts list, press `a` on docs.rs. Capture
+/// the list saying docs.rs is allowed for this agent, with only the other
+/// site left.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_allow_agent() {
+    html_dir();
+    let deck = substrate_network_team(None);
+    substrate_coder_blocked(&deck);
+    substrate_open_blocked(&deck);
+    deck.send_keys(b"a");
+    capture(&deck, "substrate-allow-agent", |grid| {
+        grid.contains("docs.rs is allowed for this agent.")
+            && grid.contains("> docs.example.com  1 time, last")
+            && grid.contains("Blocked: docs.example.com")
+            && !grid.contains("docs.rs  3 times")
+    });
+}
+
+/// Scenario: In the coder's Blocked hosts list, choose docs.example.com and
+/// press `d`. Capture the list saying the site is allowed on this deck, with
+/// only docs.rs left.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_allow_deck() {
+    html_dir();
+    let deck = substrate_network_team(None);
+    substrate_coder_blocked(&deck);
+    substrate_open_blocked(&deck);
+    deck.send_keys(DOWN);
+    deck.wait_for_string("> docs.example.com");
+    deck.send_keys(b"d");
+    capture(&deck, "substrate-allow-deck", |grid| {
+        grid.contains("docs.example.com is allowed on this deck.")
+            && grid.contains("> docs.rs  3 times, last")
+            && grid.contains("Blocked: docs.rs")
+            && !grid.contains("docs.example.com  1 time")
+    });
+}
+
+/// Scenario: On a deck whose `network.allow` already fills the agents' list,
+/// press `a` on docs.rs in the coder's Blocked hosts list. Capture the list
+/// saying why docs.rs was not allowed, with the site still listed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_allow_refused() {
+    use dot_agent_deck::substrate::egress::{DEFAULT_REGISTRIES, MAX_RULES};
+    html_dir();
+    let full: Vec<String> = (1..=MAX_RULES - DEFAULT_REGISTRIES.len())
+        .map(|n| format!("mirror-{n:03}.example.com"))
+        .collect();
+    let deck = substrate_network_team(Some(&full.join(",")));
+    substrate_coder_blocked(&deck);
+    substrate_open_blocked(&deck);
+    deck.send_keys(b"a");
+    let refusal = substrate_network_words("full");
+    capture(&deck, "substrate-allow-refused", |grid| {
+        unwrapped(grid).contains(&refusal) && grid.contains("> docs.rs  3 times, last")
+    });
+}
+
+/// The daemon's sentence `name` in `tests/fixtures/substrate-network-words.json`,
+/// which the desktop fixture answers with too.
+fn substrate_network_words(name: &str) -> String {
+    let words: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/substrate-network-words.json"))
+            .expect("the network words fixture is JSON");
+    words[name].as_str().expect("a named sentence").to_string()
+}
+
+/// Scenario: In the coder's Blocked hosts list, press `a` while the stand-in
+/// cluster does not finish writing the agent's network. Capture the list once
+/// the deck has answered that docs.rs is still being allowed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_allow_still_updating() {
+    html_dir();
+    let deck = substrate_network_team(None);
+    substrate_coder_blocked(&deck);
+    substrate_hold_network(&deck, "coder");
+    substrate_open_blocked(&deck);
+    deck.send_keys(b"a");
+    let still = substrate_network_words("stillAllowing");
+    let shown = |grid: &str| unwrapped(grid).contains(&still);
+    assert!(
+        deck.wait_for_grid_predicate_within(SUBSTRATE_ALLOW_ANSWER_WAIT, shown),
+        "the deck did not answer that the site is still being allowed:\n{}",
+        deck.snapshot_grid()
+    );
+    capture(&deck, "substrate-allow-still-updating", shown);
+}
+
+/// How long the deck waits for an agent's network write before it answers
+/// without it (`deck_network::REACH_LIMIT`, 20s), with room to spare.
+const SUBSTRATE_ALLOW_ANSWER_WAIT: Duration = Duration::from_secs(45);
+
+/// The reviewer's network refused a docs site, and a person allowed it on the
+/// deck from the reviewer's list while the stand-in cluster refuses the
+/// coder's update; the list is still open.
+fn substrate_deck_allow_missed() -> TuiDeck {
+    let deck = substrate_network_team(None);
+    substrate_refuse_lookups(&deck, "reviewer", &[SUBSTRATE_BLOCKED_DOCS]);
+    deck.wait_until_grid("the reviewer's blocked site", |grid| {
+        grid.contains(&format!("Blocked: {SUBSTRATE_BLOCKED_DOCS}"))
+    });
+    let coder = substrate_team_host(&deck, "coder");
+    std::fs::write(
+        coder.join(dot_agent_deck::agent_link::direct::NET_REFUSE_FILE),
+        SUBSTRATE_CLUSTER_DOWN,
+    )
+    .expect("refuse the coder's network write");
+    substrate_select_role(&deck, "reviewer");
+    substrate_open_blocked(&deck);
+    deck.send_keys(b"d");
+    deck
+}
+
+/// Scenario: Allow docs.example.com on the deck from the reviewer's Blocked
+/// hosts list while the stand-in cluster refuses the coder's update. Capture
+/// the list saying the site was added to the deck's network but the coder was
+/// not updated, beside the coder's card saying `Network not updated`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_allow_deck_missed() {
+    html_dir();
+    let deck = substrate_deck_allow_missed();
+    let missed = substrate_network_words("deckMissed");
+    capture(&deck, "substrate-allow-deck-missed", |grid| {
+        unwrapped(grid).contains(&missed) && grid.contains("Network not updated")
+    });
+}
+
+/// Scenario: Close the reviewer's list after that allow and select the coder.
+/// Capture the coder's card saying `Network not updated`, the reviewer's line
+/// gone.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_network_not_updated() {
+    html_dir();
+    let deck = substrate_coder_not_updated();
+    capture(&deck, "substrate-network-not-updated", |grid| {
+        substrate_team_cards(grid, "Substrate", "Substrate")
+            && substrate_team_card(grid, "coder")
+                .iter()
+                .any(|row| row.contains("Network not updated"))
+            && !grid.contains("Blocked:")
+            && grid.contains("Implementing the checkout retry")
+            && !grid.contains("COMMAND MODE")
+    });
+}
+
+/// [`substrate_deck_allow_missed`], the list closed and the coder's card
+/// selected.
+fn substrate_coder_not_updated() -> TuiDeck {
+    let deck = substrate_deck_allow_missed();
+    let missed = substrate_network_words("deckMissed");
+    deck.wait_until_grid("the allow's answer", |grid| {
+        unwrapped(grid).contains(&missed)
+    });
+    deck.send_keys(b"\x1b");
+    deck.wait_until_grid("the list closes", |grid| !grid.contains("┌ Blocked hosts"));
+    substrate_select_role(&deck, "coder");
+    deck
+}
+
+/// Scenario: With the coder's card saying `Network not updated` selected,
+/// press `b`. Capture the Blocked hosts list saying why its network was not
+/// updated and when the deck tries again, with no site listed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_network_note() {
+    html_dir();
+    let deck = substrate_coder_not_updated();
+    substrate_open_blocked(&deck);
+    let note = substrate_network_words("note");
+    capture(&deck, "substrate-network-note", |grid| {
+        unwrapped(grid).contains(&note)
+            && grid.contains("Nothing this agent looked up was blocked.")
+    });
+}
+
+/// The Secrets and hosts the credential scenes set, in the order the form
+/// lists them.
+const SUBSTRATE_CREDENTIALS: [(&str, &str); 5] = [
+    ("anthropic_key_secret", "agent-secrets/anthropic/api-key"),
+    ("openai_key_secret", "agent-secrets/openai/api-key"),
+    ("git_token_secret", "agent-secrets/github"),
+    ("git_hosts", "github.com,gitlab.example.com"),
+    ("network.allow", "docs.example.com,*.example.org"),
+];
+
+/// Scenario: Launch the deck, press `,`, select anthropic_key_secret and press
+/// Enter. Capture the form mid-edit with the Secret's place typed and the
+/// setting's description saying the agent never holds the key.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_credentials_edit() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    let (key, value) = SUBSTRATE_CREDENTIALS[0];
+    substrate_select(&deck, key);
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(value.as_bytes());
+    capture_substrate(&deck, "substrate-credentials-edit", |grid| {
+        grid.contains(value)
+            && grid.contains("[Save Enter]")
+            && unwrapped(grid).contains("the agent itself never holds it")
+    });
+}
+
+/// Scenario: Launch the deck, press `,` and set the three credential Secrets,
+/// git_hosts and network.allow. Capture the form showing each one set, beside
+/// network.defaults at its default.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_credentials() {
+    html_dir();
+    let deck = open_substrate_form();
+    substrate_fill(&deck);
+    for (key, value) in SUBSTRATE_CREDENTIALS {
+        substrate_select(&deck, key);
+        substrate_set_selected(&deck, key, value);
+    }
+    capture_substrate(&deck, "substrate-credentials", |grid| {
+        SUBSTRATE_CREDENTIALS
+            .iter()
+            .all(|(key, value)| grid.contains(key) && grid.contains(value))
+            && grid.contains("network.defaults")
+            && grid.contains("Saved network.allow.")
+    });
+}
+
+/// [`substrate_checked_against`], with the Anthropic key and the git token
+/// named too, as the credential reports say.
+fn substrate_credentials_checked(report: &str) -> (TuiDeck, tempfile::TempDir) {
+    let (deck, scratch) = substrate_report_form(report);
+    for (key, value) in [SUBSTRATE_CREDENTIALS[0], SUBSTRATE_CREDENTIALS[2]] {
+        substrate_select(&deck, key);
+        substrate_set_selected(&deck, key, value);
+    }
+    deck.send_keys(b"t");
+    (deck, scratch)
+}
+
+/// Scenario: Launch the deck, press `,`, set the connection, the Anthropic key
+/// and the git token, and press `t` against a fixture cluster whose namespace
+/// policy lets the deck use their Secrets. Capture the check with its
+/// Credentials line passing and the Snapshots note at its end.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check_credentials() {
+    html_dir();
+    let (deck, _scratch) = substrate_credentials_checked("credentials-granted");
+    capture_substrate(&deck, "substrate-check-credentials", |grid| {
+        grid.contains("[ok  ] Credentials: anthropic_key_secret")
+            && grid.contains("[note] Snapshots:")
+            && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
+    });
+}
+
+/// Scenario: The same check against a fixture cluster whose namespace policy
+/// does not let the deck use Secrets in their namespace. Capture the
+/// Credentials line failing with what to ask the cluster's admin.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check_credentials_fail() {
+    html_dir();
+    let (deck, _scratch) = substrate_credentials_checked("credentials-refused");
+    capture_substrate(&deck, "substrate-check-credentials-fail", |grid| {
+        grid.contains("[FAIL] Credentials: anthropic_key_secret")
+            && grid.contains("The deck cannot use Substrate yet")
     });
 }
 

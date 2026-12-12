@@ -29,6 +29,7 @@
  */
 import { createContext, useContext } from "react";
 import type { DesktopSettingsDto, EndpointTestReportDto, SecretStatusDto, VoiceSecretId } from "./bridge";
+import type { SubstrateApi, SubstrateDeckChoice } from "./substrate";
 
 export interface SettingsBridge {
   /**
@@ -69,6 +70,17 @@ export interface SettingsBridge {
   renameDeck?: (id: string, name: string) => Promise<DesktopSettingsDto>;
   defaultDeckName?: (host: string, user?: string) => Promise<string>;
   checkDeckName?: (name: string, id?: string) => Promise<string | null>;
+  /**
+   * PRD #2662 — a deck's Substrate settings and connection check, asked of
+   * that deck's daemon: actions, like the rest of this context.
+   * `substrateDecks` is the one piece of state here, and it is not settings
+   * state: it is which decks the app is showing (the selected deck first, or
+   * every deck under All Decks), so the Substrate panel can offer the same
+   * decks as the rest of the app without a second source. Optional: without
+   * them the panel says it cannot reach a deck.
+   */
+  substrate?: SubstrateApi;
+  substrateDecks?: readonly SubstrateDeckChoice[];
 }
 
 const SettingsBridgeContext = createContext<SettingsBridge | undefined>(undefined);

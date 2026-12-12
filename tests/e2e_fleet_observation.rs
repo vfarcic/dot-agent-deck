@@ -57,6 +57,7 @@ const BRAVO_AGENT: &str = "quebec-bravo-58";
 fn start_stand_in(daemon: &DaemonProc, display_name: &str, pane_id: &str) {
     let response = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,

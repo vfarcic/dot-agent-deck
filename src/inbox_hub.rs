@@ -598,6 +598,11 @@ struct HubState {
     /// When owed notices a full inbox refused are next tried, so the ticker
     /// wakes for them even when nothing else is due.
     owed_retry_at: Option<Instant>,
+    /// PRD #2662 M3 (review Q9): when the ticker next hands out mail a
+    /// hand-over held while its long copy was on its way to an agent host
+    /// ([`engine::issue_to`]), so the message goes as soon as the host says
+    /// the copy is written, or without naming it once the wait runs out.
+    copy_poll_at: Option<Instant>,
     /// PR #1735 fifth review (R5): agent generations nothing has woken for
     /// their waiting messages, with the oldest of those messages
     /// ([`InboxHub::set_wake_stalled`]). Gone once that message is taken.
@@ -649,6 +654,11 @@ struct HubState {
     /// #1784: an addendum waits for a task to its pane that is still on its
     /// way, [`InboxHub::wait_for_pane_posts`]).
     pending_posts: HashMap<String, Option<String>>,
+    /// PRD #2662 M3: why a pending post was given up, when its dispatch said
+    /// ([`InboxHub::abandon_post_because`]), until the `delegate` waiting on
+    /// it takes the reason ([`InboxHub::take_abandon_reasons`]). Bounded to
+    /// [`MAX_ABANDON_REASONS`], oldest first out.
+    abandon_reasons: std::collections::VecDeque<(String, String)>,
     /// PRD #1666 §2.8: where a recipient's card is told a message could not
     /// reach it — the daemon's delivery-notice channel, installed by
     /// [`InboxHub::set_card_notice_sink`]. Nothing is owed while it is unset.
@@ -873,6 +883,9 @@ pub struct InboxHub {
     /// never take the bodies out at once. Never held with a ranked lock
     /// already held.
     fallback_retry_pass: std::sync::Mutex<()>,
+    /// PRD #2662 M4: called, with no lock of this hub held, as a batch of
+    /// messages goes to an agent's waiter ([`Self::set_delivery_waker`]).
+    delivery_waker: std::sync::Mutex<Option<DeliveryWaker>>,
     /// Test seam: while set, each once batch's caps-file writes tell the
     /// first end they started and wait for the second before going on.
     #[cfg(test)]
@@ -1032,6 +1045,7 @@ impl InboxHub {
                 delegates: HashMap::new(),
                 owed_notices: Vec::new(),
                 owed_retry_at: None,
+                copy_poll_at: None,
                 wake_stalled: HashMap::new(),
                 typed_refused: HashMap::new(),
                 exiting: None,
@@ -1044,6 +1058,7 @@ impl InboxHub {
                 rings: HashMap::new(),
                 exited_ledgers: Vec::new(),
                 pending_posts: HashMap::new(),
+                abandon_reasons: std::collections::VecDeque::new(),
                 card_notice_sink: None,
                 owed_card_notices: Vec::new(),
                 late_acks: HashMap::new(),
@@ -1088,6 +1103,7 @@ impl InboxHub {
             write_deadline: DEFAULT_WAITER_WRITE_DEADLINE,
             fallback_retry: std::sync::Mutex::new(None),
             fallback_retry_pass: std::sync::Mutex::new(()),
+            delivery_waker: std::sync::Mutex::new(None),
             #[cfg(test)]
             hold_caps: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -1281,6 +1297,53 @@ impl InboxHub {
     /// [`Self::post_delegate`]'s check already takes.
     pub fn set_live_agent_check(&self, check: LiveAgentCheck) {
         self.lock().live_agent = Some(check);
+    }
+
+    /// PRD #2662 M4: install the daemon's "a batch is on its way to agent
+    /// `agent` in pane `pane`": it wakes that agent when it sleeps in
+    /// Substrate. A batch handed to a waiter is never queued, so the
+    /// doorbell's backstop for queued mail does not see it, and the waiter's
+    /// connection carries it only once the agent's host is awake.
+    pub fn set_delivery_waker(&self, waker: DeliveryWaker) {
+        *self
+            .delivery_waker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(waker);
+    }
+
+    /// PRD #2662 M4 (audit A7-3): whether any mail for agent `agent_id` in
+    /// pane `pane_id` still needs the agent's host: a message a hand-out to
+    /// it may carry now (queued mail, a scheduled repeat), or one handed to
+    /// it in an attempt still open. A message retired (cancelled, settled,
+    /// undeliverable) needs it no longer.
+    pub fn needs_host(&self, pane_id: &str, agent_id: &str) -> bool {
+        let st = self.lock();
+        let key = (pane_id.to_string(), agent_id.to_string());
+        if !engine::candidates(&st, &key).is_empty() {
+            return true;
+        }
+        st.receipts.gens.get(&key).is_some_and(|generation| {
+            generation.model.ids().iter().any(|id| {
+                generation.model.state(id) == Some(crate::inbox_attempts::MessageState::Attempting)
+                    && st
+                        .inbox
+                        .get(id, pane_id)
+                        .is_some_and(|m| !m.state.is_terminal())
+            })
+        })
+    }
+
+    /// PRD #2662 M4: tell the daemon a batch is going to `key`'s waiter.
+    /// Called with no lock of this hub held.
+    fn delivering(&self, key: &AgentKey) {
+        let waker = self
+            .delivery_waker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(waker) = waker {
+            waker(&key.0, &key.1);
+        }
     }
 
     pub fn deck(&self) -> DeckId {
@@ -1765,6 +1828,37 @@ impl InboxHub {
         if removed {
             self.changed.notify_waiters();
         }
+    }
+
+    /// PRD #2662 M3: [`Self::abandon_post`], saying why the task under `id`
+    /// will not be posted, for the `delegate` reply that names it.
+    pub fn abandon_post_because(&self, id: &str, reason: &str) {
+        if let Some(mut st) = self.lock_in_drop(crate::lock_rank::OnPoison::Recover)
+            && st.pending_posts.contains_key(id)
+        {
+            if st.abandon_reasons.len() >= MAX_ABANDON_REASONS {
+                st.abandon_reasons.pop_front();
+            }
+            st.abandon_reasons
+                .push_back((id.to_string(), reason.to_string()));
+        }
+        self.abandon_post(id);
+    }
+
+    /// PRD #2662 M3: the reasons given for those of `ids` whose posts were
+    /// given up ([`Self::abandon_post_because`]), each taken once.
+    pub fn take_abandon_reasons(&self, ids: &[String]) -> Vec<(String, String)> {
+        let mut st = self.lock();
+        let mut taken = Vec::new();
+        st.abandon_reasons.retain(|(id, reason)| {
+            if ids.contains(id) {
+                taken.push((id.clone(), reason.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        taken
     }
 
     /// PRD #1666 S5: wait, at most `bound`, until none of `ids` is still a
@@ -3406,6 +3500,7 @@ impl InboxHub {
             st.inbox.next_deadline(),
             watched,
             st.owed_retry_at,
+            st.copy_poll_at,
             st.receipts.next_deadline(Instant::now()),
         ]
         .into_iter()
@@ -3695,9 +3790,12 @@ impl InboxHub {
     ) -> Option<Result<Arc<crate::inbox_receipt::GenerationSpool>, String>> {
         let spool = self.lock().spool.clone()?;
         let (pane, agent) = spool_names(pane_id, agent_id);
+        // PRD #2662 M3: an agent on an agent host reads its receipts from a
+        // spool beside it, which this one's writes for it are carried to.
+        let mirror = crate::agent_link::mail::mirror_for(pane_id, agent_id);
         Some(
             off_the_executor(|| spool.generation(&pane, &agent))
-                .map(Arc::new)
+                .map(|generation| Arc::new(generation.with_mirror(mirror)))
                 .map_err(|error| error.to_string()),
         )
     }
@@ -4081,6 +4179,9 @@ impl InboxHub {
         use crate::inbox_receipt::{Presence, RecordStage};
         let checks = {
             let mut st = self.lock();
+            // The hand-out below holds anything still waiting for its copy
+            // again, and sets the next poll.
+            st.copy_poll_at = None;
             let failed = std::mem::take(&mut st.receipts.failed_removals);
             st.receipts.removals.extend(failed);
             engine::lapse_checks(&st, clock())
@@ -4116,12 +4217,23 @@ impl InboxHub {
                             break;
                         }
                     }
+                    // PRD #2662 M3: an agent on an agent host publishes its
+                    // records there, so a missing one is absent only once
+                    // the host has sent every record it held when asked
+                    // after this check first wondered. Asked before the
+                    // lookup, so whatever that answer covers is already in
+                    // this spool when the lookup runs.
+                    let mirror = check.mirror.clone();
+                    let asked_at = clock();
                     for (candidate, verify) in check
                         .candidates
                         .into_iter()
                         .map(|c| (c, false))
                         .chain(check.verify.into_iter().map(|c| (c, true)))
                     {
+                        let covered = mirror.as_ref().is_none_or(|mirror| {
+                            mirror.covers(&candidate.id, candidate.a, candidate.e, asked_at)
+                        });
                         match scanner.commit_presence(
                             store,
                             &candidate.id,
@@ -4133,6 +4245,7 @@ impl InboxHub {
                                 candidate.a,
                                 candidate.e,
                             )),
+                            Presence::Absent if !covered => {}
                             Presence::Absent if verify => found.verified.push(candidate),
                             Presence::Absent => found.cleared.push(candidate),
                             Presence::Unknown => {}
@@ -4541,6 +4654,9 @@ async fn serve_receipt<R, W, P>(
         tokio::select! {
             signal = signals.recv() => match signal {
                 Some(WaiterSignal::Line(reply)) => {
+                    if reply.messages.as_ref().is_some_and(|batch| !batch.is_empty()) {
+                        hub.delivering(&key);
+                    }
                     if write_line_within(deadline, &mut writer, &*reply).await.is_err() {
                         debug!(conn_id, "inbox: a receipt stream stopped reading");
                         break;
@@ -4708,6 +4824,7 @@ async fn serve_once<R, W>(
                 }
                 Some(WaiterSignal::Once(reply)) => {
                     let attempts = attempts_of(&reply);
+                    hub.delivering(&key);
                     match write_counted_line(deadline, &mut writer, &*reply).await {
                         crate::inbox_oneshot::Output::Written => {
                             info!(conn_id, count = attempts.len(), "inbox: a batch went to a once-waiter");
@@ -5233,6 +5350,10 @@ const OWED_NOTICE_RETRY: Duration = Duration::from_secs(1);
 /// The daemon's "does this agent still hold this pane?", by pane and agent
 /// ([`InboxHub::set_live_agent_check`]).
 pub type LiveAgentCheck = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// The daemon's "a batch is on its way to this agent", by pane and agent
+/// ([`InboxHub::set_delivery_waker`]).
+pub type DeliveryWaker = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The separator every hand-over puts before each block.
 pub const BLOCK_SEPARATOR: &str = "\n\n";
@@ -6898,6 +7019,10 @@ pub fn compose_late_ack_notice(message_id: &str, role: &str, report: LateAckRepo
 /// of its two envelopes leaves around [`AGENT_FRAMING`]
 /// ([`crate::inbox_prompt::json_room`]), as each hook asks the deck for it. A
 /// message that renders within it reaches every agent whole.
+/// PRD #2662 M3: the most reasons for given-up posts kept for `delegate`
+/// replies not yet sent ([`InboxHub::abandon_post_because`]).
+const MAX_ABANDON_REASONS: usize = 256;
+
 pub fn tightest_hand_over() -> InboxBudget {
     let limit = InboxComponent::CodexHooks.inline_budget().limit();
     let room = crate::inbox_prompt::codex_envelopes()
@@ -8335,6 +8460,73 @@ mod tests {
         );
         older.close().await;
         newer.close().await;
+    }
+
+    /// Scenario: Arm a once-waiter for an agent, as Claude Code's native waiter arms after every turn, with the daemon's delivery waker installed, then post the agent a message. The waker is told the batch is going to that pane and agent, so a sleeping agent in Substrate wakes for it, and arming the waiter alone tells it nothing.
+    #[spec("substrate/sleep/017")]
+    #[tokio::test]
+    async fn sleep_017_a_batch_for_a_waiter_wakes_its_agent() {
+        let hub = Arc::new(hub());
+        let woken = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen = Arc::clone(&woken);
+        hub.set_delivery_waker(Arc::new(move |pane: &str, agent: &str| {
+            seen.lock()
+                .unwrap()
+                .push((pane.to_string(), agent.to_string()));
+        }));
+        let (mut waiter, armed) = OnceWaiter::open(&hub, "p", "a", None).await;
+        assert!(armed.registered.is_some());
+        assert!(
+            woken.lock().unwrap().is_empty(),
+            "an armed waiter with nothing to take wakes nobody"
+        );
+        hub.post_direct(Recipient::bound("p", "a"), content("hello"))
+            .unwrap();
+        let batch = waiter.next().await.and_then(|reply| reply.messages);
+        assert_eq!(batch.expect("the waiter gets the batch").len(), 1);
+        assert_eq!(
+            *woken.lock().unwrap(),
+            vec![("p".to_string(), "a".to_string())],
+            "the batch on its way wakes its agent"
+        );
+        waiter.close().await;
+    }
+
+    /// Scenario: Post an agent a message that is handed to its once-waiter as a batch, then cancel it from its card. While the batch's attempt is open the agent's mail needs its host, so a failed wake of a sleeping agent is retried for it; once the message is cancelled, and nothing else is queued for the agent, its mail needs the host no longer (audit A7-3).
+    #[tokio::test]
+    async fn a_batch_needs_its_host_until_it_is_retired() {
+        let hub = Arc::new(hub());
+        assert!(!hub.needs_host("p", "a"), "no mail: nothing needs the host");
+        let (mut waiter, armed) = OnceWaiter::open(&hub, "p", "a", None).await;
+        assert!(armed.registered.is_some());
+        let id = hub
+            .post_direct(Recipient::bound("p", "a"), content("hello"))
+            .unwrap()
+            .to_string();
+        let batch = waiter.next().await.and_then(|reply| reply.messages);
+        assert_eq!(batch.expect("the waiter gets the batch").len(), 1);
+        assert!(
+            hub.needs_host("p", "a"),
+            "the batch's attempt is open: it needs the host"
+        );
+        assert!(
+            !hub.needs_host("p", "other"),
+            "another agent's mail is its own"
+        );
+        let revision = hub
+            .lock()
+            .receipts
+            .gens
+            .get(&("p".to_string(), "a".to_string()))
+            .and_then(|generation| generation.model.delivery(&id))
+            .map(|d| d.revision)
+            .expect("the message has a delivery");
+        let reply = hub.inbox_action("p", "a", &id, revision, false, "cancel-a7-3");
+        assert!(
+            !hub.needs_host("p", "a"),
+            "the cancelled batch needs the host no longer: {reply:?}"
+        );
+        waiter.close().await;
     }
 
     /// Issue #2133: a once waiter armed at the last Idle is not handed a

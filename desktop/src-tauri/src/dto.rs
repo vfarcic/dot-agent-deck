@@ -198,6 +198,11 @@ pub struct DesktopEndedRole {
     pub reason: String,
     pub headline: String,
     pub last_output: Vec<String>,
+    /// PRD #2662 M3: the badge of a role that ran in Substrate, in the daemon
+    /// crate's words (`Substrate`, `Substrate · link lost`); absent for a
+    /// local role, and from a daemon that predates it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
 }
 
 impl From<dot_agent_deck::ended_role::EndedRole> for DesktopEndedRole {
@@ -205,6 +210,7 @@ impl From<dot_agent_deck::ended_role::EndedRole> for DesktopEndedRole {
         Self {
             reason: ended.reason(),
             headline: ended.headline(),
+            placement: ended.placement.as_ref().map(|p| p.badge()),
             pane_id: ended.pane_id,
             agent_id: ended.agent_id,
             role_index: ended.role_index,
@@ -824,6 +830,26 @@ pub enum ConnectionStatus {
     Incompatible,
 }
 
+/// PRD #2662 M5a: one host an agent's network refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DesktopBlockedHost {
+    pub host: String,
+    pub count: u32,
+    /// Unix seconds, the agent host's clock.
+    pub last: u64,
+}
+
+/// PRD #2662 M5a: whether `name` reads as a DNS name (letters, digits,
+/// hyphens and dots, at most 253 characters), so a host that reported
+/// anything else shows nothing rather than text of its choosing.
+pub fn is_host_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAgent {
@@ -1031,6 +1057,28 @@ pub struct DesktopAgent {
     /// predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_warning: Option<String>,
+    /// PRD #2662 M2: where the agent runs when that is not this machine, as
+    /// the badge reads (`Substrate`, `Substrate · starting`,
+    /// `Substrate · reconnecting`): the same words the TUI's card shows
+    /// ([`dot_agent_deck::agent_pty::PlacementView::badge`]). Absent for a
+    /// local agent, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+    /// PRD #2662 M5a: the hosts the agent's network refused, the most recent
+    /// first, for the blocked hosts list; absent when there are none, and
+    /// from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_hosts: Option<Vec<DesktopBlockedHost>>,
+    /// PRD #2662 M5a: the card's line, `Blocked: pypi.org (+2 more)`, in the
+    /// TUI card's words ([`dot_agent_deck::agent_pty::PlacementView::blocked_line`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_line: Option<String>,
+    /// PRD #2662 M5a (audit A12-1, A12-2): what the deck could not put in
+    /// force for the agent's network, the sentence the TUI's Blocked hosts
+    /// list shows ([`dot_agent_deck::agent_pty::PlacementView::network_note`]);
+    /// absent when nothing, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_note: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -1556,6 +1604,11 @@ pub enum DesktopAction {
         /// exists to prevent, one hop earlier.
         #[serde(default)]
         authoring_kind: Option<AuthoringKind>,
+        /// PRD #2662 M2: where the agent runs. Absent is `local`, byte for
+        /// byte what this action sent before; `substrate` is sent to the deck
+        /// only when it advertises Substrate agents.
+        #[serde(default)]
+        runs_in: Option<dot_agent_deck::daemon_protocol::RunsIn>,
     },
     /// Start one of a project's orchestrations on the deck `deck_id` names,
     /// the way the TUI's `Ctrl+n` does (PRD #1223 M6): no task prompt, the
@@ -2254,6 +2307,11 @@ pub enum DesktopNewAgentOptions {
         /// the Dashboard's **Add a deck** picks from. Empty from a deck that
         /// detected none or predates the field.
         installed_agents: Vec<String>,
+        /// PRD #2662 M2: the form offers "Run in: Substrate" — the deck
+        /// advertises Substrate agents and its settings can start one. The
+        /// TUI's form decides it with the same question
+        /// (`DaemonClient::offers_substrate`).
+        substrate: bool,
     },
     /// The deck does not advertise `new-agent-options` — a deck older than PRD
     /// #1223 — so nothing here comes from it.
@@ -2787,6 +2845,33 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             record.restore_warning.as_deref(),
         )
         .and_then(dot_agent_deck::launch_mark::display_reason),
+        // PRD #2662 M2: the badge words the TUI's card shows.
+        placement: record.placement.as_ref().map(|p| p.badge()),
+        // PRD #2662 M5a: the names come from the agent's network, through its
+        // host; they are bounded and checked like any other daemon text.
+        blocked_hosts: record.placement.as_ref().and_then(|p| {
+            let hosts: Vec<DesktopBlockedHost> = p
+                .blocked
+                .iter()
+                .flatten()
+                .filter(|b| is_host_name(&b.host))
+                .map(|b| DesktopBlockedHost {
+                    host: b.host.clone(),
+                    count: b.count,
+                    last: b.last,
+                })
+                .collect();
+            (!hosts.is_empty()).then_some(hosts)
+        }),
+        blocked_line: record
+            .placement
+            .as_ref()
+            .filter(|p| p.blocked.iter().flatten().all(|b| is_host_name(&b.host)))
+            .and_then(|p| p.blocked_line()),
+        network_note: record
+            .placement
+            .as_ref()
+            .and_then(|p| p.network_note.clone()),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -4576,6 +4661,38 @@ pub(crate) fn mint_desktop_pane_id() -> String {
 #[cfg(test)]
 mod tests {
 
+    /// PRD #2662 M3: an ended Substrate role reaches the webview with the badge
+    /// its ended card, row and pane show, in the daemon crate's words: `link
+    /// lost` for the role whose link the deck lost for good, plain `Substrate`
+    /// for one that ended otherwise, and nothing for a local role.
+    #[test]
+    fn an_ended_substrate_role_carries_its_badge_to_the_webview() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView};
+        let ended = |link: Option<LinkView>| dot_agent_deck::ended_role::EndedRole {
+            pane_id: "pane-2".into(),
+            agent_id: "2".into(),
+            role_index: 1,
+            role_name: "coder".into(),
+            orchestration_id: Some("orch-2662".into()),
+            orchestration_name: "checkout-team".into(),
+            display_title: None,
+            termination: None,
+            last_output: Vec::new(),
+            placement: dot_agent_deck::ended_role::placement_at_end(link.map(|link| {
+                PlacementView {
+                    link,
+                    ..PlacementView::starting_in_substrate()
+                }
+            })),
+        };
+        let badge = |link| {
+            serde_json::to_value(DesktopEndedRole::from(ended(link))).unwrap()["placement"].clone()
+        };
+        assert_eq!(badge(Some(LinkView::Failed)), "Substrate · link lost");
+        assert_eq!(badge(Some(LinkView::Connected)), "Substrate");
+        assert!(badge(None).is_null());
+    }
+
     /// Two daemons on the dashboard: the selected one differs from the owner.
     #[cfg(unix)]
     fn config_gen_fleet(selected: Endpoint, owner: Endpoint) -> impl Drop {
@@ -5430,6 +5547,7 @@ mod tests {
 
     fn fixture_record() -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -6860,6 +6978,7 @@ mod tests {
                 roles: vec![dot_agent_deck::event::ProjectRole {
                     name: role_name.clone(),
                     start: true,
+                    runs_in: Default::default(),
                 }],
             }],
             config_revision: None,

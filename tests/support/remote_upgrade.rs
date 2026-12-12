@@ -2,8 +2,9 @@
 #![allow(dead_code)]
 
 use crate::common;
-use dot_agent_deck::agent_pty::TabMembership;
+use dot_agent_deck::agent_pty::{AgentRecord, TabMembership};
 use dot_agent_deck::daemon_protocol::{AttachRequest, AttachResponse};
+use dot_agent_deck::event::AgentType;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::fs;
 use std::io::{Read, Write};
@@ -288,6 +289,7 @@ impl Remote {
             let response = common::attach_request_on(
                 &self.attach,
                 &AttachRequest::StartAgent {
+                    runs_in: None,
                     command: Some(format!("/bin/sh {}", quoted(&agent))),
                     cwd: Some(cwd.clone()),
                     rows: 24,
@@ -417,6 +419,47 @@ impl Remote {
     }
 
     pub(crate) fn assert_restarted(&mut self) {
+        self.assert_daemon_restarted();
+        assert!(self.inventory().agent_records.unwrap().is_empty());
+    }
+
+    pub(crate) fn assert_restarted_restoring(
+        &mut self,
+        label: &str,
+        cwd: &str,
+        old_pane: &str,
+        agent_type: AgentType,
+    ) -> AgentRecord {
+        self.assert_daemon_restarted();
+        assert!(
+            common::wait_for_agent_display_name(&self.attach, label, true, WAIT),
+            "restart must bring back {label}; records: {:?}",
+            self.inventory().agent_records
+        );
+        let records = self.inventory().agent_records.unwrap();
+        assert_eq!(
+            records.len(),
+            1,
+            "restore exactly the named agent: {records:?}"
+        );
+        let restored = records.into_iter().next().unwrap();
+        assert_eq!(restored.display_name.as_deref(), Some(label));
+        assert_eq!(restored.cwd.as_deref(), Some(cwd));
+        assert_eq!(restored.agent_type, Some(agent_type));
+        assert!(
+            restored.pane_id_env.is_some(),
+            "restore must name its new pane"
+        );
+        assert_ne!(restored.pane_id_env.as_deref(), Some(old_pane));
+        assert_ne!(
+            restored.crashed,
+            Some(true),
+            "restored agent must be running"
+        );
+        restored
+    }
+
+    fn assert_daemon_restarted(&mut self) {
         let exited = {
             let child = std::cell::RefCell::new(&mut self.child);
             common::wait_until(WAIT, || child.borrow_mut().try_wait().unwrap().is_some())
@@ -431,7 +474,6 @@ impl Remote {
         let next = pid_file(&self.successor).expect("installed wrapper must record successor PID");
         assert_ne!(next, self.child.id() as i32, "daemon PID must change");
         assert!(common::process_running(next));
-        assert!(self.inventory().agent_records.unwrap().is_empty());
         assert!(self.inventory().orchestration_roles.unwrap().is_empty());
         for (_, pid) in &self.agents {
             assert!(

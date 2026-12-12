@@ -199,6 +199,7 @@ fn run_config_request(fixture: &str, existing: bool) {
     let resp = common::attach_request_on(
         &socket,
         &AttachRequest::StartAgent {
+            runs_in: None,
             command: Some(AGENT_COMMAND.into()),
             cwd: Some(workdir.to_string_lossy().into_owned()),
             rows: 36,

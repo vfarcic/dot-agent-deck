@@ -1468,6 +1468,67 @@ pub(crate) async fn resize(
         .map_err(|error| safe_message(error.to_string()))
 }
 
+/// Qodo finding 4883751554: the bound on one shown update once the deck's link
+/// is held, as [`FOCUS_CLAIM_TIMEOUT`] bounds a focus claim. The webview sends
+/// one session's updates one at a time, so an update the daemon never answers
+/// would otherwise hold back every later one, and a terminal shown again would
+/// leave its agent asleep. Shorter under test, so the test that waits it out
+/// stays quick.
+#[cfg(not(test))]
+const SHOWN_UPDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const SHOWN_UPDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// PRD #2662 M4: tell the daemon whether this session's terminal is on
+/// screen, so an agent in Substrate whose terminal nobody sees may sleep and
+/// one shown again wakes. A daemon that does not read the signal is sent
+/// nothing (`DaemonClient::set_viewer_shown` withholds), and a session with no
+/// viewer token has nothing to name.
+///
+/// An update the daemon does not answer within [`SHOWN_UPDATE_TIMEOUT`] is an
+/// error, which the webview retries with whatever value it wants by then. The
+/// update it gave up on may still reach the daemon after the next one; the
+/// client numbers each update, and the daemon applies only the newest.
+pub(crate) async fn set_shown(
+    state: &DesktopState,
+    session_id: &str,
+    shown: bool,
+) -> Result<(), String> {
+    let (agent_id, viewer, endpoint, incarnation) = state
+        .sessions()?
+        .get(session_id)
+        .map(|session| {
+            (
+                session.agent_id.clone(),
+                session.viewer.clone(),
+                session.endpoint.clone(),
+                session.incarnation.clone(),
+            )
+        })
+        .ok_or_else(|| format!("terminal session not found: {}", safe_message(session_id)))?;
+    let Some(viewer) = viewer else {
+        return Ok(());
+    };
+    let daemon = state.daemon.trusted(&endpoint).await?;
+    daemon.require_compatible()?;
+    // Bound to the process that issued the token, as `resize` is.
+    let client = match incarnation {
+        Some(incarnation) => daemon.client.bound_to(incarnation),
+        None => (*daemon.client).clone(),
+    };
+    match tokio::time::timeout(
+        SHOWN_UPDATE_TIMEOUT,
+        client.set_viewer_shown(&agent_id, &viewer, shown),
+    )
+    .await
+    {
+        Ok(sent) => sent
+            .map(|_| ())
+            .map_err(|error| safe_message(error.to_string())),
+        Err(_) => Err("the deck did not answer the visibility update in time".to_string()),
+    }
+}
+
 pub(crate) async fn detach(state: &DesktopState, session_id: &str) -> Result<bool, String> {
     let session = state.sessions()?.remove(session_id);
     let Some(session) = session else {
@@ -3194,6 +3255,126 @@ mod tests {
             .await
             .expect("answer the client");
         (payload, writer)
+    }
+
+    /// A deck that answers every `Hello` and attach, and every shown update
+    /// except a hide, which it reads and never answers (Qodo finding
+    /// 4883751554). Each shown update it reads is sent on `seen`.
+    #[cfg(unix)]
+    async fn serve_a_deck_that_never_answers_a_hide(
+        listener: tokio::net::UnixListener,
+        seen: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+    ) {
+        use dot_agent_deck::daemon_protocol::{AttachResponse, KIND_REQ, KIND_RESP};
+        loop {
+            let Ok((stream, _peer)) = listener.accept().await else {
+                return;
+            };
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let (reader, writer) = stream.into_split();
+                let mut reader =
+                    dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
+                let mut writer = TransportWriteHalf::new(writer);
+                loop {
+                    let Ok(Some((kind, payload))) = read_frame(&mut reader).await else {
+                        return;
+                    };
+                    assert_eq!(kind, KIND_REQ);
+                    let request: serde_json::Value =
+                        serde_json::from_slice(&payload).expect("a JSON request");
+                    let reply = match request["op"].as_str() {
+                        Some("hello") => matching_hello().with_capabilities(),
+                        Some("attach-stream") => AttachResponse {
+                            viewer: Some("v1".into()),
+                            ..AttachResponse::ok()
+                        },
+                        Some("set-viewer-shown") => {
+                            let hide = request["shown"] == false;
+                            let _ = seen.send(request.clone());
+                            if hide {
+                                // Read, never answered: the connection stays
+                                // open with the client waiting on it.
+                                std::future::pending::<()>().await;
+                            }
+                            AttachResponse::ok()
+                        }
+                        _ => AttachResponse::err("not scripted"),
+                    };
+                    let encoded = serde_json::to_vec(&reply).expect("serialize the reply");
+                    if write_frame(&mut writer, KIND_RESP, &encoded).await.is_err() {
+                        return;
+                    }
+                    if request["op"] == "attach-stream" {
+                        // The terminal's stream: held open, nothing on it.
+                        std::future::pending::<()>().await;
+                    }
+                }
+            });
+        }
+    }
+
+    /// Scenario: a terminal is open on a deck, and its pane is hidden, but the
+    /// deck reads the hide and never answers it. The hide gives up within its
+    /// deadline and says so, the pane is shown again, and the show reaches the
+    /// deck numbered after the hide, so the agent is woken and a hide that
+    /// lands late cannot put it back to sleep (Qodo finding 4883751554).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hide_the_deck_never_answers_does_not_hold_back_the_next_show() {
+        use std::time::Duration;
+
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let (_dir, socket) = scratch_socket("dad-shown-hang");
+        let (listener, _local_deck) = bind_local_deck(&socket);
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
+        let state = DesktopState::default();
+        let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let deck = tokio::spawn(serve_a_deck_that_never_answers_a_hide(listener, seen_tx));
+        let channel = fixture_channel();
+        let opened = tokio::time::timeout(
+            Duration::from_secs(5),
+            establish(
+                &state,
+                None,
+                "planner".into(),
+                fixture_incarnation(),
+                &channel,
+                None,
+            ),
+        )
+        .await
+        .expect("bounded attach")
+        .expect("a compatible terminal");
+        let session_id = opened.result.session_id.clone();
+
+        let hidden = tokio::time::timeout(
+            Duration::from_secs(5),
+            set_shown(&state, &session_id, false),
+        )
+        .await
+        .expect("a hide the deck never answers gives up within its deadline");
+        assert!(
+            hidden.is_err(),
+            "an unanswered hide is a failure the caller retries"
+        );
+        let hide = seen.recv().await.expect("the deck read the hide");
+
+        tokio::time::timeout(Duration::from_secs(5), set_shown(&state, &session_id, true))
+            .await
+            .expect("the show is not held behind the hide")
+            .expect("the show is recorded");
+        let show = seen.recv().await.expect("the show reached the deck");
+        assert_eq!(show["shown"], true, "{show}");
+        let (Some(hide_seq), Some(show_seq)) = (hide["seq"].as_u64(), show["seq"].as_u64()) else {
+            panic!("each update is numbered: hide {hide}, show {show}");
+        };
+        assert!(
+            show_seq > hide_seq,
+            "the show is numbered after the hide, so a late hide is not applied over it: \
+             {hide_seq} then {show_seq}"
+        );
+        deck.abort();
     }
 
     /// Issue #1116 BLOCKER 1, at the caller.

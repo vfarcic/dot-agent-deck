@@ -1,0 +1,34 @@
+---
+source: tests/render_layout.rs
+expression: grid
+---
+ orchestration                                                                                                                                                                      
+ dot-agent-deck — 2 agent(s)                                 ┏worker · Substrate━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┏ ▸ 1 ClaudeCode · orchestrator ━━━━━━━━━━━━━━━━━━━━ ● Idle ┓┃                                                                                                                     ┃
+┃Dir:  —                                                    ┃┃                                                                                                                     ┃
+┃                                                           ┃┃                                                                                                                     ┃
+┃                                                           ┃┃                                                                                                                     ┃
+┃                                                           ┃┃                                                                                                                     ┃
+┃                                                           ┃┃                                                                                                                     ┃
+┃                                                           ┃┃                                                                                                                     ┃
+┃                                                           ┃┃                                                                                                                     ┃
+┃                                                           ┃┃                                                                                                                     ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 2h  Tools: 0 ┛┃                                                                                                                     ┃
+┌ 2 ClaudeCode · worker  Substrate ───────────────── ● Idle ┐┃                                                                                                                     ┃
+│Dir:  —                                                    │┃                                                                                                                     ┃
+│                                                           │┃                                                                                                                     ┃
+│                                                           │┃                                                                                                                     ┃
+│                                                           │┃                                                                                                                     ┃
+│                                                           │┃                                                   Ctrl+D to type                                                    ┃
+│                                                           │┃                                                                                                                     ┃
+│                                                           │┃                                                                                                                     ┃
+│                                                           │┃                                                                                                                     ┃
+└─────────────────────────────────────── Last: 2h  Tools: 0 ┘┃                                                                                                                     ┃
+                                                             ┃                                                                                                                     ┃
+                                                             ┃                                                                                                                     ┃
+                                                             ┃                                                                                                                     ┃
+                                                             ┃                                                                                                                     ┃
+                                                             ┃                                                                                                                     ┃
+                                                             ┃                                                                                                                     ┃
+ 2 active  │  2 idle  │  0 tools                             ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ COMMAND  [Back to Pane d/Ctrl+D] [New Agent n/Ctrl+N] [Close w/Ctrl+W] [Help ?] [Quit Ctrl+C] [Filter /] [Rename r] [Generate g] [Schedules s]

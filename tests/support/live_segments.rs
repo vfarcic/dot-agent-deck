@@ -960,6 +960,7 @@ impl Fixture {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         watch.frame(KIND_REQ, &serde_json::to_vec(&request).unwrap());
         watch

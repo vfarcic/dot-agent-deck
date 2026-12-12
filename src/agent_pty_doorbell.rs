@@ -253,6 +253,134 @@ struct JobSlot {
     job: DeckJob,
     started_at: Option<Instant>,
     stalled: bool,
+    /// PRD #2662 M3: for a generation on an agent host, where its input
+    /// stood just before the job was queued: the link connection, and the
+    /// host's count of keystrokes it discarded (review R4-1).
+    queued: Option<crate::doorbell_generation::InputMark>,
+}
+
+/// PRD #2662 M3: what a doorbell job's answer is read against: the
+/// generation's terminal on an agent host, when it runs on one, and whose
+/// generation it is, for the log.
+struct JobTerminal<'a> {
+    remote: Option<&'a dyn crate::doorbell_generation::RemoteTerminal>,
+    pane_id: &'a str,
+    agent_id: &'a str,
+}
+
+impl Generation {
+    fn job_terminal(&self) -> JobTerminal<'_> {
+        JobTerminal {
+            remote: self.doorbell.remote().map(|remote| &**remote),
+            pane_id: &self.pane_id,
+            agent_id: &self.agent_id,
+        }
+    }
+}
+
+/// PRD #2662 M3: the longest a doorbell job's keystrokes, sent to an agent
+/// host, wait for the host to confirm it wrote them before the job counts as
+/// not written whole.
+const REMOTE_CONFIRM_CAP: Duration = Duration::from_secs(1);
+
+/// PRD #2662 M3: a doorbell job the writer finished for a generation on an
+/// agent host, waiting for the host to confirm its keystrokes.
+struct Confirming {
+    accepted: usize,
+    mark: crate::doorbell_generation::InputMark,
+    since: Instant,
+}
+
+/// The writer's answer to a job, `accepted` bytes and `ok`, as the
+/// transaction is told it: at once for a local generation; for one on an
+/// agent host, a whole write waits in `confirming` for the host's
+/// confirmation, and one whose link connection changed since the job was
+/// queued (`queued`) ends as not written whole.
+fn job_answered(
+    terminal: &JobTerminal<'_>,
+    accepted: usize,
+    ok: bool,
+    queued: Option<crate::doorbell_generation::InputMark>,
+    confirming: &mut Option<Confirming>,
+    pending: &mut std::collections::VecDeque<txn::Event>,
+) {
+    let Some(remote) = terminal.remote else {
+        pending.push_back(txn::Event::JobEnded { accepted, ok });
+        return;
+    };
+    if accepted == 0 {
+        pending.push_back(txn::Event::JobEnded { accepted, ok });
+        return;
+    }
+    // Review R4-1: the keystrokes sent end where they stand now, but the
+    // host's discard count is the one read before the job was queued. Read
+    // now, it may already count this job's keystrokes, dropped with a
+    // generation that ended and reported before the writer's answer was
+    // read, and the drop would then read as a write.
+    let mark = match (queued, remote.input_mark()) {
+        (Some(queued), Some(now)) if ok && now.connection == queued.connection => {
+            Some(crate::doorbell_generation::InputMark {
+                discarded: queued.discarded,
+                ..now
+            })
+        }
+        _ => None,
+    };
+    match mark {
+        Some(mark) => {
+            *confirming = Some(Confirming {
+                accepted,
+                mark,
+                since: Instant::now(),
+            })
+        }
+        None => {
+            tracing::warn!(
+                target: "doorbell",
+                pane_id = %terminal.pane_id,
+                agent_id = %terminal.agent_id,
+                "doorbell: the agent link was cut while the doorbell typed; the attempt is not counted as typed and is not typed again"
+            );
+            pending.push_back(txn::Event::JobEnded {
+                accepted,
+                ok: false,
+            });
+        }
+    }
+}
+
+/// Look at a job waiting in `confirming` again: the host confirmed it (the
+/// write ends whole), the link was cut first or the host did not confirm in
+/// [`REMOTE_CONFIRM_CAP`] (it ends not whole), or it waits on.
+fn job_confirmed(
+    terminal: &JobTerminal<'_>,
+    confirming: &mut Option<Confirming>,
+    pending: &mut std::collections::VecDeque<txn::Event>,
+) {
+    let (Some(waiting), Some(remote)) = (confirming.as_ref(), terminal.remote) else {
+        return;
+    };
+    let ok = match remote.input_settled(waiting.mark) {
+        crate::doorbell_generation::InputSettled::Done => true,
+        crate::doorbell_generation::InputSettled::Pending
+            if waiting.since.elapsed() < REMOTE_CONFIRM_CAP =>
+        {
+            return;
+        }
+        settled => {
+            tracing::warn!(
+                target: "doorbell",
+                pane_id = %terminal.pane_id,
+                agent_id = %terminal.agent_id,
+                ?settled,
+                "doorbell: the agent host did not confirm the doorbell's keystrokes; the attempt is not counted as typed and is not typed again"
+            );
+            false
+        }
+    };
+    let accepted = waiting.accepted;
+    *confirming = None;
+    pending.push_back(txn::Event::JobEnded { accepted, ok });
 }
 
 /// Ring evidence from the pane's channel, kept when it is this
@@ -381,7 +509,15 @@ impl AgentPtyRegistry {
             generation.doorbell.standin(),
             generation.doorbell.standin_profile(),
         ) {
-            if !crate::doorbell_screen::standin_running(generation.child_pid, binary) {
+            // PRD #2662 M3: an agent host's stand-in is read by the
+            // arguments the host reports for its process.
+            let running = match generation.doorbell.remote() {
+                Some(remote) => remote
+                    .argv_now()
+                    .is_some_and(|argv| argv.iter().any(|arg| std::path::Path::new(arg) == binary)),
+                None => crate::doorbell_screen::standin_running(generation.child_pid, binary),
+            };
+            if !running {
                 return Some(Err(crate::doorbell_activation::NoGo::UnknownAgent.clause()));
             }
             return Some(Ok(Typing {
@@ -979,6 +1115,7 @@ impl AgentPtyRegistry {
         #[cfg(feature = "e2e")]
         let mut paused_after_line = false;
         let mut job: Option<JobSlot> = None;
+        let mut confirming: Option<Confirming> = None;
         let mut pending: std::collections::VecDeque<txn::Event> = std::collections::VecDeque::new();
         let mut lost = false;
         let mut asked_at = Instant::now();
@@ -1032,6 +1169,7 @@ impl AgentPtyRegistry {
                 }
             };
             if let Some((accepted, ok)) = answered {
+                let queued = job.as_ref().and_then(|slot| slot.queued);
                 job = None;
                 // E2E interleave seam (`inbox/doorbell/031`): the first line
                 // stage written, the writer held, before the transaction
@@ -1041,8 +1179,16 @@ impl AgentPtyRegistry {
                     paused_after_line = true;
                     crate::doorbell::pause_rering_for_test(&pane, "after-line").await;
                 }
-                pending.push_back(txn::Event::JobEnded { accepted, ok });
+                job_answered(
+                    &generation.job_terminal(),
+                    accepted,
+                    ok,
+                    queued,
+                    &mut confirming,
+                    &mut pending,
+                );
             }
+            job_confirmed(&generation.job_terminal(), &mut confirming, &mut pending);
             // What the pane shows now, in the order the transaction needs it.
             if !generation.open() {
                 pending.push_back(txn::Event::Retired);
@@ -1073,8 +1219,16 @@ impl AgentPtyRegistry {
                     && at.elapsed() >= PHASE_WRITE_CAP
                 {
                     if let Some((accepted, ok)) = slot.job.try_done() {
+                        let queued = slot.queued;
                         job = None;
-                        pending.push_back(txn::Event::JobEnded { accepted, ok });
+                        job_answered(
+                            &generation.job_terminal(),
+                            accepted,
+                            ok,
+                            queued,
+                            &mut confirming,
+                            &mut pending,
+                        );
                     } else {
                         slot.stalled = true;
                         pending.push_back(txn::Event::JobStalled);
@@ -1242,12 +1396,17 @@ impl AgentPtyRegistry {
                         "doorbell seam"
                     );
                     let ring = crate::composer_probe::epoch::DeckJobId::ring(txn.attempt());
+                    let queued_mark = generation
+                        .doorbell
+                        .remote()
+                        .and_then(|remote| remote.input_mark());
                     match guard.queue_ring_job(bytes, claim, ring) {
                         Some(queued) => {
                             *job = Some(JobSlot {
                                 job: queued,
                                 started_at: None,
                                 stalled: false,
+                                queued: queued_mark,
                             })
                         }
                         None => pending.push_back(txn::Event::JobEnded {
@@ -2576,5 +2735,102 @@ mod typed_supervision_tests {
             supervise_typed(progress, async { TypeOutcome::Submitted }).await,
             TypeOutcome::Submitted
         );
+    }
+}
+
+#[cfg(test)]
+mod remote_job_tests {
+    use super::*;
+    use crate::doorbell_generation::{InputMark, InputSettled, RemoteTerminal};
+    use spec::spec;
+    use std::sync::atomic::AtomicU64;
+
+    /// An agent host's terminal as the daemon reads it: the keystrokes sent
+    /// to it, and the host's counts of those it reported done and of those
+    /// it discarded with a generation that ended, on one connection.
+    #[derive(Default)]
+    struct HostCounts {
+        sent: AtomicU64,
+        done: AtomicU64,
+        discarded: AtomicU64,
+    }
+
+    impl RemoteTerminal for HostCounts {
+        fn mode_now(&self) -> Result<(), crate::input_mode::ModeClause> {
+            Ok(())
+        }
+        fn canonical(&self) -> Option<bool> {
+            Some(false)
+        }
+        fn argv_now(&self) -> Option<Vec<String>> {
+            None
+        }
+        fn ask_argv(&self) {}
+        fn input_mark(&self) -> Option<InputMark> {
+            Some(InputMark {
+                sent: self.sent.load(Ordering::SeqCst),
+                connection: 1,
+                discarded: self.discarded.load(Ordering::SeqCst),
+            })
+        }
+        // As `LinkEnd::peer_input_through` reads the host's counts.
+        fn input_settled(&self, mark: InputMark) -> InputSettled {
+            if self.discarded.load(Ordering::SeqCst) > mark.discarded {
+                InputSettled::Cut
+            } else if self.done.load(Ordering::SeqCst) >= mark.sent {
+                InputSettled::Done
+            } else {
+                InputSettled::Pending
+            }
+        }
+    }
+
+    /// Queue a ring job of `bytes` on `host`, let `host` do `meanwhile`
+    /// with them before the writer's answer is read, and say how the job
+    /// ended.
+    fn ring(host: &HostCounts, bytes: u64, meanwhile: impl FnOnce(&HostCounts)) -> (usize, bool) {
+        let terminal = JobTerminal {
+            remote: Some(host),
+            pane_id: "pane",
+            agent_id: "agent",
+        };
+        let queued = host.input_mark();
+        host.sent.fetch_add(bytes, Ordering::SeqCst);
+        meanwhile(host);
+        let mut confirming = None;
+        let mut pending = std::collections::VecDeque::new();
+        job_answered(
+            &terminal,
+            bytes as usize,
+            true,
+            queued,
+            &mut confirming,
+            &mut pending,
+        );
+        job_confirmed(&terminal, &mut confirming, &mut pending);
+        match pending.pop_front() {
+            Some(txn::Event::JobEnded { accepted, ok }) => (accepted, ok),
+            other => panic!("the job did not end: {other:?}"),
+        }
+    }
+
+    /// Scenario: The doorbell types into an agent in Substrate whose generation has just ended: its host drops the keystrokes and says so, and both reports reach the deck before the deck reads the writer's answer. The ring ends as not written whole, rather than counted as typed; a later ring the host writes ends whole.
+    #[spec("substrate/doorbell/005")]
+    #[test]
+    fn doorbell_005_a_discard_reported_before_the_answer_is_not_typing() {
+        let host = HostCounts::default();
+        let dropped = ring(&host, 5, |host| {
+            host.discarded.fetch_add(5, Ordering::SeqCst);
+            host.done.fetch_add(5, Ordering::SeqCst);
+        });
+        assert_eq!(
+            dropped,
+            (5, false),
+            "keystrokes the host dropped are not typed"
+        );
+        let written = ring(&host, 3, |host| {
+            host.done.fetch_add(3, Ordering::SeqCst);
+        });
+        assert_eq!(written, (3, true), "keystrokes the host wrote are typed");
     }
 }

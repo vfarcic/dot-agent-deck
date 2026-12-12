@@ -1,0 +1,41 @@
+---
+source: tests/render_substrate_connection.rs
+expression: mixed
+---
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+    ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
+    │  Settings file: /cfg/substrate.toml                                                                          │    
+    │                                                                                                              │    
+    │   Setting               Value                                                               Source           │    
+    │ › control_api           —                                                                   unset, required  │    
+    │   router                —                                                                   unset, required  │    
+    │   kubeconfig            decided when connecting                                             default          │    
+    │   context               decided when connecting                                             default          │    
+    │   token_file            decided when connecting                                             default          │    
+    │   atespace              dot-agent-deck-snapshot                                             default          │    
+    │   image                 registry.example.test/agent:1@sha256:0123456789abcdef0123456789ab…  set              │    
+    │   anthropic_key_secret  —                                                                   unset            │    
+    │   openai_key_secret     —                                                                   unset            │    
+    │   git_token_secret      —                                                                   unset            │    
+    │   git_hosts             github.com                                                          default          │    
+    │   network.allow         —                                                                   unset            │    
+    │   network.defaults      on                                                                  default          │    
+    │   size.cpu              2                                                                   default          │    
+    │   size.memory           4Gi                                                                 default          │    
+    │   size.disk             20Gi                                                                default          │    
+    │   sleep_after           5m                                                                  default          │    
+    │                                                                                                              │    
+    │  The address (host:port) of Substrate's control API, as this deck's daemon reaches it.                       │    
+    │                                                                                                              │    
+    │  Connection check                                                                                            │    
+    │  Press t to test the connection from this deck's daemon.                                                     │    
+    │                                                                                                              │    
+    │  [Edit Enter] [Test connection t] [Close Esc]                                                                │    
+    │  ↑/↓ select · Enter edit · t test the connection · Esc close                                                 │    
+    └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

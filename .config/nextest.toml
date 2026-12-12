@@ -231,6 +231,23 @@ priority = 40
 filter = 'test(route_001_two_tabs_same_cwd_do_not_cross_deliver)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# PRD #2662 M3: the `substrate-team-link-lost` docs capture waits for the deck
+# to give up on a Substrate sandbox that never answers, which takes the deck's
+# first-attach limit (120s) after the team starts, so its honest wall clock is
+# past the default 3 x 60s kill window. It runs only under
+# `cargo docs-screenshots` (it is `#[ignore]`d). Scoped by name; still bounded.
+[[profile.default.overrides]]
+filter = 'test(docs_screenshot_substrate_team_link_lost)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# PRD #2662 M3: `substrate/pane/002` waits, as that capture does, for the deck
+# to give up on a Substrate sandbox that never lets it in (the 120s first-attach
+# limit), then checks the role's ended card. Its waits share 170s plus setup,
+# past the default 3 x 60s kill window and inside the daemon's 300s lifetime.
+[[profile.default.overrides]]
+filter = 'test(pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # Issue #699: `opencode_auto_submits_daemon_injected_prompt` now waits in named
 # phases, each with its own bound: the OpenCode preflight probe (60s), the
 # composer paint (90s), the injected prompt rendering (20s) and the reply (90s).
@@ -817,6 +834,20 @@ slow-timeout = { period = "60s", terminate-after = 9 }
 filter = 'test(voice_desktop_phrases_006_a_named_start_target_is_read_by_the_real_judge)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# `voice_desktop_phrases_009_contextual_and_whole_controls_are_refused_by_the_production_pipeline`
+# (same file) forces 33 cases x 5 repetitions through the production pipeline,
+# each repetition casting 1-2 meaning votes on the real backend: 165-330
+# requests, two in flight. The count is the same as at `e9e12ecaa` (the test
+# and its fixtures are unchanged; PRD #2662 M5a only added a commands-table
+# row). Measured 2026-12-11 on `gpt-6-luna`: one run killed at the default
+# 3 x 60s about 20 cases in, every vote so far correct, and the next passing
+# in 123s, so backend latency alone moves it across the default window, as it
+# did 006's. Reaches a model only with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` and a
+# key. The filter tracks the TEST FUNCTION name.
+[[profile.default.overrides]]
+filter = 'test(voice_desktop_phrases_009_contextual_and_whole_controls_are_refused_by_the_production_pipeline)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # `codex/worker/001` drives a REAL Codex orchestration worker through a
 # delegated task and its `work-done`. Alone it takes 26-110s; beside other
 # real-agent tests it was killed at the default 3 x 60s with no diagnostics (met
@@ -1029,6 +1060,38 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 filter = 'test(/^journal_restore_(01[67]|048|07[23]|081|114|137|155)_/)'
 slow-timeout = { period = "60s", terminate-after = 14 }
 
+# PRD #2662 M2: `substrate/kind/001` starts a shell agent in a real actor on
+# the developer KinD cluster. Its first start builds the template's golden
+# snapshot and pulls the agent image (about 1.2 GB) onto a worker, bounded at
+# 300s in the test, then waits up to 90s for the stopped agent's actor to go.
+# The sequential waits share 420s; the daemon's explicit lifetime is 540s,
+# beyond this 480s nextest window and within the reaper's 900s ceiling.
+# M3's mixed-team kind/002 uses the same shared budget and lifetime.
+# kind/003 shares that budget across startup, a twenty-second suspension,
+# mail-triggered resume and deletion while asleep. kind/004 (PRD #2662 M5a)
+# shares it across startup, a real `claude -p` against the stub (bounded at
+# 65s), a refused lookup, an allow and the policy reaching the gateway.
+[[profile.default.overrides]]
+filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_mixed_team_mail_badges_clear_and_actor_cleanup) | test(kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes) | test(kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# PRD #2662 M2: `substrate/live/001` (lane 2) runs Claude Code on Haiku in a
+# real actor through the TUI: a first start bounded at 420s, a model turn at
+# 240s, the shell check at 60s and the actor's delete at 90s. Setup and the
+# waits share 780s, leaving 120s for harness bounds and teardown under nextest.
+# The daemon's explicit lifetime is 900s (the reaper's existing ceiling).
+[[profile.default.overrides]]
+filter = 'test(live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# The direct-host Haiku mixed team needs no cluster startup. Its model turn
+# has 180s; 480s leaves room for setup, under the daemon's 540s lifetime.
+# live/003 adds an initial short turn and four seconds held asleep before
+# the delegated turn; two 180s turn budgets still fit this window.
+[[profile.default.overrides]]
+filter = 'test(live_002_mixed_team_direct_host_haiku_delegate_and_work_done) | test(live_003_sleeping_haiku_wakes_for_a_delegate_and_reports_work_done)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 # PRD #1886: `tests/e2e_antigravity_live.rs` drives real interactive `agy` on
 # `gemini-4-hydrogen-low`, and its wall time is the model's, not the deck's.
 # `antigravity/live/002` runs two decks in turn (direct and launcher cases),
@@ -1046,3 +1109,24 @@ slow-timeout = { period = "60s", terminate-after = 14 }
 [[profile.default.overrides]]
 filter = 'binary(e2e_antigravity_live)'
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+# PRD #2662 M5a fix 2: `tests/e2e_substrate_kind.rs`'s tests each start a real
+# Substrate actor in the KinD cluster, and `scripts/substrate-kind.sh` gives
+# that cluster a WorkerPool of two workers (`DAD_SUBSTRATE_KIND_WORKERS`). Run
+# side by side, the four tests asked for more actors than the pool holds, and
+# the cluster refused the late ones at once ("the cluster has no room for the
+# agent"), so kind_002 and kind_004 then waited out 300 s for a pane that
+# never came (2026-12-11, a QUIET machine). They passed together before only
+# when kind_001 finished in time to free its worker. The cap is the pool's
+# limit, not a mask over a test defect. Fix 3 (review R13-4): lane 2's
+# `tests/e2e_substrate_live.rs` starts an actor in the same cluster, so
+# `cargo test-e2e-live` puts it in the same group. Each test in these two
+# binaries runs one Substrate actor at a time, so the group asks the pool for
+# one worker at a time within one nextest run; it does not coordinate
+# separate runs, nor a worker the cluster holds for something else.
+[test-groups]
+substrate-kind = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(e2e_substrate_kind) | binary(e2e_substrate_live)'
+test-group = 'substrate-kind'

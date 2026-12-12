@@ -120,6 +120,7 @@ fn pr_005_real_haiku_work_and_pull_request_badge() {
             client_seeded_kind: None,
             remember_command: false,
             from_snapshot: false,
+            runs_in: None,
         },
     ).expect("start interactive Haiku");
     assert!(response.ok, "StartAgent: {response:?}");

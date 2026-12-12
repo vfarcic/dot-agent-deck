@@ -2392,6 +2392,12 @@ pub struct AppState {
     pub pane_cwd_map: HashMap<String, String>,
     /// Pane IDs that are orchestrator (start=true) roles — only these can delegate.
     pub orchestrator_pane_ids: HashSet<String>,
+    /// PRD #2662 M2: pane id → where its agent runs, for a pane whose agent is
+    /// not on the daemon's machine, with the agent it was reported for. Set
+    /// by the New agent form's start, by hydration from the agent's record,
+    /// and by each [`crate::event::BroadcastMsg::Placement`]; the card and the
+    /// pane's top border show [`crate::agent_pty::PlacementView::badge`].
+    pub pane_placements: HashMap<String, (String, crate::agent_pty::PlacementView)>,
     /// Maps pane_id → [`OrchestrationIdentity`]. Lets the daemon's dispatch
     /// (`handle_delegate` / `handle_work_done`) scope target lookups to panes
     /// in the *same* orchestration tab when several tabs run in parallel
@@ -6906,9 +6912,10 @@ async fn dispatch_one_owned(
     drop(commission_in_flight);
     // Whatever way this dispatch ends, the `delegate` reply waiting on the
     // task's id is released: by the post, or by this guard giving it up.
-    let _pending_post = AbandonPostOnDrop {
+    let mut pending_post = AbandonPostOnDrop {
         registry: Arc::clone(&registry),
         id: message_id.to_string(),
+        reason: None,
     };
 
     // PRD #1885: the refusal, when the text this dispatch read is not the
@@ -7104,6 +7111,11 @@ async fn dispatch_one_owned(
                 crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
                 pane_id.clone(),
             )],
+            runs_in: role.runs_in,
+            // PRD #2662 M5a (audit A10-1, A10-2): from the read the trust
+            // check above passed.
+            network: role.network.clone(),
+            env_passthrough: role.env_passthrough.clone(),
         };
         // Issue #962: hold the title across the respawn, as before.
         let title_reservation = match (
@@ -7259,6 +7271,13 @@ async fn dispatch_one_owned(
                     "delegate: respawn for clear=true failed; posting a notice to the \
                      orchestrator and no task"
                 );
+                // PRD #2662 M3: the `delegate` still waiting for this post
+                // fails with the reason rather than reporting a task that
+                // was never delivered.
+                pending_post.reason = Some(format!(
+                    "the clear = true restart of the worker in pane {pane_id} failed before \
+                     a replacement started, so the task was not delivered: {e}"
+                ));
                 // Settled before the notice goes out, so a `work-done` sent in
                 // answer to it is not laundered into a solicited one.
                 release_undelivered_commission(
@@ -7501,11 +7520,19 @@ async fn gate_pass(gates: &std::sync::Mutex<Vec<ClearRespawnGate>>, pane_id: &st
 struct AbandonPostOnDrop {
     registry: Arc<AgentPtyRegistry>,
     id: String,
+    /// Why the task will not be posted, for the `delegate` reply.
+    reason: Option<String>,
 }
 
 impl Drop for AbandonPostOnDrop {
     fn drop(&mut self) {
-        self.registry.inbox().abandon_post(&self.id);
+        match self.reason.take() {
+            Some(reason) => self
+                .registry
+                .inbox()
+                .abandon_post_because(&self.id, &reason),
+            None => self.registry.inbox().abandon_post(&self.id),
+        }
     }
 }
 
@@ -10498,6 +10525,108 @@ impl AppState {
     /// will come back after a restart. Applied to that agent's cards on its
     /// pane learned from the stream's own process, as a resync applies a
     /// record ([`Self::resync_after_event_gap`]).
+    /// PRD #2662 M2: record where `agent_id`'s pane runs and how its link
+    /// stands. A notice for an agent the pane no longer runs (a later agent
+    /// took the pane) is dropped, so a late notice cannot badge its
+    /// successor.
+    pub fn set_pane_placement(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        placement: crate::agent_pty::PlacementView,
+    ) {
+        if let Some((current, _)) = self.pane_placements.get(pane_id)
+            && current != agent_id
+            && current.parse::<u64>().unwrap_or(0) > agent_id.parse::<u64>().unwrap_or(0)
+        {
+            return;
+        }
+        self.pane_placements
+            .insert(pane_id.to_string(), (agent_id.to_string(), placement));
+    }
+
+    /// PRD #2662 M2: what the client assumes of an agent it just started:
+    /// recorded only when nothing is known of that agent's placement yet. The
+    /// daemon's first notice can reach the event stream before the start's
+    /// own answer is handled, and must not be overwritten by the guess.
+    pub fn seed_pane_placement(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        placement: crate::agent_pty::PlacementView,
+    ) {
+        if self
+            .pane_placements
+            .get(pane_id)
+            .is_some_and(|(current, _)| current == agent_id)
+        {
+            return;
+        }
+        self.set_pane_placement(pane_id, agent_id, placement);
+    }
+
+    /// PRD #2662 M2: a [`crate::event::BroadcastMsg::Placement`] from the
+    /// daemon. A notice without a pane id names no card, and is dropped.
+    pub fn apply_placement(&mut self, notice: &crate::agent_pty::PlacementNotice) {
+        if let Some(pane_id) = notice.pane_id.as_deref() {
+            self.set_pane_placement(pane_id, &notice.agent_id, notice.placement.clone());
+        }
+    }
+
+    /// PRD #2662 M2: the placements a `ListAgents` reply reports, which win
+    /// over what the stream said before its gap: a managed pane listed with
+    /// a placement takes it, one listed without loses its badge, and a pane
+    /// no record lists keeps none (its agent is gone).
+    fn resync_placements(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        let mut listed = HashSet::new();
+        for record in records {
+            let Some(pane_id) = record.pane_id_env.as_deref() else {
+                continue;
+            };
+            if !self.managed_pane_ids.contains(pane_id) {
+                continue;
+            }
+            listed.insert(pane_id.to_string());
+            match &record.placement {
+                Some(placement) => {
+                    self.pane_placements
+                        .insert(pane_id.to_string(), (record.id.clone(), placement.clone()));
+                }
+                None => {
+                    self.pane_placements.remove(pane_id);
+                }
+            }
+        }
+        self.pane_placements
+            .retain(|pane_id, _| listed.contains(pane_id));
+    }
+
+    /// PRD #2662 M2: every pane whose agent runs in Substrate, with its
+    /// badge.
+    pub fn placement_badges(&self) -> impl Iterator<Item = (&str, String)> {
+        self.pane_placements
+            .iter()
+            .map(|(pane_id, (_, placement))| (pane_id.as_str(), placement.badge()))
+    }
+
+    /// PRD #2662 M2: the badge for `pane_id`'s agent, when it runs in
+    /// Substrate.
+    pub fn pane_placement_badge(&self, pane_id: &str) -> Option<String> {
+        self.pane_placements.get(pane_id).map(|(_, p)| p.badge())
+    }
+
+    /// PRD #2662 M5a: `pane_id`'s agent's placement, when it runs in
+    /// Substrate.
+    pub fn pane_placement(&self, pane_id: &str) -> Option<&crate::agent_pty::PlacementView> {
+        self.pane_placements.get(pane_id).map(|(_, p)| p)
+    }
+
+    /// PRD #2662 M5a: the card line for the hosts `pane_id`'s agent's
+    /// network refused.
+    pub fn pane_blocked_line(&self, pane_id: &str) -> Option<String> {
+        self.pane_placement(pane_id)?.blocked_line()
+    }
+
     pub fn apply_restore_warning(&mut self, notice: &crate::launch_mark::RestoreWarningNotice) {
         self.note_restore_warning_decision(
             &notice.pane_id,
@@ -11411,6 +11540,7 @@ impl AppState {
         // missing value is proof of "no generation" only from a daemon that is
         // seen sending it. One daemon answers the whole reply, so a single record
         // carrying one settles it for every record.
+        self.resync_placements(records);
         let reports_generations = records.iter().any(|record| {
             record
                 .live
@@ -12780,6 +12910,8 @@ impl AppState {
         self.pane_role_map.remove(pane_id);
         self.pane_cwd_map.remove(pane_id);
         self.orchestrator_pane_ids.remove(pane_id);
+        // PRD #2662 M2: a pane reusing the id must not inherit the badge.
+        self.pane_placements.remove(pane_id);
         // PRD #211 (audit B1): a call record is its pane's generation's.
         self.antigravity_calls.remove(pane_id);
         // Issue #447 (Qodo, #1347): the waiting watch's history is about THIS
@@ -13671,7 +13803,56 @@ pub async fn handle_attested_delegate(
             "delegate: replying before every task was posted (a respawn is still under way)"
         );
     }
+    let mut response = response;
+    let undelivered = registry.inbox().take_abandon_reasons(&response.message_ids);
+    undelivered_into_error(&mut response, undelivered);
     response
+}
+
+/// PRD #2662 M3: a `delegate` whose task a failed `clear = true` restart
+/// left undelivered fails, naming why, rather than reporting the task's id
+/// as if it reached the worker. The ids of the tasks that were posted stay
+/// in the reply, and the error says which panes did get theirs; a role whose
+/// every pane's task was abandoned leaves `delivered` (and `superseded`).
+fn undelivered_into_error(
+    response: &mut crate::event::DelegateResponse,
+    undelivered: Vec<(String, String)>,
+) {
+    if undelivered.is_empty() || response.error.is_some() {
+        return;
+    }
+    let gone = |id: &str| undelivered.iter().any(|(gone, _)| gone == id);
+    response.message_ids.retain(|id| !gone(id));
+    // Review S1: a pane whose task was abandoned did not get it, and a role
+    // none of whose panes got one is not delivered (nor superseded, which
+    // lists only delivered roles).
+    response
+        .delivered_panes
+        .retain(|pane| !gone(&pane.message_id));
+    let reached: std::collections::HashSet<String> = response
+        .delivered_panes
+        .iter()
+        .map(|pane| pane.role.clone())
+        .collect();
+    let lost: std::collections::HashSet<String> = response
+        .delivered
+        .iter()
+        .filter(|role| !reached.contains(*role))
+        .cloned()
+        .collect();
+    response.delivered.retain(|role| !lost.contains(role));
+    response
+        .superseded
+        .retain(|worker| !lost.contains(&worker.role));
+    let reasons: Vec<String> = undelivered.into_iter().map(|(_, why)| why).collect();
+    let mut error = reasons.join("; ");
+    if !response.message_ids.is_empty() {
+        error.push_str(&format!(
+            ". The other tasks were delivered ({}); retry only the one that failed",
+            response.message_ids.join(", ")
+        ));
+    }
+    response.error = Some(error);
 }
 
 /// Issue #1784: how long `delegate --addendum` waits for a dispatch already
@@ -13928,7 +14109,6 @@ async fn post_addendum_to(
         message_id: id.to_string(),
     })
 }
-
 /// Shared by [`handle_restart_role_with_state`]'s early (pre-lock) crash
 /// check and its post-dispatch-lock recheck: `pane_id`'s occupant must be
 /// currently crashed, or `force` must be set, or the restart is refused with
@@ -14235,6 +14415,9 @@ pub async fn handle_restart_role_with_state(
             crate::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
             resolved.pane_id.clone(),
         )],
+        runs_in: resolved.role_config.runs_in,
+        network: resolved.role_config.network.clone(),
+        env_passthrough: resolved.role_config.env_passthrough.clone(),
     };
 
     // PRD #1666 S5: a restart is how an orchestrator cancels in-flight work
@@ -14532,15 +14715,66 @@ pub async fn handle_spawn_role_with_state(
     let pane_id = crate::spawn::next_pane_id(resolved.identity.name(), Some(resolved.role_index));
     let orchestration_id = Some(resolved.identity.id.clone());
 
+    // Same env shape `spawn::spawn`'s orchestration batch path gives every
+    // role pane — just `DOT_AGENT_DECK_PANE_ID` (plus a `SHELL` override when
+    // the command needs shell-wrapping, which orchestration role commands
+    // never do — `pin_sh: false` matches that path exactly).
+    let mut env = crate::spawn::pane_env(&pane_id, false);
+    // PRD #2662 M3: the role's `runs_in` decides where it runs. A Substrate
+    // role the deck cannot start there is refused, never started here.
+    let placement = {
+        let registry = Arc::clone(registry);
+        let (runs_in, network, env_passthrough, agent_type, command) = (
+            resolved.role_config.runs_in,
+            resolved.role_config.network.clone(),
+            resolved.role_config.env_passthrough.clone(),
+            resolved.role_config.resolved_agent_type(),
+            resolved.role_config.command.clone(),
+        );
+        let placed = tokio::task::spawn_blocking(move || {
+            let placed = crate::daemon_protocol::role_placement(
+                runs_in,
+                &network,
+                &env_passthrough,
+                &mut env,
+                &registry,
+                agent_type,
+                Some(&command),
+            );
+            (env, placed)
+        })
+        .await;
+        match placed {
+            Ok((placed_env, Ok(placement))) => {
+                env = placed_env;
+                placement
+            }
+            Ok((_, Err(why))) => {
+                return SpawnRoleResponse {
+                    spawned: false,
+                    error: Some(format!("failed to spawn role `{}`: {why}", signal.role)),
+                    ..Default::default()
+                };
+            }
+            Err(_) => {
+                return SpawnRoleResponse {
+                    spawned: false,
+                    error: Some(format!(
+                        "failed to spawn role `{}`: deciding where it runs did not finish",
+                        signal.role
+                    )),
+                    ..Default::default()
+                };
+            }
+        }
+    };
+
     let spawn_result = registry.spawn_agent(crate::agent_pty::SpawnOptions {
         command: Some(resolved.role_config.command.as_str()),
         cwd: resolved.cwd.as_deref(),
         display_name: Some(&signal.role),
-        // Same env shape `spawn::spawn`'s orchestration batch path gives
-        // every role pane — just `DOT_AGENT_DECK_PANE_ID` (plus a `SHELL`
-        // override when the command needs shell-wrapping, which orchestration
-        // role commands never do — `pin_sh: false` matches that path exactly).
-        env: crate::spawn::pane_env(&pane_id, false),
+        env,
+        placement,
         tab_membership: Some(crate::agent_pty::TabMembership::Orchestration {
             name: resolved.identity.name().to_string(),
             role_index: resolved.role_index,
@@ -17880,6 +18114,128 @@ mod tests {
     use super::*;
     use spec::spec;
 
+    /// Scenario: An orchestrator delegates to two roles and the `clear = true` worker of one fails to restart, so its task is abandoned. The reply fails naming why, and lists only the role and pane that did get a task as delivered, not the one that failed.
+    #[spec("orchestration/delegate/056")]
+    #[test]
+    fn delegate_056_a_failed_respawn_is_not_listed_as_delivered() {
+        use crate::event::{BusyWorker, DelegateResponse, DeliveredPane};
+        let pane = |role: &str, pane_id: &str, message_id: &str| DeliveredPane {
+            role: role.into(),
+            pane_id: pane_id.into(),
+            message_id: message_id.into(),
+        };
+        let mut response = DelegateResponse {
+            message_ids: vec!["m-coder".into(), "m-tester".into()],
+            delivered: vec!["coder".into(), "tester".into()],
+            delivered_panes: vec![
+                pane("coder", "3", "m-coder"),
+                pane("tester", "4", "m-tester"),
+            ],
+            superseded: vec![BusyWorker {
+                role: "tester".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        undelivered_into_error(
+            &mut response,
+            vec![("m-tester".into(), "the tester could not restart".into())],
+        );
+        assert_eq!(response.message_ids, vec!["m-coder".to_string()]);
+        assert_eq!(response.delivered, vec!["coder".to_string()]);
+        assert_eq!(
+            response.delivered_panes,
+            vec![pane("coder", "3", "m-coder")]
+        );
+        assert!(response.superseded.is_empty(), "{:?}", response.superseded);
+        let error = response.error.expect("the delegate fails");
+        assert!(error.contains("the tester could not restart"), "{error}");
+        assert!(error.contains("m-coder"), "{error}");
+    }
+
+    /// PRD #2662 M2: the daemon's first placement notice can arrive before
+    /// the client handles its own start's answer; the client's `starting`
+    /// guess then leaves the notice standing, and a later notice still wins.
+    #[test]
+    fn a_started_agents_starting_guess_does_not_overwrite_the_daemons_notice() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let connected = PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::starting_in_substrate()
+        };
+        let mut state = AppState::default();
+        state.set_pane_placement("7", "12", connected.clone());
+        state.seed_pane_placement("7", "12", PlacementView::starting_in_substrate());
+        assert_eq!(
+            state.pane_placement_badge("7").as_deref(),
+            Some("Substrate")
+        );
+
+        // With nothing known, the guess shows until the notice comes.
+        state.seed_pane_placement("8", "13", PlacementView::starting_in_substrate());
+        assert_eq!(
+            state.pane_placement_badge("8").as_deref(),
+            Some("Substrate · starting")
+        );
+        state.set_pane_placement("8", "13", connected);
+        assert_eq!(
+            state.pane_placement_badge("8").as_deref(),
+            Some("Substrate")
+        );
+    }
+
+    /// PRD #2662 M2: closing a pane drops its badge, so a later pane with the
+    /// same id (a restarted daemon numbers again from 1) does not inherit it,
+    /// and that pane's notices are not refused as older than the closed one's.
+    #[test]
+    fn a_closed_panes_placement_goes_with_it() {
+        use crate::agent_pty::PlacementView;
+        let mut state = AppState::default();
+        state.register_pane("3".into());
+        state.set_pane_placement("3", "40", PlacementView::starting_in_substrate());
+        state.unregister_pane("3");
+        assert_eq!(state.pane_placement_badge("3"), None);
+        state.register_pane("3".into());
+        state.set_pane_placement("3", "2", PlacementView::starting_in_substrate());
+        assert_eq!(
+            state.pane_placement_badge("3").as_deref(),
+            Some("Substrate · starting"),
+            "a lower agent id on a reused pane id is not refused"
+        );
+    }
+
+    /// PRD #2662 M2: a resync after an event-stream gap takes each listed
+    /// agent's placement as the reply reports it: a link that moved during
+    /// the gap shows its new state, a pane listed with no placement loses
+    /// its badge, and a pane no longer listed keeps none.
+    #[test]
+    fn a_resync_takes_the_listed_placements() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let connected = PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::starting_in_substrate()
+        };
+        let record = |pane: &str, agent: &str, placement: Option<PlacementView>| {
+            let mut record: crate::agent_pty::AgentRecord =
+                serde_json::from_value(serde_json::json!({ "id": agent, "pane_id_env": pane }))
+                    .unwrap();
+            record.placement = placement;
+            record
+        };
+        let mut state = AppState::default();
+        for pane in ["1", "2", "3"] {
+            state.register_pane(pane.into());
+            state.set_pane_placement(pane, pane, PlacementView::starting_in_substrate());
+        }
+        state.resync_after_event_gap(&[record("1", "1", Some(connected)), record("2", "2", None)]);
+        assert_eq!(
+            state.pane_placement_badge("1").as_deref(),
+            Some("Substrate")
+        );
+        assert_eq!(state.pane_placement_badge("2"), None, "listed as local");
+        assert_eq!(state.pane_placement_badge("3"), None, "no longer listed");
+    }
+
     /// Issue #1395 item 2: an ended orchestration's context file is answered
     /// for deletion only once its last pane is gone, and never while another
     /// live orchestration still references the same file.
@@ -21094,6 +21450,9 @@ mod tests {
                 // No `start = true` anywhere — the shape that used to leave
                 // the orchestration with no registered orchestrator at all.
                 is_start_role: false,
+                runs_in: Default::default(),
+                network: Vec::new(),
+                env_passthrough: Vec::new(),
             })
             .collect();
         let orch_idx = crate::spawn::orchestrator_role_index(&roles);

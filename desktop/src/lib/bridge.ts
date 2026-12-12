@@ -1,4 +1,5 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -83,6 +84,7 @@ import type { HandoffEdge,
   TypedPressStatus,
   WakeHold,
   WorkflowStage,
+  BlockedHost,
 } from "../types";
 import { FLEET_LIMITS } from "./fleetLimits";
 
@@ -472,6 +474,20 @@ export interface DesktopAgentDto {
    * show by the desktop crate. Absent or null when the daemon did not say.
    */
   restoreWarning?: string | null;
+  /**
+   * PRD #2662 M2 — where the agent runs when it is not on its deck's machine,
+   * as the badge both clients show: `Substrate`, `Substrate · starting`,
+   * `Substrate · reconnecting` or `Substrate · link lost`
+   * (`PlacementView::badge`, worded by the deck's crate). Absent for a local
+   * agent and from a deck predating it.
+   */
+  placement?: string | null;
+  /** PRD #2662 M5a — the hosts the agent's network refused (`DesktopBlockedHost`). */
+  blockedHosts?: unknown;
+  /** PRD #2662 M5a — the card's line for them, in the crate's words. */
+  blockedLine?: string | null;
+  /** PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force for the agent's network. */
+  networkNote?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
@@ -2039,7 +2055,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; runsIn?: "substrate" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -2222,6 +2238,12 @@ export interface DeckBridge {
    * only when the call itself could not be made.
    */
   testEndpoint(settings: DesktopSettingsDto, selection: string): Promise<EndpointTestReportDto>;
+  /**
+   * PRD #2662 — one deck's Substrate settings, a change to one of them and the
+   * connection check, each asked of that deck's own daemon (`lib/substrate.ts`).
+   * Optional: a bridge without it offers no Substrate section controls.
+   */
+  readonly substrate?: SubstrateApi;
   /**
    * Rename the stored deck `deck` — the row as the window shows it — to `name`
    * in the shared deck list (issue #1426), resolving with the settings as they
@@ -2772,7 +2794,50 @@ export interface DeckBridge {
   interruptedWorkStartOver?(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>>;
   /** PRD #1790 decision D4 — send agent `agentId` on deck `deckId` its held saved task (`send_saved_task`), bound to daemon process `instanceId`, the one whose row offered it (review R6): `undefined` once sent, else the sentence saying why not. */
   sendSavedTask?(deckId: string, instanceId: string, agentId: string): Promise<string | undefined>;
+  /**
+   * PRD #2662 M5a — allow `host` through the network of agent `agent` (bound
+   * to the daemon process that listed it), or of every agent on deck
+   * `deckId` when `agent` is absent (`substrate_allow`): `undefined` once
+   * allowed, else the sentence saying why not.
+   */
+  allowSubstrateHost?(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined>;
   dispose(): Promise<void>;
+}
+
+/** PRD #2662 M5a — the blocked hosts a DTO carries, each checked: a host name and two numbers. */
+export function blockedHostsFromDto(hosts: unknown, line: unknown): { blockedHosts?: BlockedHost[]; blockedLine?: string } {
+  if (!Array.isArray(hosts)) return {};
+  const blockedHosts = hosts.flatMap((value): BlockedHost[] => {
+    if (typeof value !== "object" || value === null) return [];
+    const { host, count, last } = value as Record<string, unknown>;
+    if (typeof host !== "string" || !/^[A-Za-z0-9._-]{1,253}$/.test(host)) return [];
+    if (typeof count !== "number" || typeof last !== "number") return [];
+    return [{ host, count, last }];
+  });
+  if (blockedHosts.length === 0) return {};
+  const blockedLine = typeof line === "string" && line.trim() !== "" ? displayText(line, DISPLAY_LIMITS.prompt) : undefined;
+  return { blockedHosts, ...(blockedLine ? { blockedLine } : {}) };
+}
+
+/**
+ * PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put in force
+ * for the agent's network, for the Blocked hosts list, with the card's line,
+ * which says `Network not updated` even when no host is blocked. Both are
+ * bounded like any other daemon text; a blank or non-string note is none.
+ * The note is a failure's full sentence, its recovery last, so it takes the
+ * `detail` bound rather than a row's (review R14-2).
+ */
+export function networkNoteFromDto(note: unknown, line: unknown): { networkNote?: string; blockedLine?: string } {
+  if (typeof note !== "string" || note.trim() === "") return {};
+  const networkNote = displayText(note, DISPLAY_LIMITS.detail);
+  const blockedLine = typeof line === "string" && line.trim() !== "" ? displayText(line, DISPLAY_LIMITS.prompt) : undefined;
+  return { networkNote, ...(blockedLine ? { blockedLine } : {}) };
+}
+
+/** PRD #2662 M5a — the card's line for `hosts`, as the crate words it (`PlacementView::blocked_line`). */
+export function blockedLineOf(hosts: readonly BlockedHost[]): string | undefined {
+  if (hosts.length === 0) return undefined;
+  return hosts.length === 1 ? `Blocked: ${hosts[0].host}` : `Blocked: ${hosts[0].host} (+${hosts.length - 1} more)`;
 }
 
 /** PRD #2557 — why a deck's fleet views cannot be listed: its daemon predates them. */
@@ -3409,6 +3474,13 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.restoreWarning === "string" && agent.restoreWarning.trim() !== ""
       ? { restoreWarning: displayText(agent.restoreWarning, DISPLAY_LIMITS.prompt) }
       : {}),
+    // PRD #2662 M2 — the placement badge, in the crate's words.
+    ...(typeof agent.placement === "string" && agent.placement.trim() !== ""
+      ? { placement: displayText(agent.placement, DISPLAY_LIMITS.prompt) }
+      : {}),
+    // PRD #2662 M5a — the blocked hosts and the card's line for them.
+    ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
+    ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -3701,8 +3773,36 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
  */
 const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "disconnected", "error", "empty", "fleet", "docs", "docs-pr", "docs-generate", "docs-fleet", "docs-added", "voice-pages", "upgrade", "upgrade-error", "hook-notice", "docs-question", "docs-restart", "docs-antigravity"];
 
+/** The Substrate fixture's options from the preview's URL. */
+function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubstrateApi>[0] {
+  const params = new URLSearchParams(search);
+  const check = params.get("substrate-check");
+  const hold = params.get("substrate-hold");
+  const unanswered = params.get("substrate-unanswered");
+  const unsent = params.get("substrate-unsent");
+  return {
+    older: params.get("substrate") === "older",
+    checkReport: check !== null && Object.hasOwn(FIXTURE_CHECK_REPORTS, check) ? check as FixtureCheckReport : undefined,
+    heldSaves: hold ? new Set([hold]) : undefined,
+    unansweredSaves: unanswered ? new Set([unanswered]) : undefined,
+    unsentSaves: unsent ? new Set([unsent]) : undefined,
+    unreadableAfterUnconfirmed: params.get("substrate-unreadable") === "1",
+  };
+}
+
 class FixtureDeckBridge implements DeckBridge {
   readonly mode = "fixture" as const;
+  /**
+   * PRD #2662: an in-memory Substrate settings file per deck. `substrate=older`
+   * answers every deck as a daemon that predates the settings;
+   * `substrate-check=router-pass`, `router-fail` or `disk-not-applied` makes
+   * the check answer that report (`FIXTURE_CHECK_REPORTS`); `substrate-hold=<key>` leaves a save of
+   * that key unanswered; `substrate-unanswered=<key>` stores a save of that
+   * key and answers it as unconfirmed, as a lost reply leaves it;
+   * `substrate-unsent=<key>` refuses a save of that key as never sent; and
+   * `substrate-unreadable=1` fails every reading after an unconfirmed save.
+   */
+  readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**
    * PRD #2119: the preview answers Generate config as a daemon that posted the
    * request would, with the sentence the app shows for it. Nothing is sent.
@@ -3744,6 +3844,9 @@ class FixtureDeckBridge implements DeckBridge {
   private sceneCards(): AgentCardsSnapshot | null {
     const scene = new URLSearchParams(window.location.search).get("cards");
     if (this.fixtureState !== "docs") return null;
+    /* PRD #2662 M3: the mixed team's scenes carry their own cards. */
+    const substrateTeam = substrateTeamScene();
+    if (substrateTeam) return substrateTeamCards(substrateTeam);
     if (scene === "1") return docsAgentCards();
     if (scene === "batch") return docsBatchAgentCards();
     if (scene !== "tree" && scene !== "tree-nested") return null;
@@ -3917,6 +4020,40 @@ class FixtureDeckBridge implements DeckBridge {
   }
   async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
     return this.interrupted.startOver(target, id, agent, dryRun);
+  }
+  /**
+   * PRD #2662 M5a — the preview's allow: the host leaves the agent's blocked
+   * list, or every agent's on the deck, as the daemon clears it.
+   * `substrate-allow=hold` leaves it unanswered, `full` and `still` answer as
+   * a daemon whose agent has no room for the host or whose cluster has not
+   * written it yet, and `missed` saves a deck-wide allow the cluster refuses
+   * to give the coder (`FIXTURE_NETWORK_WORDS`).
+   */
+  async allowSubstrateHost(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined> {
+    const deck = this.fleet.find((candidate) => candidate.connection.deckId === deckId);
+    if (!deck) return "This deck is not shown here.";
+    const outcome = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate-allow");
+    if (outcome === "hold") return new Promise<never>(() => {});
+    if (outcome === "full") return FIXTURE_NETWORK_WORDS.full;
+    if (outcome === "still") return FIXTURE_NETWORK_WORDS.stillAllowing;
+    const missed = outcome === "missed" && agent === undefined;
+    if (missed) deck.agents = deck.agents.map((one) => one.displayName === "coder" ? { ...one, networkNote: FIXTURE_NETWORK_WORDS.note, blockedLine: "Network not updated" } : one);
+    const covers = (name: string) => name === host || (host.startsWith("*.") && name.endsWith(host.slice(1)) && !name.slice(0, -(host.length - 1)).includes("."));
+    deck.agents = deck.agents.map((one) => {
+      if (agent !== undefined && one.id !== agent.agentId) return one;
+      if (!one.blockedHosts) return one;
+      const blockedHosts = one.blockedHosts.filter((blocked) => !covers(blocked.host));
+      const placement = blockedHosts.length === 0 && one.placement === "Substrate · blocked" ? "Substrate" : one.placement;
+      const { blockedHosts: _hosts, blockedLine: _line, ...rest } = one;
+      /* A network note keeps its line with no host left, as the crate's does. */
+      const blockedLine = blockedHosts.length > 0
+        ? `${blockedLineOf(blockedHosts)}${one.networkNote ? " · network not updated" : ""}`
+        : one.networkNote ? "Network not updated" : undefined;
+      return { ...rest, ...(placement ? { placement } : {}), ...(blockedHosts.length > 0 ? { blockedHosts } : {}), ...(blockedLine ? { blockedLine } : {}) };
+    });
+    this.emitSnapshot();
+    if (missed) return FIXTURE_NETWORK_WORDS.deckMissed;
+    return undefined;
   }
   /** PRD #1790 decision D4 — the preview's Send saved task: once per agent the `interrupted=auto-started-over` scene holds a task for. */
   async sendSavedTask(deckId: string, instanceId: string, agentId: string): Promise<string | undefined> {
@@ -4189,6 +4326,10 @@ class FixtureDeckBridge implements DeckBridge {
         authoringKind: action.authoringKind,
       }),
     ];
+    // PRD #2662 M2: an agent started in Substrate wears the crate's badge.
+    const badge = action.runsIn === "substrate" ? fixtureSubstrateBadge() : undefined;
+    if (action.runsIn === "substrate" && badge === undefined) throw new Error("This deck's daemon cannot run agents in Substrate: restart it on this version (dot-agent-deck daemon restart), then start the agent again. Nothing was started.");
+    if (badge !== undefined) deck.agents = deck.agents.map((agent) => (agent.id === agentId ? { ...agent, placement: badge } : agent));
     // PRD #1223 M4: the live crate's rule — recorded once the deck accepted the
     // start, and a blank command (the default shell) never overwrites one. An
     // authoring start records its (resolved) command too.
@@ -4890,6 +5031,7 @@ class FixtureDeckBridge implements DeckBridge {
       agents: fixtureAgentRegistry(),
       authoringKinds: ["schedule", "dispatcher", "add-deck"],
       installedAgents: fixtureInstalledAgents(),
+      ...(fixtureSubstrateBadge() === undefined ? {} : { substrate: true }),
       ...remembered,
     };
   }
@@ -5086,8 +5228,29 @@ export const CARD_CATALOG_DAEMON_UNNAMED = "the app did not say which of the dec
  */
 export const CARD_CATALOG_DAEMON_REPLACED = "the deck's daemon was restarted since its cards were read";
 
+/** PRD #2662 M4 (Qodo finding 11): the first wait before a failed shown update is sent again. */
+export const SHOWN_RETRY_FIRST_MS = 250;
+/** The longest wait between retries of a failed shown update. */
+export const SHOWN_RETRY_MAX_MS = 5_000;
+
+/** One session's {@link DesktopBridge}-side visibility worker state (Qodo findings 11 and 12). */
+interface ShownUpdate {
+  /** The value the daemon should hold. */
+  wanted: boolean;
+  running: boolean;
+  /** Resolved once {@link wanted}, or a newer value, has been sent once. */
+  waiters: Array<() => void>;
+  /**
+   * Set while the worker waits out a failed send's backoff: ends the wait at
+   * once (review R8-5), for a newer value or a session that is gone.
+   */
+  cutBackoff?: () => void;
+}
+
 export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
+  /** PRD #2662: the deck's daemon verbs, over `substrate_settings`, `substrate_set` and `substrate_test`. */
+  readonly substrate = tauriSubstrateApi(() => this.getInvoke());
   /*
    * # Every per-agent map below is keyed by `boundAgentKey(target)`
    *
@@ -5113,6 +5276,15 @@ export class TauriDeckBridge implements DeckBridge {
    */
   private attached = new Set<string>();
   private sessions = new Map<string, InstalledTerminalSession>();
+  /**
+   * PRD #2662 M4 (Qodo findings 11 and 12) — per desktop terminal session,
+   * the on-screen state last asked for and whether a worker is sending it.
+   * One worker per session sends one update at a time, so a hide and a show
+   * reach the daemon in the order they were asked, the latest last, and it
+   * sends a failed update again until it lands, the session is replaced or a
+   * newer one replaces it.
+   */
+  private readonly shownUpdates = new Map<string, ShownUpdate>();
   /** PRD #1487 M5 — decks with an upgrade this bridge started still running. */
   private upgradingDecks = new Set<string>();
   /**
@@ -5475,16 +5647,22 @@ export class TauriDeckBridge implements DeckBridge {
 
     // Leaving a terminal does not detach it. It moves to the warm set, delete-
     // then-add so the tail is the most recently left and the head is the LRU.
+    const hidden: string[] = [];
     for (const [key, target] of this.shown) {
       if (next.has(key)) continue;
       this.warm.delete(key);
       this.warm.set(key, target);
+      hidden.push(key);
     }
     // A shown terminal is never an eviction candidate, so showing a warm one
     // takes it back out of the warm set. It stays in `attached`, so coming back
     // costs no attach and produces no replay — the whole point of warm.
-    for (const key of next.keys()) this.warm.delete(key);
+    const reshown: string[] = [];
+    for (const key of next.keys()) {
+      if (this.warm.delete(key)) reshown.push(key);
+    }
     this.shown = next;
+
 
     // Bounded against `warm.size` ALONE — never against the shown or the
     // attached count, which is what would kill visible panes.
@@ -5497,13 +5675,113 @@ export class TauriDeckBridge implements DeckBridge {
     // every evicted agent is out of `sessions` / `terminalChannels` /
     // `pendingAttachments` BEFORE the attach below writes its new entries.
     const evictions = Array.from(this.warm.keys()).slice(0, overflow).map((key) => this.evictTerminal(key));
+    // PRD #2662 M4: a warm terminal is attached but not on screen, so the
+    // daemon may let its agent sleep; showing it again wakes the agent. A
+    // fresh attach needs no call: it counts as shown. After the evictions, so
+    // a terminal being detached is not first told it is hidden.
+    const shownCalls = [
+      ...hidden.map((key) => this.setTerminalShown(key, false)),
+      ...reshown.map((key) => this.setTerminalShown(key, true)),
+    ];
 
     // Every shown target, not only the newly shown ones: `attachAgents` filters
     // out whatever is already attached, so re-declaring an unchanged set is a
     // no-op except where a shown terminal lost its session to a daemon
     // `end`/`error` state event and has to be brought back.
     const attaching = this.shown.size ? this.attachAgents(Array.from(this.shown.values())) : Promise.resolve();
-    await Promise.all([...replaced, ...evictions, attaching]);
+    await Promise.all([...replaced, ...evictions, attaching, ...shownCalls]);
+  }
+
+  /**
+   * PRD #2662 M4 — tell the daemon whether an attached terminal is on screen.
+   * Resolves once the daemon has been sent this value, or a newer one, at
+   * least once; a send that failed is sent again in the background (Qodo
+   * finding 11), after {@link SHOWN_RETRY_FIRST_MS} and then less often, up to
+   * {@link SHOWN_RETRY_MAX_MS} apart. An older daemon is withheld the call in
+   * Rust, which answers it as done.
+   */
+  private setTerminalShown(key: string, shown: boolean): Promise<void> {
+    const session = this.sessions.get(key);
+    if (!session) return Promise.resolve();
+    const sessionId = session.result.sessionId;
+    let update = this.shownUpdates.get(sessionId);
+    if (!update) {
+      update = { wanted: shown, running: false, waiters: [] };
+      this.shownUpdates.set(sessionId, update);
+    }
+    const changed = update.wanted !== shown;
+    update.wanted = shown;
+    const attempted = new Promise<void>((resolve) => update.waiters.push(resolve));
+    // Review R8-5: a newer value is not held behind an older one's backoff.
+    if (changed) update.cutBackoff?.();
+    if (!update.running) {
+      update.running = true;
+      void this.sendShownUpdates(key, sessionId, update);
+    }
+    return attempted;
+  }
+
+  /** {@link setTerminalShown}'s worker for one session (Qodo finding 12). */
+  private async sendShownUpdates(key: string, sessionId: string, update: ShownUpdate): Promise<void> {
+    let wait = SHOWN_RETRY_FIRST_MS;
+    try {
+      // Only while the session is still this terminal's: a replaced or
+      // detached one is told nothing more.
+      while (this.sessions.get(key)?.result.sessionId === sessionId) {
+        const shown = update.wanted;
+        const waiters = update.waiters.splice(0);
+        let landed = true;
+        try {
+          const invoke = await this.getInvoke();
+          await invoke("desktop_terminal_set_shown", { sessionId, shown });
+        } catch {
+          landed = false;
+        }
+        for (const resolve of waiters) resolve();
+        // Review R9-3: let go while the send was out (evicted, replaced,
+        // ended or disposed), the session is told nothing more and no retry
+        // wait is armed for it.
+        if (this.sessions.get(key)?.result.sessionId !== sessionId) return;
+        if (landed) {
+          if (update.wanted === shown && update.waiters.length === 0) return;
+          wait = SHOWN_RETRY_FIRST_MS;
+          continue;
+        }
+        // Qodo finding 4883751554: a value that changed while the failed send
+        // was out (one the deck never answered gives up at Rust's deadline) is
+        // sent at once, not after a retry wait. Rust numbers each send, so the
+        // one given up on cannot undo it by reaching the daemon late.
+        if (update.wanted !== shown) {
+          wait = SHOWN_RETRY_FIRST_MS;
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            update.cutBackoff = undefined;
+            resolve();
+          }, wait);
+          update.cutBackoff = () => {
+            clearTimeout(timer);
+            update.cutBackoff = undefined;
+            resolve();
+          };
+        });
+        // A newer value is a new send: its retries start from the first wait.
+        wait = update.wanted === shown ? Math.min(wait * 2, SHOWN_RETRY_MAX_MS) : SHOWN_RETRY_FIRST_MS;
+      }
+    } finally {
+      update.running = false;
+      for (const resolve of update.waiters.splice(0)) resolve();
+      if (this.shownUpdates.get(sessionId) === update) this.shownUpdates.delete(sessionId);
+    }
+  }
+
+  /**
+   * Review R8-5: session `sessionId` is no longer a terminal's, so its
+   * visibility worker stops now rather than once a backoff ends.
+   */
+  private stopShownUpdates(sessionId: string): void {
+    this.shownUpdates.get(sessionId)?.cutBackoff?.();
   }
 
   /**
@@ -5534,7 +5812,10 @@ export class TauriDeckBridge implements DeckBridge {
     this.shown.delete(key);
     this.warm.delete(key);
     this.sessions.delete(key);
-    if (session) this.sessionKeys.delete(session.result.sessionId);
+    if (session) {
+      this.sessionKeys.delete(session.result.sessionId);
+      this.stopShownUpdates(session.result.sessionId);
+    }
     this.attached.delete(key);
     /*
       `appliedGeometry` is deliberately NOT dropped here, and the composite key
@@ -5730,9 +6011,15 @@ export class TauriDeckBridge implements DeckBridge {
           discard here and nothing to reattribute: the pane that asked for this
           stream is still showing it.
         */
+        const replaced = this.sessions.get(key);
         this.sessions.set(key, { target, result: session });
+        if (replaced && replaced.result.sessionId !== session.sessionId) this.stopShownUpdates(replaced.result.sessionId);
         this.sessionKeys.set(session.sessionId, key);
         this.pendingAttachments.delete(key);
+        // PRD #2662 M4 (review R5-6): a terminal that moved to warm while its
+        // attach was in flight was told nothing then (it had no session), and
+        // a fresh attach counts as shown, so say now that it is hidden.
+        if (!this.shown.has(key)) void this.setTerminalShown(key, false);
 
         const replayLength = attempt.output.reduce((total, chunk) => total + chunk.byteLength, 0);
         const replay = new Uint8Array(replayLength);
@@ -5852,6 +6139,7 @@ export class TauriDeckBridge implements DeckBridge {
 
     this.sessions.delete(key);
     this.sessionKeys.delete(event.sessionId);
+    this.stopShownUpdates(event.sessionId);
     this.attached.delete(key);
     this.terminalChannels.delete(key);
     this.deliverTerminal(session.target, {
@@ -6984,6 +7272,18 @@ export class TauriDeckBridge implements DeckBridge {
     return typeof refused === "string" ? refused : undefined;
   }
 
+  async allowSubstrateHost(deckId: string, host: string, agent?: { agentId: string; incarnation?: string }): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    try {
+      const reply = await invoke<unknown>("substrate_allow", { deckId, host, agentId: agent?.agentId ?? null, incarnation: agent?.incarnation ?? null });
+      if (typeof reply === "object" && reply !== null && (reply as { state?: unknown }).state === "answered") return undefined;
+      const message = typeof reply === "object" && reply !== null ? (reply as { message?: unknown }).message : undefined;
+      return typeof message === "string" && message.trim() !== "" ? message : "The deck did not allow the host.";
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {
     const invoke = await this.getInvoke();
     return normalizeAgentCards(await invoke<unknown>("agent_cards_list", { deckId }));
@@ -7259,6 +7559,7 @@ export class TauriDeckBridge implements DeckBridge {
       if (session.target.deckId !== deckId) continue;
       this.sessions.delete(key);
       this.sessionKeys.delete(session.result.sessionId);
+      this.stopShownUpdates(session.result.sessionId);
       this.attached.delete(key);
       this.terminalChannels.delete(key);
       this.warm.delete(key);
@@ -7362,6 +7663,7 @@ export class TauriDeckBridge implements DeckBridge {
     this.resizeFrames.forEach((frame) => window.cancelAnimationFrame(frame));
     this.attached.clear();
     this.sessions.clear();
+    for (const update of Array.from(this.shownUpdates.values())) update.cutBackoff?.();
     this.sessionKeys.clear();
     this.terminalChannels.clear();
     this.pendingAttachments.clear();

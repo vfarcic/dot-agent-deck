@@ -131,6 +131,37 @@ afterEach(() => {
   act(() => setDashboardFilter(clearDashboardFilter()));
 });
 
+/// Scenario: Show the same mixed orchestration in Table and Cards, with its worker running in Substrate and its orchestrator local. The worker's own surface says Substrate in either view and keeps the mark when clear replaces it; the local orchestrator stays unmarked.
+it.each(["table", "cards"] as const)("substrate/pane/001: %s shows a mixed team's worker placement after clear", (mode) => {
+  const mixed = (workerId: string): DeckRuntimeState => {
+    const agents = [["8", "orchestrator"], [workerId, "worker"]].map(([id, name], index) => ({
+      ...createFixtureStartedAgent({ id, daemonId: FIXTURE_DAEMON_ID, displayName: name, command: "claude", cwd: "/w" }),
+      paneId: `pane-${id}`,
+      incarnation: INSTANCE,
+      tab: { kind: "orchestration" as const, orchestrationId: "mixed-placement", name: "mixed", roleName: name, roleIndex: index, isStartRole: index === 0 },
+      ...(index === 1 ? { placement: "Substrate" } : {}),
+    }));
+    const decks = [{ ...fleet()[0], agents }];
+    const entries = agents.map((agent, index) => entry(agent.id, index === 0 ? "orchestrator" : "worker", {
+      group: { id: "mixed-placement", kind: "orchestration", label: "mixed" },
+      relations: { orchestration: { id: "mixed-placement", label: "mixed", role: index === 0 ? "orchestrator" : "worker", is_orchestrator: index === 0 } },
+    }));
+    return runtime({ fleet: decks, snapshot: decks[0], agentCards: { [FIXTURE_DAEMON_ID]: snapshot(entries) } });
+  };
+  const view = render(<AgentOverview runtime={mixed("7")} onNavigate={vi.fn()} />);
+  fireEvent.click(screen.getByTestId(`overview-mode-${mode}`));
+  const surface = (id: string, name: string) => mode === "cards"
+    ? screen.getByRole("article", { name })
+    : screen.getByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_DAEMON_ID, id })}`);
+  const check = (workerId: string) => {
+    expect(surface("8", "orchestrator")).not.toHaveTextContent("Substrate");
+    expect(surface(workerId, "worker")).toHaveTextContent("Substrate");
+  };
+  check("7");
+  view.rerender(<AgentOverview runtime={mixed("10")} onNavigate={vi.fn()} />);
+  check("10");
+});
+
 describe("the dashboard's cards (PRD #2374)", () => {
   /// Scenario: switch to Cards, then toggle Needs you only from the top bar's ⋯ menu. The preference is remembered, the ⋯ counts the one agent that needs the user, and the daemon's card order stays put while unmarked cards fade.
   it("switches to cards, remembers it, and shows the daemon's cards in its order", () => {

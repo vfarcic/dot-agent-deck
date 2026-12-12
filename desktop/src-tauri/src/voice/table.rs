@@ -162,6 +162,10 @@ impl fmt::Display for Screen {
 /// is a reply to a card's agent, or (issue #2616) a message to a Fleet
 /// dispatcher, held to the transcript as a command is and taken from the
 /// transcript's own slice, so the words sent are the user's.
+///
+/// PRD #2662 M4 adds [`ParamKind::SleepDelay`]: how long an idle agent in
+/// Substrate waits before it sleeps, one of a closed set of delays (or `off`),
+/// held to the transcript by its names as the dashboard's view is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
@@ -180,10 +184,11 @@ pub enum ParamKind {
     NeedsYouFilter,
     CardAction,
     ReplyText,
+    SleepDelay,
 }
 
 impl ParamKind {
-    pub const ALL: [ParamKind; 15] = [
+    pub const ALL: [ParamKind; 16] = [
         ParamKind::AgentRef,
         ParamKind::DeckRef,
         ParamKind::DirRef,
@@ -199,6 +204,7 @@ impl ParamKind {
         ParamKind::NeedsYouFilter,
         ParamKind::CardAction,
         ParamKind::ReplyText,
+        ParamKind::SleepDelay,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -218,6 +224,7 @@ impl ParamKind {
             ParamKind::NeedsYouFilter => "needs_you_filter",
             ParamKind::CardAction => "card_action",
             ParamKind::ReplyText => "reply_text",
+            ParamKind::SleepDelay => "sleep_delay",
         }
     }
 
@@ -256,6 +263,9 @@ impl ParamKind {
             | ParamKind::NeedsYouFilter
             | ParamKind::CardAction
             | ParamKind::ReplyText => false,
+            // PRD #2662 M4 — how long an idle agent in Substrate waits before
+            // it sleeps: this app's own closed set of delays.
+            ParamKind::SleepDelay => false,
         }
     }
 }
@@ -1419,6 +1429,17 @@ mod tests {
                 // between that overlay and an agent pane is decided at dispatch.
                 ("close", "closeTopmost", vec![]),
                 ("open_settings", "openSettings", vec!["overview"]),
+                (
+                    "open_substrate_settings",
+                    "openSubstrateSettings",
+                    vec!["overview"]
+                ),
+                (
+                    "test_substrate_connection",
+                    "testSubstrateConnection",
+                    vec!["overview"]
+                ),
+                ("set_agent_sleep", "setAgentSleep", vec!["overview"]),
                 ("add_daemon", "addDaemon", vec!["overview"]),
                 ("add_deck_with_agent", "addDeckWithAgent", vec!["overview"]),
                 ("show_host_metrics", "showHostMetrics", vec!["overview"]),
@@ -1473,6 +1494,7 @@ mod tests {
                     vec!["overview"]
                 ),
                 ("send_saved_task", "sendSavedTask", vec!["overview"]),
+                ("allow_blocked_host", "allowBlockedHost", vec!["overview"]),
                 ("switch_deck", "switchDeck", vec!["overview"]),
                 // No screens: see the row's own comment — stopping must never
                 // be unavailable.
@@ -1563,6 +1585,17 @@ mod tests {
                 ("start_new_agent", "startNewAgent", vec!["overview"]),
                 // The dialog's Discard (#1247): the one close that keeps no draft.
                 ("discard_new_agent", "discardNewAgent", vec!["overview"]),
+                // PRD #2662 M2: the Run in row, shown while Substrate is offered.
+                (
+                    "run_new_agent_in_substrate",
+                    "runNewAgentInSubstrate",
+                    vec!["overview"],
+                ),
+                (
+                    "run_new_agent_locally",
+                    "runNewAgentLocally",
+                    vec!["overview"]
+                ),
                 (
                     "approve_project_commands",
                     "approveProjectCommands",
@@ -2708,6 +2741,9 @@ mod tests {
                 "clear_dashboard_filter",
                 "close",
                 "open_settings",
+                "open_substrate_settings",
+                "test_substrate_connection",
+                "set_agent_sleep",
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",
@@ -2722,6 +2758,7 @@ mod tests {
                 "previous_interrupted_reports",
                 "restore_interrupted",
                 "send_saved_task",
+                "allow_blocked_host",
                 "switch_deck",
                 "voice_off",
                 "list_commands",
@@ -3764,6 +3801,8 @@ mod tests {
                 "choose_agent_type",
                 "name_new_agent",
                 "set_new_agent_command",
+                "run_new_agent_in_substrate",
+                "run_new_agent_locally",
             ],
             "a new form row is a decision about the Command field too — see commands.toml"
         );

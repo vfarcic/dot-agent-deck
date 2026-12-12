@@ -818,6 +818,16 @@ struct RunFiles {
     run_id: String,
 }
 
+/// Where a run's agent runs, as far as its usage record goes (PRD #2662).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentHost {
+    /// On the daemon's machine, where its usage record, if any, is read.
+    Daemon,
+    /// On an agent host the daemon reaches over the agent link: no usage
+    /// record on the daemon's machine is read for it.
+    Remote,
+}
+
 /// A run minted for a spawn that has not started its agent yet — see
 /// [`Telemetry::prepare_run`]. Dropping it without [`Self::commit`] forgets the
 /// run: its agent never started.
@@ -828,6 +838,9 @@ pub struct PreparedRun {
     run_id: String,
     pane_id: String,
     agent_id: Option<String>,
+    /// Where the run's git context is read from: the agent's working
+    /// directory on this machine, `None` for an agent on an agent host,
+    /// whose working directory names nothing here.
     cwd: Option<PathBuf>,
     committed: bool,
 }
@@ -1090,9 +1103,22 @@ impl Telemetry {
     /// spawn's own, else the daemon's. `None` when telemetry is off.
     pub fn prepare_run(
         self: &Arc<Self>,
+        start: RunStart,
+        spawn_env: &[(String, String)],
+        cwd: Option<PathBuf>,
+    ) -> Option<PreparedRun> {
+        self.prepare_run_on(start, spawn_env, cwd, AgentHost::Daemon)
+    }
+
+    /// [`Self::prepare_run`] for an agent running on `host`. A run on an
+    /// agent host ([`AgentHost::Remote`]) is given no usage source on this
+    /// machine ([`Self::usage_dirs`]), so its usage is reported unavailable.
+    pub fn prepare_run_on(
+        self: &Arc<Self>,
         mut start: RunStart,
         spawn_env: &[(String, String)],
         cwd: Option<PathBuf>,
+        host: AgentHost,
     ) -> Option<PreparedRun> {
         let config = self.config.as_ref()?;
         if start.run_id.is_empty() {
@@ -1114,7 +1140,23 @@ impl Telemetry {
             self.host.as_deref(),
         );
         env.extend(super::launch::extra_env(&start.agent, &base));
-        let usage_dirs = self.usage_dirs(&start, spawn_env);
+        let usage_dirs = match host {
+            AgentHost::Daemon => self.usage_dirs(&start, spawn_env),
+            // PRD #2662: the agent's usage record, if it keeps one, is on its
+            // agent host, and the session id and working directory its events
+            // relay are the agent's to choose, so nothing here is looked up
+            // from them. Reporting usage from the agent host is later work.
+            AgentHost::Remote => UsageDirs::default(),
+        };
+        // PRD #2662: an agent on an agent host works in the actor's
+        // filesystem, so a repository at the same path on this machine is
+        // not its own: its branch, commit and repository name are not read.
+        // The cwd still names the unit a dispatched run belongs to, which is
+        // the daemon's own record of where it started the run.
+        let git_cwd = match host {
+            AgentHost::Daemon => cwd.clone(),
+            AgentHost::Remote => None,
+        };
         // This run's own usage file, else none: over any value the spawn
         // inherited, which names another run's file (a run started from
         // inside another agent's pane, or by a daemon started in one).
@@ -1143,7 +1185,7 @@ impl Telemetry {
             run_id: start.run_id.clone(),
             pane_id: start.pane_id.clone(),
             agent_id: start.agent_id.clone(),
-            cwd,
+            cwd: git_cwd,
             committed: false,
         };
         if let Some(exporting) = &self.exporting {
@@ -1155,7 +1197,7 @@ impl Telemetry {
                 .as_deref()
                 .and_then(|cwd| exporting.branch_reads.read(cwd));
             exporting.shared.with_tracker(|t| {
-                t.prepare_run_in(start, now_unix_nanos(), prepared.cwd.as_deref());
+                t.prepare_run_in(start, now_unix_nanos(), cwd.as_deref());
                 t.set_usage_dirs(&run_id, usage_dirs);
                 t.set_branch(&run_id, branch);
             });
@@ -1163,7 +1205,8 @@ impl Telemetry {
         Some(prepared)
     }
 
-    /// Where `start`'s agent keeps its usage record (PRD #1858), from the
+    /// Where `start`'s agent, running on the daemon's machine, keeps its
+    /// usage record (PRD #1858), from the
     /// spawn's own environment, else the daemon's. A Pi or OpenCode run gets
     /// a usage file of its own, under the per-run configuration directory,
     /// when the deck exports traces and the directory can be made; nothing
@@ -4946,6 +4989,242 @@ mod tests {
         }
         for event in &run.events {
             assert!(event.time_unix_nanos <= end, "{} past {end}", event.name);
+        }
+    }
+
+    /// Scenario: Prepare local and Substrate Claude panes, then relay the same session id and working directory for both while a matching transcript exists in the daemon's temporary Claude configuration directory. The local run exports the transcript's token counts, while the Substrate run exports unavailable usage and no model usage from that local file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_substrate_run_never_attributes_a_daemon_local_claude_transcript() {
+        use crate::agent_link::remote_pty::RemoteLaunch;
+        use crate::agent_link::transport::DirectTransport;
+        use crate::agent_pty::{Placement, SpawnOptions};
+        use crate::telemetry::accounting::AccountingKey;
+
+        let config = tempfile::tempdir().unwrap();
+        let (telemetry, mut rx) = capturing(ProbeSettings::default());
+        let (tx, events) = broadcast::channel(16);
+        telemetry.subscribe(events);
+        // Preparing a placement never starts its transport or an agent.
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(config.path().join("unused.sock"))),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .in_actor("test-atespace".into(), "test-actor".into());
+        for (pane, placement) in [
+            ("local", Placement::Local),
+            ("substrate", Placement::Remote(Arc::new(launch))),
+        ] {
+            let mut opts = SpawnOptions {
+                agent_type: Some(AgentType::ClaudeCode),
+                env: vec![(
+                    "CLAUDE_CONFIG_DIR".into(),
+                    config.path().to_str().unwrap().into(),
+                )],
+                placement,
+                ..Default::default()
+            };
+            super::super::prepare_spawn(
+                Some(Arc::clone(&telemetry)),
+                Some(pane),
+                pane,
+                &mut opts,
+                None,
+            )
+            .expect("a run is prepared for either placement")
+            .commit();
+        }
+
+        // A newly created file's birth time can be rounded down by the
+        // filesystem clock. Keep it clearly after the runs' precise start
+        // times so the local control is not mistaken for a resumed transcript.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let project = config.path().join("projects/-work-shared");
+        std::fs::create_dir_all(&project).unwrap();
+        let stamp = chrono::Utc::now().to_rfc3339();
+        let transcript = [
+            serde_json::json!({"type": "user", "timestamp": stamp,
+                "message": {"role": "user", "content": "fixture"}}),
+            serde_json::json!({"type": "assistant", "timestamp": stamp,
+                "message": {"model": "claude-haiku-5-5", "stop_reason": "end_turn", "content": []}}),
+            serde_json::json!({"type": "cost-state", "timestamp": stamp,
+                "startTime": chrono::Utc::now().timestamp_millis(), "totalCostUSD": 0.0123,
+                "modelUsage": {"claude-haiku-5-5": {"inputTokens": 10, "outputTokens": 20,
+                    "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.0123}},
+                "hasUnknownModelCost": false}),
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat();
+        std::fs::write(project.join("shared-session.jsonl"), transcript).unwrap();
+        for pane in ["local", "substrate"] {
+            let mut hook = event(pane, EventType::Thinking);
+            hook.agent_id = Some(pane.into());
+            hook.session_id = "shared-session".into();
+            hook.cwd = Some("/work/shared".into());
+            tx.send(BroadcastMsg::Event(hook)).unwrap();
+            telemetry.end_run(pane, Some(pane), EndReason::Exited, None);
+        }
+        telemetry.settled().await;
+        let spans = captured(&mut rx);
+        let run = |pane: &str| {
+            spans
+                .iter()
+                .find(|s| {
+                    s.name == SPAN_AGENT_RUN
+                        && attr(s, AttrKey::PaneId) == Some(&AttrValue::Str(pane.into()))
+                })
+                .unwrap_or_else(|| panic!("no run span for {pane}"))
+        };
+        let accounting = |pane, key| attr(run(pane), AttrKey::Accounting(key));
+        for (key, value) in [
+            (AccountingKey::InputTokens, 10),
+            (AccountingKey::OutputTokens, 20),
+        ] {
+            assert_eq!(
+                accounting("local", key),
+                Some(&AttrValue::Int(value)),
+                "the local control must read the matching transcript"
+            );
+        }
+        assert_eq!(
+            accounting("substrate", AccountingKey::InputTokens),
+            None,
+            "a Substrate run attributed tokens from the daemon-local Claude transcript"
+        );
+        assert_eq!(accounting("substrate", AccountingKey::OutputTokens), None);
+        assert_eq!(accounting("substrate", AccountingKey::CostMicroUsd), None);
+        assert_eq!(
+            accounting("substrate", AccountingKey::TokensProvenance),
+            Some(&AttrValue::Str("unavailable".into()))
+        );
+        for model in run("substrate")
+            .events
+            .iter()
+            .filter(|e| e.name == crate::telemetry::accounting::EVENT_MODEL_USAGE)
+        {
+            assert!(
+                model.attributes.iter().all(|a| !matches!(
+                    a.key,
+                    AttrKey::Accounting(
+                        AccountingKey::ResponseModel
+                            | AccountingKey::InputTokens
+                            | AccountingKey::OutputTokens
+                            | AccountingKey::CostMicroUsd
+                    )
+                )),
+                "a Substrate run exported model usage from the daemon-local transcript: {model:?}"
+            );
+        }
+    }
+
+    /// Scenario: Prepare local and Substrate runs with the same cwd as a daemon-local git repository containing instructions and an origin. Only the local control exports that repository's branch, instructions commit and name; the Substrate run leaves those fields unknown.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_substrate_run_never_attributes_daemon_local_git_context() {
+        use crate::agent_link::remote_pty::RemoteLaunch;
+        use crate::agent_link::transport::DirectTransport;
+        use crate::agent_pty::{Placement, SpawnOptions};
+
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let cwd = scratch.path().join("shared-path");
+        std::fs::create_dir(&cwd).unwrap();
+        let git = |args: &[&str]| {
+            let output = crate::git_env::fixture_git(&cwd, scratch.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet", "--initial-branch=daemon-only-branch"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/daemon-only-repo.git",
+        ]);
+        std::fs::write(
+            cwd.join("AGENTS.md"),
+            "Synthetic daemon-local instructions\n",
+        )
+        .unwrap();
+        git(&["add", "AGENTS.md"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let (telemetry, mut rx) = capturing(ProbeSettings::default());
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(scratch.path().join("unused.sock"))),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .in_actor("test-atespace".into(), "test-actor".into());
+        for (pane, placement) in [
+            ("local-git", Placement::Local),
+            ("substrate-git", Placement::Remote(Arc::new(launch))),
+        ] {
+            let mut opts = SpawnOptions {
+                cwd: Some(cwd.to_str().unwrap()),
+                placement,
+                ..Default::default()
+            };
+            super::super::prepare_spawn(
+                Some(Arc::clone(&telemetry)),
+                Some(pane),
+                pane,
+                &mut opts,
+                None,
+            )
+            .unwrap()
+            .commit();
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while telemetry.outstanding_probes() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("git context probes settle");
+        for pane in ["local-git", "substrate-git"] {
+            telemetry.end_run(pane, Some(pane), EndReason::Exited, None);
+        }
+        telemetry.settled().await;
+        let spans = captured(&mut rx);
+        let run = |pane: &str| {
+            spans
+                .iter()
+                .find(|s| {
+                    s.name == SPAN_AGENT_RUN
+                        && attr(s, AttrKey::PaneId) == Some(&AttrValue::Str(pane.into()))
+                })
+                .unwrap_or_else(|| panic!("no run span for {pane}"))
+        };
+        for (key, value) in [
+            (AttrKey::BranchName, "daemon-only-branch".to_string()),
+            (AttrKey::InstructionsCommit, commit),
+            (AttrKey::RepositoryName, "daemon-only-repo".to_string()),
+        ] {
+            assert_eq!(
+                attr(run("local-git"), key),
+                Some(&AttrValue::Str(value)),
+                "the local control must resolve {key:?} from its cwd"
+            );
+            assert_eq!(
+                attr(run("substrate-git"), key),
+                None,
+                "a Substrate run attributed {key:?} from a daemon-local repository at its actor cwd"
+            );
         }
     }
 

@@ -288,6 +288,26 @@ mod unix {
             Ok(TrustedDir { fd })
         }
 
+        /// The directory `name` below, any plain name (a leading dot
+        /// included): made owner-only when missing, opened without following
+        /// a link, and verified to be this user's, any mode (re-audit R3: a
+        /// link planted at its name is refused, not followed).
+        pub(crate) fn subdir_owner_only(&self, name: &OsStr) -> io::Result<Self> {
+            plain(name)?;
+            let c = cstr(name)?;
+            // SAFETY: a live directory descriptor and a valid name.
+            let rc = unsafe { libc::mkdirat(self.fd.as_raw_fd(), c.as_ptr(), 0o700) };
+            if rc < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error);
+                }
+            }
+            let fd = self.open_dir(name)?;
+            verify(fd.as_raw_fd(), &format!("{name:?}"), false)?;
+            Ok(TrustedDir { fd })
+        }
+
         /// A directory below that is about to be removed: opened without
         /// following a link and owned by this user, any mode.
         pub(crate) fn child_for_removal(&self, name: &OsStr) -> io::Result<Self> {

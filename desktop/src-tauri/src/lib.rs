@@ -57,6 +57,7 @@ mod selection_saves;
 mod self_upgrade;
 mod settings;
 mod star_prompt;
+mod substrate;
 mod terminal;
 mod trust_review;
 // PRD #1487 M5: the Upgrade action and the local Replace daemon, on the root
@@ -267,13 +268,17 @@ trait OrchestrationDaemon {
     fn bounds_preparation(&self) -> bool;
 
     /// PRD #1223 M6: start one prepared role with the command its project
-    /// config gives it, on the deck — `DaemonClient::start_prepared_role`,
+    /// config gives it, on the deck — `DaemonClient::start_prepared_role_placed`,
     /// which withholds (`Unsupported`, nothing sent) from a deck that does not
-    /// advertise `prepared-role-command`.
+    /// advertise `prepared-role-command`. PRD #2662 M3: `runs_in` is the
+    /// placement the preparation reported for the role, sent as the start's
+    /// expected one; a Substrate role is refused, with nothing sent, by a deck
+    /// that cannot place roles.
     async fn start_configured_role(
         &self,
         options: StartAgentOptions,
         prep_token: &str,
+        runs_in: dot_agent_deck::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, RoleStartFailure>;
     /// The agent type the deck recorded for `agent_id` at spawn — for a
     /// configured role, the role's resolved type. `None` when it recorded none.
@@ -335,8 +340,9 @@ impl OrchestrationDaemon for DaemonClient {
         &self,
         options: StartAgentOptions,
         prep_token: &str,
+        runs_in: dot_agent_deck::daemon_protocol::RunsIn,
     ) -> Result<GatedQuery<String>, RoleStartFailure> {
-        self.start_prepared_role(options, prep_token)
+        self.start_prepared_role_placed(options, prep_token, runs_in)
             .await
             .map_err(RoleStartFailure::from_client)
     }
@@ -938,9 +944,11 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
         // library's fresh handshake and the start reply — is one bounded
         // operation, so a deck that never answers role N cannot hold roles
         // 1..N-1 running behind it.
-        let (error, uncertain) = match bounded_role_start(
-            daemon.start_configured_role(options, &prepared.token),
-        )
+        let (error, uncertain) = match bounded_role_start(daemon.start_configured_role(
+            options,
+            &prepared.token,
+            role.runs_in,
+        ))
         .await
         {
             Ok(GatedQuery::Answered(agent_id)) => {
@@ -2186,6 +2194,92 @@ async fn fleet_control_answer(
 /// it (`FLEET_CONTROL_UNANSWERED` in `desktop/src/lib/bridge.ts`, whose test
 /// reads this line).
 const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
+
+/// PRD #2662: deck `deck_id`'s Substrate settings, read from its own daemon.
+/// `unsupported` (with the sentence to show) when that daemon does not
+/// advertise `substrate-settings`.
+#[tauri::command]
+async fn substrate_settings(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::settings(&daemon.client).await
+}
+
+/// PRD #2662: set Substrate setting `key` of deck `deck_id` to `value` (empty
+/// clears it) in that deck's daemon, answering the settings afterwards. A
+/// refusal is the daemon's reason, and nothing was written. The webview names
+/// no file: the daemon writes only its own `substrate.toml`.
+#[tauri::command]
+async fn substrate_set(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    key: String,
+    value: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::set(&daemon.client, &key, &value).await
+}
+
+/// PRD #2662 M5a: allow `host` through the network of agent `agent_id` of
+/// deck `deck_id` (bound to the daemon process `incarnation` that listed
+/// it), or of every agent on that deck when `agent_id` is absent. The host
+/// leaves the agents' blocked lists.
+#[tauri::command]
+async fn substrate_allow(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    host: String,
+    agent_id: Option<String>,
+    incarnation: Option<Incarnation>,
+) -> Result<crate::substrate::SubstrateReply<bool>, String> {
+    ensure_main_webview(&webview)?;
+    dot_agent_deck::substrate::egress::validate_pattern(&host).map_err(safe_message)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match agent_id {
+        Some(agent_id) => {
+            validate_agent_id(&agent_id)?;
+            // Bound to the daemon process that listed the agent, as a stop
+            // is: a successor that numbered another agent with this id is
+            // sent nothing.
+            let client = daemon.client.bound_to(incarnation.unwrap_or_default());
+            crate::substrate::allow(&client, &host, Some(&agent_id)).await
+        }
+        None => crate::substrate::allow(&daemon.client, &host, None).await,
+    }
+}
+
+/// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
+#[tauri::command]
+async fn substrate_test(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<crate::substrate::SubstrateReply<crate::substrate::SubstrateReportDto>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::test(&daemon.client).await
+}
 
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon
 /// process `instance_id` (the deck's connection's incarnation), with each
@@ -3494,6 +3588,15 @@ async fn new_agent_options_on(
         (GatedQuery::Answered(options), LastCommandKeeper::Daemon) => options.last_command.clone(),
         _ => state.last_command(&scope.identity()),
     };
+    // PRD #2662 M2: the same question the TUI's form asks.
+    let substrate = match &answer {
+        GatedQuery::Answered(options) => daemon
+            .client
+            .offers_substrate(options)
+            .await
+            .map_err(|error| safe_message(error.to_string()))?,
+        GatedQuery::Unsupported => false,
+    };
     Ok(match answer {
         GatedQuery::Answered(options) => DesktopNewAgentOptions::Deck {
             default_command: options.default_command,
@@ -3508,6 +3611,7 @@ async fn new_agent_options_on(
             authoring_kinds: options.authoring_kinds,
             last_command,
             installed_agents: options.installed_agents,
+            substrate,
         },
         GatedQuery::Unsupported => DesktopNewAgentOptions::Unsupported {
             desktop_agents: desktop_agent_registry(),
@@ -3775,6 +3879,19 @@ async fn desktop_terminal_resize(
 ) -> Result<(), String> {
     ensure_main_webview(&webview)?;
     terminal::resize(&state, &session_id, cols, rows).await
+}
+
+/// PRD #2662 M4: whether this session's terminal is on screen (shown) or
+/// kept attached off screen (warm).
+#[tauri::command]
+async fn desktop_terminal_set_shown(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    session_id: String,
+    shown: bool,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    terminal::set_shown(&state, &session_id, shown).await
 }
 
 #[tauri::command]
@@ -6668,6 +6785,8 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::NoDaemonRunning) => Ok("No daemon was running.".into()),
         Ok(StopOutcome::Stopped { pid }) => Ok(format!("Daemon stopped gracefully (pid {pid}).")),
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
+        // Returned only to an agent in a Substrate actor, never to this app.
+        Ok(StopOutcome::Requested) => Ok("The daemon accepted the stop.".into()),
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }
@@ -6962,6 +7081,8 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
+    /// PRD #2662 M2: where the agent runs; `None` is local.
+    runs_in: Option<dot_agent_deck::daemon_protocol::RunsIn>,
 }
 
 /// What an authoring start aimed at a deck without the `authoring-kind`
@@ -7058,7 +7179,12 @@ async fn start_agent_action(
         rows,
         cols,
         authoring_kind,
+        runs_in,
     } = request;
+    let runs_in = runs_in.unwrap_or_default();
+    if runs_in == dot_agent_deck::daemon_protocol::RunsIn::Substrate && authoring_kind.is_some() {
+        return Err(dot_agent_deck::substrate::placement::NOT_FOR_MODES.to_string());
+    }
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
         cwd.as_deref(),
@@ -7109,7 +7235,14 @@ async fn start_agent_action(
     // dialog — which cannot be closed while a start is in flight (audit F5) —
     // always gets an answer.
     let started = match authoring_kind {
-        None => bounded_plain_start(daemon.client.start_form_agent(options)).await?,
+        None => match bounded_plain_start(daemon.client.start_placed_form_agent(options, runs_in))
+            .await?
+        {
+            GatedQuery::Answered(started) => started,
+            GatedQuery::Unsupported => {
+                return Err(dot_agent_deck::substrate::placement::DAEMON_CANNOT.to_string());
+            }
+        },
         Some(kind) => {
             match bounded_plain_start(daemon.client.start_form_authoring_agent(options, kind))
                 .await?
@@ -7272,6 +7405,18 @@ async fn start_orchestration_on(
     ensure_daemon_can_prepare(daemon.client.cached_capabilities().as_ref())?;
     ensure_one_orchestration_of_that_name(&daemon, &path, &orchestration).await?;
     let launch_client = bind_launch(&daemon.client).await?;
+    // PRD #2662 M3 (re-audit H1): before anything is prepared or started, on
+    // the capabilities the launch's own handshake just read.
+    let capabilities = crate::daemon_bridge::bounded_reply(
+        "the capability handshake",
+        launch_client.capabilities(),
+    )
+    .await?;
+    // PRD #2662 M3 (re-audit H1): refuse before anything is prepared when
+    // this daemon cannot say where the roles run (`substrate/placement/009`).
+    if let Some(why) = dot_agent_deck::daemon_client::launch_placement_refusal(&capabilities) {
+        return Err(why.to_string().into());
+    }
     let prepared = prepare_orchestration_launch(
         &launch_client,
         &orchestration,
@@ -8104,6 +8249,7 @@ async fn desktop_run_action(
             rows,
             cols,
             authoring_kind,
+            runs_in,
         } => {
             let started = start_agent_action(
                 &state,
@@ -8115,6 +8261,7 @@ async fn desktop_run_action(
                     rows,
                     cols,
                     authoring_kind,
+                    runs_in,
                 },
             )
             .await?;
@@ -8678,6 +8825,10 @@ pub fn run() {
             cancel_typed_press,
             typed_press_status,
             interrupted_work_list,
+            substrate_settings,
+            substrate_set,
+            substrate_allow,
+            substrate_test,
             interrupted_work_show,
             interrupted_work_reclaim,
             interrupted_work_dismiss,
@@ -8691,6 +8842,7 @@ pub fn run() {
             desktop_terminal_attach,
             desktop_terminal_write,
             desktop_terminal_resize,
+            desktop_terminal_set_shown,
             desktop_terminal_detach,
             desktop_features,
             desktop_get_settings,
@@ -11783,6 +11935,7 @@ mod tests {
             &self,
             options: StartAgentOptions,
             prep_token: &str,
+            _runs_in: dot_agent_deck::daemon_protocol::RunsIn,
         ) -> Result<GatedQuery<String>, RoleStartFailure> {
             if self.configured_unsupported.load(Ordering::SeqCst) {
                 return Ok(GatedQuery::Unsupported);
@@ -11868,6 +12021,7 @@ mod tests {
         ProjectRole {
             name: name.into(),
             start,
+            runs_in: Default::default(),
         }
     }
 
@@ -13009,17 +13163,27 @@ command = "configured-planner"
         let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted deck");
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
             .expect("restate 0o600 on the socket inode");
-        // Each call opens its own short-lived connection, and
-        // `start_prepared_role` re-handshakes before every start — so the
-        // script is: hello, the start that is dropped, hello, the start that is
-        // refused.
+        // `start_prepared_role` re-handshakes before every start, and sends
+        // the start on the hello's own connection when the hello asked to keep
+        // it open (`hello-follow-on`, which this deck advertises, so it honours
+        // it as the daemon does: PRD #2662 M3, review NN1). So the script is:
+        // hello, the start that is dropped, hello, the start that is refused.
         let deck = tokio::spawn(async move {
             let mut answered_starts = 0usize;
+            let mut kept: Option<(
+                tokio::net::unix::OwnedReadHalf,
+                tokio::net::unix::OwnedWriteHalf,
+            )> = None;
             loop {
-                let Ok((stream, _peer)) = listener.accept().await else {
-                    return;
+                let (mut reader, mut writer) = match kept.take() {
+                    Some(halves) => halves,
+                    None => {
+                        let Ok((stream, _peer)) = listener.accept().await else {
+                            return;
+                        };
+                        stream.into_split()
+                    }
                 };
-                let (mut reader, mut writer) = stream.into_split();
                 let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
                     continue;
                 };
@@ -13035,6 +13199,9 @@ command = "configured-planner"
                     );
                     let encoded = serde_json::to_vec(&reply).expect("serialize the hello");
                     let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
+                    if request["follow_on"] == true {
+                        kept = Some((reader, writer));
+                    }
                     continue;
                 }
                 answered_starts += 1;
@@ -13063,14 +13230,22 @@ command = "configured-planner"
             seed: None,
         };
 
-        let dropped =
-            OrchestrationDaemon::start_configured_role(&client, options(), "prep-token-1")
-                .await
-                .expect_err("a dropped connection is a failed start");
-        let answered =
-            OrchestrationDaemon::start_configured_role(&client, options(), "prep-token-1")
-                .await
-                .expect_err("the deck refused this one");
+        let dropped = OrchestrationDaemon::start_configured_role(
+            &client,
+            options(),
+            "prep-token-1",
+            Default::default(),
+        )
+        .await
+        .expect_err("a dropped connection is a failed start");
+        let answered = OrchestrationDaemon::start_configured_role(
+            &client,
+            options(),
+            "prep-token-1",
+            Default::default(),
+        )
+        .await
+        .expect_err("the deck refused this one");
         deck.abort();
 
         assert!(

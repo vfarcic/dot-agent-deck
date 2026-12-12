@@ -105,6 +105,7 @@ fn spawn_daemon_at_build_omitting_running_agents(build_id: &str) -> DaemonProc {
 fn start_live_agent(daemon: &DaemonProc) {
     let resp = daemon
         .send_attach_request(&AttachRequest::StartAgent {
+            runs_in: None,
             command: Some("sh -c 'sleep 600'".into()),
             cwd: None,
             rows: 24,

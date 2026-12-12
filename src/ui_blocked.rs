@@ -1,0 +1,648 @@
+//! PRD #2662 M5a: the blocked hosts of the selected Substrate agent, opened
+//! by the `blocked_hosts` key (default `b`): each host its network refused,
+//! how many times and when last, and the allows. The desktop's list offers
+//! the same allows with the same words (CLAUDE.md rule 22).
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use super::*;
+use crate::agent_pty::BlockedView;
+use crate::daemon_client::{ClientError, GatedQuery};
+use crate::daemon_protocol::AllowScope;
+
+/// How long an allow may take: the daemon rewrites the agent's policy in the
+/// cluster, and for the deck every running agent's.
+const ALLOW_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The words of the two allows, as both clients show them.
+pub const ALLOW_AGENT: &str = "Allow for this agent";
+pub const ALLOW_DECK: &str = "Allow on this deck";
+
+/// What the list says about the role allow, which is an edit of the
+/// project's file rather than a press.
+pub const ROLE_HINT: &str =
+    "To allow it for the role, add it to the role's network in .dot-agent-deck.toml.";
+
+/// What an allow pressed with no host chosen says.
+pub const CHOOSE_FIRST: &str = "Choose a site first.";
+
+/// What a key or a click asks of the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Up,
+    Down,
+    AllowAgent,
+    AllowDeck,
+    Close,
+}
+
+/// The list's state while it is open.
+pub(super) struct BlockedDialog {
+    pub(super) pane_id: String,
+    pub(super) agent_id: String,
+    pub(super) hosts: Vec<BlockedView>,
+    /// Audit A12-1, A12-2: what the deck could not put in force for the
+    /// agent's network ([`crate::agent_pty::PlacementView::network_note`]).
+    pub(super) note: Option<String>,
+    /// The host chosen, by name (Qodo 4896924963): the list is sorted by the
+    /// latest refusal, so a row's number names another host from one frame to
+    /// the next. `None` when nothing is chosen.
+    pub(super) selected: Option<String>,
+    /// What the last allow ended with, or that one is under way; `true`
+    /// for a failure.
+    pub(super) status: Option<(String, bool)>,
+    pub(super) busy: bool,
+    pub(super) link: Option<crate::embedded_pane::DaemonLink>,
+    tx: mpsc::Sender<(String, AllowScope, Result<(), String>)>,
+    rx: mpsc::Receiver<(String, AllowScope, Result<(), String>)>,
+}
+
+impl BlockedDialog {
+    /// The chosen host's row, while the list still has it.
+    fn row(&self) -> Option<usize> {
+        let chosen = self.selected.as_deref()?;
+        self.hosts.iter().position(|h| h.host == chosen)
+    }
+
+    /// Drop a choice the list no longer has: the next allow asks for a new
+    /// one rather than taking the row that moved up.
+    fn settle_choice(&mut self) {
+        if self.row().is_none() {
+            self.selected = None;
+        }
+    }
+}
+
+/// Open the list for `pane_id`'s agent, when it runs in Substrate.
+pub(super) fn open(ui: &mut UiState, snapshot: &AppState, pane_id: &str) -> bool {
+    let Some((agent_id, placement)) = snapshot.pane_placements.get(pane_id) else {
+        return false;
+    };
+    let (tx, rx) = mpsc::channel();
+    let hosts = placement.blocked.clone().unwrap_or_default();
+    ui.blocked = Some(BlockedDialog {
+        pane_id: pane_id.to_string(),
+        agent_id: agent_id.clone(),
+        selected: hosts.first().map(|h| h.host.clone()),
+        hosts,
+        note: placement.network_note.clone(),
+        status: None,
+        busy: false,
+        link: ui.substrate.link.clone(),
+        tx,
+        rx,
+    });
+    ui.mode = UiMode::BlockedHosts;
+    true
+}
+
+/// Keep the list in step with the agent's placement, and apply the answers
+/// that arrived since the last frame.
+pub(super) fn drain(ui: &mut UiState, snapshot: &AppState) {
+    let Some(dialog) = ui.blocked.as_mut() else {
+        return;
+    };
+    if let Some((agent_id, placement)) = snapshot.pane_placements.get(&dialog.pane_id) {
+        // Review R11-8: a pane restarted while the list is open runs a new
+        // agent; an allow goes to the agent the pane runs now.
+        if dialog.agent_id != *agent_id {
+            dialog.agent_id.clone_from(agent_id);
+            dialog.selected = None;
+        }
+        dialog.hosts = placement.blocked.clone().unwrap_or_default();
+        dialog.note.clone_from(&placement.network_note);
+        dialog.settle_choice();
+    }
+    while let Ok((host, scope, result)) = dialog.rx.try_recv() {
+        dialog.busy = false;
+        dialog.status = Some(match result {
+            Ok(()) => {
+                dialog.hosts.retain(|h| {
+                    !crate::substrate::egress::allowed_by(std::slice::from_ref(&host), &h.host)
+                });
+                dialog.settle_choice();
+                (allowed_words(&host, scope), false)
+            }
+            Err(why) => (refused_words(&host, &why), true),
+        });
+    }
+}
+
+/// The sentence after a successful allow.
+pub fn allowed_words(host: &str, scope: AllowScope) -> String {
+    match scope {
+        AllowScope::Agent => format!("{host} is allowed for this agent."),
+        AllowScope::Deck => format!("{host} is allowed on this deck."),
+    }
+}
+
+/// The sentence after an allow that did not simply succeed. The deck's own
+/// sentence about the host stands alone: it may say the host is still being
+/// allowed, or was added to the deck's network and missed an agent, which "was
+/// not allowed" would contradict.
+pub fn refused_words(host: &str, why: &str) -> String {
+    if why
+        .strip_prefix(host)
+        .is_some_and(|rest| rest.starts_with(' '))
+    {
+        why.to_string()
+    } else {
+        format!("{host} was not allowed: {why}")
+    }
+}
+
+pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        open_quit_confirm(ui, false);
+        return Action::Continue;
+    }
+    let press = match key.code {
+        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('b') => Press::Close,
+        KeyCode::Down | KeyCode::Char('j') => Press::Down,
+        KeyCode::Up | KeyCode::Char('k') => Press::Up,
+        KeyCode::Char('a') => Press::AllowAgent,
+        KeyCode::Char('d') => Press::AllowDeck,
+        _ => return Action::Continue,
+    };
+    Action::Blocked(press)
+}
+
+/// Do what `press` asks.
+pub(super) fn press(ui: &mut UiState, press: Press) {
+    let Some(dialog) = ui.blocked.as_mut() else {
+        return;
+    };
+    let scope = match press {
+        Press::Up => {
+            let row = dialog.row().map_or(0, |row| row.saturating_sub(1));
+            dialog.selected = dialog.hosts.get(row).map(|h| h.host.clone());
+            return;
+        }
+        Press::Down => {
+            let row = dialog.row().map_or(0, |row| row + 1);
+            let row = row.min(dialog.hosts.len().saturating_sub(1));
+            dialog.selected = dialog.hosts.get(row).map(|h| h.host.clone());
+            return;
+        }
+        Press::Close => {
+            ui.blocked = None;
+            if ui.mode == UiMode::BlockedHosts {
+                ui.mode = UiMode::Normal;
+            }
+            return;
+        }
+        Press::AllowAgent => AllowScope::Agent,
+        Press::AllowDeck => AllowScope::Deck,
+    };
+    if dialog.busy {
+        return;
+    }
+    let Some(host) = dialog.row().map(|row| dialog.hosts[row].host.clone()) else {
+        if !dialog.hosts.is_empty() {
+            dialog.status = Some((CHOOSE_FIRST.to_string(), true));
+        }
+        return;
+    };
+    let Some(link) = dialog.link.clone() else {
+        dialog.status = Some(("this TUI is not attached to a deck".to_string(), true));
+        return;
+    };
+    dialog.busy = true;
+    dialog.status = Some((format!("Allowing {host}…"), false));
+    let tx = dialog.tx.clone();
+    let agent = dialog.agent_id.clone();
+    link.runtime.spawn(async move {
+        let id = (scope == AllowScope::Agent).then_some(agent.as_str());
+        let result = match tokio::time::timeout(
+            ALLOW_TIMEOUT,
+            link.client.allow_substrate_host(id, &host, scope),
+        )
+        .await
+        {
+            Ok(Ok(GatedQuery::Answered(_))) => Ok(()),
+            Ok(Ok(GatedQuery::Unsupported)) => {
+                Err("This deck's daemon cannot allow hosts: it is older than this TUI. Restart it on this version (dot-agent-deck daemon restart), then try again.".to_string())
+            }
+            Ok(Err(ClientError::Server(why))) => Err(why),
+            Ok(Err(other)) => Err(other.to_string()),
+            Err(_) => Err("the deck did not answer in time".to_string()),
+        };
+        let _ = tx.send((host, scope, result));
+    });
+}
+
+/// How long ago `last` (Unix seconds) was, in a few characters.
+pub fn ago(last: u64, now: u64) -> String {
+    let secs = now.saturating_sub(last);
+    match secs {
+        0..=59 => format!("{secs}s ago"),
+        60..=3599 => format!("{}m ago", secs / 60),
+        3600..=86_399 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+/// `text` in lines of at most `width` characters, broken between words (a
+/// longer word gets a line of its own).
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The list's body, as text rows; the network note and the role hint are
+/// wrapped to `width`, the popup's text width (audit A13-6).
+pub(super) fn body(dialog: &BlockedDialog, now: u64, width: usize) -> Vec<(String, bool)> {
+    let mut rows = Vec::new();
+    if let Some(note) = &dialog.note {
+        rows.extend(wrap(note, width).into_iter().map(|line| (line, false)));
+        rows.push((String::new(), false));
+    }
+    if dialog.hosts.is_empty() {
+        rows.push((
+            "Nothing this agent looked up was blocked.".to_string(),
+            false,
+        ));
+    }
+    let chosen = dialog.row();
+    for (i, host) in dialog.hosts.iter().enumerate() {
+        let times = if host.count == 1 {
+            "1 time".to_string()
+        } else {
+            format!("{} times", host.count)
+        };
+        rows.push((
+            format!(
+                "{} {}  {times}, last {}",
+                if Some(i) == chosen { ">" } else { " " },
+                host.host,
+                ago(host.last, now)
+            ),
+            Some(i) == chosen,
+        ));
+    }
+    rows.push((String::new(), false));
+    rows.extend(wrap(ROLE_HINT, width).into_iter().map(|line| (line, false)));
+    rows
+}
+
+pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> Vec<(Action, Rect)> {
+    let popup_width = 76u16.min(area.width.saturating_sub(2));
+    let width = usize::from(popup_width.saturating_sub(4));
+    let body = body(dialog, crate::agent_link::frame::unix_now(), width);
+    // Wrapped like the note, so a refusal's reason is read whole.
+    let status: Vec<(String, bool)> = dialog
+        .status
+        .iter()
+        .flat_map(|(status, failed)| {
+            std::iter::once(String::new())
+                .chain(wrap(status, width))
+                .map(|line| (line, *failed))
+        })
+        .collect();
+    let popup_height =
+        (body.len() + status.len() + 2 + 2).min(usize::from(area.height.saturating_sub(2))) as u16;
+    let x = (area.width.saturating_sub(popup_width)) / 2;
+    let y = (area.height.saturating_sub(popup_height)) / 2;
+    let popup_area = Rect::new(x, y, popup_width, popup_height);
+    frame.render_widget(Clear, popup_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Blocked hosts ")
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(popup_area);
+    frame.render_widget(block, popup_area);
+    let mut lines: Vec<Line> = body
+        .into_iter()
+        .map(|(text, selected)| {
+            let text = truncate_with_ellipsis(&format!(" {text}"), width + 1);
+            if selected {
+                Line::styled(text, text_primary().add_modifier(Modifier::BOLD))
+            } else {
+                Line::styled(text, text_primary())
+            }
+        })
+        .collect();
+    for (status, failed) in status {
+        let style = if failed {
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked))
+        } else {
+            text_primary()
+        };
+        lines.push(Line::styled(
+            truncate_with_ellipsis(&format!(" {status}"), width + 1),
+            style,
+        ));
+    }
+    let body_height = inner.height.saturating_sub(2);
+    frame.render_widget(
+        Paragraph::new(lines),
+        Rect::new(inner.x, inner.y, inner.width, body_height),
+    );
+    let can_allow = dialog.row().is_some() && !dialog.busy;
+    let buttons = [
+        Button::new(
+            ALLOW_AGENT,
+            "a",
+            Action::Blocked(Press::AllowAgent),
+            can_allow,
+        ),
+        Button::new(
+            ALLOW_DECK,
+            "d",
+            Action::Blocked(Press::AllowDeck),
+            can_allow,
+        ),
+        Button::new("Close", "Esc", Action::Blocked(Press::Close), true),
+    ];
+    let row = Rect {
+        x: inner.x,
+        y: inner.y + inner.height.saturating_sub(1),
+        width: inner.width,
+        height: 1,
+    };
+    render_modal_button_row(frame, &buttons, row, 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placement(hosts: &[&str]) -> crate::agent_pty::PlacementView {
+        crate::agent_pty::PlacementView {
+            runs_in: crate::daemon_protocol::RunsIn::Substrate,
+            atespace: None,
+            actor: None,
+            link: crate::agent_pty::LinkView::Connected,
+            wake_error: None,
+            blocked: Some(
+                hosts
+                    .iter()
+                    .map(|h| BlockedView {
+                        host: (*h).to_string(),
+                        count: 1,
+                        last: 0,
+                    })
+                    .collect(),
+            ),
+            network_note: None,
+        }
+    }
+
+    /// Scenario: the Blocked hosts list is open for a Substrate pane when the pane restarts and runs a new agent (PRD #2662 M5a, review R11-8). The list follows the pane: it shows the new agent's blocked hosts, and an allow pressed now goes to the new agent rather than the one that ended.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_the_open_list_follows_its_pane_to_a_restarted_agent() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements
+            .insert("p".into(), ("1".into(), placement(&["pypi.org"])));
+        assert!(open(&mut ui, &app, "p"));
+        app.pane_placements
+            .insert("p".into(), ("2".into(), placement(&["docs.rs"])));
+        drain(&mut ui, &app);
+        let dialog = ui.blocked.as_ref().expect("still open");
+        assert_eq!(dialog.agent_id, "2");
+        assert_eq!(dialog.hosts[0].host, "docs.rs");
+    }
+
+    /// Scenario: a Substrate agent whose network the deck could not update has no blocked host (PRD #2662 M5a, audit A12-1). Its card's line reads `Network not updated`; opening its Blocked hosts list shows the deck's sentence, wrapped to the list, above "Nothing this agent looked up was blocked."; with a blocked host too, the card names the host and then the note.
+    #[spec::spec("substrate/net/005")]
+    #[test]
+    fn net_005_the_list_says_why_the_agents_network_was_not_updated() {
+        let note = "The deck's network changed (change 3) and this agent's network was not \
+                    updated (the agent's network names 257 hosts). The deck tries again at its \
+                    next network change.";
+        let mut noted = placement(&[]);
+        noted.network_note = Some(note.to_string());
+        assert_eq!(noted.blocked_line().as_deref(), Some("Network not updated"));
+        let mut both = placement(&["pypi.org"]);
+        both.network_note = Some(note.to_string());
+        assert_eq!(
+            both.blocked_line().as_deref(),
+            Some("Blocked: pypi.org · network not updated")
+        );
+
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements.insert("p".into(), ("1".into(), noted));
+        assert!(open(&mut ui, &app, "p"));
+        let dialog = ui.blocked.as_ref().expect("open");
+        let backend = ratatui::backend::TestBackend::new(90, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, frame.area(), dialog);
+            })
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(90)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let flat = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("The deck's network changed (change 3) and this agent's network was not"),
+            "{screen}"
+        );
+        assert!(flat.contains("next network change."), "{screen}");
+        assert!(
+            flat.contains("Nothing this agent looked up was blocked."),
+            "{screen}"
+        );
+        assert!(
+            flat.contains("updated (the agent's network names 257 hosts)"),
+            "the note is wrapped, not cut: {screen}"
+        );
+    }
+
+    /// Scenario: an allow in the Blocked hosts list is refused because the agent's list is full, then one answers that the host is still being allowed (PRD #2662 M5a). Each answer is shown whole, wrapped to the list, above the buttons; the refusal says the host was not allowed and why, and the deck's own sentence about the host is shown as it is, without "was not allowed" before it.
+    #[spec::spec("substrate/net/005")]
+    #[test]
+    fn net_005_an_allows_answer_is_shown_whole() {
+        let full = "the agent's network names 257 hosts, more than the 256 Substrate takes in one \
+                    policy; shorten network.allow or the role's network";
+        let still = "docs.rs is still being allowed for agent 2: it is starting, or another change \
+                     to its network is being written, and the allow goes on once that is done.";
+        for (why, want) in [
+            (full, format!("docs.rs was not allowed: {full}")),
+            (still, still.to_string()),
+        ] {
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            let mut app = AppState::default();
+            app.pane_placements
+                .insert("p".into(), ("2".into(), placement(&["docs.rs"])));
+            assert!(open(&mut ui, &app, "p"));
+            let dialog = ui.blocked.as_ref().expect("open");
+            dialog
+                .tx
+                .send(("docs.rs".into(), AllowScope::Agent, Err(why.into())))
+                .unwrap();
+            drain(&mut ui, &app);
+            let dialog = ui.blocked.as_ref().expect("open");
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render(frame, frame.area(), dialog);
+                })
+                .unwrap();
+            let rows: Vec<String> = terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(90)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect();
+            let screen = rows.join("\n");
+            let flat = rows
+                .iter()
+                .map(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains(&want), "shown whole: {screen}");
+            assert_eq!(
+                flat.matches("was not allowed").count(),
+                want.matches("was not allowed").count(),
+                "{screen}"
+            );
+            assert!(flat.contains("[Close Esc]"), "{screen}");
+        }
+    }
+
+    /// Scenario: the same agent's Blocked hosts list is opened in a terminal 60 columns wide, narrower than the list at its widest (PRD #2662 M5a, audit A13-6). Every word of the deck's sentence is shown, wrapped to the narrower list, and no line of it is cut short.
+    #[spec::spec("substrate/net/005")]
+    #[test]
+    fn net_005_the_note_wraps_to_a_narrow_terminal() {
+        let note = "The deck's network changed (change 3) and this agent's network was not \
+                    updated (the agent's network names 257 hosts, more than the 256 Substrate \
+                    takes). The deck tries again at its next network change, the next agent \
+                    start and this agent's restart; allow a host for this agent to reach it now.";
+        let mut noted = placement(&[]);
+        noted.network_note = Some(note.to_string());
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements.insert("p".into(), ("1".into(), noted));
+        assert!(open(&mut ui, &app, "p"));
+        let dialog = ui.blocked.as_ref().expect("open");
+        let backend = ratatui::backend::TestBackend::new(60, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, frame.area(), dialog);
+            })
+            .unwrap();
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(60)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect();
+        let screen = rows.join("\n");
+        assert!(!screen.contains('…'), "no line is cut short: {screen}");
+        let flat = rows
+            .iter()
+            .map(|row| row.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(note),
+            "every word is shown, in order: {screen}"
+        );
+    }
+
+    fn placed_at(hosts: &[(&str, u64)]) -> crate::agent_pty::PlacementView {
+        let mut view = placement(&[]);
+        view.blocked = Some(
+            hosts
+                .iter()
+                .map(|(host, last)| BlockedView {
+                    host: (*host).to_string(),
+                    count: 1,
+                    last: *last,
+                })
+                .collect(),
+        );
+        view
+    }
+
+    /// The row the list marks as chosen, if any.
+    fn marked(ui: &UiState) -> Option<String> {
+        let dialog = ui.blocked.as_ref().expect("open");
+        body(dialog, 100, 70)
+            .into_iter()
+            .find(|(_, selected)| *selected)
+            .map(|(row, _)| row)
+    }
+
+    /// Scenario: the Blocked hosts list is open with docs.rs chosen when the agent looks up evil.example.com, which the deck lists first (Qodo 4896924963). docs.rs stays the chosen row, so the next allow is for it. When docs.rs leaves the list, no row is chosen and an allow says to choose one first rather than taking the row that moved up; choosing again works. A list that follows its pane to a restarted agent starts with nothing chosen.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_the_choice_is_a_host_not_a_row() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        let mut show = |ui: &mut UiState, agent: &str, hosts: &[(&str, u64)]| {
+            app.pane_placements
+                .insert("p".into(), (agent.into(), placed_at(hosts)));
+            if ui.blocked.is_none() {
+                assert!(open(ui, &app, "p"));
+            }
+            drain(ui, &app);
+        };
+        show(&mut ui, "1", &[("docs.rs", 20), ("pypi.org", 10)]);
+        assert!(marked(&ui).unwrap().contains("docs.rs"));
+        show(
+            &mut ui,
+            "1",
+            &[("evil.example.com", 30), ("docs.rs", 20), ("pypi.org", 10)],
+        );
+        assert!(
+            marked(&ui).unwrap().contains("docs.rs"),
+            "{:?}",
+            marked(&ui)
+        );
+
+        show(&mut ui, "1", &[("evil.example.com", 30), ("pypi.org", 10)]);
+        assert_eq!(
+            marked(&ui),
+            None,
+            "the choice is not handed to another host"
+        );
+        press(&mut ui, Press::AllowDeck);
+        let dialog = ui.blocked.as_ref().expect("open");
+        assert!(!dialog.busy);
+        assert_eq!(dialog.status, Some((CHOOSE_FIRST.to_string(), true)));
+        press(&mut ui, Press::Down);
+        assert!(marked(&ui).unwrap().contains("evil.example.com"));
+        press(&mut ui, Press::Down);
+        assert!(marked(&ui).unwrap().contains("pypi.org"));
+        press(&mut ui, Press::Up);
+        assert!(marked(&ui).unwrap().contains("evil.example.com"));
+
+        show(&mut ui, "2", &[("evil.example.com", 30)]);
+        assert_eq!(
+            marked(&ui),
+            None,
+            "another agent's choice is not carried over"
+        );
+    }
+}

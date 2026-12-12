@@ -599,7 +599,11 @@ function armLapse(proc: InboxProcess, keys: string[]): void {
 	if (due === undefined) {
 		return;
 	}
-	const delay = Math.max(0, Math.ceil(due - performance.now()));
+	// At least 1 ms, as Node's own `setTimeout` clamps it: a lapse that reads
+	// due now while the approval still reads fresh (the two subtract the
+	// clock differently, so rounding can split them) is looked at again once
+	// the clock moved, never re-armed at the same instant.
+	const delay = Math.max(1, Math.ceil(due - performance.now()));
 	if (delay >= INBOX_UNSEEN_RECHECK_MS) {
 		return;
 	}

@@ -2,7 +2,9 @@ import { Children, cloneElement, createContext, isValidElement, useCallback, use
 import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
-import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
+import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget, type BlockedHostTarget } from "../types";
+import { BlockedHostsDialog, refusedWords } from "./BlockedHostsDialog";
+import type { CardBlocked } from "./AgentCard";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
@@ -92,6 +94,10 @@ export type OverviewAgent = Pick<
   | "savedTaskHeld"
   /* PRD #1790 PR C — the row says the agent will not come back after a restart. */
   | "restoreWarning"
+  /* PRD #2662 M2 — the row's Substrate badge. */
+  | "placement"
+  /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
+  | "blockedHosts" | "blockedLine"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -148,6 +154,9 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(projectConfigExists !== undefined ? { projectConfigExists } : {}),
     ...(agent.savedTaskHeld ? { savedTaskHeld: true } : {}),
     ...(agent.restoreWarning ? { restoreWarning: agent.restoreWarning } : {}),
+    ...(agent.placement ? { placement: agent.placement } : {}),
+    ...(agent.blockedHosts ? { blockedHosts: agent.blockedHosts } : {}),
+    ...(agent.blockedLine ? { blockedLine: agent.blockedLine } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -808,6 +817,14 @@ interface SavedTaskControls {
 /** What a row says of its agent that Send saved task reads. */
 type SavedTaskRow = Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld" | "incarnation">;
 const SavedTaskContext = createContext<SavedTaskControls | undefined>(undefined);
+
+/** PRD #2662 M5a — what a row's Blocked line opens: the agent's blocked hosts list. */
+const BlockedHostsContext = createContext<Pick<VoiceActionContext, "openBlockedHosts"> | undefined>(undefined);
+
+/** PRD #2662 M5a — what voice says when no agent on screen has a blocked host, or several do. */
+export const BLOCKED_NONE = "No agent on screen has a blocked host.";
+export const BLOCKED_SEVERAL = "More than one agent has a blocked hosts list to show: say which agent.";
+export const BLOCKED_COVERED = "Close the dialog that is open first.";
 
 /**
  * PR #1451 round 3, change 3 — the number each row shows while voice is on,
@@ -1625,6 +1642,74 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       return SAVED_TASK_FAILED;
     });
   }, [runtime.fleet, runtime.sendSavedTask, savedTaskTarget, savedTasks]);
+  /* PRD #2662 M5a — the blocked hosts list: which agent's is open, and what
+     its last allow came to. */
+  const [blockedOpen, setBlockedOpen] = useState<BlockedHostTarget>(); // voice-registry-exempt: which agent's blocked hosts list is open, set by `openBlockedHosts` and `allowBlockedHost`
+  const [blockedStatus, setBlockedStatus] = useState<{ text: string; failed: boolean; pending?: boolean }>(); // voice-registry-exempt: what the list's last allow came to, reporting a press
+  /* Review R11-3: an agent is found by the deck its row names (`daemonId`, the
+     key the row and the card pass) and, where the target names one, by its
+     daemon process, so a restarted deck's agent under the same id is not it. */
+  const blockedAgent = useCallback((target: Pick<BlockedHostTarget, "deckId" | "agentId" | "incarnation">) => runtime.fleet
+    .flatMap((deck) => deck.agents)
+    .find((one) => one.daemonId === target.deckId && one.id === target.agentId && sameProcess(one.incarnation, target.incarnation)), [runtime.fleet]);
+  const openBlockedHosts = useCallback((target: BlockedHostTarget) => {
+    setBlockedStatus(undefined);
+    setBlockedOpen(target);
+  }, []);
+  const allowHost = useCallback((target: BlockedHostTarget & { host: string }, deck: boolean): string | undefined | Promise<string | undefined> => {
+    const allow = runtime.allowSubstrateHost;
+    if (!allow) return "This deck cannot allow hosts.";
+    setBlockedStatus({ text: `Allowing ${target.host}…`, failed: false, pending: true });
+    /* The answer is the whole sentence: `reportRefused` puts it in the list
+       again after Allow for this agent. */
+    const refusedWith = (why: string) => {
+      const text = refusedWords(target.host, why);
+      setBlockedStatus({ text, failed: true });
+      return text;
+    };
+    return allow(target, deck).then((refused) => {
+      if (refused !== undefined) return refusedWith(refused);
+      setBlockedStatus({ text: deck ? `${target.host} is allowed on this deck.` : `${target.host} is allowed for this agent.`, failed: false });
+      return undefined;
+    }, (error: unknown) => refusedWith(error instanceof Error ? error.message : String(error)));
+  }, [runtime.allowSubstrateHost]);
+  /* Qodo 4896924964: the agents a person can see on the dashboard, read when
+     voice asks ({@link agentsOnScreen} below writes it after each render). */
+  const onScreen = useRef<ReadonlySet<string>>(new Set());
+  const allowBlockedHost = useCallback((target?: Partial<BlockedHostTarget>): string | undefined | Promise<string | undefined> => {
+    /* Audit A13-5: an agent whose network the deck could not update has a
+       list to show even with no blocked host, and voice opens it. */
+    const withHosts = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => (one.blockedHosts?.length ?? 0) > 0 || Boolean(one.networkNote)).map((one) => ({ deckId: one.daemonId, agent: one })));
+    /* Review R11-3: a spoken command with no deck resolved names it `""`, which
+       is no deck; a target naming a daemon process matches only that process's
+       agent, and the allow is bound to the process the target named. */
+    const named = target?.agentId ? withHosts.find((one) => one.agent.id === target.agentId && (!target.deckId || one.deckId === target.deckId) && sameProcess(one.agent.incarnation, target.incarnation)) : undefined;
+    /* Qodo 4896924964: an allow that names no agent is for the one whose list
+       is open, or else the only one on screen with a list to show: an agent the
+       filter or Needs you only hides is never allowed anything unnamed. */
+    const open = blockedOpen && withHosts.find((one) => one.agent.id === blockedOpen.agentId && one.deckId === blockedOpen.deckId && sameProcess(one.agent.incarnation, blockedOpen.incarnation));
+    const seen = blockedOpen ? (open ? [open] : []) : withHosts.filter((one) => onScreen.current.has(deckAgentKey(one.deckId, one.agent.id)));
+    const picked = named ?? (target?.agentId ? undefined : seen.length === 1 ? seen[0] : undefined);
+    if (!picked) return target?.agentId ? BLOCKED_NONE : seen.length > 1 ? BLOCKED_SEVERAL : BLOCKED_NONE;
+    const incarnation = target?.incarnation ?? picked.agent.incarnation;
+    const agentTarget: BlockedHostTarget = { deckId: picked.deckId, agentId: picked.agent.id, ...(incarnation ? { incarnation } : {}) };
+    const hosts = picked.agent.blockedHosts ?? [];
+    const host = target?.host ?? (hosts.length === 1 ? hosts[0].host : undefined);
+    /* Host names are not dictated: with several, the list opens to pick one;
+       with none, it opens to say why the agent's network was not updated. */
+    if (host === undefined) {
+      openBlockedHosts(agentTarget);
+      return undefined;
+    }
+    return allowHost({ ...agentTarget, host }, false);
+  }, [allowHost, blockedOpen, openBlockedHosts, runtime.fleet]);
+  const blockedVoice = useMemo(() => ({
+    allowBlockedHost,
+    allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => allowHost(target, true),
+    closeBlockedHosts: () => { setBlockedOpen(undefined); setBlockedStatus(undefined); },
+    reportRefused: (refused: string) => setBlockedStatus({ text: refused, failed: true }),
+  }), [allowBlockedHost, allowHost]);
+  const blockedRowContext = useMemo(() => ({ openBlockedHosts }), [openBlockedHosts]);
   const savedTaskControls = useMemo<SavedTaskControls>(() => ({
     target: savedTaskTarget,
     state: (agent) => {
@@ -1808,6 +1893,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       chooseNewAgentType: (target: VoiceDispatchTarget) => fill((slot) => slot.chooseNewAgentType(target)),
       nameNewAgent: (target: VoiceDispatchTarget) => fill((slot) => slot.nameNewAgent(target)),
       setNewAgentCommand: (target: VoiceDispatchTarget) => fill((slot) => slot.setNewAgentCommand(target)),
+      runNewAgentInSubstrate: (target: VoiceDispatchTarget) => fill((slot) => slot.runNewAgentInSubstrate(target)),
+      runNewAgentLocally: (target: VoiceDispatchTarget) => fill((slot) => slot.runNewAgentLocally(target)),
       /* #1263 and #1247 — callable whenever the dialog is open, so a slot that
          has gone during the round trip means the dialog closed, not that the
          form has no deck. The slot is tested, not the call's answer: a
@@ -1855,6 +1942,14 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
          worked out before a stop or upgrade confirmation opened sends
          nothing behind it. */
       ...(runtime.sendSavedTask && !newAgent ? { sendSavedTask: (target?: SavedTaskTarget) => (modalOtherThanVoiceChoiceOpen() ? SAVED_TASK_COVERED : sendSavedTask(target)) } : {}),
+      /* PRD #2662 M5a — the blocked hosts list and the allow for one agent,
+         while the runtime offers allows; the list's close only while it is
+         open. Refused under another dialog, as Send saved task is. */
+      ...(runtime.allowSubstrateHost && !newAgent ? {
+        openBlockedHosts,
+        allowBlockedHost: (target?: Partial<BlockedHostTarget>) => (modalOtherThanVoiceChoiceOpen() && blockedOpen === undefined ? BLOCKED_COVERED : allowBlockedHost(target)),
+      } : {}),
+      ...(blockedOpen !== undefined ? { closeBlockedHosts: blockedVoice.closeBlockedHosts } : {}),
       /* PRD #2374 — the cards' members, only while the runtime offers cards;
          `closeCardReview` only while a review is open. */
       ...(cards.shown ? cards.voice : {}),
@@ -2042,7 +2137,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const shown = cardsOnScreen(deck);
     const deckId = deck.snapshot.connection.deckId;
     if (shown === undefined || deckId === undefined) return undefined;
-    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
+    return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} placementOf={(card) => cardPlacement(deck.agents, card.entry)} blockedOf={(card) => cardBlocked(deck.agents, card.entry, runtime.allowSubstrateHost ? blockedRowContext : undefined)} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
   };
   /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
      each dispatcher's view and, below them, its agents that belong to no
@@ -2130,6 +2225,16 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       needsYouOnly: true,
     };
   })), [cards.cardFor, cards.decksWithCards, decks, needsYouRows]);
+  /* Qodo 4896924964: the agents on screen, for a spoken allow that names
+     none: the filter's, less the rows Needs you only hides in the Table view,
+     and in the Fleet view only the agents that have a row of their own. */
+  const agentsOnScreen = useMemo(() => new Set(shownDecks.flatMap((deck) => {
+    const views = cards.mode === "fleet" && deck.connected ? fleetView.viewsOf(deck.snapshot.connection.deckId) : undefined;
+    const rows = deck.sections.filter((section) => section.matching).flatMap((section) => section.group.agents);
+    const unowned = views && new Set(views.unownedAgents);
+    return rows.filter((agent) => unowned === undefined || (agent.paneId !== undefined && unowned.has(agent.paneId))).map((agent) => deckAgentKey(agent.daemonId, agent.id));
+  })), [cards.mode, fleetView.viewsOf, shownDecks]);
+  useLayoutEffect(() => { onScreen.current = agentsOnScreen; }, [agentsOnScreen]);
   /* PRD #2374 decision 2026-11-24 — the Card actions editor, over the daemons
      whose cards the dashboard shows, in the dashboard's order. Each daemon's
      ⋯ menu opens it bound to that daemon (PR #2491 decision 2026-11-25). */
@@ -2842,7 +2947,20 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       )}
     </div>
   );
-  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
+  const blockedShown = blockedOpen === undefined ? undefined : blockedAgent(blockedOpen);
+  const blockedDialog = blockedOpen !== undefined && (
+    <BlockedHostsDialog
+      key={`${blockedOpen.deckId}:${blockedOpen.agentId}:${blockedOpen.incarnation ?? ""}`}
+      name={displayIdentity(blockedShown?.displayName ?? "", DISPLAY_LIMITS.name, "this agent")}
+      target={blockedOpen}
+      hosts={blockedShown?.blockedHosts ?? []}
+      {...(blockedShown?.networkNote ? { note: blockedShown.networkNote } : {})}
+      voice={blockedVoice}
+      {...(blockedStatus ? { status: blockedStatus } : {})}
+      onClose={blockedVoice.closeBlockedHosts}
+    />
+  );
+  return <BlockedHostsContext.Provider value={runtime.allowSubstrateHost ? blockedRowContext : undefined}><SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}{blockedDialog}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider></BlockedHostsContext.Provider>;
 }
 
 /** One deck of the fleet, as {@link AgentOverview} prepares it for rendering. */
@@ -2882,6 +3000,40 @@ function cardMatchesFilter(card: PlacedCard, matching: readonly OverviewAgent[])
 function cardIsAgent(entry: Pick<AgentCardEntry, "agent_id" | "instance_id">, agent: Pick<OverviewAgent, "id" | "incarnation">): boolean {
   return agent.id === entry.agent_id
     && (agent.incarnation === undefined || entry.instance_id === "" || entry.instance_id === agent.incarnation);
+}
+
+/**
+ * PRD #2662 — where `entry`'s agent runs, as the deck lists that agent
+ * (`Substrate`, `Substrate · reconnecting`, …); `undefined` for a local agent
+ * and for a card whose agent the deck no longer lists. The Cards view and the
+ * ended pane a card opens both read it, so they mark the same cards.
+ */
+export function cardPlacement(agents: readonly Pick<OverviewAgent, "id" | "incarnation" | "placement">[], entry: Pick<AgentCardEntry, "agent_id" | "instance_id">): string | undefined {
+  return agents.find((candidate) => cardIsAgent(entry, candidate))?.placement;
+}
+
+/** Review R11-3 — whether an agent of process `agent` is the one a target bound to process `target` names; either side unknown matches. */
+function sameProcess(agent: string | undefined, target: string | undefined): boolean {
+  return target === undefined || agent === undefined || agent === target;
+}
+
+/**
+ * PRD #2662 M5a (review R11-2) — `entry`'s agent's Blocked line, as its table
+ * row shows it, and what opens the agent's blocked hosts list from the card:
+ * the row's own target, so the card and the row open the same list.
+ */
+export function cardBlocked(
+  agents: readonly Pick<OverviewAgent, "id" | "daemonId" | "incarnation" | "blockedLine">[],
+  entry: Pick<AgentCardEntry, "agent_id" | "instance_id">,
+  controls: Pick<VoiceActionContext, "openBlockedHosts"> | undefined,
+): CardBlocked | undefined {
+  const agent = agents.find((candidate) => cardIsAgent(entry, candidate));
+  if (!agent?.blockedLine) return undefined;
+  return {
+    line: agent.blockedLine,
+    target: { deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) },
+    ...(controls ? { controls } : {}),
+  };
 }
 
 /** One group as the filter leaves it: its matching agents, or a line saying none match. */
@@ -3747,11 +3899,14 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
 function EndedRoleRow({ role }: { role: EndedRole }) {
   const name = displayIdentity(role.roleName, DISPLAY_LIMITS.name, `role ${role.roleIndex + 1}`);
   const reason = displayText(role.reason, DISPLAY_LIMITS.title);
+  /* PRD #2662 M3: a role that ran in Substrate keeps its badge, the TUI's ended card's words. */
+  const placement = role.placement ? displayText(role.placement, DISPLAY_LIMITS.name) : undefined;
   return (
     <tr className="overview-row overview-row-ended" role="row" data-status="failed" data-testid="overview-ended-role" title={displayText(role.headline, DISPLAY_LIMITS.title)}>
       <td role="cell" className="overview-ended-cell">
         <div className="overview-ended-head">
           <strong className="overview-ended-name">{name}</strong>
+          {placement && <span className="placement-badge" data-testid="overview-ended-placement" title={`Ran in ${placement}`}>{placement}</span>}
           <span className="status-label status-failed">{ENDED_ROLE_WORDS.status}</span>
           <span className="overview-ended-reason">{reason}</span>
         </div>
@@ -3832,6 +3987,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const stopControls = useContext(StopControlsContext);
   const openPullRequest = useContext(OpenPullRequest);
   const savedTask = useContext(SavedTaskContext);
+  const blockedHosts = useContext(BlockedHostsContext);
   /* A row keeps its button, disabled, and its sentence once pressed, after its daemon stops listing the task as held. */
   const savedTaskTarget = savedTask?.target(agent);
   const savedTaskState = savedTask ? (savedTask.state(agent) ?? (savedTaskTarget ? { pending: false, sent: false } : undefined)) : undefined;
@@ -3902,12 +4058,22 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               rest of the row.
             */}
             {rowCard?.entry.needs_you && <span className="overview-needs-you" data-testid="overview-needs-you" title={needsYouSentence(rowCard.entry)}>Needs you</span>}
+            {/* PRD #2662 M2 — where the agent runs, in the TUI card's words. A label, so it opens the agent like the rest of the row. */}
+            {agent.placement && <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}`}>{agent.placement}</span>}
             {/*
               PRD #1790 PR C — the TUI card's restore-warning row, in its words:
               the deck saw this agent start outside its launcher. Display only,
               so it opens the agent like the rest of the row.
             */}
             {restoreWarningRow && <span className="overview-restore-warning" data-testid="overview-restore-warning" title={restoreWarningRow}>{restoreWarningRow}</span>}
+            {/*
+              PRD #2662 M5a — the TUI card's Blocked line, in its words: hosts
+              the agent's network refused. It opens the list with the allows,
+              as `b` does on the TUI's card.
+            */}
+            {agent.blockedLine && (blockedHosts
+              ? <button type="button" className="overview-blocked-line button secondary compact" data-testid="overview-blocked-line" onClick={() => VOICE_ACTIONS.openBlockedHosts.run(blockedHosts, { deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) })}>{agent.blockedLine}</button>
+              : <span className="overview-blocked-line" data-testid="overview-blocked-line">{agent.blockedLine}</span>)}
             {/*
               PRD #1790 decision D4 — the deck started this unit over after a
               restart and holds its saved task: Send saved task posts it once,

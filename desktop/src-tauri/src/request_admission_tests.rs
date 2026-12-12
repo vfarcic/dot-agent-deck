@@ -126,6 +126,7 @@ fn replacements() -> [(&'static str, AttachResponse, bool); 3] {
 
 fn listed(id: &str) -> AgentRecord {
     AgentRecord {
+        placement: None,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,
@@ -176,6 +177,7 @@ fn serve(op: &str) -> AttachResponse {
                 roles: vec![dot_agent_deck::event::ProjectRole {
                     name: "orchestrator".into(),
                     start: true,
+                    runs_in: Default::default(),
                 }],
                 prompt: "Read .dot-agent-deck/context.md and carry out your task.".into(),
             },
@@ -664,6 +666,7 @@ async fn a_prepared_role_start_after_a_swap_sends_the_replacement_nothing() {
             &*daemon.client,
             role_options(),
             "prep-token",
+            Default::default(),
         )
         .await;
         let outcome = deck.finish();
@@ -702,6 +705,7 @@ async fn an_authoring_start_after_a_swap_sends_the_replacement_nothing() {
             &state,
             &wire,
             crate::StartAgentRequest {
+                runs_in: None,
                 command: Some("claude".into()),
                 cwd: Some("/project".into()),
                 display_name: Some("author".into()),

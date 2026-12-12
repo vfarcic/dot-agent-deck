@@ -17,7 +17,7 @@ Nothing starts while the review is open. The deck also opens the review when som
 
 - **Project:** the project's directory. For a linked git worktree, the main checkout's directory, with a **Config in:** line naming the worktree whose file is read.
 - **Orchestration** and **State:** `not approved before` or `changed since you approved it`.
-- Each role's `command`, `agent`, `start`, `clear`, `description` and `prompt` (its `prompt_template`) in full, marked `changed` or `new` where they differ from your approval, and the roles **Removed since you approved it**.
+- Each role's `command`, `agent`, `start`, `clear`, `description` and `prompt` (its `prompt_template`) in full, and the `network` and `env_passthrough` of a role that has them (what its agent [in Substrate](substrate-credentials.md) may reach and is given of the daemon's environment), marked `changed` or `new` where they differ from your approval, and the roles **Removed since you approved it**.
 - **Daemon** (desktop app): the daemon the orchestration starts on and the approval is recorded on. Switching daemons closes the review.
 
 Read them as commands that will run as you and instructions your agents will follow. Characters that could hide text, such as terminal control sequences, are shown as escapes (for example `\u{1b}`).
@@ -38,7 +38,7 @@ You can also click the footer's `a approve and start` or `Esc cancel`. In both c
 
 ## What is remembered
 
-An approval covers one orchestration of one project and exactly the text shown: every role's `name`, `command`, `agent`, `start`, `clear`, `description` and `prompt_template`, after any [`extends`](orchestration-config.md#sharing-a-workflow-with-extends). Changing any of them by one character, or adding, removing or reordering roles, brings the review back. Comments, keys outside the roles and other orchestrations do not.
+An approval covers one orchestration of one project and exactly the text shown: every role's `name`, `command`, `agent`, `start`, `clear`, `description`, `prompt_template`, `network` and `env_passthrough`, after any [`extends`](orchestration-config.md#sharing-a-workflow-with-extends). Changing any of them by one character, or adding, removing or reordering roles, brings the review back. Comments, keys outside the roles and other orchestrations do not.
 
 The project is the directory holding `.dot-agent-deck.toml`; every git worktree of a repository counts as its main checkout. So a [dispatched unit](dispatcher-mode.md) starts without asking when its worktree's file matches what you approved. An orchestration without a `name` is remembered under the main checkout's name, which is the name to give `--orchestration`.
 

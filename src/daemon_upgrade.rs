@@ -1685,8 +1685,10 @@ impl WireDaemonPort {
             instance: hello.instance_id.clone(),
         };
         match self.handle.block_on(run_daemon_stop(local, false)) {
+            // `Requested` comes only from an agent in a Substrate actor,
+            // which runs no upgrade.
             Ok(StopOutcome::NoDaemonRunning | StopOutcome::Stopped { .. })
-            | Ok(StopOutcome::ForceKilled { .. }) => {}
+            | Ok(StopOutcome::ForceKilled { .. } | StopOutcome::Requested) => {}
             Err(
                 refusal @ (StopError::LiveAgents { .. } | StopError::LiveOrchestrations { .. }),
             ) => {
@@ -2494,6 +2496,7 @@ mod tests {
                         } else {
                             let mut r = AttachResponse::ok();
                             r.agent_records = Some(vec![crate::agent_pty::AgentRecord {
+                                placement: None,
                                 input_held: None,
                                 input_discarded: None,
                                 project_config_exists: None,

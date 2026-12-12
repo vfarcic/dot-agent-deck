@@ -1,9 +1,10 @@
-import type { CardTabSection, DeckView, SavedTaskTarget } from "../types";
+import type { BlockedHostTarget, CardTabSection, DeckView, SavedTaskTarget } from "../types";
 import type { VoiceDeckIdentityDto } from "./bridge";
 import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "./dashboardFilter";
 import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
+import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
 
 /**
  * PRD #802 M2 — the frontend action registry, and the app's one dispatch seam
@@ -445,6 +446,22 @@ export type VoiceActionContext = {
    */
   sendSavedTask: (target?: SavedTaskTarget) => string | undefined | Promise<string | undefined>;
   /**
+   * PRD #2662 M5a — open the blocked hosts list of agent `target` (the
+   * tile's or row's Blocked line).
+   */
+  openBlockedHosts: (target: BlockedHostTarget) => void;
+  /**
+   * PRD #2662 M5a — allow `target.host` for that agent alone; with no host,
+   * the agent's only blocked host, and with several the list opens instead
+   * (host names are not dictated). With no agent, the one agent on screen
+   * with blocked hosts. Answers why nothing was allowed.
+   */
+  allowBlockedHost: (target?: Partial<BlockedHostTarget>) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — allow `target.host` for every agent on the agent's deck (`network.allow`). */
+  allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — close the blocked hosts list. */
+  closeBlockedHosts: () => void;
+  /**
    * PRD #1790 stage 2 — the open "Interrupted work" dialog's calls: reclaim,
    * dismiss and dismiss all by every route, and its own buttons. Published by
    * the overview while the dashboard is up; while no dialog is open each
@@ -500,6 +517,14 @@ export type VoiceActionContext = {
   chooseNewAgentType: (target: VoiceDispatchTarget) => string | undefined;
   nameNewAgent: (target: VoiceDispatchTarget) => string | undefined;
   setNewAgentCommand: (target: VoiceDispatchTarget) => string | undefined;
+  /**
+   * PRD #2662 M2 — the New agent form's Run in row, by voice: choose
+   * Substrate or Local through the function the chip's click calls. Answers
+   * the dialog's sentence when the row is not shown (the deck offers no
+   * Substrate, or a Mode is chosen). Starts nothing.
+   */
+  runNewAgentInSubstrate: (target: VoiceDispatchTarget) => string | undefined;
+  runNewAgentLocally: (target: VoiceDispatchTarget) => string | undefined;
   /**
    * Issue #1263 — the New agent dialog's deck field, by voice: choose the deck
    * a `deck_ref` resolved to (`target.preselectDeckId`) through the function a
@@ -1440,6 +1465,70 @@ export const VOICE_ACTIONS = {
     run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("settings"),
   },
 
+  /* PRD #2662 — Settings opened on its Substrate section: the
+     `open_substrate_settings` row. By hand the section is reached by opening
+     Settings from the rail and choosing Substrate in the sheet's sections.
+     It opens a sheet and changes no setting. */
+  openSubstrateSettings: {
+    label: "Open Substrate settings",
+    voice: true,
+    needs: ["openOverlay"],
+    run: (context: Pick<VoiceActionContext, "openOverlay">) => {
+      requestSettingsSection("substrate");
+      context.openOverlay("settings");
+    },
+  },
+
+  /* PRD #2662 — the Substrate section's Test connection button and the
+     `test_substrate_connection` row. It changes no deck setting and starts
+     no agent; in the cluster it has a short-lived control API token minted
+     and creates, then deletes, a certificate request. From voice it opens
+     Settings on the Substrate section first, and the check runs on the deck
+     that section shows once it has read that deck's settings. The button calls it with the sheet already open, so
+     it passes no `openOverlay`. */
+  testSubstrateConnection: {
+    label: "Test the Substrate connection",
+    voice: true,
+    needs: ["openOverlay"],
+    run: (context: Partial<Pick<VoiceActionContext, "openOverlay">>) => {
+      requestSubstrateTest();
+      if (context.openOverlay) {
+        requestSettingsSection("substrate");
+        context.openOverlay("settings");
+      }
+    },
+  },
+
+  /* PRD #2662 M4 — the `set_agent_sleep` row: how long an idle agent in
+     Substrate waits before it sleeps, or off. Opens Settings on its
+     Substrate section and saves `sleep_after` on the deck it shows, as an
+     edit of that row would, so the answer (saved, or refused) shows there.
+     A delay is one of a fixed set of spoken choices, so unlike the free-text
+     values `editSubstrateSetting` keeps off voice, nothing has to be
+     transcribed exactly. */
+  setAgentSleep: {
+    label: "Let agents in Substrate sleep after a delay, or keep them awake",
+    voice: true,
+    needs: ["openOverlay"],
+    run: (context: Pick<VoiceActionContext, "openOverlay">, target?: Pick<VoiceDispatchTarget, "sleepAfter">) => {
+      requestSettingsSection("substrate");
+      if (target?.sleepAfter) requestSubstrateSleep(target.sleepAfter);
+      /* The section consumes the queued save once it is mounted, so it has to
+         be opened: from the dashboard, with Settings closed, nothing else
+         mounts it (Qodo finding 1). */
+      context.openOverlay("settings");
+    },
+  },
+
+  /* PRD #2662 — a Substrate setting's Edit button, which opens its value for
+     typing in place. */
+  editSubstrateSetting: {
+    label: "Edit a Substrate setting",
+    no_voice: "every value is free text a person types exactly — a host:port address, a file path on the deck's machine, a container image reference, a size such as 4Gi — and a transcription mangles exactly those (colons, slashes, dots, units), so a spoken edit would save a wrong address or path the check then fails on; the values are typed in the field, or set with `dot-agent-deck substrate set`",
+    needs: [],
+    run: (_context: unknown, target: { begin: () => void }) => target.begin(),
+  },
+
   // -- the overview's own -------------------------------------------------
 
   openNewAgent: {
@@ -1514,6 +1603,45 @@ export const VOICE_ACTIONS = {
       if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
       else if (refused !== undefined) context.reportRefused?.(refused);
     },
+  },
+
+  /* PRD #2662 M5a — the blocked hosts of an agent in Substrate: the tile's
+     and the dashboard row's Blocked line opens the list, whose buttons allow
+     a host for the agent or the deck; `b` does the same in the TUI. */
+  openBlockedHosts: {
+    label: "Show the hosts an agent's network blocked",
+    no_voice: "reached by voice through `allow_blocked_host`, which opens this list when the agent has more than one blocked host, since host names are not dictated, and when it has none but its network was not updated, so the list says why",
+    needs: ["openBlockedHosts"],
+    run: (context: Pick<VoiceActionContext, "openBlockedHosts">, target: BlockedHostTarget) => context.openBlockedHosts(target),
+  },
+
+  allowBlockedHost: {
+    label: "Allow the host an agent's network blocked, for that agent",
+    voice: true,
+    needs: ["allowBlockedHost"],
+    run: (context: Pick<VoiceActionContext, "allowBlockedHost"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Partial<BlockedHostTarget>) => {
+      const refused = context.allowBlockedHost(target);
+      if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
+      else if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  allowBlockedHostOnDeck: {
+    label: "Allow a blocked host for every agent on the deck",
+    no_voice: "widens what every agent on the deck may reach, now and later; voice allows a host for the one agent that asked for it (`allow_blocked_host`), and the deck-wide allow is the person's own press in the list",
+    needs: ["allowBlockedHostOnDeck"],
+    run: (context: Pick<VoiceActionContext, "allowBlockedHostOnDeck"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: BlockedHostTarget & { host: string }) => {
+      const refused = context.allowBlockedHostOnDeck(target);
+      if (refused instanceof Promise) void refused.then((later) => { if (later !== undefined) context.reportRefused?.(later); });
+      else if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  closeBlockedHosts: {
+    label: "Close the blocked hosts list",
+    no_voice: "a dismissal of a list the person opened by hand or that voice opened for them to pick a host; closing it changes nothing",
+    needs: ["closeBlockedHosts"],
+    run: (context: Pick<VoiceActionContext, "closeBlockedHosts">) => context.closeBlockedHosts(),
   },
 
   hideInterruptedWork: {
@@ -2494,6 +2622,28 @@ export const VOICE_ACTIONS = {
     },
   },
 
+  /* PRD #2662 M2 — the Run in row. It starts nothing, so it is outside PRD
+     #802 D5's set; the chips' click calls the same `setRunIn`. */
+  runNewAgentInSubstrate: {
+    label: "Run the new agent in Substrate",
+    voice: true,
+    needs: ["runNewAgentInSubstrate", "reportRefused"],
+    run: (context: Pick<VoiceActionContext, "runNewAgentInSubstrate" | "reportRefused">, target: VoiceDispatchTarget) => {
+      const refused = context.runNewAgentInSubstrate(target);
+      if (refused !== undefined) context.reportRefused(refused);
+    },
+  },
+
+  runNewAgentLocally: {
+    label: "Run the new agent locally",
+    voice: true,
+    needs: ["runNewAgentLocally", "reportRefused"],
+    run: (context: Pick<VoiceActionContext, "runNewAgentLocally" | "reportRefused">, target: VoiceDispatchTarget) => {
+      const refused = context.runNewAgentLocally(target);
+      if (refused !== undefined) context.reportRefused(refused);
+    },
+  },
+
   /* Issue #1263 — the deck field. It starts nothing, so it is outside PRD
      #802 D5's set; the manual path (a click, or Enter on a highlighted row)
      calls the same `chooseDeck`. */
@@ -2895,6 +3045,8 @@ export type VoiceDispatchTarget = AgentViewTarget & {
   dashboardFilter?: DashboardFilter;
   /** PRD #2374 — the dashboard view a `set_overview_mode` dispatch asks for. */
   overviewMode?: OverviewMode;
+  /** PRD #2662 M4 — the `sleep_after` value a `set_agent_sleep` dispatch asks for (`5m`, `off`, …). */
+  sleepAfter?: string;
   /** PRD #2374 — whether a `filter_needs_you_cards` dispatch asks for only the cards that need the user. */
   needsYouOnly?: boolean;
   /** PRD #2557 — the dispatcher a Fleet Refresh names, by its pane. */
@@ -3067,7 +3219,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
  * dialog, which lives on that screen because its deck step lists the fleet the
  * overview shows, and — while it is open — closing it (U5).
  */
-export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | AgentCardMember>;
+export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | "openBlockedHosts" | "allowBlockedHost" | "allowBlockedHostOnDeck" | "closeBlockedHosts" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
 type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pressFleetPageAction" | "openFleetPageLink" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
@@ -3082,7 +3234,7 @@ export interface CardActionsWhich {
 export type CardActionsEditorMember = "openCardActionsEditor" | "closeCardActionsEditor" | "refreshCardActions" | "addCardAction" | "editCardAction" | "removeCardAction" | "confirmRemoveCardAction" | "hideCardAction" | "restoreCardAction" | "saveCardAction" | "cancelCardActionForm" | "chooseCardActionIcon" | "setCardActionFlag" | "setCardActionPlacement";
 
 /** The New agent form's members, served — like the browser's — from the dialog's slot. */
-type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "startNewAgent" | "discardNewAgent";
+type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "runNewAgentInSubstrate" | "runNewAgentLocally" | "startNewAgent" | "discardNewAgent";
 
 /**
  * What the New agent dialog publishes about its directory browser (PRD #1223),

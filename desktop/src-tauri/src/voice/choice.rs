@@ -76,7 +76,8 @@ fn kind_nouns(kind: ParamKind) -> &'static [&'static str] {
         | ParamKind::OverviewMode
         | ParamKind::NeedsYouFilter
         | ParamKind::CardAction
-        | ParamKind::ReplyText => &[],
+        | ParamKind::ReplyText
+        | ParamKind::SleepDelay => &[],
     }
 }
 
@@ -597,7 +598,8 @@ fn by_name(
         | ParamKind::OverviewMode
         | ParamKind::NeedsYouFilter
         | ParamKind::CardAction
-        | ParamKind::ReplyText => Found::None,
+        | ParamKind::ReplyText
+        | ParamKind::SleepDelay => Found::None,
     };
     match found {
         Found::One(value) => match offered.iter().find(|candidate| candidate.value == value) {
@@ -696,7 +698,8 @@ pub(super) fn names_of(
         | ParamKind::OverviewMode
         | ParamKind::NeedsYouFilter
         | ParamKind::CardAction
-        | ParamKind::ReplyText => None,
+        | ParamKind::ReplyText
+        | ParamKind::SleepDelay => None,
     };
     names.unwrap_or_default()
 }
@@ -788,7 +791,8 @@ fn names_something(
         | ParamKind::OverviewMode
         | ParamKind::NeedsYouFilter
         | ParamKind::CardAction
-        | ParamKind::ReplyText => false,
+        | ParamKind::ReplyText
+        | ParamKind::SleepDelay => false,
     }
 }
 
@@ -836,7 +840,8 @@ fn still_live(candidate: &ResolvedParam, live: &ChoiceLive) -> ChoiceAnswer {
         | ParamKind::OverviewMode
         | ParamKind::NeedsYouFilter
         | ParamKind::CardAction
-        | ParamKind::ReplyText => false,
+        | ParamKind::ReplyText
+        | ParamKind::SleepDelay => false,
     };
     if present {
         ChoiceAnswer::Selected(candidate.clone())

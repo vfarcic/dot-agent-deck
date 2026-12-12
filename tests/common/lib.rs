@@ -12768,6 +12768,7 @@ impl DaemonProc {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         let payload = serde_json::to_vec(&req).expect("serialize AttachStream");
         let mut header = [0u8; 5];
@@ -12805,6 +12806,7 @@ impl DaemonProc {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         let payload = serde_json::to_vec(&req).expect("serialize AttachStream");
         let mut header = [0u8; 5];
@@ -15123,6 +15125,7 @@ impl AttachInput {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         let payload = serde_json::to_vec(&request).expect("serialize AttachStream");
         let mut header = [0u8; 5];

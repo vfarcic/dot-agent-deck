@@ -167,6 +167,8 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
             {role.agent !== undefined && <div className="trust-field"><span className="trust-label">agent:</span> <span className="trust-value">{role.agent}</span></div>}
             <div className="trust-field"><span className="trust-label">{START_LABEL}:</span> <span className="trust-value" data-testid="project-trust-start">{role.start ? START_TRUE : START_FALSE}</span></div>
             <div className="trust-field"><span className="trust-label">{CLEAR_LABEL}:</span> <span className="trust-value" data-testid="project-trust-clear">{role.clear ? CLEAR_TRUE : CLEAR_FALSE}</span></div>
+            {role.network !== undefined && <div className="trust-field"><span className="trust-label">network:</span> <span className="trust-value" data-testid="project-trust-network">{role.network}</span></div>}
+            {role.envPassthrough !== undefined && <div className="trust-field"><span className="trust-label">env_passthrough:</span> <span className="trust-value" data-testid="project-trust-env-passthrough">{role.envPassthrough}</span></div>}
             {multiLine("description", role.description, "project-trust-description")}
             {multiLine("prompt", role.prompt, "project-trust-prompt")}
           </div>

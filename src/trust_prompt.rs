@@ -555,6 +555,15 @@ pub fn body_lines_asked(
             },
             width,
         );
+        // PRD #2662 M5a: what the role's agent may reach in Substrate.
+        if !role.text.network.is_empty() {
+            push_field(&mut out, 2, "network", &role.text.network.join(", "), width);
+        }
+        // PRD #2662 M5a: what of the deck's environment is copied there.
+        if !role.text.env_passthrough.is_empty() {
+            let names = role.text.env_passthrough.join(", ");
+            push_field(&mut out, 2, "env_passthrough", &names, width);
+        }
         push_text(
             &mut out,
             2,
@@ -770,6 +779,9 @@ mod tests {
             description: Some(format!("{name} description")),
             prompt_template: Some(format!("{name} prompt")),
             clear: false,
+            runs_in: Default::default(),
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         }
     }
 
@@ -815,6 +827,27 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Scenario: the review opens for a team whose coder names a site and two variables for its agent in Substrate, and whose orchestrator names neither. Both lists are shown once, under the coder, since they are part of what is approved. (Audit A18-1.)
+    #[spec::spec("substrate/creds/006")]
+    #[test]
+    fn creds_006_the_review_shows_what_a_role_is_given_in_substrate() {
+        let mut team = orchestration("cat");
+        team.roles[1].network = vec!["docs.rs".into()];
+        team.roles[1].env_passthrough = vec!["RUST_LOG".into(), "AWS_REGION".into()];
+        let view = view_of(&team, "changed");
+        let shown = grid(&render_to_buffer(
+            &view,
+            PromptAction::Start,
+            0usize,
+            100,
+            60,
+        ));
+        let lines = |what: &str| shown.lines().filter(|l| l.contains(what)).count();
+        assert_eq!(lines("network: docs.rs"), 1, "{shown}");
+        assert_eq!(lines("env_passthrough: RUST_LOG, AWS_REGION"), 1, "{shown}");
+        assert_eq!(lines("env_passthrough"), 1, "{shown}");
     }
 
     #[test]

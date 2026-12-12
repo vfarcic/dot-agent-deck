@@ -575,18 +575,85 @@ whole_while = "new_agent_dialog"
 [[commands]]
 id          = "open_settings"
 description = """Open the app's Settings sheet: appearance, the daemons this app connects to, voice,
-zoom, and notifications. Use when the user asks for settings, preferences, options, configuration,
-to open, go to or go back to any of those, or asks where
+zoom, notifications, GitHub, and a deck's Substrate connection. Use when the user asks for settings,
+preferences, options, configuration, to open, go to or go back to any of those, or asks where
 to change how the app looks, where to edit or remove a daemon (or deck), where to put an API key, or when
 the app notifies them about a question an agent is waiting on. This only
 opens the sheet — it changes no setting by itself. Adding a daemon is
-`add_daemon`, not this."""
+`add_daemon`, not this; a request naming Substrate is `open_substrate_settings`."""
 invoke      = "openSettings"
 screens     = ["overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"
 report      = "Opening settings."
 asks_to     = "open settings"
 try_saying  = "open settings"
+
+# PRD #2662 — Settings opened on its Substrate section, where a deck is
+# connected to Agent Substrate. By hand the section is reached by opening
+# Settings from the rail and choosing Substrate in the sheet's sections; this
+# row is the spoken route. `screens` is `open_settings`'s, for its reason. It
+# opens the sheet and changes no setting.
+[[commands]]
+id          = "open_substrate_settings"
+description = """Open Settings on its Substrate section, where a deck is connected to Agent Substrate (a
+Kubernetes cluster that runs agents): the deck's Substrate settings — the control API and router
+addresses, the kubeconfig, the atespace, the agent image and its size — and the connection check.
+Use for open Substrate settings, Substrate, connect to Substrate, set up Substrate, Substrate
+connection, where do I configure Substrate. This only opens the section; it changes no setting and
+runs no check (testing the connection is `test_substrate_connection`). Plain settings with no
+mention of Substrate is `open_settings`."""
+invoke      = "openSubstrateSettings"
+screens     = ["overview"]
+unavailable_hint = "settings open from the rail once the agent's pane is closed"
+report      = "Opening the Substrate settings."
+asks_to     = "open the Substrate settings"
+try_saying  = "open Substrate settings"
+
+# PRD #2662 — the Substrate section's Test connection button, by voice. It
+# opens Settings on the Substrate section and runs the connection check on the
+# deck that section shows. The check changes no deck setting and starts no
+# agent; in the cluster it has a short-lived control API token minted and
+# creates, then deletes, a certificate request for the router identity.
+[[commands]]
+id          = "test_substrate_connection"
+description = """Test a deck's connection to Agent Substrate: open Settings on its Substrate section and run
+the connection check, which reports each piece — the settings, the kubeconfig, the cluster, the
+control API, the atespace, the router identity and the router — as passing, failing (with what to
+do) or skipped. Use for test the Substrate connection, check Substrate, can the deck reach
+Substrate, is Substrate working, run the Substrate check. It changes no setting and starts no agent;
+in the cluster it creates, then deletes, a temporary certificate request. Opening the section
+without testing is `open_substrate_settings`."""
+invoke      = "testSubstrateConnection"
+screens     = ["overview"]
+unavailable_hint = "settings open from the rail once the agent's pane is closed"
+report      = "Testing the Substrate connection."
+asks_to     = "test the Substrate connection"
+try_saying  = "test the Substrate connection"
+
+# PRD #2662 M4 — how long an idle agent in Substrate waits before the deck
+# puts it to sleep, by voice: opens Settings on the Substrate section and saves
+# `sleep_after` on the deck that section shows, as editing that row would, so
+# the answer (saved, or the deck's refusal) shows there. The delay is one of a
+# fixed set of spoken choices; any other value is typed into the section.
+[[commands]]
+id          = "set_agent_sleep"
+description = """Set how long an idle agent running in Agent Substrate waits, with nobody viewing it, before the
+deck puts it to sleep, or keep such agents awake: opens Settings on the Substrate section and saves
+the deck's `sleep_after` setting. Use for let agents sleep after ten minutes, sleep idle agents after
+an hour, put Substrate agents to sleep after five minutes, keep agents awake, never let agents
+sleep, stop agents sleeping. Set `delay` to "1m", "5m", "10m", "15m", "30m" or "1h", or to "off" to
+keep them awake. Only agents in Substrate sleep; this changes nothing for an agent on this machine.
+Opening the section without changing anything is `open_substrate_settings`."""
+invoke      = "setAgentSleep"
+screens     = ["overview"]
+unavailable_hint = "settings open from the rail once the agent's pane is closed"
+report      = "Saving when agents in Substrate sleep."
+asks_to     = "change when agents in Substrate sleep"
+try_saying  = "let agents sleep after ten minutes"
+
+  [[commands.params]]
+  name = "delay"
+  kind = "sleep_delay"
 
 # Issue #2663 — Add a deck, by voice (PRD #2274's add_daemon row, which opened
 # the Add a daemon form until then). The Dashboard's "Add a deck" button and the
@@ -989,6 +1056,36 @@ unavailable_hint = "a saved task is sent from the agent dashboard, once the agen
 report      = "Sending the saved task."
 asks_to     = "send an agent the saved task the deck held for it"
 try_saying  = "send saved task"
+
+  [[commands.params]]
+  name     = "agent"
+  kind     = "agent_ref"
+  optional = true
+
+# PRD #2662 M5a — the blocked hosts of an agent in Substrate: the dashboard
+# row's Blocked line opens the list, whose Allow for this agent dispatches
+# through the same registry entry (`allowBlockedHost`). Host names are not
+# dictated: with one blocked host it is allowed, with several the list opens
+# for the person to pick, and with none but a network the deck could not
+# update (audit A13-5) the list opens to say why. The deck-wide allow is the
+# person's own press.
+[[commands]]
+id          = "allow_blocked_host"
+description = """Allow the host an agent's network blocked, for that agent: an agent running in Substrate
+tried to reach a site its network does not allow, and its dashboard row says Blocked: <host>. This
+is the Allow for this agent button of that agent's blocked hosts list. Use for allow the blocked
+site, allow the blocked host, let it reach that site, unblock it. When the user names the agent,
+set `agent` the way `open_agent` does; otherwise leave `agent` out, and the one agent on screen
+with blocked hosts is used. With more than one blocked host it opens the list instead, since host
+names are not dictated. When the agent has no blocked host but its row says Network not updated, it
+opens the list, which says why. It never allows a host for the whole deck."""
+invoke      = "allowBlockedHost"
+screens     = ["overview"]
+requires    = ["new_agent_dialog_closed"]
+unavailable_hint = "a blocked host is allowed from the agent dashboard, once the agent's pane and the New agent dialog are closed"
+report      = "Allowing the blocked host."
+asks_to     = "allow the host an agent's network blocked"
+try_saying  = "allow the blocked site"
 
   [[commands.params]]
   name     = "agent"
@@ -2440,6 +2537,40 @@ report      = "Discarded the New agent form."
 asks_to     = "discard the New agent form"
 try_saying  = "discard"
 meaning     = "whole"
+
+# PRD #2662 M2 — the New agent form's Run in row, one row per chip: where the
+# new agent runs, on the deck's machine (Local) or in an actor of the deck's
+# Substrate cluster. The row is on the form only when the deck offers Substrate
+# and the Mode is No mode; the dialog refuses in its own words otherwise. The
+# chips' labels, "Local" and "Substrate", are in the descriptions (the label
+# rule). Neither starts anything: the start is `start_new_agent`.
+[[commands]]
+id          = "run_new_agent_in_substrate"
+description = """In the New agent form, choose Substrate in the Run in row, so the new agent runs in
+Substrate instead of on the deck's own machine. Use for run in substrate, run it in substrate, run
+it in the cluster, put it in substrate, Run in Substrate, choose Substrate. It only changes the Run
+in row and starts nothing: the agent starts when the user asks for that (`start_new_agent`)."""
+invoke      = "runNewAgentInSubstrate"
+screens     = ["overview"]
+requires    = ["new_agent_form"]
+unavailable_hint = "choosing where the new agent runs needs a daemon and a directory chosen in the New agent dialog; choose those first"
+report      = "Run in: Substrate."
+asks_to     = "run the new agent in Substrate"
+try_saying  = "run in substrate"
+
+[[commands]]
+id          = "run_new_agent_locally"
+description = """In the New agent form, choose Local in the Run in row, so the new agent runs on the
+deck's own machine rather than in Substrate. Use for run locally, run it locally, run it here, run
+it on this machine, Run in Local, choose Local. It only changes the Run in row and starts nothing:
+the agent starts when the user asks for that (`start_new_agent`)."""
+invoke      = "runNewAgentLocally"
+screens     = ["overview"]
+requires    = ["new_agent_form"]
+unavailable_hint = "choosing where the new agent runs needs a daemon and a directory chosen in the New agent dialog; choose those first"
+report      = "Run in: Local."
+asks_to     = "run the new agent locally"
+try_saying  = "run locally"
 
 # PRD #1885 — the `Review project commands` dialog's Approve and start. The
 # dialog opens when the user starts an orchestration whose project commands and

@@ -14,7 +14,8 @@
 //! One orchestration of one project. It records, for every resolved role (after
 //! `extends`), the exact text of each field that is executed or handed to an
 //! agent ([`ApprovedRole`]): `name`, `command`, `agent`, `start`, `clear`,
-//! `description` and `prompt_template`. One character of any of them changing
+//! `description`, `prompt_template` and, for a role placed in Substrate,
+//! `runs_in` and its `network`. One character of any of them changing
 //! voids the approval; a comment, an unrelated key (`subscribe`,
 //! `take_offers`, `worker_response_timeout_minutes`, …) or a *different*
 //! orchestration changing does not, because none of those reach this record.
@@ -97,6 +98,26 @@ pub struct ApprovedRole {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_template: Option<String>,
+    /// PRD #2662 M3: `Some("substrate")` for a role that runs in Substrate,
+    /// `None` for a local one, whether its `runs_in` says `"local"` or is left
+    /// out. Recorded only when it differs from the default, so an approval
+    /// given before the key existed still matches every local role, and moving
+    /// a role into Substrate (its agent's machine, network and credentials)
+    /// asks for approval again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_in: Option<String>,
+    /// PRD #2662 M5a: the hosts the role's agent may reach in Substrate
+    /// beside the deck's list. Recorded only when the role names any, so an
+    /// approval given before the key existed still matches, and a change to
+    /// them (what the agent can reach) asks for approval again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network: Vec<String>,
+    /// PRD #2662 M5a (audit A18-1): the variables of the deck's environment
+    /// the role's agent is given in Substrate. Recorded only when the role
+    /// names any, as `network` is, so a change to them asks for approval
+    /// again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_passthrough: Vec<String>,
 }
 
 impl ApprovedRole {
@@ -109,6 +130,12 @@ impl ApprovedRole {
             clear: role.clear,
             description: role.description.clone(),
             prompt_template: role.prompt_template.clone(),
+            runs_in: match role.runs_in {
+                crate::daemon_protocol::RunsIn::Local => None,
+                crate::daemon_protocol::RunsIn::Substrate => Some("substrate".to_string()),
+            },
+            network: role.network.clone(),
+            env_passthrough: role.env_passthrough.clone(),
         }
     }
 }
@@ -1629,6 +1656,9 @@ prompt_template = "Be brief."
             clear: true,
             description: None,
             prompt_template: None,
+            runs_in: None,
+            network: Vec::new(),
+            env_passthrough: Vec::new(),
         }];
         let base = digest(Path::new("/p"), "o", &roles);
         assert_eq!(base.len(), 64);
@@ -1644,6 +1674,110 @@ prompt_template = "Be brief."
         assert_eq!(
             approve_command(Path::new("/a b"), "my team"),
             "dot-agent-deck trust approve '/a b' --orchestration 'my team'"
+        );
+    }
+}
+
+#[cfg(test)]
+mod role_network_tests {
+    use super::*;
+    use spec::spec;
+
+    fn roles(text: &str) -> Vec<OrchestrationConfig> {
+        toml::from_str::<crate::project_config::ProjectConfig>(text)
+            .expect("valid config")
+            .orchestrations
+    }
+
+    /// Scenario: Write a role with `network = [...]` in `.dot-agent-deck.toml`, inherit it through `extends`, override it, and misspell a host. The role keeps its normalized hosts, a patch that omits the key inherits them, an invalid host is a config error naming the role and the entry, and changing the hosts changes the approved text, so the orchestration asks for approval again while a role without the key matches an approval given before it existed.
+    #[spec("substrate/net/006")]
+    #[test]
+    fn net_006_a_role_network_parses_inherits_and_needs_approval() {
+        let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substrate'\nnetwork=['Docs.Example.com', '*.internal.example.com', 'docs.example.com']\n";
+        let parsed = roles(&format!(
+            "{base}[[orchestrations]]\nname='inherited'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\ndescription='x'\n[[orchestrations]]\nname='overridden'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\nnetwork=['pypi.example.net']\n"
+        ));
+        assert_eq!(
+            parsed[0].roles[0].network,
+            vec![
+                "docs.example.com".to_string(),
+                "*.internal.example.com".to_string()
+            ]
+        );
+        assert_eq!(
+            parsed[1].roles[0].network, parsed[0].roles[0].network,
+            "inherited"
+        );
+        assert_eq!(
+            parsed[2].roles[0].network,
+            vec!["pypi.example.net".to_string()]
+        );
+
+        let bad = toml::from_str::<crate::project_config::ProjectConfig>(
+            "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nnetwork=['https://docs.example.com']\n",
+        )
+        .expect_err("a URL is not a host")
+        .to_string();
+        assert!(
+            bad.contains("worker") && bad.contains("https://docs.example.com"),
+            "{bad}"
+        );
+
+        let approved = ApprovedRole::from_config(&parsed[0].roles[0]);
+        let changed = ApprovedRole::from_config(&parsed[2].roles[0]);
+        assert_ne!(approved, changed, "a changed network asks again");
+        assert_eq!(approved.network, parsed[0].roles[0].network);
+        // Review R11-7: the approval's own digest moves with the network.
+        let project = std::path::Path::new("/p");
+        assert_ne!(
+            digest(project, "base", std::slice::from_ref(&approved)),
+            digest(project, "base", std::slice::from_ref(&changed)),
+            "the digest an approval is kept under changes with the network"
+        );
+
+        // A role without the key records nothing, so an approval given
+        // before the key existed still matches it.
+        let plain = roles(
+            "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\n",
+        );
+        let text = ApprovedRole::from_config(&plain[0].roles[0]);
+        let json = serde_json::to_string(&text).unwrap();
+        assert!(!json.contains("network"), "{json}");
+        assert!(!json.contains("env_passthrough"), "{json}");
+        let old: ApprovedRole = serde_json::from_str(&json).unwrap();
+        assert_eq!(old, text);
+    }
+
+    /// Scenario: Write a role with `env_passthrough = ["RUST_LOG", "TEAM_REGION"]` in `.dot-agent-deck.toml`, inherit it through `extends`, override it, and name a credential or a variable the deck sets. The role keeps the names, a patch that omits the key inherits them, a refused name is a config error naming the role and the entry, and changing the names changes the approved text, so the orchestration asks for approval again. (Audit A18-1.)
+    #[spec("substrate/creds/006")]
+    #[test]
+    fn creds_006_a_roles_passthrough_parses_inherits_and_needs_approval() {
+        let base = "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nruns_in='substrate'\nenv_passthrough=['RUST_LOG', 'TEAM_REGION', 'RUST_LOG']\n";
+        let parsed = roles(&format!(
+            "{base}[[orchestrations]]\nname='inherited'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\ndescription='x'\n[[orchestrations]]\nname='overridden'\nextends='base'\n[[orchestrations.roles]]\nname='worker'\nenv_passthrough=['RUST_LOG']\n"
+        ));
+        let named = |n: usize| parsed[n].roles[0].env_passthrough.clone();
+        assert_eq!(named(0), ["RUST_LOG", "TEAM_REGION"]);
+        assert_eq!(named(1), named(0), "inherited");
+        assert_eq!(named(2), ["RUST_LOG"]);
+
+        for entry in ["GITHUB_TOKEN", "ANTHROPIC_API_KEY", "RUST_LOG=debug"] {
+            let bad = toml::from_str::<crate::project_config::ProjectConfig>(&format!(
+                "[[orchestrations]]\nname='base'\n[[orchestrations.roles]]\nname='worker'\ncommand='cat'\nenv_passthrough=['{entry}']\n"
+            ))
+            .expect_err(entry)
+            .to_string();
+            assert!(bad.contains("worker") && bad.contains(entry), "{bad}");
+        }
+
+        let approved = ApprovedRole::from_config(&parsed[0].roles[0]);
+        let changed = ApprovedRole::from_config(&parsed[2].roles[0]);
+        assert_ne!(approved, changed);
+        let project = std::path::Path::new("/p");
+        assert_ne!(
+            digest(project, "base", std::slice::from_ref(&approved)),
+            digest(project, "base", std::slice::from_ref(&changed)),
+            "the digest an approval is kept under changes with the variables"
         );
     }
 }

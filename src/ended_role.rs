@@ -51,6 +51,44 @@ pub struct EndedRole {
     /// sanitises it before display ([`EndedRole::sanitized`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub last_output: Vec<String>,
+    /// PRD #2662 M3: where the role's agent ran, when that was not on the
+    /// deck's machine, so its ended card keeps the mark its live card wore:
+    /// [`crate::agent_pty::LinkView::Failed`] (`Substrate · link lost`) when
+    /// the deck lost the link for good, and
+    /// [`crate::agent_pty::LinkView::Connected`] (`Substrate`) when the role
+    /// ended any other way ([`placement_at_end`]). `None` for a local role,
+    /// and from a daemon that predates it.
+    ///
+    /// Additive, so no `PROTOCOL_VERSION` bump: a client predating it ignores
+    /// the field, and shows the ended card unmarked as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::agent_pty::PlacementView>,
+}
+
+/// PRD #2662 M3: the placement an ended role's card shows, from its agent's
+/// placement when its pane ended. The link word says why the role ended,
+/// not how the link was at that instant: `link lost` only when the deck lost
+/// the link for good (which ends the agent), and no word otherwise. `None`
+/// for a local agent. The actor's names stay out: the badge does not read
+/// them.
+pub fn placement_at_end(
+    view: Option<crate::agent_pty::PlacementView>,
+) -> Option<crate::agent_pty::PlacementView> {
+    use crate::agent_pty::LinkView;
+    let view = view.filter(|view| !view.runs_in.is_local())?;
+    Some(crate::agent_pty::PlacementView {
+        runs_in: view.runs_in,
+        atespace: None,
+        actor: None,
+        link: if view.link == LinkView::Failed {
+            LinkView::Failed
+        } else {
+            LinkView::Connected
+        },
+        wake_error: None,
+        blocked: None,
+        network_note: None,
+    })
 }
 
 /// How many of the pane's last screen lines an [`EndedRole`] carries.
@@ -149,6 +187,9 @@ pub struct PaneEnding {
     pub termination: Option<PaneTermination>,
     /// The pane's last screen lines.
     pub last_output: Vec<String>,
+    /// PRD #2662 M3: where its agent ran, as [`placement_at_end`] reads it
+    /// when the pane ended.
+    pub placement: Option<crate::agent_pty::PlacementView>,
 }
 
 #[cfg(test)]
@@ -167,6 +208,7 @@ mod tests {
             display_title: None,
             termination,
             last_output: Vec::new(),
+            placement: None,
         }
     }
 
@@ -234,6 +276,68 @@ mod tests {
         let unknown: crate::event::BroadcastMsg =
             serde_json::from_value(serde_json::json!({"kind": "role_ended_v2", "x": 1})).unwrap();
         assert!(matches!(unknown, crate::event::BroadcastMsg::Unknown));
+    }
+
+    /// PRD #2662 M3: an ended Substrate role keeps its mark: `link lost`
+    /// only when the deck lost the link for good, plain `Substrate` for any
+    /// other end, and none for a local role. The actor's names stay out.
+    #[test]
+    fn an_ended_role_keeps_its_substrate_mark_and_says_link_lost_only_for_a_lost_link() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let substrate = |link| PlacementView {
+            runs_in: crate::daemon_protocol::RunsIn::Substrate,
+            atespace: Some("team".into()),
+            actor: Some("coder-actor".into()),
+            link,
+            wake_error: None,
+            blocked: None,
+            network_note: None,
+        };
+        let badge = |link| placement_at_end(Some(substrate(link))).map(|p| p.badge());
+        assert_eq!(
+            badge(LinkView::Failed).as_deref(),
+            Some("Substrate · link lost")
+        );
+        for other in [
+            LinkView::Starting,
+            LinkView::Connected,
+            LinkView::Reconnecting,
+            LinkView::Unknown,
+        ] {
+            assert_eq!(
+                badge(other).as_deref(),
+                Some("Substrate"),
+                "{other:?} ends unmarked by a link word"
+            );
+        }
+        let kept = placement_at_end(Some(substrate(LinkView::Failed))).unwrap();
+        assert_eq!((kept.atespace, kept.actor), (None, None));
+        assert_eq!(placement_at_end(None), None);
+        let local = PlacementView {
+            runs_in: crate::daemon_protocol::RunsIn::Local,
+            ..substrate(LinkView::Connected)
+        };
+        assert_eq!(placement_at_end(Some(local)), None);
+    }
+
+    /// PRD #2662 M3: the ended role's placement rides the record additively:
+    /// absent for a local role, read back when present, and a record from a
+    /// daemon that predates it reads as local.
+    #[test]
+    fn an_ended_roles_placement_is_additive_on_the_wire() {
+        let local = serde_json::to_value(role(None)).unwrap();
+        assert!(local.get("placement").is_none(), "{local}");
+        let mut lost = role(None);
+        lost.placement = placement_at_end(Some(crate::agent_pty::PlacementView {
+            link: crate::agent_pty::LinkView::Failed,
+            ..crate::agent_pty::PlacementView::starting_in_substrate()
+        }));
+        let wire = serde_json::to_value(&lost).unwrap();
+        assert_eq!(wire["placement"]["link"], "failed", "{wire}");
+        let back: EndedRole = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, lost);
+        let old: EndedRole = serde_json::from_value(local).unwrap();
+        assert_eq!(old.placement, None);
     }
 
     /// The words are the ones the desktop reads from the shared fixture.

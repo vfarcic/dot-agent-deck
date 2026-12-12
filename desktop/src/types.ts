@@ -649,6 +649,12 @@ export type NewAgentOptions =
      * deck detected none or predates the field.
      */
     installedAgents?: string[];
+    /**
+     * PRD #2662 M2: the deck can run a new agent in Substrate — its daemon
+     * advertises it and its Substrate settings are complete. The form shows
+     * its Run in row only then.
+     */
+    substrate?: boolean;
   }
   | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string };
 
@@ -1191,6 +1197,21 @@ export interface CardActionOptions {
  * it is on, its per-daemon id, and the daemon process (`incarnation`) that
  * listed it, carried from the row or card the person pressed.
  */
+/** PRD #2662 M5a — one host an agent's network refused: how many lookups, and when last (Unix seconds). */
+export interface BlockedHost {
+  host: string;
+  count: number;
+  last: number;
+}
+
+/** PRD #2662 M5a — the agent whose blocked host to allow, and the host; no host means the only one listed. */
+export interface BlockedHostTarget {
+  deckId: string;
+  agentId: string;
+  incarnation?: string;
+  host?: string;
+}
+
 export interface SavedTaskTarget {
   deckId: string;
   agentId: string;
@@ -1626,6 +1647,32 @@ export interface AgentSession {
    */
   restoreWarning?: string;
   /**
+   * HONEST. PRD #2662 M2 — where this agent runs when it is not on its deck's
+   * machine, as the badge the TUI shows on the card and the pane's top
+   * border: `Substrate`, `Substrate · starting`, `Substrate · reconnecting`
+   * or `Substrate · link lost`. Absent for a local agent. Never computed by
+   * this app.
+   */
+  placement?: string;
+  /**
+   * HONEST. PRD #2662 M5a — the hosts this agent's network refused, the most
+   * recent first, as its deck reported them. Absent when there are none.
+   */
+  blockedHosts?: BlockedHost[];
+  /**
+   * HONEST. PRD #2662 M5a — the line the TUI's card shows for them,
+   * `Blocked: pypi.org (+2 more)`, in the crate's words. Absent when there
+   * are none.
+   */
+  blockedLine?: string;
+  /**
+   * HONEST. PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put
+   * in force for the agent's network (a deck network change it missed, a
+   * refused restart's network that could not be put back), the sentence the
+   * TUI's Blocked hosts list shows. Absent when nothing.
+   */
+  networkNote?: string;
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as
@@ -1748,6 +1795,12 @@ export interface EndedRole {
   reason: string;
   headline: string;
   lastOutput: string[];
+  /**
+   * PRD #2662 M3 — the badge of a role that ran in Substrate, in the daemon
+   * crate's words: `Substrate · link lost` when the deck lost its link for
+   * good, `Substrate` when it ended otherwise. Absent for a local role.
+   */
+  placement?: string;
 }
 
 export interface DeckSnapshot {
@@ -1887,7 +1940,7 @@ export type DeckAction =
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; runsIn?: "substrate" }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)
@@ -2240,6 +2293,8 @@ export interface DeckRuntimeState {
    * not. Absent where the bridge offers none.
    */
   sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
+  /** PRD #2662 M5a — allow a blocked host for the agent, or with `deck` for every agent on its deck: `undefined` once allowed, else why not. */
+  allowSubstrateHost?: (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**
@@ -2384,6 +2439,12 @@ export interface DeckRuntimeState {
     settings: import("./lib/bridge").DesktopSettingsDto,
     selection: string,
   ) => Promise<import("./lib/bridge").EndpointTestReportDto>;
+  /**
+   * PRD #2662 — a deck's Substrate settings and connection check, asked of
+   * that deck's daemon. Optional: a render-only runtime offers no Substrate
+   * controls.
+   */
+  substrate?: import("./lib/substrate").SubstrateApi;
   /**
    * Whether a credential is stored, without reading it (PRD #802 M4).
    *

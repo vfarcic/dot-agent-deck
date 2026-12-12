@@ -3306,6 +3306,7 @@ mod tests {
     /// `Default`); only `cwd` + `tab_membership` matter to `worktree_of_record`.
     fn record(cwd: Option<&str>, membership: Option<TabMembership>) -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

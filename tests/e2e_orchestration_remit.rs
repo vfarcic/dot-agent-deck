@@ -1345,6 +1345,7 @@ fn orchestration_remit_011_a_tab_without_its_own_context_rearms_without_a_task_a
     {
         let response = daemon
             .send_attach_request(&AttachRequest::StartAgent {
+                runs_in: None,
                 command: Some(command.into()),
                 cwd: Some(cwd_wire.clone()),
                 rows: 24,
@@ -1715,6 +1716,7 @@ fn assert_attached_tab_rearms_from_own_context(live_surface: bool) -> RearmedRun
                 agent_type: None,
                 seed: None,
                 use_configured_command: false,
+                runs_in: None,
             })
             .expect("start prepared role over the daemon socket");
         assert!(
@@ -1926,6 +1928,7 @@ fn orchestration_remit_013_the_daemon_rearms_a_coordinator_no_client_is_watching
                 agent_type: None,
                 seed: None,
                 use_configured_command: false,
+                runs_in: None,
             })
             .expect("start prepared role over the daemon socket");
         assert!(

@@ -1,0 +1,3230 @@
+//! PRD #2662 M2: the daemon's side of the link — a PTY whose far end is an
+//! agent host.
+//!
+//! The registry spawns a remote pane through the same seam as a local one:
+//! [`RemoteLaunch::start`] returns an [`AgentPty`] whose pieces implement
+//! portable-pty's traits over a [`LinkSession`], so `RunningAgent`, the
+//! bus, attach, replay, resize and both clients run their current code:
+//!
+//! - the reader yields the generation's `OUT` bytes and returns `Ok(0)` only
+//!   after its `exited` event, so a cut link never reads as an exit;
+//! - the writer appends `IN` frames to the link's log, keeping at most
+//!   [`IN_WINDOW`] bytes past what the host reports it is done with, and
+//!   waits for room past that, as a write to a local terminal waits on an
+//!   agent that is not reading; it fails once the generation or the session
+//!   ended (and, to a host on link version 1, when the log is full);
+//! - the master's `resize` sends `RESIZE` (re-sent after every attach);
+//! - the child answers the teardown's signal request
+//!   ([`crate::platform::proc::answer_signal_request`]) with a `SIGNAL`, and
+//!   reports no pid; `try_wait`/`wait` read the generation's exit. A
+//!   `SIGKILL` the host never confirms ends the generation anyway after
+//!   [`KILL_CONFIRM_LIMIT`], so a link that stays down cannot hold a
+//!   teardown forever.
+//!
+//! [`LinkSession`] runs one thread with its own runtime per remote pane: it
+//! dials, attaches with the session key it minted, replays, pumps, and on
+//! any end of the connection reconnects with backoff (100 ms doubling to
+//! 5 s, with jitter), one connection attempt per wait.
+//!
+//! The connections the agent makes inside the host to its hook socket and
+//! its agent attach socket reach this daemon two ways. From a host on link
+//! version [`super::frame::COMMANDS_LINK_VERSION`] or later, while the link is up, each is
+//! a logical connection ([`conns`]) handed to this daemon's own hook socket
+//! or AGENT attach endpoint, bound to the pane the daemon started the agent
+//! in: the deck's commands work from the actor, through the same request
+//! gate and handlers as a local agent's, and nothing in them may speak for
+//! another pane or name a folder on this machine. Otherwise — an older host,
+//! or a hook the host took while no daemon was attached — a hook connection
+//! arrives whole as an `EVENT{hook}`, and carries the agent's **status**
+//! only: the relay hands this daemon's own hook socket the bare status
+//! events it holds ([`relayable`]) and refuses every other message with a
+//! warning. The socket's reply goes back as `HOOK_REPLY`. An agent whose
+//! role needs the deck's commands is refused before it starts by a host that
+//! cannot carry them.
+//!
+//! What a remote pane may hold of the daemon's memory is bounded: the pump
+//! hands its consumer at most [`session::DELIVER_QUEUE`] frames, the reader
+//! queue holds at most [`OUT_QUEUE`] output chunks, a pane relays at most
+//! [`RELAYS_PER_PANE`] hook connections and [`conns::CONNS_PER_PANE`]
+//! logical connections at once, and every pane together at most
+//! [`crate::daemon::MAX_CONCURRENT_HOOK_CONNECTIONS`] of either. A full queue
+//! stops the pump reading the connection, which holds the host back instead.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::Duration;
+
+use portable_pty::{ExitStatus, PtySize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+
+use super::frame::{
+    Attach, Event, Frame, INPUT_DONE_LINK_VERSION, LINK_VERSION, LinkError, MIN_LINK_VERSION,
+    ROLE_LINK_VERSION, Sequenced, StartSpec, negotiate,
+};
+use super::log::Bound;
+use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
+use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
+use crate::agent_pty::{AgentPty, AgentPtyError};
+
+mod conns;
+mod mode;
+mod net;
+mod procs;
+
+pub use conns::AgentAttachService;
+#[cfg(test)]
+pub(crate) use net::test_policy;
+pub use net::{NetState, NetworkPolicy, Pending, PolicyChange, RoleChange, WriteError};
+
+/// How long a `SIGKILL` waits for the host's `exited` before the
+/// generation is ended without it.
+#[cfg(not(test))]
+pub const KILL_CONFIRM_LIMIT: Duration = Duration::from_secs(10);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const KILL_CONFIRM_LIMIT: Duration = Duration::from_secs(1);
+
+/// The first reconnect waits this long; each failure doubles it.
+const BACKOFF_FIRST: Duration = Duration::from_millis(100);
+/// The longest a reconnect waits.
+const BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// How long a dial, the upgrade and the greeting may take together.
+#[cfg(not(test))]
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// Shortened for the unit tests, which outlast it.
+#[cfg(test)]
+const CONNECT_LIMIT: Duration = Duration::from_secs(1);
+/// PRD #2662 M4: the first wait before work for an agent (mail, a delegate)
+/// retries a failed wake; each failure doubles it, up to
+/// [`WAKE_RETRY_MAX`]. A person (typing, showing the pane) retries at once.
+#[cfg(not(test))]
+pub const WAKE_RETRY_FIRST: Duration = Duration::from_secs(30);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const WAKE_RETRY_FIRST: Duration = Duration::from_secs(3);
+/// The longest an automatic retry of a failed wake waits.
+#[cfg(not(test))]
+pub const WAKE_RETRY_MAX: Duration = Duration::from_secs(300);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const WAKE_RETRY_MAX: Duration = Duration::from_secs(6);
+/// Audit A7-1: the first wait before a host whose state could not be read
+/// after a failed suspend is asked again; each unreadable answer doubles it,
+/// up to [`RECONCILE_RETRY_MAX`].
+#[cfg(not(test))]
+const RECONCILE_RETRY_FIRST: Duration = Duration::from_secs(5);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const RECONCILE_RETRY_FIRST: Duration = Duration::from_millis(500);
+/// The longest wait before an unreadable host's state is asked again.
+#[cfg(not(test))]
+const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(60);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(2);
+/// Qodo finding 4884343857: once a wake is asked while the question after
+/// a failed suspend ([`Sleeper::asleep_after_failed_suspend`]) is still
+/// unanswered, how much longer its answer is waited for before the wake goes
+/// ahead without it. Shorter than a Substrate control call's own limit
+/// (`substrate::control::CALL_TIMEOUT`, 15 s).
+#[cfg(not(test))]
+const WAKE_QUESTION_LIMIT: Duration = Duration::from_secs(5);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const WAKE_QUESTION_LIMIT: Duration = Duration::from_millis(500);
+/// How long a transport's [`LinkTransport::before_dial`] may take: room for
+/// a router identity's issuance (30 s) and its request's delete (10 s).
+const BEFORE_DIAL_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a session keeps trying to reach its host before the first
+/// attach. A host never reached ends the session, with the last reason it
+/// was not, so its actor is deleted; once attached, a session reconnects
+/// for as long as it lives.
+#[cfg(not(test))]
+pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(120);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(4);
+
+/// How many keystroke bytes the daemon keeps outstanding at most on a host
+/// that reports what it is done with (link version 2): past it the pane's
+/// writer waits, as it waits on a local terminal whose agent is not reading.
+/// Smaller than the host's own room for them
+/// ([`crate::agent_host::agent::INPUT_BYTES`]), so the host never waits for
+/// them and a signal behind them is applied at once. Room for starts and
+/// signals in the daemon's log is kept by the log itself, which gives
+/// keystroke frames at most half of it by its own weights
+/// ([`super::log::DAEMON_LOG_BYTES`]); a writer that meets that half full
+/// waits too.
+pub const IN_WINDOW: u64 = 128 << 10;
+
+/// The most of one write sent as one `IN` frame.
+pub const IN_CHUNK: usize = 16 << 10;
+
+/// How long a session's thread waits for the cleanups its run left in the
+/// background before dropping its runtime: each is bounded by its own
+/// limit, and this bounds them all. The longest is the Substrate identity
+/// request's, whose create was never confirmed: looked for until
+/// [`crate::substrate::cluster::RECONCILE_LIMIT`] past its create, then
+/// deleted within [`crate::substrate::cluster::DELETE_TIMEOUT`]. The actor's
+/// own delete does not wait for this.
+const CLEANUP_SETTLE_LIMIT: Duration = Duration::from_secs(100);
+
+/// How often a writer waiting for room looks again at whether its
+/// generation or the session ended.
+const IN_WAIT_TICK: Duration = Duration::from_millis(250);
+
+/// Why the first attach failed when its last attempt was cut off at
+/// [`FIRST_ATTACH_LIMIT`] and no earlier attempt said more.
+const UNFINISHED_ATTEMPT: &str = "the last attempt to connect had not finished";
+
+/// How many output chunks wait for the pane's reader at most. One chunk is
+/// one `OUT` frame, at most the host's 32 KiB read.
+pub const OUT_QUEUE: usize = 64;
+
+/// How many of one pane's hook connections are relayed into the daemon at
+/// once; the next waits its turn, and the pane's link waits with it.
+pub const RELAYS_PER_PANE: usize = 4;
+
+/// Hook connections relayed at once across every remote pane: the daemon's
+/// own budget for hook connections. A relay that finds none free is refused
+/// rather than queued, so one pane's flood cannot hold another pane's link.
+static RELAYS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
+    Arc::new(Semaphore::new(
+        crate::daemon::MAX_CONCURRENT_HOOK_CONNECTIONS,
+    ))
+});
+
+/// What the visible line says when the host's log overflowed while the
+/// link was down.
+pub const GAP_NOTICE: &str =
+    "\r\n[dot-agent-deck] output from while the agent link was down was cut\r\n";
+
+/// Where a pane's link stands, for the clients (M2's record view).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinkState {
+    /// Never connected yet.
+    Starting = 0,
+    Connected = 1,
+    Reconnecting = 2,
+    /// The host refused the session for good (a key or version mismatch).
+    Failed = 3,
+    /// PRD #2662 M4: the host sleeps; the session does not dial it.
+    Asleep = 4,
+    /// PRD #2662 M4: the session is waking the host.
+    Waking = 5,
+    /// PRD #2662 M4: the host could not be woken; a trigger tries again.
+    WakeFailed = 6,
+}
+
+impl LinkState {
+    /// What both clients are told ([`crate::agent_pty::LinkView`]).
+    pub fn view(self) -> crate::agent_pty::LinkView {
+        match self {
+            LinkState::Starting => crate::agent_pty::LinkView::Starting,
+            LinkState::Connected => crate::agent_pty::LinkView::Connected,
+            LinkState::Reconnecting => crate::agent_pty::LinkView::Reconnecting,
+            LinkState::Failed => crate::agent_pty::LinkView::Failed,
+            LinkState::Asleep => crate::agent_pty::LinkView::Asleep,
+            LinkState::Waking => crate::agent_pty::LinkView::Waking,
+            LinkState::WakeFailed => crate::agent_pty::LinkView::WakeFailed,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => LinkState::Connected,
+            2 => LinkState::Reconnecting,
+            3 => LinkState::Failed,
+            4 => LinkState::Asleep,
+            5 => LinkState::Waking,
+            6 => LinkState::WakeFailed,
+            _ => LinkState::Starting,
+        }
+    }
+}
+
+/// A provisioned agent host, ready to start a generation on.
+pub struct RemoteLaunch {
+    transport: Arc<dyn LinkTransport>,
+    /// Send the pane's requested cwd to the host (the direct provisioner,
+    /// whose host shares the daemon's filesystem); otherwise the host's
+    /// work directory is used.
+    pass_cwd: bool,
+    /// The daemon's own hook socket, hooks are relayed into.
+    hook_socket: Option<PathBuf>,
+    /// Run when the session ends: stops the host (or deletes its actor).
+    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The actor this host runs in, `(atespace, actor)`; `None` for the
+    /// direct provisioner's host.
+    actor: Option<(String, String)>,
+    /// The session [`Self::start`] opened, for [`Self::view`].
+    session: Mutex<std::sync::Weak<LinkSession>>,
+    /// Told each change of the link's state, once the registry has
+    /// published the pane ([`Self::watch_link`]).
+    watcher: Arc<Mutex<Option<LinkWatcher>>>,
+    /// The session key the host was told to expect ([`Self::with_session_key`]);
+    /// a fresh one otherwise.
+    session_key: Option<String>,
+    /// The daemon's AGENT attach endpoint, for the agent's attach
+    /// connections ([`Self::serve_attach_with`]).
+    attach_service: Mutex<Option<AgentAttachService>>,
+    /// The terminal of the generation [`Self::start`] started last, for its
+    /// doorbell ([`Self::terminal`]).
+    terminal: Mutex<Option<Arc<dyn crate::doorbell_generation::RemoteTerminal>>>,
+    /// PRD #2662 M4: how this host is put to sleep and woken
+    /// ([`Self::with_sleeper`]); `None` for a host that never sleeps.
+    sleeper: Option<Arc<dyn Sleeper>>,
+    /// PRD #2662 M5a: what the agent may reach, and what its host reported
+    /// its network refused ([`Self::with_network`]).
+    net: Arc<NetState>,
+    /// PRD #2662 M5a (audit A18-1): the variables its role names for the
+    /// agent's environment ([`Self::set_env_passthrough`]).
+    env_passthrough: Mutex<Vec<String>>,
+}
+
+/// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
+/// a batch handed to its inbox waiter, an open typed delivery) still needs
+/// its host ([`RemoteLaunch::wake_for_delivery`]). Asked with no lock of the
+/// link held.
+pub type DeliveryNeed = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// PRD #2662 M4: what asks a sleeping agent to wake ([`RemoteLaunch::wake`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeTrigger {
+    /// A person: typing in the pane, or a client showing it. Retries a
+    /// failed wake at once.
+    Person,
+    /// Work for the agent: mail, a delegate, a typed press, the doorbell.
+    /// Retries a failed wake no sooner than its backoff allows.
+    Delivery,
+    /// A restart of the pane, which starts its next generation on the host.
+    Restart,
+}
+
+/// Told each change of a pane's link state.
+pub type LinkWatcher = Box<dyn Fn(LinkState) + Send + Sync>;
+
+impl std::fmt::Debug for RemoteLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteLaunch")
+            .field("transport", &self.transport.describe())
+            .field("pass_cwd", &self.pass_cwd)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a remote generation starts as: the parts of a spawn the host needs.
+#[derive(Debug, Clone)]
+pub struct RemoteStart {
+    pub agent_type: Option<String>,
+    pub command: Option<String>,
+    pub shell: Option<String>,
+    pub cwd: Option<String>,
+    /// What of the pane's environment its sandbox is given
+    /// ([`crate::agent_pty::remote_pane_env`]).
+    pub env: Vec<(String, String)>,
+    pub rows: u16,
+    pub cols: u16,
+    pub role: Option<serde_json::Value>,
+    /// PRD #2662 M3: the daemon's receipt spool instance
+    /// ([`crate::inbox_receipt::ENV_INBOX_SPOOL`]'s value), where the records
+    /// the agent publishes on its host are kept. Never sent to the host.
+    pub receipt_spool: Option<PathBuf>,
+}
+
+impl RemoteLaunch {
+    /// A launch over `transport`. `cleanup` runs once the pane's session
+    /// ends (its last handle dropped).
+    pub fn new(
+        transport: Arc<dyn LinkTransport>,
+        pass_cwd: bool,
+        hook_socket: Option<PathBuf>,
+        cleanup: Box<dyn FnOnce() + Send>,
+    ) -> Self {
+        Self {
+            transport,
+            pass_cwd,
+            hook_socket,
+            cleanup: Mutex::new(Some(cleanup)),
+            actor: None,
+            session: Mutex::new(std::sync::Weak::new()),
+            watcher: Arc::new(Mutex::new(None)),
+            session_key: None,
+            attach_service: Mutex::new(None),
+            terminal: Mutex::new(None),
+            sleeper: None,
+            net: Arc::new(NetState::default()),
+            env_passthrough: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// PRD #2662 M5a (audit A18-1): the agent is given the variables `names`
+    /// beside the deck's own ([`crate::substrate::actor_env::for_actor`]).
+    /// Set before [`Self::start`].
+    pub fn with_env_passthrough(self, names: Vec<String>) -> Self {
+        self.set_env_passthrough(names);
+        self
+    }
+
+    /// The next generation started here is given the variables `names`, as
+    /// its role's configuration now says.
+    pub fn set_env_passthrough(&self, names: Vec<String>) {
+        *self.env_passthrough.lock().unwrap() = names;
+    }
+
+    /// The variables the next generation started here is given beside the
+    /// deck's own.
+    pub fn env_passthrough(&self) -> Vec<String> {
+        self.env_passthrough.lock().unwrap().clone()
+    }
+
+    /// PRD #2662 M5a (audit A11-2): its placement read the deck's settings
+    /// at or after deck network revision `revision`. Set before
+    /// [`Self::start`].
+    pub fn with_deck_revision(self, revision: u64) -> Self {
+        self.net.note_deck_revision(revision);
+        self
+    }
+
+    /// PRD #2662 M5a (audit A11-2): the deck network revision the policy in
+    /// force was written from, at least.
+    pub fn deck_revision(&self) -> u64 {
+        self.net.deck_revision()
+    }
+
+    /// PRD #2662 M5a (audit A12-1, A12-2): what the deck asked of this
+    /// agent's network and could not put in force; `None` when nothing.
+    pub fn network_note(&self) -> Option<String> {
+        self.net.note()
+    }
+
+    /// PRD #2662 M5a: the agent may reach `allow` (its actor's policy as
+    /// written at the start), of which `role` is its role's `network`, and
+    /// `policy` rewrites that policy when the agent's network changes. Set
+    /// before [`Self::start`].
+    pub fn with_network(
+        self,
+        allow: Vec<String>,
+        role: Vec<String>,
+        policy: Option<Arc<dyn NetworkPolicy>>,
+    ) -> Self {
+        self.net.set(allow, role, policy);
+        self
+    }
+
+    /// PRD #2662 M5a: the hosts the agent's network refused, as its host
+    /// last reported them, the most recent first; `None` when there are none.
+    pub fn blocked(&self) -> Option<Vec<crate::agent_pty::BlockedView>> {
+        self.net.blocked()
+    }
+
+    /// PRD #2662 M5a: what the agent's network allows.
+    pub fn allow_list(&self) -> Vec<String> {
+        self.net.allow_list()
+    }
+
+    /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) for this
+    /// agent alone: queued for the agent's writer, which rewrites its
+    /// actor's egress policy with it (Substrate applies that without a
+    /// restart); once written, the host stops counting it and the card
+    /// clears it. Refused at once, with nothing queued, when the agent's
+    /// network would not take it with what is in force and queued, or with
+    /// `in_flight`, the deck change being saved (audit A10-3, A11-3).
+    pub fn allow_host(&self, host: &str, in_flight: net::InFlight<'_>) -> Result<Pending, String> {
+        let host = crate::substrate::egress::validate_pattern(host)?;
+        self.net.allow_for_agent(&host, in_flight)
+    }
+
+    /// PRD #2662 M5a (audit A10-3, A11-3): whether the deck's network
+    /// settings `deck` would still make a policy Substrate takes for this
+    /// agent, without writing or queuing anything: the preflight of a
+    /// deck-wide allow, before the deck's settings are saved.
+    pub fn deck_fits(
+        &self,
+        deck: &crate::substrate::settings::NetworkSettings,
+    ) -> Result<(), String> {
+        self.net.check(deck)
+    }
+
+    /// PRD #2662 M5a (audit A11-2, A12-1): a deck allow of `host` saved the
+    /// deck's network settings `deck` at `revision`: queued for the agent's
+    /// writer. A write that fails is shown on the card until a write of this
+    /// revision or a later one succeeds.
+    pub fn push_deck(
+        &self,
+        revision: u64,
+        deck: crate::substrate::settings::NetworkSettings,
+        host: &str,
+    ) -> Pending {
+        self.net.push_deck(revision, deck, Some(host))
+    }
+
+    /// PRD #2662 M5a (audit A11-2, A12-1, review R12-2): the deck's
+    /// settings `deck`, saved at `revision`, are queued for this agent when
+    /// the settings in force for it are older and nothing that new is
+    /// queued: one placed from settings read before a save, or one a deck
+    /// change missed.
+    pub fn catch_up(&self, revision: u64, deck: &crate::substrate::settings::NetworkSettings) {
+        self.net.catch_up(revision, deck);
+    }
+
+    /// PRD #2662 M5a (audit A10-2, review R12-1, R13-2): a restart of the
+    /// agent on this host, under the role `network` its newly approved config
+    /// gives and the deck's network settings `deck` as they now stand (read
+    /// at deck network revision `revision`; superseded when newer ones are in
+    /// force or queued, and left out when the agent missed them and they do
+    /// not fit the role): the policy is rewritten from them and the hosts
+    /// allowed for this agent alone, before the next generation starts.
+    /// Answers why it could not be, in which case the old policy stays and
+    /// the restart is to be refused; otherwise the change, which a restart
+    /// refused afterwards undoes ([`RoleChange::undo`]).
+    /// `access` is what the next generation signs in with, when it is another
+    /// kind of agent or the deck's credential settings changed (Qodo
+    /// 4896924938); `None` keeps what the policy has.
+    pub async fn begin_role_network(
+        &self,
+        role: Vec<String>,
+        deck: Option<(u64, crate::substrate::settings::NetworkSettings)>,
+        access: Option<crate::substrate::credentials::Access>,
+        in_flight: net::InFlight<'_>,
+    ) -> Result<RoleChange, String> {
+        self.net.begin_restart(role, deck, access, in_flight).await
+    }
+
+    /// What the running agent was started to sign in with through the
+    /// gateway; `None` when its policy's writer keeps none.
+    pub fn access(&self) -> Option<crate::substrate::credentials::Access> {
+        self.net.access()
+    }
+
+    /// PRD #2662 M4: this host can sleep, by `sleeper`. Set before
+    /// [`Self::start`].
+    pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
+        self.sleeper = Some(sleeper);
+        self
+    }
+
+    /// PRD #2662 M4: ask the link to put the host to sleep, once its
+    /// connection is idle. `false` when it cannot (no sleeper, not
+    /// connected, already sleeping or asked).
+    pub fn try_sleep(&self) -> bool {
+        self.live_session()
+            .is_some_and(|s| s.core.ask_sleep(s.core.activity_mark()))
+    }
+
+    /// PRD #2662 M4 (review R5-2, A5-3): the link's activity count now, to
+    /// pass to [`Self::try_sleep_since`] once a decision to sleep taken from
+    /// what the pane looks like now is made. `None` when the session is not
+    /// running.
+    pub fn activity_mark(&self) -> Option<u64> {
+        self.live_session().map(|s| s.core.activity_mark())
+    }
+
+    /// PRD #2662 M4 (review R5-2, A5-3): [`Self::try_sleep`] for a decision
+    /// taken at activity count `mark` ([`Self::activity_mark`]): refused when
+    /// anything counted since (a wake, a shown pane, mail, output, a hook, a
+    /// command, [`Self::note_activity`]), and cancelled by anything counted
+    /// after it and before the suspend.
+    pub fn try_sleep_since(&self, mark: u64) -> bool {
+        self.live_session().is_some_and(|s| s.core.ask_sleep(mark))
+    }
+
+    /// PRD #2662 M4: something happened for the agent the link does not
+    /// carry (a client hid its pane): count it as activity.
+    pub fn note_activity(&self) {
+        if let Some(session) = self.live_session() {
+            session.core.bump_activity();
+        }
+    }
+
+    /// PRD #2662 M4: ask a sleeping (or falling asleep) host to wake.
+    /// Returns at once; does nothing to an awake host, and cancels a sleep
+    /// asked for and not begun. A [`WakeTrigger::Delivery`] does not retry a
+    /// failed wake before its backoff ends.
+    pub fn wake(&self, trigger: WakeTrigger) {
+        if let Some(session) = self.live_session() {
+            session.core.wake(trigger);
+        }
+    }
+
+    /// PRD #2662 M4: [`Self::wake`] for work for the agent
+    /// ([`WakeTrigger::Delivery`]), with `need`: whether any work for the
+    /// agent still needs its host. Audit A7-3: once a failed wake's backoff
+    /// ends, the link retries it by itself only while `need` says so, so
+    /// work retired meanwhile (a cancelled message) no longer wakes it.
+    pub fn wake_for_delivery(&self, need: DeliveryNeed) {
+        if let Some(session) = self.live_session() {
+            session.core.set_delivery_need(need);
+            session.core.wake(WakeTrigger::Delivery);
+        }
+    }
+
+    /// PRD #2662 M4: how long ago the link last carried anything for the
+    /// agent: output, keystrokes, a hook, a command or mail from it. `None`
+    /// before [`Self::start`] and after the session ended.
+    pub fn quiet_for(&self) -> Option<Duration> {
+        self.live_session().map(|s| s.core.quiet_for())
+    }
+
+    /// PRD #2662 M4: whether this host can sleep at all.
+    pub fn can_sleep(&self) -> bool {
+        self.sleeper.is_some()
+    }
+
+    /// PRD #2662 M4: whether a sleep is asked for, under way, or the agent
+    /// sleeps (or is being woken, or could not be): anything but awake.
+    pub fn sleeping(&self) -> bool {
+        self.live_session()
+            .is_some_and(|s| s.core.lock_sleep().phase != SleepPhase::Awake)
+    }
+
+    /// PRD #2662 M4: why the deck could not wake the agent, while it could
+    /// not.
+    pub fn wake_error(&self) -> Option<String> {
+        let session = self.live_session()?;
+        let sleep = session.core.lock_sleep();
+        match &sleep.phase {
+            SleepPhase::WakeFailed(why) => Some(why.clone()),
+            _ => None,
+        }
+    }
+
+    /// PRD #2662 M4: the outstanding connection-level state the daemon
+    /// cannot see from its own registry: whether a `dot-agent-deck` command
+    /// from the agent is in flight, or keystrokes are not yet written.
+    pub fn link_busy(&self) -> bool {
+        self.live_session().is_some_and(|s| !s.core.link_quiet())
+    }
+
+    /// PRD #2662 M4 (review R5-9): the first half of [`Self::link_busy`]:
+    /// a `dot-agent-deck` command from the agent is in flight (the deck's
+    /// own admitted inbox waiter is not one).
+    pub fn commands_open(&self) -> bool {
+        self.live_session().is_some_and(|s| s.core.commands_open())
+    }
+
+    /// PRD #2662 M4 (review R5-9): the second half of [`Self::link_busy`]:
+    /// keystrokes the host has not written to the agent yet.
+    pub fn input_outstanding(&self) -> bool {
+        self.live_session()
+            .is_some_and(|s| s.core.input_outstanding())
+    }
+
+    /// PRD #2662 M4: the deck's own admitted inbox waiters on this link's
+    /// open connections, as the host attested who opened each
+    /// ([`conns::deck_waiter`]). The sleep check does not count what the
+    /// process table bears out of them.
+    pub fn deck_waiters(&self) -> Vec<crate::substrate::sleep::DeckWaiter> {
+        self.live_session()
+            .map(|s| s.core.deck_waiters())
+            .unwrap_or_default()
+    }
+
+    /// The pids [`Self::deck_waiters`] name.
+    pub fn deck_waiter_pids(&self) -> Vec<u32> {
+        self.deck_waiters()
+            .iter()
+            .flat_map(|w| w.pids().collect::<Vec<_>>())
+            .collect()
+    }
+
+    fn live_session(&self) -> Option<Arc<LinkSession>> {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+    }
+
+    /// PRD #2662 M3: the terminal of the generation [`Self::start`] started
+    /// last, as its doorbell reads it: its mode and its writes, as the host
+    /// attests them.
+    pub fn terminal(&self) -> Option<Arc<dyn crate::doorbell_generation::RemoteTerminal>> {
+        self.terminal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Hand the agent's attach connections to `service`, the daemon's AGENT
+    /// attach endpoint. Without it they are refused. Set before
+    /// [`Self::start`].
+    pub fn serve_attach_with(&self, service: AgentAttachService) {
+        *self
+            .attach_service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(service);
+    }
+
+    /// Attach with `key`: the key whose [`super::claim_commitment`] the host
+    /// was created with, so the host admits this session's first attach and
+    /// nobody else's.
+    pub fn with_session_key(mut self, key: String) -> Self {
+        self.session_key = Some(key);
+        self
+    }
+
+    /// This launch's host runs in `actor` of `atespace`.
+    pub fn in_actor(mut self, atespace: String, actor: String) -> Self {
+        self.actor = Some((atespace, actor));
+        self
+    }
+
+    /// Call `watcher` with the link's state now and on each later change.
+    /// The first call is made under the lock a change calls it under, so a
+    /// link that connects meanwhile is told after it rather than to nobody.
+    pub fn watch_link(&self, watcher: LinkWatcher) {
+        let mut slot = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        watcher(self.link_state());
+        *slot = Some(watcher);
+    }
+
+    /// Where the link stands: [`LinkState::Starting`] before
+    /// [`Self::start`], and after the session ended.
+    pub fn link_state(&self) -> LinkState {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .map(|s| s.link_state())
+            .unwrap_or(LinkState::Starting)
+    }
+
+    /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
+    pub fn view(&self) -> crate::agent_pty::PlacementView {
+        crate::agent_pty::PlacementView {
+            runs_in: crate::daemon_protocol::RunsIn::Substrate,
+            atespace: self.actor.as_ref().map(|(a, _)| a.clone()),
+            actor: self.actor.as_ref().map(|(_, n)| n.clone()),
+            link: self.link_state().view(),
+            wake_error: self.wake_error(),
+            blocked: self.blocked(),
+            network_note: self.network_note(),
+        }
+    }
+
+    /// PRD #2662 M4: the host's process table ([`LinkSession::procs`]);
+    /// `None` when the session is not running.
+    pub async fn procs(&self) -> Option<super::frame::ProcsReply> {
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()?;
+        session.procs().await
+    }
+
+    /// Where the host is, for messages.
+    pub fn describe(&self) -> String {
+        self.transport.describe()
+    }
+
+    /// Keep this launch's session (and so its host, or its actor) alive while
+    /// a restart replaces the agent on it: dropping the outgoing generation's
+    /// child would otherwise end the session ([`RemoteChild`]). `None` when
+    /// the session has already ended, or was never started.
+    pub fn hold(&self) -> Option<SessionHold> {
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()?;
+        session.core.keep()?;
+        session.core.holds.fetch_add(1, Ordering::SeqCst);
+        Some(SessionHold { session })
+    }
+
+    /// Start the agent on the host: a session that connects in the
+    /// background, and the PTY over it, as generation 1. PRD #2662 M3: on a
+    /// launch whose session is still alive (a restart of the pane, which
+    /// holds it with [`Self::hold`] across the old generation's teardown),
+    /// the next generation starts on that same session instead, so the agent
+    /// restarts in the same host, or the same actor, keeping its volume.
+    pub fn start(&self, start: RemoteStart) -> Result<AgentPty, AgentPtyError> {
+        let live = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .filter(|s| !s.core.stopping.load(Ordering::SeqCst));
+        if let Some(session) = live {
+            let generation = session.core.next_generation();
+            return self.start_on(session, generation, start);
+        }
+        let cleanup = self
+            .cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| AgentPtyError::Spawn("this agent host was already started".into()))?;
+        let session = LinkSession::open(
+            Arc::clone(&self.transport),
+            self.hook_socket.clone(),
+            self.attach_service
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            cleanup,
+            (start.rows, start.cols),
+            Arc::clone(&self.watcher),
+            self.session_key.clone(),
+            // Review B1: known before the link thread can admit a host, so a
+            // host too old for a role is refused at its first `Hello`.
+            start.role.is_some(),
+            self.sleeper.clone(),
+            Arc::clone(&self.net),
+        )
+        .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&session);
+        self.start_on(session, 1, start)
+    }
+
+    /// Start `generation` of the agent on `session`, and the PTY over it.
+    fn start_on(
+        &self,
+        session: Arc<LinkSession>,
+        generation: u32,
+        start: RemoteStart,
+    ) -> Result<AgentPty, AgentPtyError> {
+        // Counted before anything can fail, so the child's drop (on any
+        // path below) is what lets the session go.
+        let child = RemoteChild::new(Arc::clone(&session), generation);
+        let allow = self.net.start_list(generation);
+        let spec = StartSpec {
+            generation,
+            agent_type: start.agent_type,
+            command: start.command.clone(),
+            shell: start.shell,
+            cwd: if self.pass_cwd { start.cwd } else { None },
+            env: start.env,
+            rows: start.rows,
+            cols: start.cols,
+            role: start.role,
+            allow: allow.hosts,
+            allow_revision: allow.stamp.revision,
+        };
+        let reader = session.start_generation(spec, start.receipt_spool)?;
+        *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
+            mode: Arc::clone(&session.core.mode),
+            core: Arc::downgrade(&session.core),
+            generation,
+        }));
+        let argv = start
+            .command
+            .map(|c| vec![std::ffi::OsString::from(c)])
+            .unwrap_or_default();
+        Ok(AgentPty {
+            child: Box::new(child),
+            master: Box::new(RemoteMaster {
+                session: Arc::clone(&session),
+            }),
+            writer: Box::new(RemoteWriter {
+                session: Arc::clone(&session),
+                generation,
+            }),
+            reader: Box::new(reader),
+            process_group: crate::platform::proc::AgentProcessGroup::adopt(None),
+            argv,
+            #[cfg(target_os = "linux")]
+            opened: None,
+            launch_dir: None,
+            launch_dir_moved_from: None,
+            launch_dir_identity: None,
+        })
+    }
+}
+
+/// Link sessions whose cleanup has not finished yet, across the process:
+/// what [`wait_for_cleanups`] waits on.
+static PENDING_CLEANUPS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn cleanup_finished() {
+    let (count, done) = &PENDING_CLEANUPS;
+    let mut count = count.lock().unwrap_or_else(|e| e.into_inner());
+    *count = count.saturating_sub(1);
+    done.notify_all();
+}
+
+/// Wait until every link session in this process has stopped and run its
+/// cleanup (for an agent in Substrate, deleting its actor), or until
+/// `deadline`. The daemon's shutdown calls it after stopping its agents, so
+/// it does not exit while an actor's delete is still on its way. Returns how
+/// many cleanups were still pending at the deadline.
+pub fn wait_for_cleanups(deadline: std::time::Instant) -> usize {
+    let (count, done) = &PENDING_CLEANUPS;
+    let mut count = count.lock().unwrap_or_else(|e| e.into_inner());
+    while *count > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        count = done
+            .wait_timeout(count, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    *count
+}
+
+/// One remote pane's link, kept across reconnects. Dropping the last handle
+/// stops it and runs the launch's cleanup.
+pub struct LinkSession {
+    core: Arc<Core>,
+}
+
+impl std::fmt::Debug for LinkSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkSession")
+            .field("transport", &self.core.transport.describe())
+            .field("link", &self.core.link_state())
+            .finish_non_exhaustive()
+    }
+}
+
+struct Core {
+    transport: Arc<dyn LinkTransport>,
+    hook_socket: Option<PathBuf>,
+    /// This pane's share of the relays ([`RELAYS_PER_PANE`]).
+    relays: Arc<Semaphore>,
+    session_key: String,
+    /// The host process the session attached to first: a different one
+    /// means the host restarted, and its agent and its log with it.
+    boot_id: Mutex<Option<String>>,
+    end: Arc<LinkEnd>,
+    gens: Mutex<HashMap<u32, Gen>>,
+    exited: Condvar,
+    size: Mutex<(u16, u16)>,
+    link: AtomicU8,
+    stopping: AtomicBool,
+    stop: Notify,
+    /// Why the session ended for good, once it has: a generation started
+    /// after that ends at once with it.
+    failed: Mutex<Option<String>>,
+    cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    watcher: Arc<Mutex<Option<LinkWatcher>>>,
+    /// PRD #2662 M5a: the agent's network, which the host's reports of
+    /// refused names update.
+    net: Arc<NetState>,
+    /// Whether the host reports the keystrokes it is done with, so the
+    /// writer keeps at most [`IN_WINDOW`] outstanding: until an attach says
+    /// otherwise (a link-version-1 host), it does.
+    input_window: AtomicBool,
+    /// The keystroke bytes pushed to the log since the session opened.
+    in_sent: Mutex<u64>,
+    /// The daemon's AGENT attach endpoint, for the agent's attach
+    /// connections.
+    attach_service: Mutex<Option<AgentAttachService>>,
+    /// The logical connections open now, by the host's number.
+    conns: Mutex<HashMap<u32, conns::OpenConn>>,
+    /// Whether the agent needs the deck's commands (it holds a role): a host
+    /// that cannot carry them is refused before the agent starts.
+    needs_commands: AtomicBool,
+    /// What keeps the session alive: one for each generation's child the
+    /// deck still holds ([`RemoteChild`]) and each restart's
+    /// [`SessionHold`]. The last to let go ends the session.
+    keepers: Mutex<u32>,
+    /// The link version agreed with the host at the latest attach; `0`
+    /// before the first.
+    link_version: Arc<std::sync::atomic::AtomicU32>,
+    /// Held while `needs_commands` is raised and the agreed version read
+    /// (`LinkSession::start_generation`), and while a greeting's version is
+    /// checked against `needs_commands` and published (`Core::connect`), so
+    /// each is one step (re-audit R4): either the greeting sees the role's
+    /// need and refuses the host, or the role sees the host's version and is
+    /// refused before its `START`.
+    negotiation: Mutex<()>,
+    /// PRD #2662 M3: each running generation's receipts
+    /// ([`super::mail::MailLink`]), by generation.
+    mails: Mutex<HashMap<u32, Arc<super::mail::MailLink>>>,
+    /// Review R8-3, R8-4: a pump runs on a connection to the host, so the
+    /// link carries frames to it. Written and read under [`Self::mails`]'s
+    /// lock, so each mailbox is told every change, in order.
+    pump_up: AtomicBool,
+    /// Test seam: see [`Core::run_adopt_hook`].
+    #[cfg(test)]
+    adopt_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// PRD #2662 M3: the host's answers about its terminal, for the
+    /// doorbell ([`mode::ModeEvidence`]).
+    mode: Arc<mode::ModeEvidence>,
+    /// PRD #2662 M4: the daemon's questions about the host's processes, for
+    /// the sleep check ([`procs::ProcsAsker`]).
+    procs: Arc<procs::ProcsAsker>,
+    /// PRD #2662 M4: how the host sleeps; `None` for one that never does.
+    sleeper: Option<Arc<dyn Sleeper>>,
+    /// PRD #2662 M4: where the pane stands between awake and asleep. Only
+    /// [`Core::run_link`] suspends, resumes or dials, so the three never
+    /// overlap for one pane.
+    sleep: Mutex<SleepState>,
+    /// Told when a sleep is asked for ([`Core::ask_sleep`]).
+    sleep_asked: Notify,
+    /// Told when a sleeping host is asked to wake ([`Core::wake`]).
+    wake: Notify,
+    /// Audit A7-3: whether work for the agent still needs its host, as the
+    /// latest [`RemoteLaunch::wake_for_delivery`] said; `None` until one
+    /// does, when a delivery's need lasts until the host wakes.
+    delivery_need: Mutex<Option<DeliveryNeed>>,
+    /// When the link last carried anything for the agent.
+    last_activity: Mutex<std::time::Instant>,
+    /// PRD #2662 M4 (review R5-2, A5-3): counts every [`Core::bump_activity`],
+    /// so a sleep decided from what the pane looked like at one count is
+    /// refused once anything happened since ([`RemoteLaunch::activity_mark`],
+    /// [`RemoteLaunch::try_sleep_since`]).
+    activity_epoch: std::sync::atomic::AtomicU64,
+    /// The restarts holding the session now ([`SessionHold`]): a signal to a
+    /// sleeping agent while one is held is a restart, which wakes it, and
+    /// otherwise a stop, which does not.
+    holds: std::sync::atomic::AtomicU32,
+}
+
+/// PRD #2662 M4: one pane's way between awake and asleep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SleepPhase {
+    Awake,
+    /// A sleep was asked for: the pump ends, and the link suspends the host
+    /// if nothing happened since the ask.
+    Asked,
+    /// The sleeper is suspending the host.
+    Suspending,
+    Asleep,
+    /// The sleeper is resuming the host.
+    Waking,
+    /// The host could not be woken, for this reason.
+    WakeFailed(String),
+}
+
+/// How [`Core::reconcile`] ended.
+#[derive(Debug)]
+enum Reconciled {
+    Answer(AfterFailedSuspend),
+    /// A wake was asked before the answer came.
+    Woken,
+    /// The session is ending.
+    Stop,
+}
+
+#[derive(Debug)]
+struct SleepState {
+    phase: SleepPhase,
+    /// The activity count ([`Core::activity_epoch`]) the sleep now asked for
+    /// was decided at: anything that happened since cancels it.
+    asked_epoch: Option<u64>,
+    /// A wake arrived while the host was falling asleep or asleep.
+    wake_asked: bool,
+    /// Before this, a [`WakeTrigger::Delivery`] does not retry a failed wake.
+    retry_at: Option<std::time::Instant>,
+    /// The wait the next failed wake sets.
+    retry_wait: Duration,
+    /// Qodo finding 2: a [`WakeTrigger::Delivery`] arrived while the host
+    /// was falling asleep, asleep, waking (review R8-2, audit A7-2) or
+    /// failing to wake, and it has not woken since. Mail handed to the
+    /// agent's inbox waiter asks for its wake once and is no longer queued,
+    /// so nothing else would ask again: while this is set, a failed wake is
+    /// retried by the link itself once its backoff ends, if work for the
+    /// agent still needs its host then ([`Core::delivery_need`], audit A7-3).
+    delivery_pending: bool,
+    /// Review R9-1: counts each [`WakeTrigger::Delivery`] that sets
+    /// `delivery_pending`, so a retry that found no work still needing the
+    /// host (asked with no lock held) clears it only when no delivery came
+    /// in while it asked.
+    delivery_epoch: u64,
+    /// Audit A7-1: when a host whose state could not be read after a failed
+    /// suspend is asked again; `None` once its state is known.
+    reconcile_at: Option<std::time::Instant>,
+    /// The wait the next unreadable answer sets.
+    reconcile_wait: Duration,
+}
+
+impl Default for SleepState {
+    fn default() -> Self {
+        Self {
+            phase: SleepPhase::Awake,
+            asked_epoch: None,
+            wake_asked: false,
+            retry_at: None,
+            retry_wait: WAKE_RETRY_FIRST,
+            delivery_pending: false,
+            delivery_epoch: 0,
+            reconcile_at: None,
+            reconcile_wait: RECONCILE_RETRY_FIRST,
+        }
+    }
+}
+
+/// How a pump ended.
+enum Pumped<E> {
+    Ended(E),
+    Sleep,
+    Stop,
+}
+
+/// Review R6-1: the end of the pump's delivery queue that [`Core::consume`]
+/// reads, behind a lock that [`Core::sleep_and_wake`] takes too. Taking a
+/// frame and counting it as activity happen under the lock with no wait
+/// between them, so while the lock is held, every frame the pump admitted is
+/// either still queued or already counted.
+struct Inlet(Mutex<mpsc::Receiver<Inbound>>);
+
+impl Inlet {
+    fn new(rx: mpsc::Receiver<Inbound>) -> Self {
+        Self(Mutex::new(rx))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, mpsc::Receiver<Inbound>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The next frame, counted by `count` before the lock is let go; `None`
+    /// once the pump's side is gone.
+    async fn next(&self, count: impl Fn(&Inbound)) -> Option<Inbound> {
+        std::future::poll_fn(|cx| {
+            let mut rx = self.lock();
+            match rx.poll_recv(cx) {
+                std::task::Poll::Ready(Some(item)) => {
+                    count(&item);
+                    std::task::Poll::Ready(Some(item))
+                }
+                other => other,
+            }
+        })
+        .await
+    }
+}
+
+/// Returns at `at`, or never when there is none.
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A connection attached to the host, and the input it had applied.
+type Attached = (
+    super::transport::LinkSocket<Box<dyn super::transport::LinkIo>>,
+    u64,
+);
+
+/// How a sleep ended.
+enum Slept {
+    /// The host is awake (it never slept, or it woke): dial it.
+    Awake,
+    /// Qodo finding 4884343857: a wake the sleeper could not perform reached
+    /// the host by an attach: carry on over this connection.
+    Attached(Box<Attached>),
+    /// The session is ending.
+    Stop,
+}
+
+/// The pane and spawn a link's relayed status events are bound to, read
+/// from the generation's start ([`StatusOwner::of`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StatusOwner {
+    pub pane_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub token: Option<String>,
+}
+
+impl StatusOwner {
+    /// The owner `env` (a generation's start environment) names.
+    pub(crate) fn of(env: &[(String, String)]) -> Self {
+        let get = |name: &str| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            pane_id: get(crate::agent_pty::DOT_AGENT_DECK_PANE_ID),
+            agent_id: get(crate::agent_pty::DOT_AGENT_DECK_AGENT_ID),
+            token: get(crate::hook_provenance::DOT_AGENT_DECK_PANE_CAPABILITY),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Gen {
+    out: Option<mpsc::Sender<Vec<u8>>>,
+    exit: Option<ExitStatus>,
+    /// Identity, fixed when the generation starts (review SF-R2-1, re-audit
+    /// N2): whom its relayed status events and its connections are from, the
+    /// pane, the agent and the hook capability the daemon started it with.
+    owner: StatusOwner,
+    /// The agent type the daemon started it as, as the hook socket spells it
+    /// (`claude_code`, `codex`): a relayed status event naming another is
+    /// refused. `None` when the daemon named none.
+    agent_type: Option<String>,
+}
+
+/// What a hook or connection the host admitted is bound to: the identity of
+/// the generation it came from, read with the check that it may still reach
+/// the daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    owner: StatusOwner,
+    agent_type: Option<String>,
+}
+
+/// The generation a hook or connection the host admitted for `tagged` is
+/// bound to, if it may reach the daemon. Tagged (review SF1): that
+/// generation, only while it is the newest the daemon started and has not
+/// exited. Untagged (an older host, which does not say): the newest
+/// generation still running, if any.
+fn live_generation(gens: &HashMap<u32, Gen>, tagged: Option<u32>) -> Option<&Gen> {
+    match tagged {
+        Some(tagged) => gens
+            .get(&tagged)
+            .filter(|g| g.exit.is_none() && gens.keys().all(|n| *n <= tagged)),
+        None => gens
+            .iter()
+            .filter(|(_, g)| g.exit.is_none())
+            .max_by_key(|(n, _)| **n)
+            .map(|(_, g)| g),
+    }
+}
+
+/// The refusal of a role on a host whose link, `agreed`, is older than
+/// [`ROLE_LINK_VERSION`].
+fn role_link_refusal(agreed: u32) -> String {
+    format!(
+        "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {agreed}) cannot carry: rebuild the agent image"
+    )
+}
+
+impl LinkSession {
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        transport: Arc<dyn LinkTransport>,
+        hook_socket: Option<PathBuf>,
+        attach_service: Option<AgentAttachService>,
+        cleanup: Box<dyn FnOnce() + Send>,
+        size: (u16, u16),
+        watcher: Arc<Mutex<Option<LinkWatcher>>>,
+        session_key: Option<String>,
+        needs_commands: bool,
+        sleeper: Option<Arc<dyn Sleeper>>,
+        net: Arc<NetState>,
+    ) -> std::io::Result<Arc<Self>> {
+        let session_key = match session_key {
+            Some(key) => key,
+            None => super::random_hex(32)?,
+        };
+        let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let link_version = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mode = Arc::new(mode::ModeEvidence::new(
+            Arc::clone(&end),
+            Arc::clone(&link_version),
+        ));
+        let procs = Arc::new(procs::ProcsAsker::new(Arc::clone(&end)));
+        let core = Arc::new(Core {
+            transport,
+            hook_socket,
+            relays: Arc::new(Semaphore::new(RELAYS_PER_PANE)),
+            session_key,
+            boot_id: Mutex::new(None),
+            end,
+            gens: Mutex::new(HashMap::new()),
+            exited: Condvar::new(),
+            size: Mutex::new(size),
+            link: AtomicU8::new(LinkState::Starting as u8),
+            stopping: AtomicBool::new(false),
+            stop: Notify::new(),
+            failed: Mutex::new(None),
+            cleanup: Mutex::new(Some(cleanup)),
+            watcher,
+            input_window: AtomicBool::new(true),
+            in_sent: Mutex::new(0),
+            attach_service: Mutex::new(attach_service),
+            conns: Mutex::new(HashMap::new()),
+            needs_commands: AtomicBool::new(needs_commands),
+            negotiation: Mutex::new(()),
+            keepers: Mutex::new(0),
+            link_version,
+            mails: Mutex::new(HashMap::new()),
+            pump_up: AtomicBool::new(false),
+            #[cfg(test)]
+            adopt_hook: Mutex::new(None),
+            mode,
+            procs,
+            sleeper,
+            sleep: Mutex::new(SleepState::default()),
+            sleep_asked: Notify::new(),
+            wake: Notify::new(),
+            delivery_need: Mutex::new(None),
+            last_activity: Mutex::new(std::time::Instant::now()),
+            activity_epoch: std::sync::atomic::AtomicU64::new(0),
+            holds: std::sync::atomic::AtomicU32::new(0),
+            net,
+        });
+        // PRD #2662 M5a: each network change the agent's writer settles is
+        // told to its host (the list it may now reach, [`net::Notifier`])
+        // and to the clients.
+        let told = Arc::downgrade(&core);
+        core.net.set_notifier(Arc::new(move |list| {
+            if let Some(core) = told.upgrade() {
+                if let Some(list) = list {
+                    core.end.control(Frame::NetAllow(list));
+                }
+                core.poke_watcher();
+            }
+        }));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let thread_core = Arc::clone(&core);
+        *PENDING_CLEANUPS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let spawned = std::thread::Builder::new()
+            .name("agent-link".into())
+            .spawn(move || {
+                runtime.block_on(thread_core.clone().run());
+                let cleanup = thread_core
+                    .cleanup
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                // The launch's cleanup (for Substrate, deleting the actor)
+                // starts at once, on a thread of its own (it runs its own
+                // runtime), while this one settles the cleanups the run left
+                // in the background (deleting an identity request it gave up
+                // waiting on): dropping the runtime would abort them, and a
+                // slow one must not hold up the actor's delete, which a
+                // daemon stop gives only a few seconds. This runtime is
+                // driven until the cleanup is done too: the cleanup may reuse
+                // a connection the run opened, whose tasks run here.
+                let cleanup = Mutex::new(cleanup);
+                let run_cleanup = || {
+                    if let Some(run) = cleanup.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        run();
+                    }
+                };
+                std::thread::scope(|scope| {
+                    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+                    let spawned = std::thread::Builder::new()
+                        .name("agent-link-cleanup".into())
+                        .spawn_scoped(scope, move || {
+                            run_cleanup();
+                            let _ = done_tx.send(());
+                        });
+                    if let Err(e) = &spawned {
+                        tracing::warn!(error = %e, "agent link: no thread for the cleanup");
+                    }
+                    // A thread that was not spawned dropped `done_tx`, which
+                    // ends this wait at once.
+                    runtime.block_on(async {
+                        let ((), _done) =
+                            tokio::join!(super::settle_cleanups(CLEANUP_SETTLE_LIMIT), done_rx);
+                    });
+                });
+                // Whatever else the run left (a pending relay), the session
+                // is over. Let go of without waiting for its blocking pool
+                // (Qodo 4885862221's pattern): a Substrate token read on a
+                // stalled mount, which a suspend or a state question gave up
+                // on, cannot be cancelled, and dropping the runtime would wait
+                // for it, holding the session's end from the daemon's
+                // shutdown wait for as long as the mount stalls.
+                runtime.shutdown_background();
+                // Run here if no thread could be given to it, as before the
+                // runtime it no longer has.
+                run_cleanup();
+                cleanup_finished();
+            });
+        if let Err(e) = spawned {
+            cleanup_finished();
+            return Err(e);
+        }
+        Ok(Arc::new(Self { core }))
+    }
+
+    /// Where the link stands.
+    pub fn link_state(&self) -> LinkState {
+        self.core.link_state()
+    }
+
+    /// PRD #2662 M4: the host's process table, asked now and waited for up
+    /// to [`procs::PROCS_LIMIT`]; `None` when the link is down or the host
+    /// does not answer in time.
+    pub async fn procs(&self) -> Option<super::frame::ProcsReply> {
+        self.core.procs.ask(procs::PROCS_LIMIT).await
+    }
+
+    fn start_generation(
+        &self,
+        spec: StartSpec,
+        receipt_spool: Option<PathBuf>,
+    ) -> Result<RemoteReader, AgentPtyError> {
+        // Review B1: a role on a session whose host already agreed a link
+        // too old for one is refused here, before its START is sent.
+        if spec.role.is_some() {
+            let _negotiation = self
+                .core
+                .negotiation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Review N-R2-2: checked before the need is raised, so a role
+            // refused here leaves a plain session's next greeting alone.
+            let agreed = self.core.link_version.load(Ordering::SeqCst);
+            if agreed != 0 && agreed < ROLE_LINK_VERSION {
+                return Err(AgentPtyError::Spawn(role_link_refusal(agreed)));
+            }
+            self.core.needs_commands.store(true, Ordering::SeqCst);
+        }
+        let owner = StatusOwner::of(&spec.env);
+        if let (Some(pane_id), Some(agent_id)) = (owner.pane_id.clone(), owner.agent_id.clone()) {
+            let mail = super::mail::MailLink::new(
+                Arc::clone(&self.core.end),
+                Arc::clone(&self.core.link_version),
+                spec.generation,
+                pane_id,
+                agent_id,
+                receipt_spool,
+            );
+            self.core.adopt_mail(spec.generation, mail);
+        }
+        let (tx, rx) = mpsc::channel(OUT_QUEUE);
+        // The generation's identity is published with it, in one insert:
+        // what an earlier generation's hook or connection is bound to is
+        // that generation's own, never this one's (review SF-R2-1).
+        self.core.lock_gens().insert(
+            spec.generation,
+            Gen {
+                out: Some(tx),
+                exit: None,
+                owner,
+                agent_type: spec.agent_type.clone(),
+            },
+        );
+        let generation = spec.generation;
+        self.core
+            .end
+            .push(Sequenced::Start(spec))
+            .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+        // PRD #2662 M4 (review R5-7): a generation started on a session
+        // that sleeps (a restart whose old generation already ended) wakes
+        // its host, which then takes the START from the log; on an awake
+        // one it counts as activity.
+        self.core.wake(WakeTrigger::Restart);
+        // The session may have failed before this generation was there for
+        // `fail_all` to end.
+        let failed = self
+            .core
+            .failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(why) = failed {
+            self.core.finish(
+                generation,
+                ExitStatus::with_exit_code(1),
+                Some(format!("\r\n[dot-agent-deck] {why}\r\n")),
+            );
+        }
+        Ok(RemoteReader {
+            rx,
+            pending: Vec::new(),
+            at: 0,
+        })
+    }
+
+    fn signal(self: &Arc<Self>, generation: u32, signo: i32) -> bool {
+        if self.core.exit_status(generation).is_some() {
+            return true;
+        }
+        self.core.bump_activity();
+        // PRD #2662 M4: a signal to a sleeping agent is a stop unless a
+        // restart holds the session. A stop ends the generation now without
+        // waking the host, and ending the session (which follows) deletes
+        // the actor; a restart wakes the host, which then takes the signal
+        // and the next generation's START from the log, in that order.
+        let sleeping = self.core.is_sleeping();
+        if sleeping && self.core.holds.load(Ordering::SeqCst) == 0 {
+            self.core.finish(
+                generation,
+                ExitStatus::with_signal("Stopped while the agent was asleep"),
+                None,
+            );
+            return true;
+        }
+        self.core.wake(WakeTrigger::Restart);
+        // A kill while the link is down cannot be confirmed before the link
+        // is back, which may be never: the generation ends now, and ending
+        // the session (which follows a kill) stops the host or deletes its
+        // actor, which ends the agent there.
+        if signo == libc::SIGKILL && !sleeping && self.core.link_state() != LinkState::Connected {
+            self.core.finish(
+                generation,
+                ExitStatus::with_signal("Killed (the agent host was not reachable)"),
+                None,
+            );
+            return true;
+        }
+        if self
+            .core
+            .end
+            .push(Sequenced::Signal { generation, signo })
+            .is_err()
+        {
+            tracing::warn!(
+                generation,
+                signo,
+                "agent link: the signal could not be queued"
+            );
+        }
+        if signo == libc::SIGKILL {
+            let core = Arc::clone(&self.core);
+            std::thread::spawn(move || {
+                let gens = core.lock_gens();
+                let (_gens, timeout) = core
+                    .exited
+                    .wait_timeout_while(gens, KILL_CONFIRM_LIMIT, |gens| {
+                        gens.get(&generation).is_some_and(|g| g.exit.is_none())
+                    })
+                    .unwrap_or_else(|e| e.into_inner());
+                drop(_gens);
+                if timeout.timed_out() {
+                    tracing::warn!(
+                        generation,
+                        host = %core.transport.describe(),
+                        "agent link: the host did not confirm the kill; ending the generation without it"
+                    );
+                    core.finish(
+                        generation,
+                        ExitStatus::with_signal("Killed (the agent host did not confirm it)"),
+                        None,
+                    );
+                }
+            });
+        }
+        true
+    }
+}
+
+impl LinkSession {
+    /// End the session: its thread stops the link and runs the launch's
+    /// cleanup, whoever still holds a handle.
+    fn end(&self) {
+        self.core.stopping.store(true, Ordering::SeqCst);
+        self.core.stop.notify_one();
+        self.core.end.wake_input_waiters();
+    }
+}
+
+impl Drop for LinkSession {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+impl Core {
+    fn lock_sleep(&self) -> std::sync::MutexGuard<'_, SleepState> {
+        self.sleep.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Something happened on the link for the agent.
+    fn bump_activity(&self) {
+        let mut last = self.last_activity.lock().unwrap_or_else(|e| e.into_inner());
+        *last = std::time::Instant::now();
+        // Counted under the same lock, so a reader of the count never sees
+        // it ahead of the time.
+        self.activity_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The activity count now ([`Self::activity_epoch`]).
+    fn activity_mark(&self) -> u64 {
+        self.activity_epoch.load(Ordering::SeqCst)
+    }
+
+    fn quiet_for(&self) -> Duration {
+        self.last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+    }
+
+    /// No command from the agent is in flight and every keystroke was
+    /// written.
+    fn link_quiet(&self) -> bool {
+        // The deck's own inbox waiter waits for the agent's mail for as long
+        // as the agent is idle: it is not a command in flight.
+        !self.commands_open() && !self.input_outstanding()
+    }
+
+    /// Keystrokes pushed that the host has not reported written.
+    fn input_outstanding(&self) -> bool {
+        // A host on link version 1 does not report what it wrote; its
+        // keystrokes are taken as written once pushed.
+        if !self.input_window.load(Ordering::SeqCst) {
+            return false;
+        }
+        let sent = *self.in_sent.lock().unwrap_or_else(|e| e.into_inner());
+        sent > self.end.peer_input_done()
+    }
+
+    /// Anything between asked-to-sleep and awake again.
+    fn is_sleeping(&self) -> bool {
+        matches!(
+            self.lock_sleep().phase,
+            SleepPhase::Suspending
+                | SleepPhase::Asleep
+                | SleepPhase::Waking
+                | SleepPhase::WakeFailed(_)
+        )
+    }
+
+    /// Ask the link to sleep, as decided at activity count `mark`
+    /// ([`RemoteLaunch::try_sleep_since`]): refused when anything happened
+    /// since, and cancelled by anything that happens before the suspend.
+    fn ask_sleep(&self, mark: u64) -> bool {
+        if self.sleeper.is_none()
+            || self.stopping.load(Ordering::SeqCst)
+            || self.link_state() != LinkState::Connected
+        {
+            return false;
+        }
+        {
+            let mut sleep = self.lock_sleep();
+            if sleep.phase != SleepPhase::Awake {
+                return false;
+            }
+            // Read under the sleep lock, which every wake takes after it
+            // counts: a wake either counted before this read (refused here)
+            // or finds the sleep asked for (and cancels it).
+            if self.activity_mark() != mark {
+                return false;
+            }
+            sleep.phase = SleepPhase::Asked;
+            sleep.asked_epoch = Some(mark);
+            sleep.wake_asked = false;
+        }
+        self.sleep_asked.notify_one();
+        true
+    }
+
+    /// [`RemoteLaunch::wake`]. Review R5-1: every wake the trigger is let
+    /// through for counts as activity, an awake pane's included, so a sleep
+    /// decided before it is refused and the quiet time starts again.
+    fn wake(&self, trigger: WakeTrigger) {
+        {
+            let sleep = self.lock_sleep();
+            let held_back = matches!(sleep.phase, SleepPhase::WakeFailed(_))
+                && trigger == WakeTrigger::Delivery
+                && sleep
+                    .retry_at
+                    .is_some_and(|at| std::time::Instant::now() < at);
+            drop(sleep);
+            if !held_back {
+                self.bump_activity();
+            }
+        }
+        let mut sleep = self.lock_sleep();
+        if trigger == WakeTrigger::Delivery
+            && matches!(
+                sleep.phase,
+                SleepPhase::Suspending
+                    | SleepPhase::Asleep
+                    | SleepPhase::Waking
+                    | SleepPhase::WakeFailed(_)
+            )
+        {
+            sleep.delivery_pending = true;
+            sleep.delivery_epoch = sleep.delivery_epoch.wrapping_add(1);
+        }
+        match sleep.phase {
+            SleepPhase::Awake | SleepPhase::Waking => {}
+            SleepPhase::Asked => {
+                sleep.phase = SleepPhase::Awake;
+                sleep.asked_epoch = None;
+            }
+            SleepPhase::Suspending => {
+                // Qodo finding 4884343857: told, so the question that follows
+                // a failed suspend stops waiting long for its answer.
+                sleep.wake_asked = true;
+                drop(sleep);
+                self.wake.notify_one();
+            }
+            SleepPhase::Asleep => {
+                sleep.wake_asked = true;
+                drop(sleep);
+                self.wake.notify_one();
+            }
+            SleepPhase::WakeFailed(_) => {
+                if trigger == WakeTrigger::Delivery
+                    && sleep
+                        .retry_at
+                        .is_some_and(|at| std::time::Instant::now() < at)
+                {
+                    // Held back until the backoff ends. Review R8-2: the
+                    // link is told, so it retries then for this delivery,
+                    // whatever wake failed before it.
+                    drop(sleep);
+                    self.wake.notify_one();
+                    return;
+                }
+                sleep.wake_asked = true;
+                drop(sleep);
+                self.wake.notify_one();
+            }
+        }
+    }
+
+    /// Audit A7-3: whether work for the agent still needs its host, as the
+    /// latest [`RemoteLaunch::wake_for_delivery`] said; with no such word, a
+    /// delivery's need lasts until the host wakes. Asked with no lock held.
+    fn delivery_needed(&self) -> bool {
+        let need = self
+            .delivery_need
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        need.is_none_or(|need| need())
+    }
+
+    /// [`RemoteLaunch::wake_for_delivery`]'s `need`, kept for the link's own
+    /// retries of a failed wake.
+    fn set_delivery_need(&self, need: DeliveryNeed) {
+        *self.delivery_need.lock().unwrap_or_else(|e| e.into_inner()) = Some(need);
+    }
+
+    /// Returns once a sleep is asked for. A stale notification (the ask was
+    /// cancelled) is waited past.
+    async fn sleep_wanted(&self) {
+        loop {
+            let notified = self.sleep_asked.notified();
+            if self.lock_sleep().phase == SleepPhase::Asked {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// A line in every running generation's pane. Never waits.
+    fn tell_panes(&self, line: &str) {
+        for out in self
+            .lock_gens()
+            .values()
+            .filter(|g| g.exit.is_none())
+            .filter_map(|g| g.out.as_ref())
+        {
+            let _ = out.try_send(line.as_bytes().to_vec());
+        }
+    }
+
+    /// Ask `sleeper` whether a host whose suspend erred is asleep (Qodo
+    /// finding 9), or again, whether one whose state could not be read is
+    /// (audit A7-1). A wake asked meanwhile waits no more than `grace` for
+    /// the answer; then the question is dropped and the wake goes ahead,
+    /// resuming the host (which leaves a running host as it is). Review R9-4:
+    /// the question asked again does not wait at all (`grace` zero); Qodo
+    /// finding 4884343857: the first one waits [`WAKE_QUESTION_LIMIT`], so an
+    /// answer that comes in time still decides whether a resume is needed.
+    async fn reconcile(&self, sleeper: &dyn Sleeper, grace: Duration) -> Reconciled {
+        let asked = sleeper.asleep_after_failed_suspend();
+        tokio::pin!(asked);
+        let mut give_up: Option<tokio::time::Instant> = None;
+        loop {
+            let woken = self.wake.notified();
+            if give_up.is_none() && self.lock_sleep().wake_asked {
+                if grace.is_zero() {
+                    return Reconciled::Woken;
+                }
+                give_up = Some(tokio::time::Instant::now() + grace);
+            }
+            tokio::select! {
+                after = &mut asked => return Reconciled::Answer(after),
+                // A delivery held back by a backoff notifies too, but asks
+                // for no wake: the question goes on.
+                () = woken, if give_up.is_none() => {}
+                () = until(give_up) => return Reconciled::Woken,
+                () = self.stop.notified() => return Reconciled::Stop,
+            }
+        }
+    }
+
+    /// The pump ended for a sleep: suspend the host unless anything
+    /// happened since the ask, then wait for a wake and resume it. Returns
+    /// once the host is awake (dial it) or the session is ending.
+    async fn sleep_and_wake(&self, inlet: &Inlet) -> Slept {
+        let sleeper = {
+            // Review R6-1: decided with the pump stopped and the inlet held,
+            // so every frame the host's connection delivered is either still
+            // queued (something happened: stay awake) or already counted in
+            // the activity mark, and a command it opened is already open;
+            // and the mark is read under the sleep lock, which a wake takes
+            // after it counts, so a wake either counted first (refused here)
+            // or finds the suspend started (and wakes it after).
+            let held = inlet.lock();
+            let queued = !held.is_empty();
+            let mut sleep = self.lock_sleep();
+            let quiet =
+                !queued && self.link_quiet() && sleep.asked_epoch == Some(self.activity_mark());
+            match self.sleeper.clone() {
+                Some(sleeper) if quiet && sleep.phase == SleepPhase::Asked => {
+                    sleep.phase = SleepPhase::Suspending;
+                    sleeper
+                }
+                _ => {
+                    // Cancelled, or something happened since the ask: the
+                    // agent stays awake.
+                    sleep.phase = SleepPhase::Awake;
+                    sleep.asked_epoch = None;
+                    sleep.wake_asked = false;
+                    sleep.delivery_pending = false;
+                    return Slept::Awake;
+                }
+            }
+        };
+        let hint = self.procs.hint();
+        let suspended = tokio::select! {
+            suspended = sleeper.suspend(hint) => suspended,
+            () = self.stop.notified() => return Slept::Stop,
+        };
+        if let Err(why) = suspended {
+            // Qodo finding 9: an error can hide a suspend that committed (its
+            // answer lost to the call's deadline). Dialling such a host would
+            // wake it with nobody asking, and a wake asked meanwhile would be
+            // dropped, so the sleeper is asked first.
+            // Qodo finding 4884343857: a wake asked while the question runs
+            // waits for its answer no longer than [`WAKE_QUESTION_LIMIT`],
+            // and then goes ahead with the host's state unknown.
+            let after = match self.reconcile(sleeper.as_ref(), WAKE_QUESTION_LIMIT).await {
+                Reconciled::Answer(after) => after,
+                Reconciled::Woken => {
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost and a wake was asked before the agent host's state was read");
+                    AfterFailedSuspend::Unknown
+                }
+                Reconciled::Stop => return Slept::Stop,
+            };
+            match after {
+                AfterFailedSuspend::Asleep => {
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost, but the agent host is asleep");
+                }
+                AfterFailedSuspend::Unknown => {
+                    // Audit A7-1: a host that may be asleep is not dialled
+                    // (a dial can wake it with nobody asking). It is taken
+                    // for asleep, a wake resumes it (which leaves a running
+                    // host as it is), and its state is asked again.
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the suspend's answer was lost and the agent host's state could not be read; it is taken for asleep");
+                    let mut sleep = self.lock_sleep();
+                    sleep.reconcile_at = Some(std::time::Instant::now() + sleep.reconcile_wait);
+                    sleep.reconcile_wait = (sleep.reconcile_wait * 2).min(RECONCILE_RETRY_MAX);
+                }
+                AfterFailedSuspend::Awake => {
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
+                    let mut sleep = self.lock_sleep();
+                    sleep.phase = SleepPhase::Awake;
+                    sleep.asked_epoch = None;
+                    sleep.wake_asked = false;
+                    sleep.delivery_pending = false;
+                    return Slept::Awake;
+                }
+            }
+        }
+        let asleep = {
+            let mut sleep = self.lock_sleep();
+            sleep.phase = SleepPhase::Asleep;
+            !sleep.wake_asked
+        };
+        if asleep {
+            tracing::info!(host = %self.transport.describe(), "agent link: the agent is asleep");
+            self.set_link(LinkState::Asleep);
+        }
+        loop {
+            // Wait for a wake: no dial meanwhile.
+            loop {
+                let notified = self.wake.notified();
+                let (retry_at, delivery_epoch, reconcile_at) = {
+                    let mut sleep = self.lock_sleep();
+                    if sleep.wake_asked {
+                        sleep.wake_asked = false;
+                        sleep.phase = SleepPhase::Waking;
+                        break;
+                    }
+                    // Qodo finding 2: mail that asked for a wake which
+                    // failed is retried once the backoff ends, as its
+                    // doorbell would retry it were it still queued.
+                    let retry_at = match (&sleep.phase, sleep.delivery_pending, sleep.retry_at) {
+                        (SleepPhase::WakeFailed(_), true, Some(at)) => {
+                            Some(tokio::time::Instant::from_std(at))
+                        }
+                        _ => None,
+                    };
+                    (
+                        retry_at,
+                        sleep.delivery_epoch,
+                        sleep.reconcile_at.map(tokio::time::Instant::from_std),
+                    )
+                };
+                tokio::select! {
+                    () = notified => {}
+                    () = until(retry_at) => {
+                        // Audit A7-3: only while work still needs the host;
+                        // a delivery retired meanwhile wakes nothing.
+                        // Review R9-1: a delivery that came in while that was
+                        // asked keeps its retry.
+                        let needed = self.delivery_needed();
+                        let mut sleep = self.lock_sleep();
+                        if needed {
+                            sleep.wake_asked = true;
+                        } else if sleep.delivery_epoch == delivery_epoch {
+                            sleep.delivery_pending = false;
+                        }
+                    }
+                    () = until(reconcile_at) => {
+                        let after = match self.reconcile(sleeper.as_ref(), Duration::ZERO).await {
+                            Reconciled::Answer(after) => after,
+                            // Still due: asked again if this wake fails.
+                            Reconciled::Woken => continue,
+                            Reconciled::Stop => return Slept::Stop,
+                        };
+                        let mut sleep = self.lock_sleep();
+                        match after {
+                            AfterFailedSuspend::Awake => {
+                                // The suspend never happened: dial it.
+                                *sleep = SleepState::default();
+                                drop(sleep);
+                                self.bump_activity();
+                                tracing::info!(host = %self.transport.describe(), "agent link: the agent host is awake after all");
+                                return Slept::Awake;
+                            }
+                            AfterFailedSuspend::Asleep => sleep.reconcile_at = None,
+                            AfterFailedSuspend::Unknown => {
+                                sleep.reconcile_at =
+                                    Some(std::time::Instant::now() + sleep.reconcile_wait);
+                                sleep.reconcile_wait =
+                                    (sleep.reconcile_wait * 2).min(RECONCILE_RETRY_MAX);
+                            }
+                        }
+                    }
+                    () = self.stop.notified() => return Slept::Stop,
+                }
+            }
+            self.set_link(LinkState::Waking);
+            let resumed = tokio::select! {
+                resumed = sleeper.resume() => resumed,
+                () = self.stop.notified() => return Slept::Stop,
+            };
+            match resumed {
+                Ok(()) => {
+                    // Review R5-1: the quiet time starts when the host is
+                    // awake again, not before a resume that took seconds.
+                    self.bump_activity();
+                    let mut sleep = self.lock_sleep();
+                    *sleep = SleepState::default();
+                    tracing::info!(host = %self.transport.describe(), "agent link: the agent woke");
+                    return Slept::Awake;
+                }
+                Err(why) => {
+                    let why = safe_reason(&why);
+                    // Qodo finding 4884343857: a host whose suspend may never
+                    // have happened (its state unknown) can be running and
+                    // reachable through the router while the control plane
+                    // that would resume it is not. A wake was asked, so one
+                    // bounded attach is tried; reaching the host is the wake.
+                    let unknown = self.lock_sleep().reconcile_at.is_some();
+                    if unknown {
+                        let attached = tokio::select! {
+                            attached = self.attempt() => attached,
+                            () = self.stop.notified() => return Slept::Stop,
+                        };
+                        match attached {
+                            Ok(conn) => {
+                                self.bump_activity();
+                                *self.lock_sleep() = SleepState::default();
+                                tracing::info!(why, host = %self.transport.describe(), "agent link: the agent could not be resumed, but its host was reached");
+                                return Slept::Attached(Box::new(conn));
+                            }
+                            // Review R10-2 / audit A9-1: a host that refused
+                            // for good (restarted, so the agent is gone, or
+                            // refusing this session) ends the session, as an
+                            // ordinary attach's refusal does; a wake cannot
+                            // bring it back.
+                            Err(ConnectError::Fatal(e)) => {
+                                tracing::warn!(why = e, host = %self.transport.describe(), "agent link: refused for good");
+                                self.fail_for_good(&e);
+                                return Slept::Stop;
+                            }
+                            Err(ConnectError::Retry(e)) => {
+                                tracing::debug!(why = e, host = %self.transport.describe(), "agent link: the agent's host could not be reached either");
+                            }
+                        }
+                    }
+                    {
+                        let mut sleep = self.lock_sleep();
+                        sleep.retry_at = Some(std::time::Instant::now() + sleep.retry_wait);
+                        sleep.retry_wait = (sleep.retry_wait * 2).min(WAKE_RETRY_MAX);
+                        sleep.phase = SleepPhase::WakeFailed(why.clone());
+                    }
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent could not be woken");
+                    self.set_link(LinkState::WakeFailed);
+                    self.tell_panes(&format!(
+                        "\r\n[dot-agent-deck] the agent could not be woken: {why}. Type in the pane to try again.\r\n"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Count one more keeper, unless the session is already ending.
+    fn keep(&self) -> Option<()> {
+        let mut keepers = self.keepers.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopping.load(Ordering::SeqCst) {
+            return None;
+        }
+        *keepers += 1;
+        Some(())
+    }
+
+    /// One keeper let go: whether it was the last.
+    fn let_go(&self) -> bool {
+        let mut keepers = self.keepers.lock().unwrap_or_else(|e| e.into_inner());
+        *keepers = keepers.saturating_sub(1);
+        // Marked under the same lock [`Self::keep`] reads, so a hold cannot
+        // be taken on a session its last keeper is ending.
+        let last = *keepers == 0;
+        if last {
+            self.stopping.store(true, Ordering::SeqCst);
+        }
+        last
+    }
+
+    /// The generation after every one this session has started.
+    fn next_generation(&self) -> u32 {
+        self.lock_gens().keys().copied().max().unwrap_or(0) + 1
+    }
+
+    fn link_state(&self) -> LinkState {
+        LinkState::from_u8(self.link.load(Ordering::SeqCst))
+    }
+
+    /// Generation `generation`'s receipts, from now on told whether the link
+    /// carries frames to the host.
+    fn adopt_mail(&self, generation: u32, mail: Arc<super::mail::MailLink>) {
+        // Review R8-3: inserted, read and told under one lock of the
+        // mailboxes, which [`Self::set_pump_up`] takes to change and tell,
+        // so a change either comes before (and is read here) or after (and
+        // tells this mailbox).
+        let mut mails = self.mails.lock().unwrap_or_else(|e| e.into_inner());
+        mails.insert(generation, Arc::clone(&mail));
+        let up = self.pump_up.load(Ordering::SeqCst);
+        #[cfg(test)]
+        self.run_adopt_hook();
+        mail.set_link_up(up, std::time::Instant::now());
+    }
+
+    /// Qodo finding 13, review R8-4: a long message's copy waits for its
+    /// host's answer only while a pump runs on a connection to it, which is
+    /// closed while the host is put to sleep, asleep, woken or reconnected
+    /// to, whatever the link's state reads meanwhile.
+    fn set_pump_up(&self, up: bool) {
+        let mails = self.mails.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pump_up.swap(up, Ordering::SeqCst) == up {
+            return;
+        }
+        let now = std::time::Instant::now();
+        for mail in mails.values() {
+            mail.set_link_up(up, now);
+        }
+    }
+
+    /// Test seam: runs between [`Self::adopt_mail`] deciding whether the link
+    /// is up and telling the mail.
+    #[cfg(test)]
+    fn run_adopt_hook(&self) {
+        let hook = self
+            .adopt_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// PRD #2662 M5a: tell the watcher the link's state again, unchanged,
+    /// so the clients are sent the placement (its blocked hosts) anew.
+    fn poke_watcher(&self) {
+        if let Some(watcher) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            watcher(self.link_state());
+        }
+    }
+
+    fn set_link(&self, state: LinkState) {
+        let before = self.link.swap(state as u8, Ordering::SeqCst);
+        if before != state as u8
+            && let Some(watcher) = self
+                .watcher
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+        {
+            watcher(state);
+        }
+    }
+
+    fn lock_gens(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Gen>> {
+        self.gens.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The identity a hook or connection the host admitted for `tagged` is
+    /// bound to ([`live_generation`]), checked and read under one lock of the
+    /// generations, so a successor started in between cannot lend it its
+    /// own (re-audit N2).
+    fn identity_of(&self, tagged: Option<u32>) -> Option<Identity> {
+        live_generation(&self.lock_gens(), tagged).map(|g| Identity {
+            owner: g.owner.clone(),
+            agent_type: g.agent_type.clone(),
+        })
+    }
+
+    fn exit_status(&self, generation: u32) -> Option<ExitStatus> {
+        self.lock_gens()
+            .get(&generation)
+            .and_then(|g| g.exit.clone())
+    }
+
+    fn wait(&self, generation: u32) -> ExitStatus {
+        let gens = self.lock_gens();
+        let gens = self
+            .exited
+            .wait_while(gens, |gens| {
+                gens.get(&generation).is_some_and(|g| g.exit.is_none())
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        gens.get(&generation)
+            .and_then(|g| g.exit.clone())
+            .unwrap_or_else(|| ExitStatus::with_exit_code(1))
+    }
+
+    /// End generation `generation`: a last line when there is one, then
+    /// the reader's EOF, then the exit for `try_wait`/`wait`.
+    fn finish(&self, generation: u32, status: ExitStatus, last_line: Option<String>) {
+        let number = generation;
+        let mut gens = self.lock_gens();
+        let Some(generation) = gens.get_mut(&generation) else {
+            return;
+        };
+        if generation.exit.is_some() {
+            return;
+        }
+        if let (Some(out), Some(line)) = (generation.out.as_ref(), last_line) {
+            // Never waits: a reader too far behind misses the last line, not
+            // its end.
+            let _ = out.try_send(line.into_bytes());
+        }
+        generation.out = None;
+        generation.exit = Some(status);
+        drop(gens);
+        self.mails
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&number);
+        self.close_conns_of(number);
+        self.exited.notify_all();
+        self.end.wake_input_waiters();
+    }
+
+    /// End every generation still running with `why`.
+    fn fail_all(&self, why: &str) {
+        let running: Vec<u32> = self
+            .lock_gens()
+            .iter()
+            .filter(|(_, g)| g.exit.is_none())
+            .map(|(n, _)| *n)
+            .collect();
+        for generation in running {
+            self.finish(
+                generation,
+                ExitStatus::with_exit_code(1),
+                Some(format!("\r\n[dot-agent-deck] {why}\r\n")),
+            );
+        }
+    }
+
+    /// End the session for good with `why`.
+    fn fail_for_good(&self, why: &str) {
+        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        self.set_link(LinkState::Failed);
+        self.fail_all(why);
+    }
+
+    async fn run(self: Arc<Self>) {
+        self.run_link().await;
+        // PRD #2662 M5a (review R14-1): the agent's network writer ends with
+        // the session, and what was queued for it is dropped.
+        self.net.close();
+        // However the session ended, a generation still open ends with it,
+        // so its reader reads EOF and its waiters return.
+        let open: Vec<u32> = self
+            .lock_gens()
+            .iter()
+            .filter(|(_, g)| g.exit.is_none())
+            .map(|(n, _)| *n)
+            .collect();
+        for generation in open {
+            self.finish(
+                generation,
+                ExitStatus::with_signal("the agent link was closed"),
+                None,
+            );
+        }
+    }
+
+    async fn run_link(self: &Arc<Self>) {
+        let (deliver_tx, deliver_rx) = session::deliver_queue();
+        let inlet = Arc::new(Inlet::new(deliver_rx));
+        tokio::spawn(Arc::clone(self).consume(Arc::clone(&inlet)));
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let prepared = tokio::select! {
+            prepared = self.transport.prepare() => prepared,
+            () = self.stop.notified() => return,
+        };
+        if let Err(why) = prepared {
+            tracing::warn!(why, host = %self.transport.describe(), "agent link: the host could not be prepared");
+            self.fail_for_good(&why);
+            return;
+        }
+        // PRD #2662 M5a (review R14-1): the host is ready (for Substrate, its
+        // actor made), so the agent's network writer starts, on this
+        // session's runtime; changes asked before now waited for it.
+        if self.net.policy().is_some() {
+            self.net.start_writer();
+        }
+        let mut backoff = BACKOFF_FIRST;
+        let first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
+        let mut attached_once = false;
+        let mut last_error = String::new();
+        // A connection [`Self::sleep_and_wake`] already attached.
+        let mut handed: Option<Attached> = None;
+        loop {
+            if self.stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            let connected = match handed.take() {
+                Some(conn) => Ok(conn),
+                None => {
+                    // Before the first attach, no attempt runs past its
+                    // limit, so the session gives up when it says it does.
+                    let attempt = async {
+                        if attached_once {
+                            return self.attempt().await;
+                        }
+                        tokio::time::timeout_at(first_attach_by, self.attempt())
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(ConnectError::Retry(UNFINISHED_ATTEMPT.to_string()))
+                            })
+                    };
+                    tokio::select! {
+                        connected = attempt => connected,
+                        () = self.stop.notified() => break,
+                    }
+                }
+            };
+            match connected {
+                Ok((ws, in_applied)) => {
+                    attached_once = true;
+                    self.mode.connected();
+                    self.procs.connected();
+                    self.set_pump_up(true);
+                    self.set_link(LinkState::Connected);
+                    backoff = BACKOFF_FIRST;
+                    let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
+                    self.end.control(Frame::Resize { rows, cols });
+                    tracing::info!(host = %self.transport.describe(), "agent link: attached");
+                    let pumped = tokio::select! {
+                        ended = session::pump(ws, &self.end, in_applied, &deliver_tx, PumpOptions { ping_every: Some(PING_EVERY) }) => Pumped::Ended(ended),
+                        () = self.sleep_wanted() => Pumped::Sleep,
+                        () = self.stop.notified() => Pumped::Stop,
+                    };
+                    self.set_pump_up(false);
+                    self.mode.disconnected();
+                    self.procs.disconnected();
+                    match pumped {
+                        Pumped::Stop => break,
+                        // PRD #2662 M4: the connection was closed for a
+                        // sleep. The host keeps its log; the next attach
+                        // replays from it, as after any cut.
+                        Pumped::Sleep => match self.sleep_and_wake(&inlet).await {
+                            Slept::Stop => break,
+                            Slept::Awake => {
+                                backoff = BACKOFF_FIRST;
+                                continue;
+                            }
+                            Slept::Attached(conn) => {
+                                handed = Some(*conn);
+                                backoff = BACKOFF_FIRST;
+                                continue;
+                            }
+                        },
+                        Pumped::Ended(ended) => {
+                            // A sleep asked for on a connection that then
+                            // ended is not carried to the next one.
+                            self.wake(WakeTrigger::Restart);
+                            tracing::info!(?ended, host = %self.transport.describe(), "agent link: the connection ended");
+                        }
+                    }
+                }
+                Err(ConnectError::Fatal(why)) => {
+                    tracing::warn!(why, host = %self.transport.describe(), "agent link: refused for good");
+                    self.fail_for_good(&why);
+                    break;
+                }
+                Err(ConnectError::Retry(why)) => {
+                    tracing::debug!(why, host = %self.transport.describe(), "agent link: cannot connect");
+                    // An attempt cut off at the limit says less than why an
+                    // earlier one failed: that reason stays.
+                    if why != UNFINISHED_ATTEMPT || last_error.is_empty() {
+                        last_error = why;
+                    }
+                }
+            }
+            if !attached_once && tokio::time::Instant::now() >= first_attach_by {
+                self.give_up_first_attach(&last_error);
+                break;
+            }
+            // A pane never attached is still starting: it has not lost a
+            // connection, it has yet to make one.
+            if attached_once {
+                self.set_link(LinkState::Reconnecting);
+            }
+            let jitter = Duration::from_millis(
+                u64::from(jitter_ms()) % (backoff.as_millis() as u64 / 2 + 1),
+            );
+            let mut wake = tokio::time::Instant::now() + backoff + jitter;
+            if !attached_once {
+                wake = wake.min(first_attach_by);
+            }
+            tokio::select! {
+                () = tokio::time::sleep_until(wake) => {}
+                () = self.stop.notified() => break,
+            }
+            if !attached_once && tokio::time::Instant::now() >= first_attach_by {
+                self.give_up_first_attach(&last_error);
+                break;
+            }
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
+    }
+
+    /// End a session that never attached, within [`FIRST_ATTACH_LIMIT`],
+    /// with the last reason an attempt gave.
+    fn give_up_first_attach(&self, last_error: &str) {
+        let why = format!(
+            "the agent host could not be reached within {}s: {}",
+            FIRST_ATTACH_LIMIT.as_secs(),
+            safe_reason(last_error)
+        );
+        tracing::warn!(why, host = %self.transport.describe(), "agent link: giving up on the first attach");
+        self.fail_for_good(&why);
+    }
+
+    /// One attempt: what the transport needs before its dial, within
+    /// [`BEFORE_DIAL_LIMIT`], then the dial, the upgrade and the greeting,
+    /// within [`CONNECT_LIMIT`]. A slow identity issuance is not cut short by
+    /// the dial's shorter limit.
+    async fn attempt(
+        &self,
+    ) -> Result<
+        (
+            super::transport::LinkSocket<Box<dyn super::transport::LinkIo>>,
+            u64,
+        ),
+        ConnectError,
+    > {
+        match tokio::time::timeout(BEFORE_DIAL_LIMIT, self.transport.before_dial()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => return Err(ConnectError::Retry(why)),
+            Err(_) => {
+                return Err(ConnectError::Retry(format!(
+                    "getting ready to connect took over {}s",
+                    BEFORE_DIAL_LIMIT.as_secs()
+                )));
+            }
+        }
+        match tokio::time::timeout(CONNECT_LIMIT, self.connect()).await {
+            Ok(connected) => connected,
+            Err(_) => Err(ConnectError::Retry(format!(
+                "connecting took over {}s",
+                CONNECT_LIMIT.as_secs()
+            ))),
+        }
+    }
+
+    /// One attempt to dial, upgrade, attach and read the greeting. A
+    /// refusal no retry can cure is [`ConnectError::Fatal`]; anything else
+    /// is [`ConnectError::Retry`], which [`Self::run_link`] retries after its
+    /// backoff.
+    async fn connect(
+        &self,
+    ) -> Result<
+        (
+            super::transport::LinkSocket<Box<dyn super::transport::LinkIo>>,
+            u64,
+        ),
+        ConnectError,
+    > {
+        let io = self
+            .transport
+            .dial()
+            .await
+            .map_err(|e| ConnectError::Retry(e.to_string()))?;
+        let mut ws = open_link(io)
+            .await
+            .map_err(|e| ConnectError::Retry(e.to_string()))?;
+        session::send(
+            &mut ws,
+            &Frame::Attach(Attach {
+                link: LINK_VERSION,
+                min_link: MIN_LINK_VERSION,
+                daemon_version: env!("DAD_VERSION").to_string(),
+                session_key: self.session_key.clone(),
+                out_acked: self.end.applied(),
+            }),
+        )
+        .await
+        .map_err(|e| ConnectError::Retry(format!("{e:?}")))?;
+        match session::recv(&mut ws).await {
+            Ok(Frame::Hello(hello)) => {
+                let Some(link) =
+                    negotiate(LINK_VERSION, MIN_LINK_VERSION, hello.link, hello.min_link)
+                else {
+                    return Err(ConnectError::Fatal(incompatible(
+                        hello.min_link,
+                        hello.link,
+                    )));
+                };
+                // Audit L1: a role needs the commands, the mail and the
+                // doorbell's mode, so the floor is the newest of the three.
+                // Checked and published as one step against a role's start
+                // (re-audit R4, review NN3).
+                {
+                    let _negotiation = self.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                    if link < ROLE_LINK_VERSION && self.needs_commands.load(Ordering::SeqCst) {
+                        return Err(ConnectError::Fatal(format!(
+                            "this agent's role needs the deck's commands and mail, which the agent image's dot-agent-deck (link protocol {}..={}) cannot carry: rebuild the agent image",
+                            hello.min_link, hello.link
+                        )));
+                    }
+                    self.input_window
+                        .store(link >= INPUT_DONE_LINK_VERSION, Ordering::SeqCst);
+                    self.link_version.store(link, Ordering::SeqCst);
+                }
+                self.end.wake_input_waiters();
+                let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
+                match boot.as_deref() {
+                    Some(first) if first != hello.boot_id => {
+                        return Err(ConnectError::Fatal(
+                            "the agent host restarted, and the agent with it".to_string(),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => *boot = Some(hello.boot_id.clone()),
+                }
+                Ok((ws, hello.in_applied))
+            }
+            Ok(Frame::Error(error)) if error.code == LinkError::UNAUTHORIZED => {
+                Err(ConnectError::Fatal(format!(
+                    "the agent host refused this deck's session: {}",
+                    error.message
+                )))
+            }
+            Ok(Frame::Error(error)) if error.code == LinkError::INCOMPATIBLE => {
+                Err(ConnectError::Fatal(format!(
+                    "the agent image's dot-agent-deck cannot talk to this daemon ({}): rebuild the image",
+                    error.message
+                )))
+            }
+            Ok(Frame::Error(error)) => Err(ConnectError::Retry(format!(
+                "the host refused the attach: {}: {}",
+                error.code, error.message
+            ))),
+            Ok(other) => Err(ConnectError::Retry(format!("no HELLO: {other:?}"))),
+            Err(e) => Err(ConnectError::Retry(format!("no greeting: {e:?}"))),
+        }
+    }
+
+    /// A hook the host relayed whole ([`Event::Hook`]): its status events
+    /// go to the daemon's hook socket, bound to the identity of the
+    /// generation it came from.
+    async fn hook_from_host(self: &Arc<Self>, event: Event) {
+        let Event::Hook {
+            conn, generation, ..
+        } = event
+        else {
+            return;
+        };
+        let relay = match (event.hook_bytes(), self.hook_socket.clone()) {
+            (Some(bytes), Some(socket)) => Some((bytes, socket)),
+            _ => None,
+        };
+        let Some((bytes, socket)) = relay else {
+            self.end.control(hook_end(conn));
+            return;
+        };
+        // A generation that has exited reports nothing more: its late hooks
+        // are dropped. A hook the host tagged with the generation it admitted
+        // it for (review SF1) goes only while that generation is the newest
+        // and has not exited, and the identity it is bound to is read with
+        // that check (review SF-R2-1), so an older one's hook is never read
+        // as its successor's.
+        let Some(Identity { owner, agent_type }) = self.identity_of(generation) else {
+            tracing::warn!(
+                conn,
+                "agent link: dropped a hook from an agent in Substrate that has already exited"
+            );
+            self.end.control(hook_end(conn));
+            return;
+        };
+        // Checked before taking a slot: a hook with nothing to relay never
+        // reaches the daemon's socket, so it holds no relay slot either.
+        let Relayable { lines, refused } = relayable_as(&bytes, &owner, agent_type.as_deref());
+        for why in &refused {
+            tracing::warn!(
+                conn,
+                refused = %why,
+                "agent link: refused a hook message from an agent in Substrate; only status events are relayed"
+            );
+        }
+        if lines.is_empty() {
+            self.end.control(hook_end(conn));
+            return;
+        }
+        // This pane's turn first, in order; then a daemon-wide slot, refused
+        // when there is none.
+        let Ok(own) = Arc::clone(&self.relays).acquire_owned().await else {
+            return;
+        };
+        let Ok(shared) = Arc::clone(&RELAYS).try_acquire_owned() else {
+            tracing::warn!(
+                conn,
+                "agent link: every hook relay is busy; refused a hook from an agent in Substrate"
+            );
+            self.end.control(hook_end(conn));
+            return;
+        };
+        tokio::spawn(relay_hook(
+            Arc::clone(&self.end),
+            socket,
+            conn,
+            lines,
+            (own, shared),
+        ));
+    }
+
+    /// The generation's output queue, while it is open.
+    fn out_of(&self, generation: u32) -> Option<mpsc::Sender<Vec<u8>>> {
+        self.lock_gens()
+            .get(&generation)
+            .and_then(|g| g.out.clone())
+    }
+
+    /// Review R5-4: whether a frame from the host is the agent doing
+    /// something. The end of the deck's own waiter is not (its connection's
+    /// lifetime ends it every few minutes), nor is a frame for a connection
+    /// no longer open, nor an unsequenced frame.
+    fn frame_is_activity(&self, item: &Inbound) -> bool {
+        match item {
+            Inbound::Seq(Sequenced::ConnEof { conn } | Sequenced::ConnClose { conn }) => {
+                self.conn_frame_is_activity(*conn, true)
+            }
+            Inbound::Seq(Sequenced::ConnData { conn, .. }) => {
+                self.conn_frame_is_activity(*conn, false)
+            }
+            Inbound::Seq(_) => true,
+            Inbound::Control(_) => false,
+        }
+    }
+
+    async fn consume(self: Arc<Self>, inlet: Arc<Inlet>) {
+        // Review R6-1: each frame is counted as it is taken, under the
+        // inlet's lock, so a sleep decided under that lock sees it.
+        let count = |item: &Inbound| {
+            if self.frame_is_activity(item) {
+                self.bump_activity();
+            }
+        };
+        while let Some(item) = inlet.next(count).await {
+            match item {
+                Inbound::Seq(Sequenced::Out { generation, bytes }) => {
+                    // Waits while the reader is behind, which holds the pump.
+                    if let Some(out) = self.out_of(generation) {
+                        let _ = out.send(bytes).await;
+                    }
+                }
+                Inbound::Seq(Sequenced::Event(Event::Started {
+                    generation,
+                    pid,
+                    cwd,
+                    copies,
+                })) => {
+                    tracing::info!(generation, ?pid, ?cwd, host = %self.transport.describe(), "agent link: the agent started");
+                    if let Some(dir) = copies {
+                        let mail = self
+                            .mails
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&generation)
+                            .cloned();
+                        if let Some(mail) = mail {
+                            mail.set_copies(std::path::PathBuf::from(dir));
+                        }
+                    }
+                }
+                Inbound::Seq(Sequenced::Event(Event::Exited {
+                    generation,
+                    code,
+                    signal,
+                    error,
+                })) => {
+                    let status = match (code, signal) {
+                        (_, Some(signal)) => ExitStatus::with_signal(&signal),
+                        (Some(code), None) => ExitStatus::with_exit_code(code),
+                        (None, None) => ExitStatus::with_exit_code(1),
+                    };
+                    if let (Some(e), Some(out)) = (error, self.out_of(generation)) {
+                        let line = format!(
+                            "\r\n[dot-agent-deck] the agent did not start on its host: {e}\r\n"
+                        );
+                        let _ = out.send(line.into_bytes()).await;
+                    }
+                    self.finish(generation, status, None);
+                }
+                Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
+                    self.hook_from_host(event).await
+                }
+                Inbound::Seq(Sequenced::ConnOpen {
+                    conn,
+                    kind,
+                    generation,
+                }) => self.open_conn(conn, kind, generation),
+                Inbound::Seq(Sequenced::ConnData { conn, bytes }) => {
+                    self.to_conn(conn, conns::FromHost::Data(bytes))
+                }
+                Inbound::Seq(Sequenced::ConnEof { conn }) => {
+                    self.to_conn(conn, conns::FromHost::Eof)
+                }
+                Inbound::Seq(Sequenced::ConnClose { conn }) => self.closed_by_host(conn),
+                Inbound::Seq(Sequenced::Mail(mail)) => self.mail_from_host(mail),
+                Inbound::Seq(Sequenced::Event(Event::Gap { lost_from, lost_to })) => {
+                    tracing::warn!(lost_from, lost_to, "agent link: the host's log overflowed");
+                    let open: Vec<mpsc::Sender<Vec<u8>>> = self
+                        .lock_gens()
+                        .values()
+                        .filter(|g| g.exit.is_none())
+                        .filter_map(|g| g.out.clone())
+                        .collect();
+                    for out in open {
+                        let _ = out.send(GAP_NOTICE.as_bytes().to_vec()).await;
+                    }
+                    // A resize nudge, so a full-screen agent redraws.
+                    let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
+                    self.end.control(Frame::Resize { rows, cols });
+                }
+                Inbound::Seq(other) => {
+                    tracing::warn!(
+                        ?other,
+                        "agent link: a daemon-bound frame the daemon does not take"
+                    );
+                }
+                Inbound::Control(Frame::ModeReply(reply)) => self.mode.reply(reply),
+                Inbound::Control(Frame::NetBlocked(table)) => {
+                    if self.net.set_blocked(table) {
+                        self.poke_watcher();
+                    }
+                }
+                Inbound::Control(Frame::ProcsReply(reply)) => self.procs.reply(reply),
+                Inbound::Control(Frame::Error(error)) => {
+                    tracing::warn!(?error, "agent link: the host reported an error");
+                }
+                Inbound::Control(other) => {
+                    tracing::debug!(?other, "agent link: ignoring a control frame");
+                }
+            }
+        }
+    }
+}
+
+/// Why one connection attempt failed.
+#[derive(Debug)]
+enum ConnectError {
+    /// A refusal no reconnect can cure.
+    Fatal(String),
+    /// Anything a later attempt may get past.
+    Retry(String),
+}
+
+/// The empty, final `HOOK_REPLY` that closes relayed connection `conn`.
+fn hook_end(conn: u32) -> Frame {
+    Frame::HookReply {
+        conn,
+        fin: true,
+        bytes: Vec::new(),
+    }
+}
+
+fn incompatible(min: u32, max: u32) -> String {
+    format!(
+        "the agent image's dot-agent-deck speaks link protocol {min}..={max}; this daemon needs {MIN_LINK_VERSION}..={LINK_VERSION}: rebuild the image"
+    )
+}
+
+fn jitter_ms() -> u32 {
+    let mut b = [0u8; 4];
+    let _ = getrandom::fill(&mut b);
+    u32::from_le_bytes(b)
+}
+
+/// What a relayed hook connection may hand the daemon: its status events.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Relayable {
+    /// The status events, one JSON line each, as the daemon's hook socket
+    /// reads them.
+    pub lines: Vec<u8>,
+    /// What was refused, one short reason per line: never the line itself.
+    pub refused: Vec<String>,
+}
+
+/// [`relayable_as`] with no agent type to bind to.
+#[cfg(test)]
+pub(crate) fn relayable(bytes: &[u8], owner: &StatusOwner) -> Relayable {
+    relayable_as(bytes, owner, None)
+}
+
+/// Sort a relayed hook connection's lines into what goes to the daemon and
+/// what does not. A line goes only when it is one bare status event: a JSON
+/// object with no `message_type`, which the daemon's hook socket reads as an
+/// [`crate::event::AgentEvent`] and nothing else. A `question` message goes
+/// as the bare event it carries, so the card reads the status it reports;
+/// its question, which the deck would answer, does not. Every other message
+/// — a dispatch, a delegation, a work-done, the inbox, a card, a schedule,
+/// anything else a `message_type` names — is refused. Each line that goes is
+/// written again from its parsed form, so what the daemon reads is exactly
+/// what was checked.
+///
+/// Every event that goes is bound to `owner`, the pane and spawn the link
+/// was started for: one naming another pane, another agent or another
+/// capability is refused, and one that names none of them is given the
+/// link's. So an agent in a sandbox reports only its own card's status, and
+/// cannot make the daemon show a card for a pane that is not its own.
+///
+/// Each event is also bound to `agent_type`, the type the daemon started the
+/// agent as (spelled as the hook socket reads it): one naming another type is
+/// refused, and one naming none is given it. And whatever its type, an event
+/// loses the metadata the daemon would read as a path or a turn on its own
+/// machine ([`DAEMON_LOCAL_METADATA_KEYS`]): the agent runs in its actor, so a
+/// rollout it names is not on the daemon's disk, and the daemon must not open
+/// whatever file of its own the name happens to match.
+pub(crate) fn relayable_as(
+    bytes: &[u8],
+    owner: &StatusOwner,
+    agent_type: Option<&str>,
+) -> Relayable {
+    let mut out = Relayable::default();
+    for raw in bytes.split(|b| *b == b'\n') {
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let value = match serde_json::from_slice::<serde_json::Value>(raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => {
+                out.refused.push("not a JSON object".into());
+                continue;
+            }
+        };
+        let event = match value.get("message_type") {
+            None => value,
+            Some(serde_json::Value::String(kind)) if kind == "question" => {
+                match question_status(value) {
+                    Some(event) => event,
+                    None => {
+                        out.refused.push("a question with no event".into());
+                        continue;
+                    }
+                }
+            }
+            Some(serde_json::Value::String(kind)) => {
+                out.refused
+                    .push(format!("message_type {}", short_name(kind)));
+                continue;
+            }
+            Some(_) => {
+                out.refused.push("a malformed message_type".into());
+                continue;
+            }
+        };
+        let mut event = event;
+        if let Err(why) = bind_to_owner(&mut event, owner) {
+            out.refused.push(why.to_string());
+            continue;
+        }
+        if let Err(why) = bind_to_agent_type(&mut event, agent_type) {
+            out.refused.push(why.to_string());
+            continue;
+        }
+        strip_daemon_local_metadata(&mut event);
+        let event = serde_json::Value::Object(event);
+        if serde_json::from_value::<crate::event::AgentEvent>(event.clone()).is_err() {
+            out.refused.push("not a status event".into());
+            continue;
+        }
+        match serde_json::to_vec(&event) {
+            Ok(line) => {
+                out.lines.extend_from_slice(&line);
+                out.lines.push(b'\n');
+            }
+            Err(_) => out.refused.push("not a status event".into()),
+        }
+    }
+    out
+}
+
+/// Bind `event` to `owner`: each of its pane, agent and capability must be
+/// the owner's or absent, and an absent one becomes the owner's; an agent
+/// or a capability the owner has none of is removed. A link that knows no
+/// pane binds nothing to one, so it relays nothing.
+fn bind_to_owner(
+    event: &mut serde_json::Map<String, serde_json::Value>,
+    owner: &StatusOwner,
+) -> Result<(), &'static str> {
+    if owner.pane_id.is_none() {
+        return Err("no pane to bind it to");
+    }
+    for (field, want, refusal) in [
+        ("pane_id", &owner.pane_id, "a status event for another pane"),
+        (
+            "agent_id",
+            &owner.agent_id,
+            "a status event for another agent",
+        ),
+        (
+            "token",
+            &owner.token,
+            "a status event with another capability",
+        ),
+    ] {
+        let Some(want) = want else {
+            // Nothing to bind it to: a value the sandbox supplied is
+            // dropped, never passed on as if the daemon had given it.
+            event.remove(field);
+            continue;
+        };
+        match event.get(field) {
+            None | Some(serde_json::Value::Null) => {
+                event.insert(field.to_string(), serde_json::Value::String(want.clone()));
+            }
+            Some(serde_json::Value::String(have)) if have == want => {}
+            Some(_) => return Err(refusal),
+        }
+    }
+    Ok(())
+}
+
+/// The status-event metadata the daemon reads as naming something on its own
+/// machine: the Codex rollout it would tail for the turn's reply, and the
+/// turn it would watch there. An agent in an actor has neither on the
+/// daemon's disk; reading a Codex reply from inside the actor is for a later
+/// milestone of PRD #2662 (M7), not for this relay.
+const DAEMON_LOCAL_METADATA_KEYS: [&str; 2] = [
+    crate::codex_rollout_tail::CODEX_TRANSCRIPT_PATH_METADATA_KEY,
+    crate::codex_rollout_tail::CODEX_TURN_ID_METADATA_KEY,
+];
+
+/// Remove [`DAEMON_LOCAL_METADATA_KEYS`] from `event`'s metadata.
+fn strip_daemon_local_metadata(event: &mut serde_json::Map<String, serde_json::Value>) {
+    if let Some(serde_json::Value::Object(metadata)) = event.get_mut("metadata") {
+        for key in DAEMON_LOCAL_METADATA_KEYS {
+            metadata.remove(key);
+        }
+    }
+}
+
+/// Bind `event` to `agent_type`, the type the daemon started the agent as:
+/// one naming another type is refused, one naming none is given it. With no
+/// type to bind to, the event's own stands.
+fn bind_to_agent_type(
+    event: &mut serde_json::Map<String, serde_json::Value>,
+    agent_type: Option<&str>,
+) -> Result<(), &'static str> {
+    let Some(want) = agent_type else {
+        return Ok(());
+    };
+    match event.get("agent_type") {
+        None | Some(serde_json::Value::Null) => {
+            event.insert(
+                "agent_type".to_string(),
+                serde_json::Value::String(want.to_string()),
+            );
+            Ok(())
+        }
+        Some(serde_json::Value::String(have)) if have == want => Ok(()),
+        Some(_) => Err("a status event for another agent type"),
+    }
+}
+
+/// A reason for the pane's last line: printable, and short.
+fn safe_reason(why: &str) -> String {
+    let text: String = why.chars().filter(|c| !c.is_control()).take(200).collect();
+    if text.is_empty() {
+        "no reason was given".to_string()
+    } else {
+        text
+    }
+}
+
+/// The bare status event a `question` message carries, with the message's
+/// token and pane id, which the daemon attests it by.
+fn question_status(
+    mut message: serde_json::Map<String, serde_json::Value>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let serde_json::Value::Object(mut event) = message.remove("event")? else {
+        return None;
+    };
+    for key in ["token", "pane_id"] {
+        if let Some(value) = message.remove(key) {
+            event.entry(key).or_insert(value);
+        }
+    }
+    event.remove("message_type");
+    Some(event)
+}
+
+/// A `message_type` for a log line: a short name, never arbitrary text.
+fn short_name(kind: &str) -> String {
+    if kind.len() <= 32 && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        kind.to_string()
+    } else {
+        "(unrecognised)".to_string()
+    }
+}
+
+/// Hand the status events of one relayed hook connection ([`relayable`]'s
+/// `lines`) to this daemon's own hook socket, and the socket's answer back
+/// to the host. `permits` are the relay's slots: this pane's, held until the
+/// relay ends so the pane's hooks keep their order, and the daemon-wide one,
+/// given back as soon as the daemon's socket is done with. Every wait is
+/// bounded by the host's own [`crate::hook::SIGNAL_ACK_TIMEOUT`], past which
+/// the host has stopped waiting for this answer anyway.
+async fn relay_hook(
+    end: Arc<LinkEnd>,
+    socket: PathBuf,
+    conn: u32,
+    lines: Vec<u8>,
+    permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+) {
+    let (_own, shared) = permits;
+    let deadline = tokio::time::Instant::now() + crate::hook::SIGNAL_ACK_TIMEOUT;
+    let relayed = tokio::time::timeout_at(deadline, async {
+        let mut stream = tokio::net::UnixStream::connect(&socket).await?;
+        stream.write_all(&lines).await?;
+        stream.shutdown().await?;
+        let mut buf = vec![0u8; 8192];
+        loop {
+            let n = stream.read(&mut buf).await?;
+            if n == 0 {
+                return Ok::<_, std::io::Error>(());
+            }
+            end.control_wait(Frame::HookReply {
+                conn,
+                fin: false,
+                bytes: buf[..n].to_vec(),
+            })
+            .await;
+        }
+    })
+    .await;
+    drop(shared);
+    match relayed {
+        Ok(Ok(())) => tracing::debug!(conn, "agent link: relayed a status hook"),
+        Ok(Err(e)) => {
+            tracing::warn!(conn, error = %e, "agent link: relaying a hook into the daemon failed")
+        }
+        Err(_) => tracing::warn!(
+            conn,
+            "agent link: relaying a hook into the daemon timed out"
+        ),
+    }
+    if tokio::time::timeout_at(deadline, end.control_wait(hook_end(conn)))
+        .await
+        .is_err()
+    {
+        tracing::debug!(
+            conn,
+            "agent link: no room to end a relayed hook before the host stopped waiting for it"
+        );
+    }
+}
+
+/// A generation's output, as the daemon's `pump_reader` reads it.
+pub struct RemoteReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+    at: usize,
+}
+
+impl Read for RemoteReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.at >= self.pending.len() {
+            match self.rx.blocking_recv() {
+                Some(bytes) => {
+                    self.pending = bytes;
+                    self.at = 0;
+                }
+                // The generation exited: its sender is gone.
+                None => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.pending.len() - self.at);
+        buf[..n].copy_from_slice(&self.pending[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+struct RemoteWriter {
+    session: Arc<LinkSession>,
+    generation: u32,
+}
+
+impl Write for RemoteWriter {
+    /// Push up to [`IN_CHUNK`] of `buf` as one `IN` frame, once the host has
+    /// room for it: while [`IN_WINDOW`] bytes are outstanding this waits, as a
+    /// write to a local terminal whose agent is not reading waits. Fails once
+    /// the generation or the session has ended.
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let core = &self.session.core;
+        // PRD #2662 M4: typing in the pane wakes a sleeping agent; the
+        // keystrokes wait in the log and reach it after the wake.
+        core.bump_activity();
+        core.wake(WakeTrigger::Person);
+        loop {
+            if core.exit_status(self.generation).is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "the agent exited; the keystrokes were not sent",
+                ));
+            }
+            if core.stopping.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "the agent link has ended; the keystrokes were not sent",
+                ));
+            }
+            let windowed = core.input_window.load(Ordering::SeqCst);
+            let mut sent = core.in_sent.lock().unwrap_or_else(|e| e.into_inner());
+            let done = core.end.peer_input_done();
+            let room = if windowed {
+                IN_WINDOW.saturating_sub(sent.saturating_sub(done))
+            } else {
+                u64::MAX
+            };
+            if room > 0 {
+                let n = buf
+                    .len()
+                    .min(IN_CHUNK)
+                    .min(usize::try_from(room).unwrap_or(usize::MAX));
+                match core.end.push(Sequenced::In(buf[..n].to_vec())) {
+                    Ok(_) => {
+                        *sent += n as u64;
+                        drop(sent);
+                        core.bump_activity();
+                        return Ok(n);
+                    }
+                    // A host on link version 1 reports nothing to wait for:
+                    // as before, a full log refuses the write.
+                    Err(_) if !windowed => {
+                        return Err(std::io::Error::other(
+                            "the agent is reconnecting; the keystrokes were not sent",
+                        ));
+                    }
+                    // The keystrokes' half of the log is full of frames the
+                    // host has not acknowledged yet (the link is down):
+                    // wait, as for the window.
+                    Err(_) => {}
+                }
+            }
+            drop(sent);
+            core.end.wait_peer_input_done(done, IN_WAIT_TICK);
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct RemoteMaster {
+    session: Arc<LinkSession>,
+}
+
+impl portable_pty::MasterPty for RemoteMaster {
+    fn resize(&self, size: PtySize) -> Result<(), anyhow::Error> {
+        *self
+            .session
+            .core
+            .size
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = (size.rows, size.cols);
+        self.session.core.end.control(Frame::Resize {
+            rows: size.rows,
+            cols: size.cols,
+        });
+        Ok(())
+    }
+
+    fn get_size(&self) -> Result<PtySize, anyhow::Error> {
+        let (rows, cols) = *self
+            .session
+            .core
+            .size
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Ok(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+    }
+
+    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>, anyhow::Error> {
+        Err(anyhow::anyhow!("a remote pane's output has one reader"))
+    }
+
+    fn take_writer(&self) -> Result<Box<dyn Write + Send>, anyhow::Error> {
+        Err(anyhow::anyhow!("a remote pane's input has one writer"))
+    }
+
+    fn process_group_leader(&self) -> Option<libc::pid_t> {
+        None
+    }
+
+    fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+        None
+    }
+}
+
+#[derive(Debug)]
+struct RemoteChild {
+    session: Arc<LinkSession>,
+    generation: u32,
+}
+
+impl RemoteChild {
+    /// `generation`'s child, counted as one of the session's keepers.
+    fn new(session: Arc<LinkSession>, generation: u32) -> Self {
+        *session
+            .core
+            .keepers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) += 1;
+        Self {
+            session,
+            generation,
+        }
+    }
+}
+
+/// The deck letting go of the last child — once a close or a shutdown has
+/// stopped it, or a spawn that failed — ends the session, unless a restart
+/// holds it ([`SessionHold`]) to start the next generation on it. Its other
+/// handles do not keep it alive: an attached client holds the pane's writer
+/// for as long as it stays attached, and the actor must not wait for that
+/// client to leave.
+impl Drop for RemoteChild {
+    fn drop(&mut self) {
+        if self.session.core.let_go() {
+            self.session.end();
+        }
+    }
+}
+
+/// PRD #2662 M3: a restart's claim on a launch's session
+/// ([`RemoteLaunch::hold`]). While it is held, the outgoing generation's
+/// child letting go does not end the session; dropping it ends the session
+/// when nothing else keeps it (the restart did not start a new generation).
+#[derive(Debug)]
+pub struct SessionHold {
+    session: Arc<LinkSession>,
+}
+
+impl Drop for SessionHold {
+    fn drop(&mut self) {
+        self.session.core.holds.fetch_sub(1, Ordering::SeqCst);
+        if self.session.core.let_go() {
+            self.session.end();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RemoteKiller {
+    session: Arc<LinkSession>,
+    generation: u32,
+}
+
+impl portable_pty::ChildKiller for RemoteKiller {
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.session.signal(self.generation, libc::SIGKILL);
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(RemoteKiller {
+            session: Arc::clone(&self.session),
+            generation: self.generation,
+        })
+    }
+}
+
+impl portable_pty::ChildKiller for RemoteChild {
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.session.signal(self.generation, libc::SIGKILL);
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(RemoteKiller {
+            session: Arc::clone(&self.session),
+            generation: self.generation,
+        })
+    }
+}
+
+impl portable_pty::Child for RemoteChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        Ok(self.session.core.exit_status(self.generation))
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        Ok(self.session.core.wait(self.generation))
+    }
+
+    /// No pid on this machine. A teardown asking for a signal while it reads
+    /// the pid gets it sent over the link instead.
+    fn process_id(&self) -> Option<u32> {
+        let _ = crate::platform::proc::answer_signal_request(|signal| {
+            self.session.signal(self.generation, signal)
+        });
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;

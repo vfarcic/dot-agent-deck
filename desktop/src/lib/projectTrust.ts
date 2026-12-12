@@ -143,6 +143,10 @@ export interface ProjectTrustRole {
   start: boolean;
   /** The role's `clear` flag: its agent is restarted before each task. */
   clear: boolean;
+  /** PRD #2662 M5a: the hosts the role's agent may reach in Substrate, comma-joined; absent when it names none. */
+  network?: string;
+  /** PRD #2662 M5a: the variables of the deck's environment the role's agent is given in Substrate, comma-joined; absent when it names none. */
+  envPassthrough?: string;
   /** One string per line. */
   description?: string[];
   /** One string per line. */
