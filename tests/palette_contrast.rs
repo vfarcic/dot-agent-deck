@@ -389,6 +389,7 @@ fn contrast_003_trust_prompt_labels_and_values_are_legible_on_light_and_dark_ter
         clear: false,
         runs_in: Default::default(),
         network: Vec::new(),
+        env_passthrough: Vec::new(),
     };
     let team = OrchestrationConfig {
         default: false,

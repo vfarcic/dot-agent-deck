@@ -274,6 +274,8 @@ pub struct RoleSpawn {
     /// caller's checkout: the spawn builds the agent's network from it and
     /// never reads the unit worktree's config again.
     pub network: Vec<String>,
+    /// PRD #2662 M5a (audit A18-1): the role's `env_passthrough`, likewise.
+    pub env_passthrough: Vec<String>,
 }
 
 /// The branch decision: orchestration tab vs single-agent card. Pure data so it
@@ -503,6 +505,7 @@ fn roles_of(orch: &crate::project_config::OrchestrationConfig) -> Vec<RoleSpawn>
             agent_type: r.resolved_agent_type(),
             runs_in: r.runs_in,
             network: r.network.clone(),
+            env_passthrough: r.env_passthrough.clone(),
         })
         .collect()
 }
@@ -898,6 +901,7 @@ async fn spawn_with_unit(
                 // A single agent has no role, so nothing places it elsewhere.
                 crate::daemon_protocol::RunsIn::Local,
                 &[],
+                &[],
             )
             .inspect_err(|error| announce_spawn_failed(notifier, &req.task_name, error))?;
             // Issue #454: a single-agent spawn registers NOTHING in the
@@ -1219,6 +1223,7 @@ async fn spawn_with_unit(
                     req.work_id.clone(),
                     role.runs_in,
                     &role.network,
+                    &role.env_passthrough,
                 );
                 // Issue #600: an orchestration spawn is ALL-OR-NOTHING. This used
                 // to be a bare `?`, which returned the error while every role
@@ -1802,6 +1807,8 @@ fn spawn_one(
     // PRD #2662 M5a (audit A10-1): the role's `network`, from the
     // configuration the spawn was approved with.
     role_network: &[String],
+    // PRD #2662 M5a (audit A18-1): its `env_passthrough`, likewise.
+    env_passthrough: &[String],
 ) -> Result<String, SpawnError> {
     let mut env = pane_env(pane_id, false);
     if let Some(shell) = shell {
@@ -1813,6 +1820,7 @@ fn spawn_one(
     let placement = crate::daemon_protocol::role_placement(
         runs_in,
         role_network,
+        env_passthrough,
         &mut env,
         registry,
         agent_type.clone(),
@@ -3220,6 +3228,7 @@ mod tests {
                 is_start_role: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             },
             RoleSpawn {
                 agent_type: None,
@@ -3229,6 +3238,7 @@ mod tests {
                 is_start_role: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             },
         ];
         assert_eq!(orchestrator_role_index(&roles), 1);
@@ -3249,6 +3259,7 @@ mod tests {
                 is_start_role: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             },
             RoleSpawn {
                 agent_type: None,
@@ -3258,6 +3269,7 @@ mod tests {
                 is_start_role: true,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             },
         ];
         assert_eq!(orchestrator_role_index(&roles), 1);
@@ -3274,6 +3286,7 @@ mod tests {
                 is_start_role: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             },
             RoleSpawn {
                 agent_type: None,
@@ -3283,6 +3296,7 @@ mod tests {
                 is_start_role: true,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             },
         ];
         assert_eq!(orchestrator_role_index(&start_role), 1);
@@ -3295,6 +3309,7 @@ mod tests {
             is_start_role: false,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         }];
         assert_eq!(orchestrator_role_index(&neither), 0);
     }
@@ -3361,6 +3376,7 @@ mod tests {
             is_start_role: idx == 0,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let req = SpawnRequest {
             work_id: None,
@@ -3387,6 +3403,7 @@ mod tests {
                         clear: true,
                         runs_in: Default::default(),
                         network: Vec::new(),
+                        env_passthrough: Vec::new(),
                     }],
                 }),
             }),
@@ -3453,6 +3470,7 @@ mod tests {
             is_start_role: idx == 0,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         SpawnRequest {
             work_id: None,
@@ -3476,6 +3494,7 @@ mod tests {
                         clear: false,
                         runs_in: Default::default(),
                         network: Vec::new(),
+                        env_passthrough: Vec::new(),
                     }],
                 }),
             }),
@@ -3666,6 +3685,7 @@ mod tests {
             is_start_role: idx == 0,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         for n in 0..3 {
             let task = format!("partial-1889-{n}");
@@ -3694,6 +3714,7 @@ mod tests {
                             clear: false,
                             runs_in: Default::default(),
                             network: Vec::new(),
+                            env_passthrough: Vec::new(),
                         }],
                     }),
                 }),
@@ -4005,6 +4026,7 @@ mod tests {
             clear: false,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         SpawnRequest {
             work_id: None,
@@ -4023,6 +4045,7 @@ mod tests {
                         is_start_role: true,
                         runs_in: Default::default(),
                         network: Vec::new(),
+                        env_passthrough: Vec::new(),
                     },
                     RoleSpawn {
                         agent_type: None,
@@ -4032,6 +4055,7 @@ mod tests {
                         is_start_role: false,
                         runs_in: Default::default(),
                         network: Vec::new(),
+                        env_passthrough: Vec::new(),
                     },
                 ],
                 config: Box::new(OrchestrationConfig {

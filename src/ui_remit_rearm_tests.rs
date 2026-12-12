@@ -131,6 +131,7 @@ fn remit_config() -> OrchestrationConfig {
         clear: false,
         runs_in: Default::default(),
         network: Vec::new(),
+        env_passthrough: Vec::new(),
     };
     OrchestrationConfig {
         default: false,

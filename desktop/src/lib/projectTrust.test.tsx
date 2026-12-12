@@ -278,6 +278,27 @@ describe("useProjectTrustReview (PRD #1885 review)", () => {
     expect(within(roles[1]).getByTestId("project-trust-role-change")).toHaveTextContent("changed");
     fireEvent.click(within(shown).getByRole("button", { name: "Cancel" }));
   });
+
+  /** PRD #2662 M5a (audit A18-1): what a role in Substrate may reach and is given of the deck's environment is part of what is approved. */
+  it("shows a role's network and env_passthrough, and neither for a role without them", async () => {
+    const review = reviewOf(TARGET_A, "aa", {
+      roles: [
+        { name: "orchestrator", command: "cat", start: true, clear: true },
+        { name: "coder", command: "cat", start: false, clear: false, network: "docs.rs", envPassthrough: "RUST_LOG, AWS_REGION" },
+      ],
+    });
+    const runtime = runtimeWith(new Map([[TARGET_A.path, review]]), async () => ({ ...review, state: "approved" }));
+    render(<Harness runtime={runtime} starts={[]} />);
+
+    fireEvent.click(screen.getByText("open A"));
+    const shown = await dialog();
+    const roles = within(shown).getAllByTestId("project-trust-role");
+    expect(within(roles[0]).queryByTestId("project-trust-network")).toBeNull();
+    expect(within(roles[0]).queryByTestId("project-trust-env-passthrough")).toBeNull();
+    expect(within(roles[1]).getByTestId("project-trust-network")).toHaveTextContent("docs.rs");
+    expect(within(roles[1]).getByTestId("project-trust-env-passthrough")).toHaveTextContent("RUST_LOG, AWS_REGION");
+    fireEvent.click(within(shown).getByRole("button", { name: "Cancel" }));
+  });
 });
 
 describe("the review's intro sentence (issue #824)", () => {

@@ -109,6 +109,11 @@ pub struct DesktopTrustRole {
     /// escaped and comma-joined; absent when the role names none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// PRD #2662 M5a: the variables of the deck's environment the role's
+    /// agent is given in Substrate, escaped and comma-joined; absent when the
+    /// role names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_passthrough: Option<String>,
     /// One escaped string per line; absent when the role has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<Vec<String>>,
@@ -152,6 +157,8 @@ macro_rules! review_from_view {
                     clear: role.text.clear,
                     network: (!role.text.network.is_empty())
                         .then(|| escape_control_and_bidi(&role.text.network.join(", "))),
+                    env_passthrough: (!role.text.env_passthrough.is_empty())
+                        .then(|| escape_control_and_bidi(&role.text.env_passthrough.join(", "))),
                     description: role.text.description.as_deref().map(escaped_lines),
                     prompt: role.text.prompt_template.as_deref().map(escaped_lines),
                 })
@@ -436,6 +443,7 @@ mod tests {
         start: bool,
         clear: bool,
         network: Vec<String>,
+        env_passthrough: Vec<String>,
         description: Option<String>,
         prompt_template: Option<String>,
     }
@@ -469,6 +477,7 @@ mod tests {
                 start,
                 clear,
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
                 description: None,
                 prompt_template: None,
             },

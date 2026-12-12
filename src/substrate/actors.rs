@@ -54,8 +54,10 @@ pub const DECK_DIR: &str = "/deck";
 /// The directory the egress trust bundle is projected into.
 pub const TRUST_BUNDLE_DIR: &str = "/run/ate/egress-trust-bundle";
 
-/// The projected bundle: the egress gateway's CA and the system roots.
-pub const TRUST_BUNDLE_FILE: &str = "/run/ate/egress-trust-bundle/trust-bundle.pem";
+/// The projected bundle ([`TRUST_BUNDLE_FILE`]: the egress gateway's CA and
+/// the system roots), and the variables that point the agent's TLS clients at
+/// it.
+pub use super::actor_env::{TRUST_BUNDLE_FILE, TRUST_ENV};
 
 /// The directory the actor's own identity is projected into.
 pub const ACTOR_INFO_DIR: &str = "/run/ate/actor";
@@ -90,9 +92,6 @@ pub const DELETE_LIMIT: Duration = Duration::from_secs(15);
 /// add.
 pub const AGENT_HOST_CAPABILITIES: &[&str] =
     &["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"];
-
-/// The variables that point the agent's TLS clients at the trust bundle.
-pub const TRUST_ENV: &[&str] = &["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO"];
 
 /// The digest of `image` (`name@sha256:<hex>`), or `None` when it is not
 /// pinned by digest.

@@ -4575,6 +4575,7 @@ mod tests {
             env: Vec::new(),
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let started = tokio::time::Instant::now();
         deck.registry

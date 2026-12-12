@@ -7,6 +7,7 @@
 //! The daemon is the only Substrate client; no agent receives any of this.
 
 // PRD #2662 M2: an agent's actor, its template and the transport to it.
+pub mod actor_env;
 #[cfg(unix)]
 pub mod actors;
 // Generated from Substrate's ateapi.proto by scripts/substrate-proto-gen.sh.

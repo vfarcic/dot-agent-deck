@@ -283,6 +283,9 @@ pub struct RemoteLaunch {
     /// PRD #2662 M5a: what the agent may reach, and what its host reported
     /// its network refused ([`Self::with_network`]).
     net: Arc<NetState>,
+    /// PRD #2662 M5a (audit A18-1): the variables its role names for the
+    /// agent's environment ([`Self::set_env_passthrough`]).
+    env_passthrough: Mutex<Vec<String>>,
 }
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
@@ -323,8 +326,8 @@ pub struct RemoteStart {
     pub command: Option<String>,
     pub shell: Option<String>,
     pub cwd: Option<String>,
-    /// The pane's environment overlay, without the daemon machine's own
-    /// endpoints ([`crate::agent_pty::remote_pane_env`]).
+    /// What of the pane's environment its sandbox is given
+    /// ([`crate::agent_pty::remote_pane_env`]).
     pub env: Vec<(String, String)>,
     pub rows: u16,
     pub cols: u16,
@@ -357,7 +360,28 @@ impl RemoteLaunch {
             terminal: Mutex::new(None),
             sleeper: None,
             net: Arc::new(NetState::default()),
+            env_passthrough: Mutex::new(Vec::new()),
         }
+    }
+
+    /// PRD #2662 M5a (audit A18-1): the agent is given the variables `names`
+    /// beside the deck's own ([`crate::substrate::actor_env::for_actor`]).
+    /// Set before [`Self::start`].
+    pub fn with_env_passthrough(self, names: Vec<String>) -> Self {
+        self.set_env_passthrough(names);
+        self
+    }
+
+    /// The next generation started here is given the variables `names`, as
+    /// its role's configuration now says.
+    pub fn set_env_passthrough(&self, names: Vec<String>) {
+        *self.env_passthrough.lock().unwrap() = names;
+    }
+
+    /// The variables the next generation started here is given beside the
+    /// deck's own.
+    pub fn env_passthrough(&self) -> Vec<String> {
+        self.env_passthrough.lock().unwrap().clone()
     }
 
     /// PRD #2662 M5a (audit A11-2): its placement read the deck's settings

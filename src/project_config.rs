@@ -412,6 +412,7 @@ impl OrchestrationConfig {
                 clear: true,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             })
             .collect();
         // PRD #111 reviewer S2: first-wins on duplicate `role_index`,
@@ -489,6 +490,31 @@ pub struct OrchestrationRoleConfig {
     /// when the key is left out. Inherited and overridden through `extends`
     /// as a whole.
     pub network: Vec<String>,
+    /// PRD #2662 M5a (audit A18-1): the environment variables the role's
+    /// agent is given in Substrate beside the deck's own, by name, from
+    /// `env_passthrough = ["RUST_LOG"]`. Checked by
+    /// [`crate::substrate::actor_env::validate_name`]; empty when the key is
+    /// left out. Inherited and overridden through `extends` as a whole.
+    pub env_passthrough: Vec<String>,
+}
+
+/// PRD #2662 M5a: a role's `env_passthrough` as written, each name checked,
+/// or a config error naming the role and the entry.
+fn parse_env_passthrough(
+    orchestration: &str,
+    role: &str,
+    names: &[String],
+) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let name = crate::substrate::actor_env::validate_name(name).map_err(|why| {
+            format!("orchestration '{orchestration}' role '{role}' has env_passthrough entry {why}")
+        })?;
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 /// PRD #2662 M5a: a role's `network` as written, each pattern checked, or a
@@ -646,6 +672,9 @@ struct RawRole {
     /// PRD #2662 M5a: hosts the role's agent may reach in Substrate.
     #[serde(default)]
     network: Option<Vec<String>>,
+    /// PRD #2662 M5a: the variables the role's agent is given in Substrate.
+    #[serde(default)]
+    env_passthrough: Option<Vec<String>>,
 }
 
 impl TryFrom<RawProjectConfig> for ProjectConfig {
@@ -855,6 +884,10 @@ fn apply_role_patches(
                 if let Some(network) = &patch.network {
                     role.network = parse_role_network(orchestration, &patch.name, network)?;
                 }
+                if let Some(names) = &patch.env_passthrough {
+                    role.env_passthrough =
+                        parse_env_passthrough(orchestration, &patch.name, names)?;
+                }
             }
             None => {
                 // Nothing to inherit, so `command` is not optional here. Caught
@@ -884,6 +917,10 @@ fn apply_role_patches(
                     },
                     network: match &patch.network {
                         Some(network) => parse_role_network(orchestration, &patch.name, network)?,
+                        None => Vec::new(),
+                    },
+                    env_passthrough: match &patch.env_passthrough {
+                        Some(names) => parse_env_passthrough(orchestration, &patch.name, names)?,
                         None => Vec::new(),
                     },
                 });
@@ -1216,6 +1253,7 @@ mod tests {
             clear: true,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let config = OrchestrationConfig {
             name: "team".to_string(),

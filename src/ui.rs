@@ -23496,6 +23496,7 @@ mod deck_attention_tests {
             clear: true,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         vec![
             Tab::Dashboard {
@@ -36748,6 +36749,7 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
             clear: true,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -36798,6 +36800,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
             clear: true,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -36909,6 +36912,7 @@ mod tests {
             clear: true,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let config = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
@@ -37761,6 +37765,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37772,6 +37777,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -37832,6 +37838,7 @@ mod tests {
                 clear: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             }],
         };
         let open = |orchestration_id: Option<&str>| {
@@ -37920,6 +37927,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -37931,6 +37939,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -38148,6 +38157,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38159,6 +38169,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -38267,6 +38278,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38278,6 +38290,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -38823,6 +38836,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -38834,6 +38848,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -41425,6 +41440,7 @@ mod tests {
                 clear: true,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             }
         }
 
@@ -42024,6 +42040,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42035,6 +42052,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42497,6 +42515,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42508,6 +42527,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42519,6 +42539,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42675,6 +42696,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42686,6 +42708,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42714,6 +42737,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -42725,6 +42749,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -42773,6 +42798,7 @@ mod tests {
                 clear: true,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             }],
         };
         let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
@@ -46113,6 +46139,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46124,6 +46151,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         }
@@ -46866,6 +46894,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46877,6 +46906,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -46888,6 +46918,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -50298,6 +50329,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -50309,6 +50341,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         }
@@ -52458,6 +52491,7 @@ mod tests {
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -52469,6 +52503,7 @@ mod tests {
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         };
@@ -55216,6 +55251,7 @@ mod tests {
                 clear: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             }],
         };
         let (index, _) = tab_manager
@@ -57341,6 +57377,7 @@ mod tests {
             clear: false,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -57445,6 +57482,7 @@ mod tests {
             clear: false,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         };
         let cfg = OrchestrationConfig {
             default: false,
@@ -61469,6 +61507,7 @@ mod pane_closure_tests {
             clear: false,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         }
     }
 
@@ -61744,6 +61783,7 @@ mod config_drift_tests {
             clear: true,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         }
     }
 

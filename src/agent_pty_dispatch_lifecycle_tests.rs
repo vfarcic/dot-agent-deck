@@ -171,6 +171,7 @@ pub(super) async fn dispatch_orchestration(
         is_start_role: idx == 0,
         runs_in: Default::default(),
         network: Vec::new(),
+        env_passthrough: Vec::new(),
     };
     let req = SpawnRequest {
         work_id: None,
@@ -194,6 +195,7 @@ pub(super) async fn dispatch_orchestration(
                     clear: false,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 }],
             }),
         }),

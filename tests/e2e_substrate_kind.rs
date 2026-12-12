@@ -627,7 +627,10 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
 
     let nonce = format!("kind4-{}", std::process::id());
     // Each probe prints a marker; the agent then runs each typed line.
-    let script = r#"S="$STUB"; N="$NONCE"
+    // The stub and the nonce are in the script: a pane's own variables stay
+    // on this machine.
+    let script = format!("S='{stub}'; N='{nonce}'\n")
+        + r#"printf 'kind4-strangers-%s\n' "${KIND4_STRANGER:-none}"
 printf 'kind4-dummies-in-env-%s\n' "$(env | grep -c DUMMY-)"
 for v in "ANTHROPIC_API_KEY=sk-ant-dad-placeholder-" "OPENAI_API_KEY=sk-dad-placeholder-" "GH_TOKEN=dad-placeholder-"; do
   name="${v%%=*}"; want="${v#*=}"; eval "got=\"\${$name}\""
@@ -646,19 +649,18 @@ printf 'kind4-ready\n'
 while IFS= read -r line; do sh -c "$line"; done
 "#;
     let script_file = cwd.join("kind-004.sh");
-    std::fs::write(&script_file, script).unwrap();
+    std::fs::write(&script_file, &script).unwrap();
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let client = DaemonClient::new(daemon.attach_socket.clone());
     let started = rt
         .block_on(client.start_placed_form_agent(
             StartAgentOptions {
-                command: Some(format!("sh -c {}", shlex::try_quote(script).unwrap())),
+                command: Some(format!("sh -c {}", shlex::try_quote(&script).unwrap())),
                 cwd: Some(cwd.to_string_lossy().into()),
                 agent_type: Some(dot_agent_deck::event::AgentType::OpenCode),
                 env: vec![
                     ("DOT_AGENT_DECK_PANE_ID".into(), "kind-004".into()),
-                    ("STUB".into(), stub.clone()),
-                    ("NONCE".into(), nonce.clone()),
+                    ("KIND4_STRANGER".into(), "reached-the-sandbox".into()),
                 ],
                 rows: 24,
                 cols: 160,
@@ -701,6 +703,10 @@ while IFS= read -r line; do sh -c "$line"; done
         &mut seen,
     );
 
+    assert!(
+        seen.contains("kind4-strangers-none"),
+        "a variable no role names reached the sandbox: {seen}"
+    );
     assert!(
         seen.contains("kind4-dummies-in-env-0"),
         "the actor holds no Secret value: {seen:?}"

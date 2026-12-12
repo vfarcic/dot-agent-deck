@@ -47,7 +47,7 @@ pub const GIT_BASIC_KEY: &str = "basic";
 pub const GIT_TOKEN_KEY: &str = "token";
 
 /// The variables a placeholder may sit in, for [`strip_placeholders`].
-const PLACEHOLDER_VARS: &[&str] = &[
+pub const PLACEHOLDER_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
@@ -378,14 +378,68 @@ pub fn strip_placeholders(env: &mut Vec<(String, String)>) {
     env.retain(|(k, v)| !(PLACEHOLDER_VARS.contains(&k.as_str()) && is_placeholder(v)));
 }
 
-/// Whether an environment variable named `name` holds a credential, judged
-/// by the words of its name (`AWS_BEARER_TOKEN_BEDROCK`, `MY_API_KEY`,
-/// `PGPASSWORD`). It errs towards yes: a variable left out by mistake can be
-/// set in the sandbox, and a key sent there cannot be taken back. The deck's
-/// own (`DOT_AGENT_DECK_*`, its hook capability among them) are not a
-/// person's.
-fn credential_name(name: &str) -> bool {
-    const WORDS: &[&str] = &["KEY", "PAT", "AUTH", "CREDENTIAL", "CREDENTIALS"];
+/// Whether the placeholders in `env` are under the variables `agent` reads
+/// the credentials of `settings` from. Two agents can be granted the same
+/// credential and read it from different variables (Codex and OpenCode, the
+/// OpenAI key), so this is asked beside whether [`Access`] changed (audit
+/// A18-2).
+pub fn placeholders_are_for(
+    env: &[(String, String)],
+    agent: Option<&AgentType>,
+    settings: &SubstrateSettings,
+) -> bool {
+    let mut held: Vec<&str> = env
+        .iter()
+        .filter(|(k, v)| PLACEHOLDER_VARS.contains(&k.as_str()) && is_placeholder(v))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    let mut reads: Vec<&str> = granted(agent, settings)
+        .into_iter()
+        .flat_map(|credential| credential.vars(agent).iter().copied())
+        .collect();
+    held.sort_unstable();
+    held.dedup();
+    reads.sort_unstable();
+    held == reads
+}
+
+/// The git configuration the deck itself put in `env` (the header holding a
+/// placeholder, for each git host), as its own `GIT_CONFIG_*` entries. A
+/// person's are not in it.
+pub fn deck_git_config(env: &[(String, String)]) -> Vec<(String, String)> {
+    let find = |name: &str| {
+        let found = env.iter().rev().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.clone())
+    };
+    let mut entries = Vec::new();
+    for n in 0..git_config_count(env).min(env.len()) {
+        let key = find(&format!("GIT_CONFIG_KEY_{n}"));
+        let value = find(&format!("GIT_CONFIG_VALUE_{n}"));
+        if let (Some(key), Some(value)) = (key, value)
+            && key.starts_with("http.https://")
+            && value
+                .strip_prefix(GIT_HEADER_VALUE_PREFIX)
+                .is_some_and(is_placeholder)
+        {
+            let n = entries.len() / 2;
+            entries.push((format!("GIT_CONFIG_KEY_{n}"), key));
+            entries.push((format!("GIT_CONFIG_VALUE_{n}"), value));
+        }
+    }
+    if !entries.is_empty() {
+        let count = (entries.len() / 2).to_string();
+        entries.insert(0, ("GIT_CONFIG_COUNT".to_string(), count));
+    }
+    entries
+}
+
+/// Whether an environment variable named `name` reads as a credential's, by
+/// the words of its name (`AWS_BEARER_TOKEN_BEDROCK`, `MY_API_KEY`,
+/// `PGPASSWORD`). What a sandbox is sent does not rest on this
+/// ([`super::actor_env`]): it catches a credential a role names by mistake,
+/// and errs towards yes.
+pub(super) fn credential_name(name: &str) -> bool {
+    const WORDS: &[&str] = &["KEY", "PAT", "AUTH", "CREDENTIAL", "CREDENTIALS", "HEADERS"];
     const ENDINGS: &[&str] = &[
         "APIKEY",
         "TOKEN",
@@ -395,16 +449,16 @@ fn credential_name(name: &str) -> bool {
         "PASSPHRASE",
     ];
     let name = name.to_ascii_uppercase();
-    !name.starts_with("DOT_AGENT_DECK_")
-        && name
+    name.contains("CONNECTION_STRING")
+        || name
             .split('_')
             .any(|word| WORDS.contains(&word) || ENDINGS.iter().any(|end| word.ends_with(end)))
 }
 
-/// Whether `text` holds a credential: one in a form a provider gives its keys
-/// and tokens, a URL with a password (`scheme://user:password@`), or an HTTP
-/// authorization header.
-fn credential_text(text: &str) -> bool {
+/// Whether `text` reads as a credential: one in a form a provider gives its
+/// keys and tokens, a URL with a password (`scheme://user:password@`), an
+/// HTTP authorization header, or a connection string with a key or password.
+pub(super) fn credential_text(text: &str) -> bool {
     const KINDS: &[&str] = &[
         "sk-",
         "ghp_",
@@ -421,6 +475,14 @@ fn credential_text(text: &str) -> bool {
         "AIza",
         "-----BEGIN",
     ];
+    const PARTS: &[&str] = &[
+        "extraheader",
+        "authorization:",
+        "api-key:",
+        "accountkey=",
+        "accesskey=",
+        "password=",
+    ];
     let url = text.split("://").skip(1).any(|rest| {
         let authority = rest.split(['/', '?', '#', ' ', '\'', '"']).next();
         authority
@@ -429,63 +491,7 @@ fn credential_text(text: &str) -> bool {
     });
     let lower = text.to_ascii_lowercase();
     url || KINDS.iter().any(|kind| text.trim_start().starts_with(kind))
-        || ["extraheader", "authorization:", "api-key:"]
-            .iter()
-            .any(|header| lower.contains(header))
-}
-
-/// Qodo 4896924942: `env` without this machine's credentials, for an agent
-/// whose sandbox it is sent to. A pane's environment is replayed when its
-/// role moves to Substrate, so a key it was started with here would
-/// otherwise travel there, beside the placeholder for it or without one, and
-/// into every snapshot. Taken out: a variable that holds a credential by its
-/// name or its value, and a `GIT_CONFIG_*` entry that does, the rest
-/// renumbered. The placeholders the deck added stay.
-///
-/// Answers the names taken out too, for the log.
-pub fn withhold_local(env: Vec<(String, String)>) -> (Vec<(String, String)>, Vec<String>) {
-    let numbered = |k: &str| k.starts_with("GIT_CONFIG_KEY_") || k.starts_with("GIT_CONFIG_VALUE_");
-    let find = |name: &str| {
-        let found = env.iter().rev().find(|(k, _)| k == name);
-        found.map(|(_, v)| v.clone())
-    };
-    let mut withheld = Vec::new();
-    let mut git = Vec::new();
-    for n in 0..git_config_count(&env).min(env.len()) {
-        let (Some(key), Some(value)) = (
-            find(&format!("GIT_CONFIG_KEY_{n}")),
-            find(&format!("GIT_CONFIG_VALUE_{n}")),
-        ) else {
-            continue;
-        };
-        let ours = value
-            .strip_prefix(GIT_HEADER_VALUE_PREFIX)
-            .is_some_and(is_placeholder);
-        if !ours && (credential_text(&key) || credential_text(&value)) {
-            withheld.push(format!("GIT_CONFIG_KEY_{n}"));
-        } else {
-            git.push((key, value));
-        }
-    }
-    let mut kept: Vec<(String, String)> = Vec::new();
-    for (k, v) in &env {
-        if numbered(k) || k == "GIT_CONFIG_COUNT" {
-            continue;
-        }
-        if !is_placeholder(v) && (credential_name(k) || credential_text(v)) {
-            withheld.push(k.clone());
-        } else {
-            kept.push((k.clone(), v.clone()));
-        }
-    }
-    if !git.is_empty() {
-        kept.push(("GIT_CONFIG_COUNT".to_string(), git.len().to_string()));
-        for (n, (key, value)) in git.into_iter().enumerate() {
-            kept.push((format!("GIT_CONFIG_KEY_{n}"), key));
-            kept.push((format!("GIT_CONFIG_VALUE_{n}"), value));
-        }
-    }
-    (kept, withheld)
+        || PARTS.iter().any(|part| lower.contains(part))
 }
 
 #[cfg(test)]

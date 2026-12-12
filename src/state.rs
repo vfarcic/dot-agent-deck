@@ -7115,6 +7115,7 @@ async fn dispatch_one_owned(
             // PRD #2662 M5a (audit A10-1, A10-2): from the read the trust
             // check above passed.
             network: role.network.clone(),
+            env_passthrough: role.env_passthrough.clone(),
         };
         // Issue #962: hold the title across the respawn, as before.
         let title_reservation = match (
@@ -14416,6 +14417,7 @@ pub async fn handle_restart_role_with_state(
         )],
         runs_in: resolved.role_config.runs_in,
         network: resolved.role_config.network.clone(),
+        env_passthrough: resolved.role_config.env_passthrough.clone(),
     };
 
     // PRD #1666 S5: a restart is how an orchestrator cancels in-flight work
@@ -14722,9 +14724,10 @@ pub async fn handle_spawn_role_with_state(
     // role the deck cannot start there is refused, never started here.
     let placement = {
         let registry = Arc::clone(registry);
-        let (runs_in, network, agent_type, command) = (
+        let (runs_in, network, env_passthrough, agent_type, command) = (
             resolved.role_config.runs_in,
             resolved.role_config.network.clone(),
+            resolved.role_config.env_passthrough.clone(),
             resolved.role_config.resolved_agent_type(),
             resolved.role_config.command.clone(),
         );
@@ -14732,6 +14735,7 @@ pub async fn handle_spawn_role_with_state(
             let placed = crate::daemon_protocol::role_placement(
                 runs_in,
                 &network,
+                &env_passthrough,
                 &mut env,
                 &registry,
                 agent_type,
@@ -21448,6 +21452,7 @@ mod tests {
                 is_start_role: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             })
             .collect();
         let orch_idx = crate::spawn::orchestrator_role_index(&roles);

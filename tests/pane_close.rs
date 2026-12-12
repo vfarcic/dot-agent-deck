@@ -993,6 +993,7 @@ fn six_role_orchestration() -> OrchestrationConfig {
                 clear: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             })
             .collect(),
     }

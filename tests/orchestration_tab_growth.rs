@@ -88,6 +88,7 @@ fn role(name: &str, start: bool) -> OrchestrationRoleConfig {
         clear: false,
         runs_in: Default::default(),
         network: Vec::new(),
+        env_passthrough: Vec::new(),
     }
 }
 

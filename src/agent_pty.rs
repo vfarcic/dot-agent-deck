@@ -2247,6 +2247,7 @@ fn remote_launch(_placement: &Placement) -> Option<std::convert::Infallible> {
 fn remote_start(
     opts: &SpawnOptions<'_>,
     membership: Option<&TabMembership>,
+    env_passthrough: &[String],
 ) -> crate::agent_link::remote_pty::RemoteStart {
     crate::agent_link::remote_pty::RemoteStart {
         agent_type: opts
@@ -2261,7 +2262,7 @@ fn remote_start(
             .map(str::to_string),
         shell: overlay_value(&opts.env, "SHELL").map(str::to_string),
         cwd: opts.cwd.map(str::to_string),
-        env: remote_pane_env(&opts.env),
+        env: remote_pane_env(&opts.env, env_passthrough),
         rows: opts.rows,
         cols: opts.cols,
         role: membership.and_then(|m| serde_json::to_value(m).ok()),
@@ -2274,44 +2275,20 @@ fn remote_start(
 /// `SHELL`. PRD #127 C2: `SHELL` in the overlay is a wrapper-choice override
 /// only (consumed as the shell for the `-c` wrap) — never exported into the
 /// child, or the spawned agent's sub-shell would silently differ from an
-/// interactive session. Shared by the local spawn and, through
-/// [`remote_pane_env`], by an agent host's (PRD #2662 M2).
+/// interactive session.
 pub(crate) fn pane_env(env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
     env.iter().filter(|(k, _)| k != "SHELL")
 }
 
-/// PRD #2662 M2: [`pane_env`] for an agent that runs on an agent host. What
-/// names this machine — its endpoints, its binary, its `HOME` and `PATH`,
-/// the receipt spool, the editor helper's and the e2e placement's variables
-/// — is left out: the host sets its own endpoints, and nothing of the
-/// daemon's machine reaches the agent.
-pub fn remote_pane_env(env: &[(String, String)]) -> Vec<(String, String)> {
-    const LOCAL: &[&str] = &[
-        DOT_AGENT_DECK_SOCKET,
-        "DOT_AGENT_DECK_ATTACH_SOCKET",
-        crate::platform::paths::DOT_AGENT_DECK_EXE,
-        crate::inbox_receipt::ENV_INBOX_SPOOL,
-        crate::lifetime_tag::DOT_AGENT_DECK_TEST_LIFETIME_TAG,
-        "HOME",
-        "PATH",
-        "DOT_AGENT_DECK_E2E_RUNS_IN",
-    ];
-    let kept = pane_env(env)
-        .filter(|(k, _)| {
-            !LOCAL.contains(&k.as_str())
-                && !crate::composer_probe::install::helper_reserved(std::ffi::OsStr::new(k))
-        })
-        .cloned()
-        .collect();
-    // Qodo 4896924942: nor any credential of this machine's.
-    let (kept, withheld) = crate::substrate::credentials::withhold_local(kept);
-    if !withheld.is_empty() {
-        tracing::info!(
-            ?withheld,
-            "an agent in Substrate is not given this machine's credentials"
-        );
-    }
-    kept
+/// PRD #2662 M2: the environment an agent on an agent host is started with:
+/// of its pane's (`env`), what the deck itself put there for it, and the
+/// variables its role names (`passthrough`), from `env` or else this
+/// process's environment. Everything else stays on this machine, the pane's
+/// endpoints, binary, `HOME` and `PATH` among it: the host sets its own
+/// ([`crate::substrate::actor_env`], audit A18-1).
+pub fn remote_pane_env(env: &[(String, String)], passthrough: &[String]) -> Vec<(String, String)> {
+    use crate::substrate::actor_env;
+    actor_env::for_actor(env, passthrough, actor_env::daemons)
 }
 
 /// `forks`, when given, records the child's session the moment the fork
@@ -11565,6 +11542,9 @@ pub struct PaneRecreateIdentity {
     /// placement is built from it, and a respawn on the predecessor's host
     /// rewrites that host's policy with it before the next agent starts.
     pub network: Vec<String>,
+    /// PRD #2662 M5a (audit A18-1): the role's `env_passthrough`, likewise:
+    /// the variables its next agent in Substrate is given.
+    pub env_passthrough: Vec<String>,
 }
 
 /// What [`AgentPtyRegistry::respawn_or_recreate_agent_for_pane`] did.
@@ -16846,7 +16826,8 @@ impl AgentPtyRegistry {
             })?;
             // PRD #2662 M5a: the role's hosts its placement was given.
             let role = crate::agent_link::direct::role_network(&opts.env);
-            let launch = crate::agent_link::direct::with_network(launch, &key, role);
+            let launch = crate::agent_link::direct::with_network(launch, &key, role)
+                .with_env_passthrough(crate::agent_link::direct::env_passthrough(&opts.env));
             opts.placement = Placement::Remote(Arc::new(launch));
         }
         // PRD #2662 M2: an agent on an agent host skips what only a local
@@ -17528,7 +17509,7 @@ impl AgentPtyRegistry {
             )?),
             #[cfg(unix)]
             Some(launch) => {
-                let start = remote_start(&opts, tab_membership.as_ref());
+                let start = remote_start(&opts, tab_membership.as_ref(), &launch.env_passthrough());
                 if let Some(service) = self.agent_attach_service.lock().unwrap().clone() {
                     launch.serve_attach_with(service);
                 }
@@ -18835,7 +18816,7 @@ impl AgentPtyRegistry {
         pane_id_env: &str,
         command: &str,
     ) -> Result<String, AgentPtyError> {
-        self.respawn_agent_for_pane_declared(pane_id_env, command, None, None, &[])
+        self.respawn_agent_for_pane_declared(pane_id_env, command, None, None, &[], &[])
             .await
     }
 
@@ -18880,6 +18861,7 @@ impl AgentPtyRegistry {
         command: &str,
         agent_type: Option<AgentType>,
         network: &[String],
+        env_passthrough: &[String],
     ) -> Result<(Placement, Vec<(String, String)>), AgentPtyError> {
         let registry = Arc::clone(self);
         let pane = pane_id_env.to_string();
@@ -18887,11 +18869,13 @@ impl AgentPtyRegistry {
         // PRD #2662 M5a (audit A10-1): the role's own hosts, as the caller
         // read them with its place.
         let network = network.to_vec();
+        let env_passthrough = env_passthrough.to_vec();
         tokio::task::spawn_blocking(move || {
             let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane)];
             let placement = crate::daemon_protocol::role_placement(
                 crate::daemon_protocol::RunsIn::Substrate,
                 &network,
+                &env_passthrough,
                 &mut env,
                 &registry,
                 agent_type,
@@ -18912,6 +18896,7 @@ impl AgentPtyRegistry {
         declared: Option<&AgentType>,
         runs_in: Option<crate::daemon_protocol::RunsIn>,
         network: &[String],
+        env_passthrough: &[String],
     ) -> Result<String, AgentPtyError> {
         use crate::daemon_protocol::RunsIn;
         // PRD #2662 M3: a role whose config now places it in Substrate while
@@ -18930,6 +18915,7 @@ impl AgentPtyRegistry {
                         command,
                         substrate_agent_type.clone(),
                         network,
+                        env_passthrough,
                     )
                     .await?,
                 )
@@ -19301,6 +19287,26 @@ impl AgentPtyRegistry {
             && fresh_remote.is_none()
             && let Some((launch, session)) = checked
         {
+            // The environment the running agent was started with, and its kind.
+            let (running_env, running_kind) = {
+                let inner = self.inner.lock();
+                let running = |a: &&RunningAgent| a.pane_id_env.as_deref() == Some(pane_id_env);
+                let found = inner.agents.values().find(running);
+                found.map_or_else(Default::default, |a| {
+                    (a.spawn_env.clone(), a.spawn_agent_type.clone())
+                })
+            };
+            // Audit A18-1: what the role names is checked while the running
+            // agent can still be left as it is.
+            if let Some(why) = crate::substrate::actor_env::refusal(
+                env_passthrough,
+                &running_env,
+                crate::substrate::actor_env::daemons,
+            ) {
+                return Err(AgentPtyError::Spawn(format!(
+                    "{why}; the agent was not restarted"
+                )));
+            }
             let revision = self.deck_network().revision();
             let path = self.deck_network().settings_path();
             let settings = tokio::task::spawn_blocking(move || {
@@ -19318,24 +19324,25 @@ impl AgentPtyRegistry {
             // fresh start of its kind under these settings would: the policy
             // is written with it now, and its environment is given the
             // placeholders for it once the old generation is lifted out.
-            let kind = substrate_agent_type.clone().or_else(|| {
-                let inner = self.inner.lock();
-                let running = |a: &&RunningAgent| a.pane_id_env.as_deref() == Some(pane_id_env);
-                let found = inner.agents.values().find(running);
-                found.and_then(|a| a.spawn_agent_type.clone())
+            // That environment is made again when the variables the next
+            // generation reads are not the ones the running one was given
+            // placeholders under, too, though it is granted the same: Codex
+            // and OpenCode read the OpenAI key from different ones (audit
+            // A18-2).
+            let kind = substrate_agent_type.clone().or(running_kind);
+            let access = launch.access().map(|current| {
+                use crate::substrate::credentials::{Access, placeholders_are_for};
+                let next = Access::of(kind.as_ref(), &settings);
+                if next != current || !placeholders_are_for(&running_env, kind.as_ref(), &settings)
+                {
+                    new_access = Some((kind.clone(), settings.clone()));
+                }
+                next
             });
-            let access = launch.access().and_then(|current| {
-                let next = crate::substrate::credentials::Access::of(kind.as_ref(), &settings);
-                (next != current).then_some(next)
-            });
-            if access.is_some() {
-                new_access = Some((kind, settings.clone()));
-            }
             let in_flight = || self.deck_network().in_flight();
             let deck = Some((revision, settings.network));
             // What the agent signs in with is always named: after a put-back
             // that failed, what is in force is not the running agent's own.
-            let access = access.or_else(|| launch.access());
             let change = launch
                 .begin_role_network(network.to_vec(), deck, access, &in_flight)
                 .await
@@ -19667,18 +19674,25 @@ impl AgentPtyRegistry {
         if leaving_substrate {
             crate::daemon_protocol::strip_substrate_env(&mut spawn_env);
         }
-        // Qodo 4896924938: the placeholders of what the next generation signs
-        // in with, in place of the old one's.
-        #[cfg(unix)]
-        if let Some((kind, settings)) = &new_access {
-            use crate::substrate::credentials;
-            credentials::strip_placeholders(&mut spawn_env);
-            credentials::add_placeholders(&mut spawn_env, kind.as_ref(), settings);
-        }
         #[cfg(unix)]
         let reused = remote
             .as_ref()
             .map(|(launch, _)| Placement::Remote(Arc::clone(launch)));
+        // Qodo 4896924938: on the host the old generation ran on, the
+        // placeholders of what the next one signs in with, in place of the
+        // old one's, and the variables its role names now. A fresh placement
+        // brings its own (review R19-8).
+        #[cfg(unix)]
+        if let Some((launch, _)) = &remote {
+            use crate::substrate::credentials;
+            if let Some((kind, settings)) = &new_access {
+                credentials::strip_placeholders(&mut spawn_env);
+                credentials::add_placeholders(&mut spawn_env, kind.as_ref(), settings);
+            }
+            if runs_in == Some(RunsIn::Substrate) {
+                launch.set_env_passthrough(env_passthrough.to_vec());
+            }
+        }
         #[cfg(not(unix))]
         let reused: Option<Placement> = None;
         let placement = match (reused, fresh_remote) {
@@ -19699,6 +19713,7 @@ impl AgentPtyRegistry {
                         command,
                         substrate_agent_type.clone(),
                         network,
+                        env_passthrough,
                     )
                     .await?;
                 // Review R11-8: after the pane's own `GIT_CONFIG_*` entries.
@@ -20085,6 +20100,7 @@ impl AgentPtyRegistry {
                 identity.agent_type.as_ref(),
                 Some(identity.runs_in),
                 &identity.network,
+                &identity.env_passthrough,
             )
             .await
         {
@@ -20170,6 +20186,7 @@ impl AgentPtyRegistry {
                     identity.agent_type.as_ref(),
                     Some(identity.runs_in),
                     &identity.network,
+                    &identity.env_passthrough,
                 )
                 .await
             {
@@ -20271,6 +20288,7 @@ impl AgentPtyRegistry {
         let placement = crate::daemon_protocol::role_placement(
             identity.runs_in,
             &identity.network,
+            &identity.env_passthrough,
             &mut env,
             self,
             agent_type.clone(),
@@ -43830,7 +43848,7 @@ mod deck_network_tests {
             .expect("the remote pane is published without reaching a host")
     }
 
-    /// Scenario: a local role was started with the person's own model key, GitHub token, a git header holding a token and a database URL with a password, then moves to Substrate, where the deck added its placeholders (Qodo 4896924942). What its sandbox is started with holds the placeholders and none of those values, whether or not a placeholder replaces them; its unrelated variables and its own git settings stay, renumbered without a gap.
+    /// Scenario: a local role was started with the person's own model key, GitHub token, a git header holding a token and a database URL with a password, then moves to Substrate, where the deck added its placeholders (Qodo 4896924942). What its sandbox is started with holds the placeholders and none of those values, whether or not a placeholder replaces them, nor any other variable or git setting of the person's; the git header with a placeholder is renumbered from zero.
     #[spec("substrate/creds/003")]
     #[test]
     fn creds_003_no_local_credential_reaches_a_sandbox() {
@@ -43876,7 +43894,7 @@ mod deck_network_tests {
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec();
-        let sent = remote_pane_env(&env);
+        let sent = remote_pane_env(&env, &[]);
         assert!(
             !sent
                 .iter()
@@ -43886,21 +43904,82 @@ mod deck_network_tests {
         let want: Vec<(String, String)> = [
             ("DOT_AGENT_DECK_PANE_ID", "p"),
             ("DOT_AGENT_DECK_PANE_CAPABILITY", "the-deck's-own"),
-            ("KEYBOARD_LAYOUT", "us"),
-            ("EDITOR", "vim"),
-            ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096"),
             ("ANTHROPIC_API_KEY", "sk-ant-dad-placeholder-1"),
-            ("GIT_CONFIG_COUNT", "2"),
-            ("GIT_CONFIG_KEY_0", "user.name"),
-            ("GIT_CONFIG_VALUE_0", "Someone"),
-            ("GIT_CONFIG_KEY_1", "http.https://github.com/.extraheader"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader"),
             (
-                "GIT_CONFIG_VALUE_1",
+                "GIT_CONFIG_VALUE_0",
                 "Authorization: Basic dad-placeholder-1",
             ),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec();
+        assert_eq!(sent, want);
+    }
+
+    /// Scenario: a local role was started with an Azure connection string, a variable the deck knows nothing about, the person's own git settings, editor and telemetry settings, and it moves to Substrate (audit A18-1). What its sandbox is started with is what the deck itself sets: the pane's identity, the gateway's certificate bundle, the placeholders and the git header for them. None of the person's variables is there, whatever they are called.
+    #[spec("substrate/creds/005")]
+    #[test]
+    fn creds_005_only_the_decks_own_variables_reach_a_sandbox() {
+        let person = [
+            (
+                "AZURE_STORAGE_CONNECTION_STRING",
+                "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=made-up;EndpointSuffix=core.windows.net",
+            ),
+            ("SOME_TOOL_SETTING", "made-up"),
+            ("EDITOR", "vim"),
+            ("DOT_AGENT_DECK_STATE_DIR", "/home/someone/state"),
+            ("DOT_AGENT_DECK_ANYTHING", "made-up"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x-team=made-up"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "team=made-up"),
+            ("SSL_CERT_FILE", "/home/someone/ca.pem"),
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "user.name"),
+            ("GIT_CONFIG_VALUE_0", "Someone"),
+            ("GIT_CONFIG_KEY_1", "http.https://github.com/.extraheader"),
+            ("GH_TOKEN", "made-up"),
+        ];
+        let deck = [
+            ("DOT_AGENT_DECK_PANE_ID", "p"),
+            ("DOT_AGENT_DECK_AGENT_ID", "1"),
+            ("DOT_AGENT_DECK_PANE_CAPABILITY", "the-deck's-own"),
+            ("DOT_AGENT_DECK_WORK_ID", "w-1"),
+            ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+            ("AGY_CLI_OSC7501", "on"),
+            (
+                "NODE_EXTRA_CA_CERTS",
+                crate::substrate::actors::TRUST_BUNDLE_FILE,
+            ),
+            ("SSL_CERT_FILE", crate::substrate::actors::TRUST_BUNDLE_FILE),
+            (
+                "GIT_SSL_CAINFO",
+                crate::substrate::actors::TRUST_BUNDLE_FILE,
+            ),
+            ("GH_TOKEN", "dad-placeholder-1"),
+            ("ANTHROPIC_API_KEY", "sk-ant-dad-placeholder-1"),
+        ];
+        let git = (
+            "GIT_CONFIG_VALUE_1",
+            "Authorization: Basic dad-placeholder-2",
+        );
+        let env: Vec<(String, String)> = person
+            .iter()
+            .chain(&deck)
+            .chain([&git])
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut sent = remote_pane_env(&env, &[]);
+        let mut want: Vec<(String, String)> = deck
+            .iter()
+            .chain(&[
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader"),
+                ("GIT_CONFIG_VALUE_0", git.1),
+            ])
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        sent.sort();
+        want.sort();
         assert_eq!(sent, want);
     }
 
@@ -43953,6 +44032,7 @@ mod deck_network_tests {
                     None,
                     Some(RunsIn::Substrate),
                     &new_network,
+                    &[],
                 )
                 .await
                 .expect_err("a frozen daemon refuses the restart");
@@ -43971,6 +44051,7 @@ mod deck_network_tests {
                 None,
                 Some(RunsIn::Substrate),
                 &new_network,
+                &[],
             )
             .await
             .expect_err("a removed directory refuses the restart");
@@ -44037,6 +44118,7 @@ mod deck_network_tests {
                     None,
                     Some(RunsIn::Substrate),
                     &new_network,
+                    &[],
                 )
                 .await
                 .expect_err("a frozen daemon refuses the restart");
@@ -44053,6 +44135,7 @@ mod deck_network_tests {
                 None,
                 Some(RunsIn::Substrate),
                 &new_network,
+                &[],
             )
             .await
             .expect_err("a removed directory refuses the restart");
@@ -44094,6 +44177,7 @@ mod deck_network_tests {
                 None,
                 Some(RunsIn::Substrate),
                 &["new.example.com".to_string()],
+                &[],
             )
             .await
             .expect_err("a pane taken for a close refuses the restart");
@@ -44150,6 +44234,7 @@ mod deck_network_tests {
                 None,
                 Some(RunsIn::Substrate),
                 &["new.example.com".to_string()],
+                &[],
             )
             .await
             .expect_err("a pane taken for a close refuses the restart");
@@ -44188,6 +44273,7 @@ mod deck_network_tests {
                 None,
                 Some(RunsIn::Substrate),
                 &[network.to_string()],
+                &[],
             )
             .await
     }
@@ -44352,6 +44438,7 @@ mod deck_network_tests {
                 None,
                 Some(RunsIn::Substrate),
                 &[],
+                &[],
             )
         };
         let written = || recorder.access.lock().unwrap().clone().unwrap();
@@ -44371,6 +44458,60 @@ mod deck_network_tests {
             .collect();
         assert_eq!(placeholders, ["CODEX_API_KEY"], "{env:?}");
         assert!(env.contains(&("EDITOR".to_string(), "vim".to_string())));
+        registry.shutdown_all();
+    }
+
+    /// Scenario: only the OpenAI Secret is set up. One role's agent runs in Substrate as Codex, which reads the key from `CODEX_API_KEY`, and its command becomes `opencode`, which reads `OPENAI_API_KEY`; another goes from OpenCode to Codex. Each restart's environment holds a placeholder under the variable the new agent reads and none under the other's, though what the gateway grants is the same. (Audit A18-2.)
+    #[spec("substrate/creds/004")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creds_004_codex_and_opencode_read_the_same_key_from_their_own_variable() {
+        use crate::substrate::credentials::{Access, add_placeholders, is_placeholder};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("substrate.toml");
+        std::fs::write(&path, "openai_key_secret = \"s/openai/api-key\"\n").unwrap();
+        let settings = crate::substrate::settings::load_from(&path).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.deck_network().use_settings_path(path);
+        for (from, command, reads) in [
+            (AgentType::Codex, "opencode", "OPENAI_API_KEY"),
+            (AgentType::OpenCode, "codex", "CODEX_API_KEY"),
+        ] {
+            let recorder = Arc::new(Recorder::new(&[], &[], None));
+            *recorder.access.lock().unwrap() = Some(Access::of(Some(&from), &settings));
+            let pane = format!("creds-004-to-{command}");
+            let mut env = crate::test_isolation::pin_unreachable_endpoints(vec![(
+                DOT_AGENT_DECK_PANE_ID.to_string(),
+                pane.clone(),
+            )]);
+            add_placeholders(&mut env, Some(&from), &settings);
+            registry
+                .spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env,
+                    agent_type: Some(from),
+                    placement: Placement::Remote(Arc::new(launch(&recorder, &[], &[]))),
+                    ..SpawnOptions::default()
+                })
+                .expect("published without reaching a host");
+            let id = registry
+                .respawn_agent_for_pane_declared(
+                    &pane,
+                    command,
+                    None,
+                    Some(RunsIn::Substrate),
+                    &[],
+                    &[],
+                )
+                .await
+                .expect("the restart goes ahead");
+            let env = registry.inner.lock().agents[&id].spawn_env.clone();
+            let placeholders: Vec<&str> = env
+                .iter()
+                .filter(|(_, v)| is_placeholder(v))
+                .map(|(k, _)| k.as_str())
+                .collect();
+            assert_eq!(placeholders, [reads], "{command}: {env:?}");
+        }
         registry.shutdown_all();
     }
 

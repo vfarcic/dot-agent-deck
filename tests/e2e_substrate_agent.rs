@@ -66,6 +66,11 @@ fn start(
                 agent_type: Some(AgentType::Pi),
                 env: vec![
                     ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
+                    // No role names these, so the test stands in for one.
+                    (
+                        dot_agent_deck::agent_link::direct::ENV_PASSTHROUGH_ENV.into(),
+                        "FIXTURE,START_MARKER,OFFLINE_PRODUCER".into(),
+                    ),
                     ("FIXTURE".into(), fixture.to_string_lossy().into()),
                     ("START_MARKER".into(), "from-start-env".into()),
                     (

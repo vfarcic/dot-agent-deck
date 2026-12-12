@@ -117,6 +117,11 @@ fn start(daemon: &common::DaemonProc, fixture: &Path, pane: &str) -> String {
                 agent_type: Some(AgentType::Pi),
                 env: vec![
                     ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
+                    // No role names it, so the test stands in for one.
+                    (
+                        dot_agent_deck::agent_link::direct::ENV_PASSTHROUGH_ENV.into(),
+                        "FIXTURE".into(),
+                    ),
                     ("FIXTURE".into(), fixture.to_string_lossy().into()),
                 ],
                 rows: PANE_SIZE.0,

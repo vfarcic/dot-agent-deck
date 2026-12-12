@@ -7334,11 +7334,20 @@ async fn substrate_settings_refusal() -> Option<String> {
     }
 }
 
+/// PRD #2662 M3: where a role's agent runs, and what its configuration gives
+/// it there (PRD #2662 M5a), from one read of the configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RolePlace {
+    runs_in: RunsIn,
+    network: Vec<String>,
+    env_passthrough: Vec<String>,
+}
+
 /// PRD #2662 M3: the `runs_in` of the role `membership` names, read from the
 /// `.dot-agent-deck.toml` of its orchestration's directory, with its
-/// `network` (PRD #2662 M5a) from the same read, so a start places the role
-/// and builds its network from one text (audit A10-1). Blocking: it reads the
-/// file.
+/// `network` and `env_passthrough` (PRD #2662 M5a) from the same read, so a
+/// start places the role and builds its sandbox from one text (audit A10-1).
+/// Blocking: it reads the file.
 ///
 /// Fails closed (audit H3): a config that exists but cannot be read or parsed
 /// is an `Err`, and so (re-audit H3 remainder) is a config that declares no
@@ -7357,7 +7366,7 @@ async fn substrate_settings_refusal() -> Option<String> {
 /// without a project are made (lane-1 e2e tests among them); refusing those
 /// would protect no placement. A start that is not an orchestration role at
 /// all is the New agent form's, placed by its own `runs_in`.
-fn configured_role_config(membership: &TabMembership) -> Result<(RunsIn, Vec<String>), String> {
+fn configured_role_config(membership: &TabMembership) -> Result<RolePlace, String> {
     let TabMembership::Orchestration {
         name,
         role_name,
@@ -7365,12 +7374,12 @@ fn configured_role_config(membership: &TabMembership) -> Result<(RunsIn, Vec<Str
         ..
     } = membership
     else {
-        return Ok((RunsIn::Local, Vec::new()));
+        return Ok(RolePlace::default());
     };
     let dir = std::path::Path::new(dir);
     let config = match crate::project_config::load_project_config(dir) {
         Ok(Some(config)) => config,
-        Ok(None) => return Ok((RunsIn::Local, Vec::new())),
+        Ok(None) => return Ok(RolePlace::default()),
         Err(e) => return Err(format!("the project config could not be read ({e})")),
     };
     let mut declared = config
@@ -7396,9 +7405,10 @@ fn configured_role_config(membership: &TabMembership) -> Result<(RunsIn, Vec<Str
     // Audit A11-1: a role's hosts widen its agent's network, so they are
     // taken only from a config whose orchestration is approved as it reads
     // now: an edit after the client's trust check is refused, never
-    // consumed. A role naming no hosts grants nothing, and its start is not
+    // consumed. So are the variables it names (audit A18-1), which copy this
+    // machine's values there. A role naming neither grants nothing, and its start is not
     // held to an approval here (a client gates its own starts).
-    if !role.network.is_empty()
+    if !(role.network.is_empty() && role.env_passthrough.is_empty())
         && !crate::project_trust::check_blocking(
             &crate::project_trust::TrustStore::default_location(),
             dir,
@@ -7407,12 +7417,21 @@ fn configured_role_config(membership: &TabMembership) -> Result<(RunsIn, Vec<Str
         .verdict
         .is_approved()
     {
+        let key = if role.network.is_empty() {
+            "env_passthrough"
+        } else {
+            "network"
+        };
         return Err(format!(
-            "the role's network is not part of an approved configuration of orchestration \
-             {name:?}; approve the orchestration again"
+            "the role's {key} is not part of an approved configuration of orchestration {name:?}; \
+             approve the orchestration again"
         ));
     }
-    Ok((role.runs_in, role.network.clone()))
+    Ok(RolePlace {
+        runs_in: role.runs_in,
+        network: role.network.clone(),
+        env_passthrough: role.env_passthrough.clone(),
+    })
 }
 
 /// PRD #2662 M3: where a role start runs, from `resolved` (the verified
@@ -7448,6 +7467,7 @@ async fn substrate_placement(
     agent_type: Option<crate::event::AgentType>,
     command: Option<&str>,
     role_network: Vec<String>,
+    env_passthrough: Vec<String>,
 ) -> Result<crate::agent_pty::Placement, String> {
     let mut moved = std::mem::take(env);
     let registry = Arc::clone(registry);
@@ -7459,6 +7479,7 @@ async fn substrate_placement(
             agent_type,
             command.as_deref(),
             &role_network,
+            &env_passthrough,
         );
         (moved, placed)
     })
@@ -7476,6 +7497,7 @@ async fn substrate_placement(
 pub(crate) fn role_placement(
     runs_in: RunsIn,
     role_network: &[String],
+    env_passthrough: &[String],
     env: &mut Vec<(String, String)>,
     registry: &Arc<AgentPtyRegistry>,
     agent_type: Option<crate::event::AgentType>,
@@ -7483,11 +7505,15 @@ pub(crate) fn role_placement(
 ) -> Result<crate::agent_pty::Placement, String> {
     match runs_in {
         RunsIn::Local => Ok(crate::agent_pty::Placement::Local),
-        RunsIn::Substrate => {
-            substrate_placement_blocking(env, registry, agent_type, command, role_network).map_err(
-                |why| format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}"),
-            )
-        }
+        RunsIn::Substrate => substrate_placement_blocking(
+            env,
+            registry,
+            agent_type,
+            command,
+            role_network,
+            env_passthrough,
+        )
+        .map_err(|why| format!("the role runs in Substrate (runs_in = \"substrate\"), but {why}")),
     }
 }
 
@@ -7535,7 +7561,16 @@ fn substrate_placement_blocking(
     agent_type: Option<crate::event::AgentType>,
     command: Option<&str>,
     role_network: &[String],
+    env_passthrough: &[String],
 ) -> Result<crate::agent_pty::Placement, String> {
+    // Audit A18-1: before anything is created, as the rest of a refusal is.
+    if let Some(why) = crate::substrate::actor_env::refusal(
+        env_passthrough,
+        env,
+        crate::substrate::actor_env::daemons,
+    ) {
+        return Err(format!("{why}. Nothing was started."));
+    }
     #[cfg(all(unix, feature = "e2e"))]
     if crate::agent_link::direct::enabled() {
         env.push((
@@ -7545,6 +7580,10 @@ fn substrate_placement_blocking(
         env.push((
             crate::agent_link::direct::ROLE_NETWORK_ENV.to_string(),
             role_network.join(","),
+        ));
+        env.push((
+            crate::agent_link::direct::ENV_PASSTHROUGH_ENV.to_string(),
+            env_passthrough.join(","),
         ));
         return Ok(crate::agent_pty::Placement::Local);
     }
@@ -7625,7 +7664,8 @@ fn substrate_placement_blocking(
         .in_actor(atespace, actor)
         .with_sleeper(sleeper)
         .with_network(allow, role_network.to_vec(), Some(policy))
-        .with_deck_revision(deck_revision);
+        .with_deck_revision(deck_revision)
+        .with_env_passthrough(env_passthrough.to_vec());
         Ok(crate::agent_pty::Placement::Remote(Arc::new(launch)))
     }
     #[cfg(not(unix))]
@@ -9720,6 +9760,7 @@ async fn handle_connection(
             // PRD #2662 M5a (audit A10-1): and its `network`, from the same
             // verified read, never from a second read of the file.
             let mut prepared_network: Vec<String> = Vec::new();
+            let mut prepared_env: Vec<String> = Vec::new();
             if let Some(token) = prepared_token.as_deref() {
                 let Some(binding) = crate::prep_token::binding(token) else {
                     write_resp(
@@ -9773,6 +9814,7 @@ async fn handle_connection(
                         }
                         prepared_runs_in = Some(verified.role.runs_in);
                         prepared_network = verified.role.network.clone();
+                        prepared_env = verified.role.env_passthrough.clone();
                         configured_role = Some((verified.role, coordinator_prompt));
                         prepared_context_path = Some(bound_context_path);
                         None
@@ -9983,13 +10025,15 @@ async fn handle_connection(
             // role at all (review B4). Without a role, `runs_in` is the New
             // agent form's.
             let is_role = matches!(tab_membership, Some(TabMembership::Orchestration { .. }));
-            // PRD #2662 M5a (audit A10-1): the role's `network`, from the
-            // same read that gave its place.
+            // PRD #2662 M5a (audit A10-1, A18-1): the role's `network` and
+            // `env_passthrough`, from the same read that gave its place.
             let mut role_network: Vec<String> = Vec::new();
+            let mut env_passthrough: Vec<String> = Vec::new();
             let role_runs_in = if is_role {
                 let resolved = match prepared_runs_in {
                     Some(verified) => {
                         role_network = std::mem::take(&mut prepared_network);
+                        env_passthrough = std::mem::take(&mut prepared_env);
                         Ok(verified)
                     }
                     None => {
@@ -9999,9 +10043,10 @@ async fn handle_connection(
                             .unwrap_or_else(|_| {
                                 Err("reading the project config did not finish".to_string())
                             })
-                            .map(|(runs_in, network)| {
-                                role_network = network;
-                                runs_in
+                            .map(|place| {
+                                role_network = place.network;
+                                env_passthrough = place.env_passthrough;
+                                place.runs_in
                             })
                     }
                 };
@@ -10174,6 +10219,7 @@ async fn handle_connection(
                     agent_type.clone(),
                     command.as_deref(),
                     role_network,
+                    env_passthrough,
                 )
                 .await
                 {
@@ -14507,11 +14553,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            configured_role_config(&membership("worker")).map(|(r, _)| r),
+            configured_role_config(&membership("worker")).map(|place| place.runs_in),
             Ok(RunsIn::Substrate)
         );
         assert_eq!(
-            configured_role_config(&membership("orchestrator")).map(|(r, _)| r),
+            configured_role_config(&membership("orchestrator")).map(|place| place.runs_in),
             Ok(RunsIn::Local)
         );
         std::fs::write(
@@ -14519,7 +14565,7 @@ mod tests {
             "[[orchestrations]\nname='team'\n",
         )
         .unwrap();
-        let unread = configured_role_config(&membership("worker")).map(|(r, _)| r);
+        let unread = configured_role_config(&membership("worker")).map(|place| place.runs_in);
         assert!(
             unread.is_err(),
             "an unparsable config is not local: {unread:?}"
@@ -14647,7 +14693,7 @@ mod tests {
         server.abort();
     }
 
-    /// Scenario: A client starts a Substrate role through the daemon's attach socket, the way the TUI does after its trust check, from a config whose role names a host in its `network` and that was never approved; then the config is approved and started again; then only the role's `network` is edited and the role is started once more. The unapproved and the edited starts are refused, saying the role's network is not approved and that nothing was started; the approved one gets past that check (and is refused only because this machine has no Substrate settings), and a role naming no hosts needs no approval for its network. (Audit A11-1.)
+    /// Scenario: A client starts a Substrate role through the daemon's attach socket, the way the TUI does after its trust check, from a config whose role names a host in its `network` and that was never approved; then the config is approved and started again; then only the role's `network` is edited and the role is started once more. The unapproved and the edited starts are refused, saying the role's network is not approved and that nothing was started; the approved one gets past that check (and is refused only because this machine has no Substrate settings), a role naming a variable in `env_passthrough` since the approval is refused too, and a role naming neither needs no approval for them. (Audit A11-1, A18-1.)
     #[spec("substrate/net/009")]
     #[cfg(unix)]
     #[tokio::test]
@@ -14740,6 +14786,17 @@ mod tests {
         assert!(
             refused.contains(not_approved),
             "a network edited after the approval is not consumed: {refused}"
+        );
+
+        config("");
+        let path = project.join(".dot-agent-deck.toml");
+        let mut naming = std::fs::read_to_string(&path).unwrap();
+        naming.push_str("env_passthrough=['RUST_LOG']\n");
+        std::fs::write(&path, naming).unwrap();
+        let refused = start(5).await;
+        assert!(
+            refused.contains("env_passthrough is not part of an approved configuration"),
+            "a variable named after the approval is not consumed: {refused}"
         );
 
         config("");
@@ -15021,6 +15078,7 @@ mod tests {
                 None,
                 Some(RunsIn::Substrate),
                 &["new.example.com".to_string()],
+                &[],
             ),
         )
         .await
@@ -15467,6 +15525,7 @@ mod tests {
                 clear: false,
                 runs_in: Default::default(),
                 network: Vec::new(),
+                env_passthrough: Vec::new(),
             }],
         };
         let startup =

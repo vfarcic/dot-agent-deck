@@ -592,6 +592,7 @@ mod tests {
             clear: true,
             runs_in: Default::default(),
             network: Vec::new(),
+            env_passthrough: Vec::new(),
         }
     }
 
@@ -778,6 +779,7 @@ description = "Does worker tasks"
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         )]);
@@ -805,6 +807,7 @@ description = "Does worker tasks"
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         )]);
@@ -832,6 +835,7 @@ description = "Does worker tasks"
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         )]);
@@ -859,6 +863,7 @@ description = "Does worker tasks"
                     clear: true,
                     runs_in: Default::default(),
                     network: Vec::new(),
+                    env_passthrough: Vec::new(),
                 },
             ],
         )]);

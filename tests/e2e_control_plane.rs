@@ -1130,6 +1130,113 @@ fn net_008_a_clear_restart_on_the_same_host_applies_the_newly_approved_role_netw
     );
 }
 
+/// Scenario: The daemon's own environment holds a region and an Azure connection string, and a worker whose role names only the region in `env_passthrough` first runs on this machine, where it has both. The config then moves the role to Substrate, and a delegate restarts the `clear = true` worker in a sandbox: it has the region and what the deck and the host set, and not the connection string or anything else of this machine's (PRD #2662 M5a, audit A18-1).
+#[spec("substrate/creds/005")]
+#[test]
+fn creds_005_a_role_moved_to_substrate_takes_only_the_variables_it_names() {
+    let plane = Plane::with_client(
+        |_| "client.sock".into(),
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            ("CONTROL_TEAM_REGION", "eu-made-up"),
+            (
+                "CONTROL_TEAM_STORE",
+                "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=made-up",
+            ),
+        ],
+    );
+    // The stand-in, after writing the environment it was started with.
+    let script = plane.root.path().join("environment.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "env -0 > {}/environment-\"$DOT_AGENT_DECK_AGENT_ID\"\n{}\n",
+            quote(plane.root.path()),
+            plane.command
+        ),
+    )
+    .unwrap();
+    let team = |runs_in: &str| {
+        std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='{runs_in}'\nenv_passthrough=['CONTROL_TEAM_REGION','CONTROL_NOT_SET']\ncommand={}\n",
+            toml::Value::String(plane.command.clone()),
+            toml::Value::String(format!("exec sh {}", quote(&script)))
+        )).unwrap();
+        plane.daemon.approve_project_trust(&plane.repo);
+    };
+    let environment = |ready: &Value| -> std::collections::BTreeMap<String, String> {
+        let file = format!("environment-{}", ready["agent"].as_str().unwrap());
+        let env = std::fs::read_to_string(plane.root.path().join(file)).unwrap();
+        env.split('\0')
+            .filter_map(|entry| entry.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+
+    team("local");
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    ok_cli(&plane.cli("orchestrator", &["pane", "spawn", "worker"], false, false));
+    let worker = plane
+        .records()
+        .into_iter()
+        .find(|r| r["tab_membership"]["role_name"] == "worker")
+        .expect("the configured worker is listed");
+    let pane = worker["pane_id_env"].as_str().unwrap().to_string();
+    let local = environment(&plane.ready(&pane));
+    assert_eq!(local["CONTROL_TEAM_REGION"], "eu-made-up");
+    assert!(local.contains_key("CONTROL_TEAM_STORE"));
+
+    team("substrate");
+    assert_eq!(plane.probe(&pane, json!({"idle":true}))["idle"], true);
+    std::fs::remove_file(plane.root.path().join(format!("ready-{pane}.json"))).unwrap();
+    ok_cli(&plane.cli(
+        "orchestrator",
+        &["delegate", "--to", "worker", "--task", "ENV-MOVE-2662"],
+        false,
+        false,
+    ));
+    let moved = environment(&plane.ready(&pane));
+    assert!(
+        plane
+            .root
+            .path()
+            .join(format!("state/sd/{pane}.current"))
+            .is_file(),
+        "the worker runs on an agent host now"
+    );
+    assert_eq!(moved["CONTROL_TEAM_REGION"], "eu-made-up");
+    // What the deck and the host set, and what the shell adds.
+    let known = |name: &str| {
+        name.starts_with("DOT_AGENT_DECK_")
+            || [
+                "CONTROL_TEAM_REGION",
+                "HOME",
+                "PATH",
+                "TERM",
+                // The host's PTY names its own user's shell.
+                "SHELL",
+                "PWD",
+                "SHLVL",
+                "OLDPWD",
+                "_",
+                "AGY_CLI_OSC7501",
+                "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
+            ]
+            .contains(&name)
+    };
+    let strangers: Vec<&String> = moved.keys().filter(|name| !known(name)).collect();
+    assert!(
+        strangers.is_empty(),
+        "only named variables reach the sandbox: {strangers:?}"
+    );
+    for machines in ["DOT_AGENT_DECK_CONFIG", "DOT_AGENT_DECK_STATE_DIR"] {
+        assert!(
+            local.contains_key(machines) && !moved.contains_key(machines),
+            "{machines} names this machine"
+        );
+    }
+}
+
 /// Scenario: The project's committed config gives a Substrate worker `network = ['base.example.com']`, while the caller's checkout has an uncommitted, approved edit giving it `['approved.example.com']`. A pane dispatches the orchestration, whose worktree is cut from the commit: the worker's host is handed the approved host and not the committed one, because the role network comes from the configuration the dispatch approved, never from a second read in the worktree (PRD #2662 M5a, audit A10-1).
 #[spec("substrate/net/009")]
 #[test]

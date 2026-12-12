@@ -30,6 +30,7 @@ fn role(name: &str, command: &str, prompt: &str) -> OrchestrationRoleConfig {
         clear: false,
         runs_in: Default::default(),
         network: Vec::new(),
+        env_passthrough: Vec::new(),
     }
 }
 

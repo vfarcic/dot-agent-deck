@@ -69,6 +69,12 @@ pub const RUNS_IN_ENV: &str = "DOT_AGENT_DECK_E2E_RUNS_IN";
 /// placement appends its own after the predecessor's.
 pub const ROLE_NETWORK_ENV: &str = "DOT_AGENT_DECK_E2E_ROLE_NETWORK";
 
+/// In an agent's environment, PRD #2662 M5a: the `env_passthrough` names its
+/// placement was given, comma-separated, as [`ROLE_NETWORK_ENV`] is for its
+/// hosts. A test that starts a direct host's agent without a role names its
+/// fixture's variables here.
+pub const ENV_PASSTHROUGH_ENV: &str = "DOT_AGENT_DECK_E2E_ENV_PASSTHROUGH";
+
 /// In the daemon's environment: any value gives each direct host the stand-in
 /// egress policy (see the module docs).
 pub const NETWORK_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_NETWORK";
@@ -84,9 +90,19 @@ pub const NET_HOLD_FILE: &str = "e2e-net-hold";
 
 /// The role `network` [`ROLE_NETWORK_ENV`] names in `env`.
 pub fn role_network(env: &[(String, String)]) -> Vec<String> {
+    list_in(env, ROLE_NETWORK_ENV)
+}
+
+/// The variables [`ENV_PASSTHROUGH_ENV`] names in `env`.
+pub fn env_passthrough(env: &[(String, String)]) -> Vec<String> {
+    list_in(env, ENV_PASSTHROUGH_ENV)
+}
+
+/// The comma-separated list `name` last holds in `env`.
+fn list_in(env: &[(String, String)], name: &str) -> Vec<String> {
     env.iter()
         .rev()
-        .find(|(k, _)| k == ROLE_NETWORK_ENV)
+        .find(|(k, _)| k == name)
         .map(|(_, v)| {
             v.split(',')
                 .map(str::trim)
