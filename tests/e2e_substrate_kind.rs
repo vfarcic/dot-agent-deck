@@ -512,8 +512,8 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
     wait_deleted(&cluster, &actor, remaining(DELETED));
 }
 
-/// Stops the agent when the test fails, so the daemon deletes its actor
-/// before the daemon itself goes, rather than leaving it in the cluster.
+/// Stops the fixture agent when the test fails, discarding its synthetic
+/// work so a broken checkout cannot prevent its actor from being deleted.
 struct StopOnPanic {
     socket: std::path::PathBuf,
     id: String,
@@ -533,7 +533,7 @@ impl Drop for StopOnPanic {
             .ok()
             .and_then(|records| records.into_iter().find(|r| r.id == self.id))
             .and_then(|r| r.placement.and_then(|p| p.actor));
-        let _ = rt.block_on(client.stop_agent(&self.id));
+        let _ = rt.block_on(client.stop_agent_discarding_work(&self.id, false));
         // The daemon deletes the actor after the stop; wait for it, so the
         // daemon is not dropped first.
         if let (Some(actor), Some(cluster)) = (actor, kind_cluster()) {
