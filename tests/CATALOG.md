@@ -21827,11 +21827,18 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real cluster's discovery (`substrate/live/001` deletes the namespace on a real KinD cluster).
 - **Platform coverage:** linux.
 
-##### substrate/secret/007 — `secret-delete` changes nothing while it cannot read whether the other Secret still uses the grant.
+##### substrate/secret/007 — `secret-delete` changes nothing while it cannot read which Secrets still use the grant.
 - **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
 - **Agent:** none.
-- **Asserts:** when the cluster cannot say whether the other Secret (the dummy one beside the real one) is there, `secret-delete` exits non-zero naming it, and the Secret, the grant and the namespace are as they were; run again with the cluster readable, it deletes its own Secret and keeps the grant the other one uses.
+- **Asserts:** when the cluster cannot list the namespace's Secrets (the dummy one is there beside the real one), `secret-delete` exits non-zero saying so, and the Secret, the grant and the namespace are as they were; run again with the cluster readable, it deletes its own Secret and keeps the grant the other one uses.
 - **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/008 — `secret-delete` keeps a grant the script did not install, and its own while any Secret may use it.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** a grant written by hand in the script's own words survives `secret-delete` and `secret-delete --dummy`, both after `secret` refused a namespace it did not create and after `secret` found that grant already there and made only its Secret; a grant the script installed stays while a Secret someone else made is in the namespace, naming it, and goes with the last one.
+- **Does not assert:** a real cluster, or a policy changed between the script's read and its write.
 - **Platform coverage:** linux.
 
 #### substrate/stub

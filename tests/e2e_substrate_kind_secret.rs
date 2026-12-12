@@ -30,7 +30,7 @@ const OWNER: &str = "dot-agent-deck-substrate-kind";
 /// namespace's `created-by` label, `secret/<ns>/<name>` a Secret's label, uid
 /// and data, `others/<ns>/<kind>` the names of other objects of a kind its
 /// discovery (`api-resources`) lists, `policy` the credential provider's
-/// policy. A listing answers only for the kinds it was asked for. `$FAKE_FAIL` names a step that fails. Every call is
+/// policy and `policy-by` its `granted-by` annotation. A listing answers only for the kinds it was asked for. `$FAKE_FAIL` names a step that fails. Every call is
 /// logged (its arguments only) to `calls.log`. The stub's ConfigMap,
 /// Deployment and Services are kept as `obj/<ns>/<kind>/<name>`, holding a
 /// label and a uid.
@@ -59,7 +59,18 @@ case "$1" in
         if [[ "$*" == *metadata.uid* ]]; then sed -n 2p "${f}" | tr -d '\n'
         else printf '%s|%s' "${2#*/}" "$(sed -n 1p "${f}")"; fi
         ;;
-      configmap) cat "${S}/policy" ;;
+      configmap)
+        # The policy, and its `granted-by` annotation before it when asked for.
+        if [[ "$*" == *annotations.granted-by* ]]; then
+          if [[ -f "${S}/policy-by" ]]; then cat "${S}/policy-by"; fi
+          printf '|'
+        fi
+        cat "${S}/policy"
+        ;;
+      secrets)
+        fail list-secrets
+        for f in "${S}/secret/${ns}"/*; do if [[ -f "${f}" ]]; then echo "secret/$(basename "${f}")"; fi; done
+        ;;
       namespace/*)
         n="${2#namespace/}"
         if [[ -f "${S}/ns/${n}" ]]; then printf '%s|%s' "${n}" "$(cat "${S}/ns/${n}")"; fi
@@ -126,6 +137,12 @@ case "$1" in
     cat
     printf 'label: %s\n' "${label}"
     ;;
+  annotate)
+    cat
+    for a in "$@"; do
+      case "${a}" in granted-by=*) printf 'granted-by: %s\n' "${a#granted-by=}" ;; esac
+    done
+    ;;
   apply)
     doc="$(cat)"
     case "$(field kind "${doc}")" in
@@ -156,6 +173,9 @@ case "$1" in
         fi
         fail policy-apply
         field policy "${doc}" | base64 -d >"${S}/policy"
+        rm -f "${S}/policy-by"
+        by="$(field granted-by "${doc}")"
+        if [[ -n "${by}" ]]; then printf '%s' "${by}" >"${S}/policy-by"; fi
         ;;
       *) echo "fake kubectl: unexpected apply" >&2; exit 1 ;;
     esac
@@ -698,7 +718,7 @@ fn secret_006_cleanup_keeps_the_namespace_for_any_kind_and_on_failed_discovery()
     }
 }
 
-/// Scenario: both of the script's Secrets may use the grant, and the cluster cannot be read when `secret-delete` asks whether the other one is there (Qodo 4896924982). The command fails saying so, and the Secret, the grant and the namespace are as they were, since the other Secret's agents may still need them.
+/// Scenario: both of the script's Secrets may use the grant, and the cluster cannot be read when `secret-delete` asks which Secrets are there (Qodo 4896924982). The command fails saying so, and the Secret, the grant and the namespace are as they were, since the other Secret's agents may still need them.
 #[spec("substrate/secret/007")]
 #[test]
 fn secret_007_an_unreadable_counterpart_keeps_the_grant() {
@@ -708,14 +728,14 @@ fn secret_007_an_unreadable_counterpart_keeps_the_grant() {
     cluster.put_secret("dad-secrets", "dad-dummy", OWNER);
     let before = cluster.secret("dad-secrets", "anthropic");
 
-    let out = cluster.run("secret-delete", Some("get-dad-dummy"));
+    let out = cluster.run("secret-delete", Some("list-secrets"));
     assert!(!out.status.success(), "secret-delete fails: {}", text(&out));
     assert_eq!(cluster.policy(), granted(), "the grant stays");
     assert_eq!(cluster.secret("dad-secrets", "anthropic"), before);
     assert_eq!(cluster.namespace("dad-secrets").as_deref(), Some(OWNER));
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
-        said.contains("cannot read Secret dad-secrets/dad-dummy"),
+        said.contains("cannot list the Secrets in dad-secrets"),
         "{said}"
     );
 
@@ -723,6 +743,55 @@ fn secret_007_an_unreadable_counterpart_keeps_the_grant() {
     assert!(out.status.success(), "secret-delete: {}", text(&out));
     assert_eq!(cluster.secret("dad-secrets", "anthropic"), None);
     assert_eq!(cluster.policy(), granted(), "the other Secret uses it");
+}
+
+/// Scenario: a developer put the atespace's grant in the credential provider's policy by hand, in the same words the script writes, for a Secret of their own in a namespace the script did not create (Qodo 4897902695). `secret` refuses that namespace, and neither `secret-delete` nor `secret-delete --dummy` afterwards removes the grant. The same holds for a hand-made grant the script's own `secret` found already there. A grant the script did install stays while any Secret it did not delete is in the namespace, whoever made it, and goes with the last one.
+#[spec("substrate/secret/008")]
+#[test]
+fn secret_008_cleanup_keeps_a_grant_the_script_did_not_install() {
+    let delete = |cluster: &Cluster, dummy: bool| {
+        let mut command = cluster.command("script");
+        command.arg("secret-delete");
+        if dummy {
+            command.arg("--dummy");
+        }
+        let out = command.output().expect("run the script");
+        assert!(out.status.success(), "secret-delete: {}", text(&out));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    let cluster = Cluster::new();
+    std::fs::write(cluster.state.join("ns/dad-secrets"), "").unwrap();
+    cluster.put_secret("dad-secrets", "anthropic", "");
+    std::fs::write(cluster.state.join("policy"), granted()).unwrap();
+    assert!(!cluster.run("secret", None).status.success(), "refused");
+    for dummy in [false, true] {
+        let said = delete(&cluster, dummy);
+        assert_eq!(cluster.policy(), granted(), "dummy {dummy}: {said}");
+        assert!(cluster.secret("dad-secrets", "anthropic").is_some());
+    }
+
+    // The grant was there first; the script's own Secret comes and goes.
+    let cluster = Cluster::new();
+    std::fs::write(cluster.state.join("policy"), granted()).unwrap();
+    assert!(cluster.run("secret", None).status.success());
+    let said = delete(&cluster, false);
+    assert_eq!(cluster.secret("dad-secrets", "anthropic"), None);
+    assert_eq!(cluster.policy(), granted(), "not its grant: {said}");
+    assert!(said.contains("this script did not install it"), "{said}");
+
+    // The script's grant, which someone else's Secret has come to use.
+    let cluster = Cluster::new();
+    assert!(cluster.run("secret", None).status.success());
+    cluster.put_secret("dad-secrets", "theirs", "");
+    let said = delete(&cluster, false);
+    assert_eq!(cluster.secret("dad-secrets", "anthropic"), None);
+    assert_eq!(cluster.policy(), granted(), "a Secret still uses it");
+    assert!(said.contains("secret/theirs"), "{said}");
+    std::fs::remove_file(cluster.state.join("secret/dad-secrets/theirs")).unwrap();
+    delete(&cluster, false);
+    assert_eq!(cluster.policy(), "policies: []", "with the last Secret");
+    assert_eq!(cluster.namespace("dad-secrets"), None);
 }
 
 /// Scenario: `stub` is run before `image`, so the env file names no agent image (Qodo summary item 46). It fails saying to run `image` first, instead of exiting with nothing printed, and creates nothing.

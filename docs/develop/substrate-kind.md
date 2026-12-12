@@ -16,7 +16,7 @@ scripts/substrate-kind.sh workerpool        # (re)create the WorkerPool agents r
 scripts/substrate-kind.sh secret   # opt-in: this shell's ANTHROPIC_API_KEY into a Secret in the cluster
 scripts/substrate-kind.sh secret-delete     # delete that Secret and its grant again
 scripts/substrate-kind.sh secret --dummy    # for kind/004: a Secret of fixed DUMMY values (dad-secrets/dad-dummy), never a real key
-scripts/substrate-kind.sh secret-delete --dummy   # delete the dummy Secret (the grant stays while the real one uses it)
+scripts/substrate-kind.sh secret-delete --dummy   # delete the dummy Secret (the grant stays while another Secret is in dad-secrets)
 scripts/substrate-kind.sh stub     # for kind/004: a stub upstream in dad-stub that logs the credential headers it gets
 scripts/substrate-kind.sh stub-delete       # delete the stub, and its namespace once nothing else is in it
 scripts/substrate-kind.sh down     # delete the cluster (tools and checkout stay as a cache)
@@ -78,7 +78,7 @@ DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo test-e2e-live live_001
 | Atespace | `dad-kind` (`DAD_SUBSTRATE_ATESPACE` overrides it) |
 | Agent image | `localhost:5001/dot-agent-deck-agent`, built from `images/agent/Dockerfile` (the deck binary compiled from this checkout, Claude Code, and the tools an agent uses), recorded by digest as `DAD_SUBSTRATE_KIND_IMAGE` |
 | WorkerPool | `dad-workers/dot-agent-deck`: two gVisor workers from the worker image the counter demo leaves behind, each limited to 2 CPU and 3Gi, so one actor of the tests' size (1 CPU, 2Gi) fits on each. It has no `workerSelector` to match: Substrate v1.0.1 schedules a template without one on any worker |
-| Anthropic key (opt-in) | `secret` writes the Secret `dad-secrets/anthropic` (key `api-key`) from the shell's `ANTHROPIC_API_KEY` through a pipe, and the credential provider's namespace policy (`ate-system/k8s-credential-provider-namespace-policy`) that lets the atespace resolve it; the env file records only its name, as `DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET`. `secret-delete` removes both |
+| Anthropic key (opt-in) | `secret` writes the Secret `dad-secrets/anthropic` (key `api-key`) from the shell's `ANTHROPIC_API_KEY` through a pipe, and the credential provider's namespace policy (`ate-system/k8s-credential-provider-namespace-policy`) that lets the atespace resolve it; the env file records only its name, as `DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET`. `secret-delete` removes both, the grant only when its ConfigMap carries the script's `granted-by` annotation, its text is unchanged and no other Secret is left in `dad-secrets` |
 | Env file | `.substrate-kind/substrate-kind-<cluster>.env`: the kubeconfig path, context, both addresses, the atespace, the agent image and, while `secret` holds one, the Secret's name; no secret |
 
 `.substrate-kind/` is gitignored and disk-backed. Never move it, or `DAD_SUBSTRATE_KIND_DIR`, to `/tmp` or another tmpfs (CLAUDE.md rule 14); the script refuses a tmpfs. Docker keeps the node image and the local registry's data in its own storage.

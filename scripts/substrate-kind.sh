@@ -50,8 +50,9 @@
 #   secret-delete [--dummy]
 #             delete that Secret (with --dummy, the dummy one), the atespace's grant and the namespace
 #             again — only what secret created, and the grant only while
-#             the policy still reads exactly what secret wrote; a secret
-#             that fails part way undoes what it changed itself
+#             the policy still reads exactly what secret wrote, is annotated
+#             as written by it, and no other Secret is left in the namespace;
+#             a secret that fails part way undoes what it changed itself
 #
 # Platform: Linux with Docker Engine only. The deck reaches the control API
 # and the router at the KinD node's address on the kind network, which Docker
@@ -739,9 +740,30 @@ read_policy() {
   kc -n ate-system get configmap "${POLICY_CONFIGMAP}" -o 'jsonpath={.data.namespace-policy\.yaml}'
 }
 
+# The annotation that records, on the policy's ConfigMap, that the grant in it
+# is this script's: the text alone does not say so, since someone may have
+# written the same grant by hand.
+GRANT_ANNOTATION="granted-by"
+
+# The policy with who granted it, read at once: "<annotation>|<policy>".
+read_policy_owner() {
+  kc -n ate-system get configmap "${POLICY_CONFIGMAP}" \
+    -o "jsonpath={.metadata.annotations.${GRANT_ANNOTATION}}|{.data.namespace-policy\.yaml}"
+}
+
+# Write policy $1, without the annotation: kubectl apply takes off one this
+# script put there.
 write_policy() {
   kc -n ate-system create configmap "${POLICY_CONFIGMAP}" \
     --from-literal=namespace-policy.yaml="$1" --dry-run=client -o yaml |
+    kc apply -f - >/dev/null
+}
+
+# Write this script's grant, and that it is this script's, in one change.
+install_grant() {
+  kc -n ate-system create configmap "${POLICY_CONFIGMAP}" \
+    --from-literal=namespace-policy.yaml="$(secret_policy)" --dry-run=client -o yaml |
+    kc annotate --local -f - "${GRANT_ANNOTATION}=${OWNER_VALUE}" -o yaml |
     kc apply -f - >/dev/null
 }
 
@@ -830,7 +852,7 @@ secret_undo() {
   [[ "${SECRET_MADE_NS}${SECRET_MADE_SECRET}${SECRET_CHANGED_POLICY}" == 000 ]] && return 0
   set +o errexit
   log "setting up the Secret failed; undoing what this run changed"
-  if [[ "${SECRET_CHANGED_POLICY}" == 1 && "$(read_policy)" == "$(secret_policy)" ]]; then
+  if [[ "${SECRET_CHANGED_POLICY}" == 1 && "$(read_policy_owner)" == "${OWNER_VALUE}|$(secret_policy)" ]]; then
     write_policy "${SECRET_OLD_POLICY}"
     kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
   fi
@@ -885,7 +907,7 @@ cmd_secret() {
     log "letting atespace ${ATESPACE} resolve Secrets in ${SECRET_NAMESPACE}"
     SECRET_OLD_POLICY="${current}"
     SECRET_CHANGED_POLICY=1
-    write_policy "${wanted}"
+    install_grant
     kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
     kc -n ate-system rollout status deployment/k8s-credential-provider --timeout=5m
   fi
@@ -900,35 +922,37 @@ cmd_secret() {
 }
 
 # Undo `secret`, touching only what it made: its labelled Secret (by UID),
-# the policy entry it wrote when the policy still reads exactly that, and
-# its labelled namespace once nothing else is in it. Safe to run when
+# the grant it recorded as its own when the policy still reads exactly that
+# and no Secret is left to use it, and its labelled namespace once nothing
+# else is in it. Safe to run when
 # `secret` refused or never ran.
 cmd_secret_delete() {
   require_owned_cluster "delete a Secret from"
-  local current ns_state other_state=absent
-  # The other Secret (the real one, or the dummy one), which may still use
-  # the grant.
-  local other="${DUMMY_SECRET_NAME}"
-  [[ "${DUMMY}" == 1 ]] && other="anthropic"
+  local current ns_state own_state left=""
   ns_state="$(ownership "namespace/${SECRET_NAMESPACE}" "")" || die "cannot read namespace ${SECRET_NAMESPACE}"
   if [[ "${ns_state}" != absent ]]; then
     # Read before anything is deleted: not knowing is not the same as absent.
-    other_state="$(ownership "secret/${other}" "${SECRET_NAMESPACE}")" ||
-      die "cannot read Secret ${SECRET_NAMESPACE}/${other}, which may still use the grant; nothing was changed, run this again"
-    case "$(ownership "secret/${SECRET_NAME}" "${SECRET_NAMESPACE}")" in
-      ours) delete_owned_secret; log "deleted Secret ${SECRET_NAMESPACE}/${SECRET_NAME}" ;;
-      foreign) log "left Secret ${SECRET_NAMESPACE}/${SECRET_NAME} alone: this script did not create it" ;;
-      absent) ;;
-      *) die "cannot read Secret ${SECRET_NAMESPACE}/${SECRET_NAME}" ;;
-    esac
+    own_state="$(ownership "secret/${SECRET_NAME}" "${SECRET_NAMESPACE}")" ||
+      die "cannot read Secret ${SECRET_NAMESPACE}/${SECRET_NAME}; nothing was changed, run this again"
+    # The Secrets that stay, whoever made them: each may still use the grant.
+    left="$(kc -n "${SECRET_NAMESPACE}" get secrets -o name)" ||
+      die "cannot list the Secrets in ${SECRET_NAMESPACE}, which may still use the grant; nothing was changed, run this again"
+    if [[ "${own_state}" == ours ]]; then
+      left="$(grep -v -x -e "secret/${SECRET_NAME}" <<<"${left}" || true)"
+      delete_owned_secret
+      log "deleted Secret ${SECRET_NAMESPACE}/${SECRET_NAME}"
+    elif [[ "${own_state}" == foreign ]]; then
+      log "left Secret ${SECRET_NAMESPACE}/${SECRET_NAME} alone: this script did not create it"
+    fi
   fi
-  if [[ "${other_state}" == ours ]]; then
-    log "kept atespace ${ATESPACE}'s grant to ${SECRET_NAMESPACE}: Secret ${other} still uses it"
-    if [[ "${DUMMY}" == 1 ]]; then unset_env_line DAD_SUBSTRATE_KIND_DUMMY_SECRET; else unset_env_line DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET; fi
-    return 0
-  fi
-  current="$(read_policy)"
-  if [[ "${current}" == "$(secret_policy)" ]]; then
+  current="$(read_policy_owner)"
+  local granted_by="${current%%|*}"
+  current="${current#*|}"
+  if [[ "${current}" == "$(secret_policy)" && "${granted_by}" != "${OWNER_VALUE}" ]]; then
+    log "left atespace ${ATESPACE}'s grant to ${SECRET_NAMESPACE} (ate-system/${POLICY_CONFIGMAP}) alone: this script did not install it"
+  elif [[ "${current}" == "$(secret_policy)" && -n "${left}" ]]; then
+    log "kept atespace ${ATESPACE}'s grant to ${SECRET_NAMESPACE}, which may still be used by $(tr '\n' ' ' <<<"${left}")"
+  elif [[ "${current}" == "$(secret_policy)" ]]; then
     write_policy "policies: []"
     kc -n ate-system rollout restart deployment/k8s-credential-provider >/dev/null
     log "removed atespace ${ATESPACE}'s grant to ${SECRET_NAMESPACE}"
