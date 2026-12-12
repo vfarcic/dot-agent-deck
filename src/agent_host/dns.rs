@@ -63,7 +63,9 @@ impl NetWatch {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The allow list a start gave; replaces the one before.
+    /// The allow list a start or a network change since gave; replaces the
+    /// one before. A counted name it covers is no longer counted, and one it
+    /// no longer covers is counted again from its next refusal.
     pub fn set_allow(&self, allow: Vec<String>) {
         let mut watch = self.lock();
         watch.allow = allow;
@@ -76,21 +78,6 @@ impl NetWatch {
             drop(watch);
             self.changed.notify_one();
         }
-    }
-
-    /// Hosts a person allowed: added to the list, and no longer counted.
-    pub fn allow(&self, hosts: &[String]) {
-        let mut watch = self.lock();
-        for host in hosts {
-            if !watch.allow.contains(host) {
-                watch.allow.push(host.clone());
-            }
-        }
-        watch
-            .table
-            .retain(|name, _| !crate::substrate::egress::allowed_by(hosts, name));
-        drop(watch);
-        self.changed.notify_one();
     }
 
     /// The allow list now.
@@ -499,7 +486,9 @@ mod tests {
             !watch.refused("pypi.org", 7),
             "an allowed name is not a block"
         );
-        watch.allow(&["files.example.org".to_string()]);
+        let mut list = watch.allow_list();
+        list.push("files.example.org".to_string());
+        watch.set_allow(list);
         assert!(
             watch
                 .snapshot()

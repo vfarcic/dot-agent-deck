@@ -1032,3 +1032,41 @@ async fn procs_is_answered_with_the_hosts_pid_and_the_agents_group() {
         }
     }
 }
+
+/// Scenario: the daemon tells a running agent's host the list its agent may reach now, which names `new.example.com` and no longer names `old.example.com` (PRD #2662 M5a, review R15-1). The host's list is the one it was told, not both added up: a refused lookup of `old.example.com` is counted, and one of `new.example.com` is not.
+#[spec::spec("substrate/net/002")]
+#[tokio::test]
+async fn net_002_the_host_counts_against_the_list_it_was_last_told() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (host, inbound_rx) = super::Host::new(HostOptions {
+        listen: Listen::Unix(dir.path().join("l.sock")),
+        state: dir.path().join("state"),
+        hook_socket: dir.path().join("h.sock"),
+        home: dir.path().to_path_buf(),
+        work: dir.path().to_path_buf(),
+        agent_uid: None,
+        exe: std::env::current_exe().unwrap(),
+        exit_with_parent: false,
+        claim_file: None,
+    });
+    host.net.set_allow(vec!["old.example.com".into()]);
+    host.inbound
+        .send(Inbound::Control(Frame::NetAllow(
+            crate::agent_link::frame::NetAllow {
+                hosts: vec!["new.example.com".into()],
+            },
+        )))
+        .await
+        .unwrap();
+    let consumer = tokio::spawn(Arc::clone(&host).run_inbound(inbound_rx));
+    for _ in 0..200 {
+        if host.net.allow_list() != ["old.example.com"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(host.net.allow_list(), ["new.example.com"]);
+    assert!(host.net.refused("old.example.com", 10));
+    assert!(!host.net.refused("new.example.com", 10));
+    consumer.abort();
+}

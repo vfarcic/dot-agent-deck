@@ -828,6 +828,17 @@ impl SubstrateTransport {
             .clone()
     }
 
+    /// What the start made ([`Self::ready`]), never making it: only the
+    /// start (`prepare`) makes the actor, since one made for anything asked
+    /// before it could outlive its pane's cleanup (review R14-1, audit
+    /// A13-1).
+    fn made(&self) -> Result<Arc<Ready>, String> {
+        match self.ready.get() {
+            Some(ready) => ready.clone(),
+            None => Err("the agent's actor is not made yet".to_string()),
+        }
+    }
+
     /// The router's TLS configuration with a router identity that is not
     /// about to expire; `fresh` forces a new one.
     async fn tls(&self, ready: &Ready, fresh: bool) -> Result<Arc<rustls::ClientConfig>, String> {
@@ -886,19 +897,9 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
         Box::pin(async move {
             let plan = self.candidate(&change);
             let policy = plan.egress(&self.atespace, &change.agent)?;
-            // Review R14-1, audit A13-1: the actor the start made, never a
-            // new one. Only the start (`prepare`) makes the actor; a write
-            // asked before it did is refused here rather than making one
-            // the pane's cleanup could miss.
-            let ready = match self.ready.get() {
-                Some(Ok(ready)) => Arc::clone(ready),
-                Some(Err(why)) => return Err(why.clone()),
-                None => {
-                    return Err("the agent's actor is not made yet, so its network was not \
-                                updated"
-                        .to_string());
-                }
-            };
+            let ready = self
+                .made()
+                .map_err(|why| format!("the agent's network was not updated: {why}"))?;
             let mut control = ready.conn.control().await?;
             control
                 .update_actor_egress_policy(&ready.conn.resolved.atespace, &self.actor, policy)
@@ -930,7 +931,7 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
         _hint: crate::agent_link::transport::SuspendHint,
     ) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let ready = self.ready().await?;
+            let ready = self.made()?;
             let mut control = ready.conn.control().await?;
             control
                 .suspend_actor(&ready.conn.resolved.atespace, &self.actor)
@@ -961,7 +962,7 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
         use crate::agent_link::transport::AfterFailedSuspend;
         Box::pin(async move {
             let read = async {
-                let ready = self.ready().await?;
+                let ready = self.made()?;
                 let mut control = ready.conn.control().await?;
                 control
                     .actor_state(&ready.conn.resolved.atespace, &self.actor)
@@ -990,7 +991,7 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
 
     fn resume(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let ready = self.ready().await?;
+            let ready = self.made()?;
             let atespace = ready.conn.resolved.atespace.clone();
             let mut control = ready.conn.control().await?;
             control
@@ -1012,7 +1013,7 @@ impl LinkTransport for SubstrateTransport {
     /// its request deleted), outside the dial's own limit.
     fn before_dial(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let ready = self.ready().await?;
+            let ready = self.made()?;
             // Cleared only once a fresh identity is in hand: an attempt cut
             // short meanwhile leaves the next one asking for a fresh one too.
             let fresh = self.fresh_identity.load(Ordering::SeqCst);
@@ -1026,7 +1027,7 @@ impl LinkTransport for SubstrateTransport {
 
     fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>> {
         Box::pin(async move {
-            let ready = self.ready().await.map_err(io::Error::other)?;
+            let ready = self.made().map_err(io::Error::other)?;
             let router = ready
                 .conn
                 .resolved

@@ -185,9 +185,10 @@ pub enum Frame {
     /// by the next. A daemon that does not know it drops it, and shows no
     /// blocked hosts.
     NetBlocked(NetBlocked),
-    /// Daemon→host, optional (PRD #2662 M5a): hosts a person allowed since
-    /// the start. The host stops counting them; a host that does not know
-    /// it drops it.
+    /// Daemon→host, optional (PRD #2662 M5a): what the agent may reach now,
+    /// the whole list each time, in place of the one the start or an earlier
+    /// frame gave. The host counts refusals against it; a host that does not
+    /// know it drops it.
     NetAllow(NetAllow),
 }
 
@@ -206,7 +207,7 @@ pub struct BlockedHost {
     pub last: u64,
 }
 
-/// PRD #2662 M5a: hosts allowed since the start ([`Frame::NetAllow`]).
+/// PRD #2662 M5a: the agent's allow list ([`Frame::NetAllow`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetAllow {
     pub hosts: Vec<String>,

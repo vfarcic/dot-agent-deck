@@ -1221,13 +1221,14 @@ impl LinkSession {
             net,
         });
         // PRD #2662 M5a: each network change the agent's writer settles is
-        // told to its host (the hosts it may now reach) and to the clients.
+        // told to its host (the list it may now reach, [`net::Notifier`])
+        // and to the clients.
         let told = Arc::downgrade(&core);
-        core.net.set_notifier(Arc::new(move |added: Vec<String>| {
+        core.net.set_notifier(Arc::new(move |list| {
             if let Some(core) = told.upgrade() {
-                if !added.is_empty() {
+                if let Some(hosts) = list {
                     core.end
-                        .control(Frame::NetAllow(super::frame::NetAllow { hosts: added }));
+                        .control(Frame::NetAllow(super::frame::NetAllow { hosts }));
                 }
                 core.poke_watcher();
             }

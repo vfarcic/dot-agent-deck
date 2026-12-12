@@ -7684,7 +7684,9 @@ async fn allow_substrate_host_pausing(
                 // its outcome waited on for a bounded time, so an agent that
                 // is starting, or whose writer is busy, holds up this answer
                 // only that long. The allow stays queued; if it is refused
-                // later, the host stays blocked on the card.
+                // after this answer, nothing is kept to say so: a host the
+                // card showed blocked stays there, and allowing it again
+                // answers why (audit A14-4).
                 let in_flight = || registry.deck_network().in_flight();
                 let pending = match launch.allow_host(&host, &in_flight) {
                     Ok(pending) => pending,

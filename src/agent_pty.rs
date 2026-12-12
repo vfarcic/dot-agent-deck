@@ -19265,12 +19265,12 @@ impl AgentPtyRegistry {
         // Review R12-1, R13-2, R14-3: only once the checks above passed. The
         // change is a message to the agent's network writer, and the session
         // is held until the restart keeps it, or a refusal of the committing
-        // lift undoes it: the role network the running agent was started
-        // with, and the deck's network it had when this write replaced it,
-        // are written back. A put-back the cluster refuses is answered to the
-        // caller and shown on the agent's card. While the restart is
-        // unsettled, other changes to the agent are checked against both
-        // roles. The deck's network is read without holding anything
+        // lift undoes it: the agent's network is written again from the role
+        // network the running agent was started with and the newest deck
+        // settings asked of it (audit A14-1). A put-back the cluster refuses
+        // is answered to the caller and shown on the agent's card. While the
+        // restart is unsettled, other changes to the agent are checked
+        // against what that put-back would write too. The deck's network is read without holding anything
         // deck-wide (review R13-1): its revision is read first, and an agent
         // with newer deck settings in force or queued keeps those.
         #[cfg(unix)]
@@ -19334,12 +19334,12 @@ impl AgentPtyRegistry {
                         pane_id = %pane_id_env,
                         why,
                         "respawn: the restart was refused, and the network the running agent \
-                         was started with could not be put back"
+                         had could not be put back"
                     );
                     return Err(AgentPtyError::Spawn(format!(
-                        "{refused}; and the network the running agent was started with could \
-                         not be put back ({why}), so it may reach what the refused restart's \
-                         role names until its role is restarted again"
+                        "{refused}; and the network the running agent had could not be put \
+                         back ({why}), so it keeps the refused restart's network until its role \
+                         is restarted again"
                     )));
                 }
                 return Err(refused);
@@ -44077,10 +44077,61 @@ mod deck_network_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: the deck's network change 1 (`x.example.com`) is refused for an agent in Substrate, so its card says `Network not updated`. Its role is then restarted, and the restart writes change 1 with the new role; the pane is taken for a close after that write, so the restart is refused and the policy the agent had is put back. Its card says `Network not updated` again, as change 1 is missing again. (Audit A13-4.)
+    /// Scenario: an agent in Substrate runs under the deck's `old-deck.example.com`, and the deck's settings now name `new-deck.example.com`. Its role is restarted with its `network` unchanged; the restart is refused after its write and the cluster refuses the put-back, so the agent keeps the deck's new settings. Its card says `Network not updated`, and still does after a host is allowed for that agent; once a restart's put-back is written, the note is gone. (Audit A14-3.)
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn net_008_a_put_back_shows_a_deck_change_missed_again() {
+    async fn net_008_a_failed_put_back_of_the_deck_network_alone_warns_too() {
+        use crate::agent_link::remote_pty::test_policy::Step;
+        let dir = tempfile::tempdir().unwrap();
+        let pane = "net-008-deck-only";
+        let recorder = Arc::new(Recorder::new(
+            &["old-deck.example.com"],
+            &["old.example.com"],
+            None,
+        ));
+        let (registry, id) = restart_registry(dir.path(), pane, &recorder);
+        let launch = registry.remote_launch_of(&id).expect("the agent runs");
+        let warned = |why: &str| {
+            let note = launch.network_note().unwrap_or_default();
+            assert!(note.contains("could not be put back"), "{why}: {note:?}");
+            assert_eq!(
+                launch.view().blocked_line().as_deref(),
+                Some(NETWORK_NOT_UPDATED),
+                "{why}"
+            );
+        };
+
+        refuse_after_write(&registry, pane);
+        recorder.then(Step::Write);
+        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        restart(&registry, pane, "old.example.com")
+            .await
+            .expect_err("a pane taken for a close refuses the restart");
+        assert_eq!(recorder.in_force().deck, ["new-deck.example.com"]);
+        warned("the put-back was refused");
+
+        let allowed = launch.allow_host("mine.example.com", &|| None).unwrap();
+        assert_eq!(allowed.outcome().await, Some(Ok(())));
+        warned("an allow for the agent put nothing back");
+
+        registry.inner.lock().cleanup_holds.remove(pane);
+        refuse_after_write(&registry, pane);
+        restart(&registry, pane, "old.example.com")
+            .await
+            .expect_err("a pane taken for a close refuses the restart");
+        assert_eq!(recorder.in_force(), started_with(&recorder));
+        assert!(
+            launch.network_note().is_none(),
+            "{:?}",
+            launch.network_note()
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: the deck's network change 1 (`x.example.com`) is refused for an agent in Substrate, so its card says `Network not updated`. Its role is then restarted, and the restart writes change 1 with the new role; the pane is taken for a close after that write, so the restart is refused. The role the agent was started with is put back and change 1 stays, as the deck asked for it before the restart, so its card says nothing any more. (Audit A13-4, A14-1.)
+    #[spec("substrate/net/008")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn net_008_a_put_back_keeps_a_deck_change_missed_before() {
         use crate::agent_link::remote_pty::test_policy::Step;
         let dir = tempfile::tempdir().unwrap();
         let pane = "net-008-missed";
@@ -44108,23 +44159,21 @@ mod deck_network_tests {
             )
             .unwrap();
         assert!(matches!(pending.outcome().await, Some(Err(_))));
-        let missed = |why: &str| {
-            let note = agent.network_note().unwrap_or_default();
-            assert!(note.contains("change 1"), "{why}: {note:?}");
-        };
-        missed("the deck change was refused");
+        let note = agent.network_note().unwrap_or_default();
+        assert!(note.contains("change 1"), "{note:?}");
 
         refuse_after_write(&registry, pane);
         restart(&registry, pane, "new.example.com")
             .await
             .expect_err("a pane taken for a close refuses the restart");
         let in_force = recorder.in_force();
-        assert!(
-            in_force.deck.is_empty(),
-            "the deck's network is put back: {in_force:?}"
-        );
         assert_eq!(in_force.role, vec!["old.example.com".to_string()]);
-        missed("the put-back left change 1 missing again");
+        assert_eq!(
+            in_force.deck,
+            vec!["x.example.com".to_string()],
+            "change 1 stays"
+        );
+        assert!(agent.network_note().is_none(), "{:?}", agent.network_note());
         registry.shutdown_all();
     }
 }

@@ -624,7 +624,7 @@ impl Host {
                         });
                     }
                 }
-                Inbound::Control(Frame::NetAllow(allow)) => self.net.allow(&allow.hosts),
+                Inbound::Control(Frame::NetAllow(allow)) => self.net.set_allow(allow.hosts),
                 Inbound::Control(Frame::Error(error)) => {
                     tracing::warn!(?error, "agent host: the daemon reported an error");
                 }
