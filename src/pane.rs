@@ -125,26 +125,30 @@ pub fn close_panes_concurrently(
     controller: &dyn PaneController,
     pane_ids: &[String],
 ) -> CloseTabOutcome {
-    close_panes_concurrently_with(controller, pane_ids, false)
+    close_panes_concurrently_with(controller, pane_ids, CloseHow::default())
+}
+
+/// What a person chose about a close, carried on every stop it sends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CloseHow {
+    /// Issue #1958: keep the dispatched worktree.
+    pub keep_worktree: bool,
+    /// PRD #2662 M5b: stop an agent in Substrate although its last work did
+    /// not come back, which the person was told.
+    pub discard_work: bool,
 }
 
 /// Issue #1958: [`close_panes_concurrently`], keeping the dispatched worktree
-/// when `keep_worktree` is set — every pane goes through
+/// when `how` says so — every pane goes through
 /// [`PaneController::close_pane_keeping_worktree`]: the daemon keeps the tree
 /// at the first stop that carries the keep, so carrying it on every stop keeps
 /// the tree whichever one the daemon handles first.
 pub fn close_panes_concurrently_with(
     controller: &dyn PaneController,
     pane_ids: &[String],
-    keep_worktree: bool,
+    how: CloseHow,
 ) -> CloseTabOutcome {
-    let close = move |id: &str| {
-        if keep_worktree {
-            controller.close_pane_keeping_worktree(id)
-        } else {
-            controller.close_pane(id)
-        }
-    };
+    let close = move |id: &str| controller.close_pane_how(id, how);
     let mut outcome = CloseTabOutcome::default();
     match pane_ids {
         [] => {}
@@ -565,6 +569,23 @@ pub trait PaneController: Send + Sync {
     /// see [`Self::close_pane_keeping_worktree`].
     fn close_card_keeping_worktree(&self, card: &BoundPane) -> Result<(), PaneError> {
         self.close_pane_keeping_worktree(&card.pane_id)
+    }
+    /// [`Self::close_pane`] as `how` says. The default knows no work to
+    /// discard, for controllers with no daemon behind them.
+    fn close_pane_how(&self, pane_id: &str, how: CloseHow) -> Result<(), PaneError> {
+        if how.keep_worktree {
+            self.close_pane_keeping_worktree(pane_id)
+        } else {
+            self.close_pane(pane_id)
+        }
+    }
+    /// [`Self::close_card`] as `how` says, as [`Self::close_pane_how`].
+    fn close_card_how(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
+        if how.keep_worktree {
+            self.close_card_keeping_worktree(card)
+        } else {
+            self.close_card(card)
+        }
     }
     /// PRD #1666 part 2 (G-fix7): focus the local pane behind a dashboard
     /// card, only when it is the card's — attached on the daemon process the

@@ -265,10 +265,11 @@ enum Commands {
     /// closes exactly those.
     ///
     /// Refused unless --force: a dispatched unit that has not reported
-    /// `work-done --done`, an agent that is mid-turn, and one role of a live
-    /// orchestration closed on its own. Run from an agent's pane, `close` acts
-    /// only on units that agent dispatched, never on its own pane or
-    /// orchestration, and --force does not change that.
+    /// `work-done --done`, an agent that is mid-turn, one role of a live
+    /// orchestration closed on its own, and an agent in Substrate whose last
+    /// work could not be saved. Run from an agent's pane, `close` acts only on
+    /// units that agent dispatched, never on its own pane or orchestration,
+    /// and --force does not change that.
     ///
     /// Exit status: 0 everything named was closed (or listed); 1 something was
     /// refused or failed; 2 the running daemon is too old for `close`; 3 no
@@ -307,7 +308,8 @@ enum Commands {
         #[arg(long = "dry-run")]
         dry_run: bool,
         /// Close even a unit that has not reported, an agent that is mid-turn,
-        /// or one role of a live orchestration.
+        /// one role of a live orchestration, or an agent in Substrate whose
+        /// last work could not be saved.
         #[arg(long)]
         force: bool,
         /// Print the report as JSON.

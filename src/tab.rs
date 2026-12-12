@@ -1448,17 +1448,17 @@ impl TabManager {
     /// only what could not be stopped, which is both the honest state
     /// and the one where a retry re-attempts exactly the failures.
     pub fn close_tab(&mut self, index: usize) -> Result<CloseTabOutcome, TabError> {
-        self.close_tab_with(index, false)
+        self.close_tab_with(index, crate::pane::CloseHow::default())
     }
 
     /// Issue #1958: [`Self::close_tab`], keeping the dispatched worktree the
-    /// tab's roles share when `keep_worktree` is set — every role pane's stop
+    /// tab's roles share when `how` says so — every role pane's stop
     /// carries the keep, because the daemon keeps the tree at the first stop
     /// that carries it, whichever one it handles first.
     pub fn close_tab_with(
         &mut self,
         index: usize,
-        keep_worktree: bool,
+        how: crate::pane::CloseHow,
     ) -> Result<CloseTabOutcome, TabError> {
         if index == 0 {
             return Err(TabError::CannotCloseDashboard);
@@ -1488,8 +1488,7 @@ impl TabManager {
             Tab::Dashboard { .. } => Vec::new(),
         };
 
-        let outcome =
-            close_panes_concurrently_with(self.pane_controller.as_ref(), &pane_ids, keep_worktree);
+        let outcome = close_panes_concurrently_with(self.pane_controller.as_ref(), &pane_ids, how);
 
         if !outcome.is_clean() {
             // At least one agent is still alive on the daemon. Keep the tab so

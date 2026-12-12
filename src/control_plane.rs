@@ -378,6 +378,9 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         AttachRequest::GetSubstrateSettings
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
+        // PRD #2662 M5b: where an agent's work is kept is a person's read, as
+        // the settings are, and waking an agent for it is a person's act.
+        | AttachRequest::FetchAgentWork { .. }
         | AttachRequest::TestSubstrateConnection => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,

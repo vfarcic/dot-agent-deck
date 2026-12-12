@@ -1069,11 +1069,25 @@ fn base_target(
 /// The refusal sentence for a forceable refusal a close was not forced past.
 fn refusal_message(reason: CloseRefusalReason, detail: &str) -> String {
     match reason {
-        CloseRefusalReason::NotReported | CloseRefusalReason::Busy => {
+        CloseRefusalReason::NotReported
+        | CloseRefusalReason::Busy
+        | CloseRefusalReason::UnsavedWork => {
             format!("{detail}; pass --force to close it anyway")
         }
         _ => format!("{detail}; or pass --force"),
     }
+}
+
+/// Why stopping `members` would lose work, one sentence per agent, once each
+/// had its chance to bring it back (PRD #2662 M5b,
+/// [`crate::daemon_protocol::unsaved_work_of`]).
+async fn unsaved_work(members: &[Member], registry: &Arc<AgentPtyRegistry>) -> Vec<String> {
+    let mut saving = tokio::task::JoinSet::new();
+    for member in members {
+        let (registry, id) = (Arc::clone(registry), member.record.id.clone());
+        saving.spawn(async move { crate::daemon_protocol::unsaved_work_of(&registry, &id).await });
+    }
+    saving.join_all().await.into_iter().flatten().collect()
 }
 
 fn refuse(out: &mut CloseTarget, reason: CloseRefusalReason, message: String) {
@@ -1414,6 +1428,19 @@ async fn close_one(
         return Attempt::Done(out);
     }
 
+    // PRD #2662 M5b: an agent in Substrate leaves its work in the deck's
+    // repository before its sandbox goes. Before the admission states and the
+    // holds, since it waits for the agent's host.
+    let unsaved = unsaved_work(&members, registry).await;
+    if !unsaved.is_empty() && !force {
+        refuse(
+            &mut out,
+            CloseRefusalReason::UnsavedWork,
+            refusal_message(CloseRefusalReason::UnsavedWork, &unsaved.join("; ")),
+        );
+        return Attempt::Done(out);
+    }
+
     // Step 5a: the Closing admission state — for the unit, and for what the
     // target's scope covers: an orchestration instance taken whole, or one
     // generation (auditor SF1). Taken for a target with no records left as
@@ -1646,6 +1673,9 @@ async fn close_one(
         return Attempt::Done(out);
     }
     out.forced_over = refusals.iter().map(|(r, _)| *r).collect();
+    if !unsaved.is_empty() {
+        out.forced_over.push(CloseRefusalReason::UnsavedWork);
+    }
 
     // Step 5d: disclose, #1109-style — one line, naming the caller, the
     // selector and every pane, and at `warn!` with what was overridden when

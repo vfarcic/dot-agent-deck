@@ -12,7 +12,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::agent_link::frame::Checkout;
+use crate::agent_link::frame::{Checkout, Returned, ReturnedBranch, WorkAsk};
 
 /// What the host asks of the child.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -20,6 +20,12 @@ use crate::agent_link::frame::Checkout;
 pub enum Request {
     /// Make `checkout` in `work`.
     Checkout { work: PathBuf, checkout: Checkout },
+    /// Write the work in `work/<name>` to stdout ([`give_back`]).
+    Return {
+        work: PathBuf,
+        name: String,
+        ask: WorkAsk,
+    },
 }
 
 /// The identity of a commit the agent makes when nothing else names one: the
@@ -45,6 +51,7 @@ pub fn run(request: &str) -> Result<(), String> {
                 let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
             },
         ),
+        Request::Return { work, name, ask } => give_back(&work, &name, &ask, &mut stdout),
     }
 }
 
@@ -175,12 +182,24 @@ fn fill(
 /// Run git in `dir`: what it printed, or why it failed. It asks nobody for
 /// a password, and starts no upkeep that would outlive it.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = crate::git_env::git_at(dir)
+    run_git(&mut git_command(dir, args), args[0])
+}
+
+/// The command [`git`] runs.
+fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = crate::git_env::git_at(dir);
+    command
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+/// Run `command`, git's `name`: what it printed, or why it failed.
+fn run_git(command: &mut std::process::Command, name: &str) -> Result<String, String> {
+    let out = command
         .output()
         .map_err(|e| format!("cannot run git on the agent's host: {e}"))?;
     if out.status.success() {
@@ -195,13 +214,256 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     } else {
         ""
     };
-    Err(format!("git {}: {why}{hint}", args[0]))
+    Err(format!("git {name}: {why}{hint}"))
+}
+
+/// The name a return's scratch folder starts with.
+const GIVING_BACK: &str = ".dad-return-";
+
+/// Write the agent's work in `work/<name>` to `out`, as `ask` wants it: one
+/// line of JSON ([`Returned`]), then the bundle it announces.
+///
+/// The project is only read. What is not committed becomes a commit through
+/// an index and an object folder of this function's own, so neither the
+/// agent's index nor its repository changes, untracked files are included,
+/// and the same work always makes the same commit. (`git stash create`
+/// would leave the untracked files out.)
+pub fn give_back(
+    work: &Path,
+    name: &str,
+    ask: &WorkAsk,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let top = work.join(name);
+    // Whatever a return that was stopped left behind.
+    for entry in std::fs::read_dir(work).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(GIVING_BACK) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    let beside = tempfile::Builder::new()
+        .prefix(GIVING_BACK)
+        .tempdir_in(work)
+        .map_err(|e| format!("{}: {e}", work.display()))?;
+    let (returned, bundle) = gather(&top, beside.path(), ask)?;
+    let failed = |e: std::io::Error| format!("the work could not be sent: {e}");
+    let line = serde_json::to_string(&returned).map_err(|e| e.to_string())?;
+    writeln!(out, "{line}").map_err(failed)?;
+    if let Some(file) = bundle {
+        let mut file = std::fs::File::open(file).map_err(failed)?;
+        std::io::copy(&mut file, out).map_err(failed)?;
+    }
+    out.flush().map_err(failed)
+}
+
+/// What is in the project at `top` now, and the file in `beside` that holds
+/// its bundle.
+fn gather(top: &Path, beside: &Path, ask: &WorkAsk) -> Result<(Returned, Option<PathBuf>), String> {
+    // A folder inside another repository would answer for that one.
+    if !top.join(".git").exists() {
+        return Err("the agent's folder is no longer a git repository".into());
+    }
+    let branches = git(
+        top,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/heads",
+        ],
+    )?;
+    let head = git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).ok();
+    let on_branch = git(top, &["symbolic-ref", "--quiet", "HEAD"]).is_ok();
+    let mut returned = Returned {
+        req: ask.req,
+        branches: branches
+            .lines()
+            .filter_map(|line| {
+                let (commit, name) = line.split_once(' ')?;
+                Some(ReturnedBranch {
+                    name: name.strip_prefix("refs/heads/")?.to_string(),
+                    commit: commit.to_string(),
+                })
+            })
+            .collect(),
+        detached: head.clone().filter(|_| !on_branch),
+        ..Returned::default()
+    };
+
+    // A repository of this function's own that reads the agent's objects.
+    let scratch = beside.join("gathered");
+    let format = git(top, &["rev-parse", "--show-object-format"])?;
+    let scratch_arg = scratch.to_string_lossy().into_owned();
+    git(
+        beside,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            &format!("--object-format={format}"),
+            &scratch_arg,
+        ],
+    )?;
+    let objects = top.join(git(top, &["rev-parse", "--git-path", "objects"])?);
+    std::fs::write(
+        scratch.join("objects/info/alternates"),
+        format!("{}\n", objects.display()),
+    )
+    .map_err(|e| format!("{}: {e}", scratch.display()))?;
+    returned.uncommitted = uncommitted(top, &scratch, &objects, head.as_deref())?;
+
+    let bundle = match bundle(&scratch, beside, &returned, ask)? {
+        Bundled::Is(bundle) => bundle,
+        Bundled::TooLarge => {
+            // The commits alone, when there is something to leave out.
+            let without = Returned {
+                uncommitted: None,
+                uncommitted_too_large: true,
+                ..returned.clone()
+            };
+            let alone = match returned.uncommitted {
+                Some(_) => bundle(&scratch, beside, &without, ask)?,
+                None => Bundled::TooLarge,
+            };
+            let Bundled::Is(bundle) = alone else {
+                return Err(format!(
+                    "the agent's commits are over the limit of {}: push them, or raise \
+                     checkout.max_bundle in the Substrate settings",
+                    crate::substrate::work::mib(ask.max)
+                ));
+            };
+            returned = without;
+            bundle
+        }
+    };
+    returned.bundle = bundle.as_ref().map(|(_, bytes)| *bytes);
+    Ok((returned, bundle.map(|(file, _)| file)))
+}
+
+/// The commit, in `scratch`, of everything in the work tree at `top` that
+/// `head` does not have; `None` when there is nothing.
+fn uncommitted(
+    top: &Path,
+    scratch: &Path,
+    objects: &Path,
+    head: Option<&str>,
+) -> Result<Option<String>, String> {
+    let index = scratch.join("index");
+    // The agent's own index first, which holds what git read of each file
+    // before, so it is not all read again.
+    let own = top.join(git(top, &["rev-parse", "--git-path", "index"])?);
+    let _ = std::fs::copy(own, &index);
+    let when = match head {
+        Some(head) => git(top, &["show", "--no-patch", "--format=%ct", head])?,
+        None => "0".into(),
+    };
+    let when = format!("@{when} +0000");
+    let (who, address) = (DEFAULT_IDENTITY[0].1, DEFAULT_IDENTITY[1].1);
+    let own = |args: &[&str]| {
+        run_git(
+            git_command(top, args)
+                .env("GIT_INDEX_FILE", &index)
+                .env("GIT_OBJECT_DIRECTORY", scratch.join("objects"))
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)
+                // The same work makes the same commit.
+                .env("GIT_AUTHOR_NAME", who)
+                .env("GIT_AUTHOR_EMAIL", address)
+                .env("GIT_AUTHOR_DATE", &when)
+                .env("GIT_COMMITTER_NAME", who)
+                .env("GIT_COMMITTER_EMAIL", address)
+                .env("GIT_COMMITTER_DATE", &when),
+            args[0],
+        )
+    };
+    own(&["add", "--all", "--", "."])?;
+    let tree = own(&["write-tree"])?;
+    let mut commit = vec![
+        "commit-tree",
+        "-m",
+        "Uncommitted changes of a DOT Deck agent",
+    ];
+    if let Some(head) = head {
+        if own(&["rev-parse", &format!("{head}^{{tree}}")])? == tree {
+            return Ok(None);
+        }
+        commit.extend(["-p", head]);
+    } else if own(&["ls-files"])?.is_empty() {
+        return Ok(None);
+    }
+    commit.push(&tree);
+    own(&commit).map(Some)
+}
+
+/// [`bundle`]'s answer.
+enum Bundled {
+    /// The file and its bytes; `None` when the deck has every commit.
+    Is(Option<(PathBuf, u64)>),
+    TooLarge,
+}
+
+/// The bundle of what `returned` names and the deck does not have, made by
+/// `scratch` in `beside`.
+fn bundle(
+    scratch: &Path,
+    beside: &Path,
+    returned: &Returned,
+    ask: &WorkAsk,
+) -> Result<Bundled, String> {
+    // Only what is here can be left out: the deck's copy of the agent's
+    // uncommitted changes is not.
+    let basis: Vec<&str> = ask
+        .have
+        .iter()
+        .map(String::as_str)
+        .filter(|c| {
+            !c.starts_with('-')
+                && git(scratch, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_ok()
+        })
+        .collect();
+    let mut names = Vec::new();
+    for (name, commit) in returned.refs() {
+        let mut args = vec!["rev-list", "--max-count=1", commit, "--not"];
+        args.extend(&basis);
+        if ask.have.iter().any(|c| c == commit) || git(scratch, &args)?.is_empty() {
+            continue;
+        }
+        git(scratch, &["update-ref", &name, commit])?;
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Ok(Bundled::Is(None));
+    }
+    let mut args = vec!["bundle", "create", "--quiet", "-"];
+    args.extend(names.iter().map(String::as_str));
+    args.push("--not");
+    args.extend(&basis);
+    let path = beside.join("bundle");
+    let mut child = git_command(scratch, &args)
+        .stdout(std::process::Stdio::piped())
+        // Its words reach the host with this process's own.
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("cannot run git on the agent's host: {e}"))?;
+    let mut from = child.stdout.take().expect("stdout is piped");
+    let copied = std::fs::File::create(&path)
+        .and_then(|mut to| std::io::copy(&mut (&mut from).take(ask.max + 1), &mut to));
+    drop(from);
+    if !matches!(&copied, Ok(bytes) if *bytes <= ask.max) {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|e| format!("git bundle: {e}"))?;
+    match copied {
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(bytes) if bytes > ask.max => Ok(Bundled::TooLarge),
+        Ok(_) if !status.success() => Err(format!("git bundle ended with {status}")),
+        Ok(bytes) => Ok(Bundled::Is(Some((path, bytes)))),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::git_env::fixture_git;
+    use crate::substrate::saved_work;
     use crate::substrate::work::{CheckoutPlan, DEFAULT_MAX_BUNDLE, Seed, plan};
     use spec::spec;
 
@@ -395,5 +657,244 @@ mod tests {
             "{why}"
         );
         assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    }
+
+    /// A person's repository with one commit, and its checkout on an
+    /// agent's host: the repository, the host's work folder, the checkout
+    /// and the seed commit.
+    fn with_agent(root: &Path) -> (PathBuf, PathBuf, PathBuf, String) {
+        let repo = root.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, root, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".gitignore"), "target\n").unwrap();
+        let seed = commit(&repo, root, "a.txt");
+        let work = root.join("work");
+        std::fs::create_dir(&work).unwrap();
+        made(&work, &mut planned(&repo)).unwrap();
+        (repo, work.clone(), work.join("proj"), seed)
+    }
+
+    /// The host's answer, its bundle in a file.
+    fn answer(
+        work: &Path,
+        root: &Path,
+        have: &[String],
+        max: u64,
+    ) -> Result<(Returned, Option<PathBuf>), String> {
+        let ask = WorkAsk {
+            req: 7,
+            have: have.to_vec(),
+            max,
+        };
+        let mut out = Vec::new();
+        give_back(work, "proj", &ask, &mut out)?;
+        let end = out.iter().position(|b| *b == b'\n').unwrap();
+        let returned: Returned = serde_json::from_slice(&out[..end]).unwrap();
+        assert_eq!(returned.req, 7);
+        let rest = &out[end + 1..];
+        assert_eq!(returned.bundle.unwrap_or(0), rest.len() as u64);
+        let file = returned.bundle.map(|_| {
+            let file = root.join("returned.bundle");
+            std::fs::write(&file, rest).unwrap();
+            file
+        });
+        Ok((returned, file))
+    }
+
+    /// One whole return into `repo`: the refs' names under the prefix, and
+    /// whether a bundle was needed.
+    fn back(
+        repo: &Path,
+        work: &Path,
+        root: &Path,
+        prefix: &str,
+        seed: &str,
+    ) -> (Vec<String>, bool) {
+        let mut have: Vec<String> = saved_work::list(repo, prefix)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.commit)
+            .collect();
+        have.push(seed.to_string());
+        let (returned, bundle) = answer(work, root, &have, DEFAULT_MAX_BUNDLE).unwrap();
+        let refs = saved_work::keep(repo, prefix, &returned, bundle.as_deref(), &have).unwrap();
+        let names = refs
+            .iter()
+            .map(|r| r.name.strip_prefix(prefix).unwrap().to_string())
+            .collect();
+        (names, bundle.is_some())
+    }
+
+    /// Scenario: An agent commits on its branch, edits a file and adds another without committing. Its work comes back: the branch and a commit of the uncommitted changes, the new file included and an ignored one not, are in the person's repository under the agent's own refs, while their branch, index and files, and the agent's own repository and index, are as they were. Asked again with nothing new, no bundle is sent. Once the agent commits everything, the uncommitted changes' ref is gone.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_an_agents_work_comes_back_as_refs_of_its_own() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, work, at, seed) = with_agent(&root);
+        commit(&at, &root, "b.txt");
+        std::fs::write(at.join("a.txt"), "changed").unwrap();
+        std::fs::write(at.join("new.txt"), "new").unwrap();
+        std::fs::create_dir(at.join("target")).unwrap();
+        std::fs::write(at.join("target/built"), "built").unwrap();
+        std::fs::write(repo.join("mine.txt"), "mine").unwrap();
+        let state = |dir: &Path| {
+            (
+                git(dir, &root, &["status", "--porcelain", "--ignored"]),
+                git(dir, &root, &["for-each-ref", "refs/heads", "refs/work"]),
+                git(dir, &root, &["rev-parse", "HEAD"]),
+            )
+        };
+        let (mine, theirs) = (state(&repo), state(&at));
+        let prefix = saved_work::prefix_for(&repo, "p.1").unwrap();
+        assert_eq!(prefix, "refs/dot-agent-deck/substrate/p_1/");
+        let (refs, sent) = back(&repo, &work, &root, &prefix, &seed);
+        assert_eq!((refs, sent), (vec!["main".into(), "wip".into()], true));
+        let show = |what: &str| git(&repo, &root, &["show", &format!("{prefix}{what}")]);
+        assert_eq!(show("main:b.txt"), "b.txt");
+        assert_eq!(
+            (show("wip:a.txt"), show("wip:new.txt")),
+            ("changed".into(), "new".into())
+        );
+        assert_eq!(
+            git(
+                &repo,
+                &root,
+                &["ls-tree", "--name-only", &format!("{prefix}wip")]
+            ),
+            ".gitignore\na.txt\nb.txt\nnew.txt"
+        );
+        assert_eq!((state(&repo), state(&at)), (mine, theirs));
+        assert!(!repo.join(".git/FETCH_HEAD").exists());
+        assert_eq!(
+            std::fs::read_dir(&work).unwrap().count(),
+            1,
+            "nothing is left beside"
+        );
+
+        let (refs, sent) = back(&repo, &work, &root, &prefix, &seed);
+        assert_eq!((refs, sent), (vec!["main".into(), "wip".into()], false));
+
+        commit(&at, &root, "c.txt");
+        let (refs, sent) = back(&repo, &work, &root, &prefix, &seed);
+        assert_eq!((refs, sent), (vec!["main".into()], true));
+        assert_eq!(show("main:new.txt"), "new");
+        // The next agent in that pane keeps its work apart.
+        assert_eq!(
+            saved_work::prefix_for(&repo, "p.1").unwrap(),
+            "refs/dot-agent-deck/substrate/p_1-2/"
+        );
+    }
+
+    /// Scenario: The agent works on a branch named `wip`, then leaves every branch, then deletes a branch `x` and makes `x/y`. Each comes back under a name of its own, and the deck's ref for uncommitted changes never stands for the branch.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_branches_never_collide_with_the_decks_own_names() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, work, at, seed) = with_agent(&root);
+        let prefix = saved_work::prefix_for(&repo, "p").unwrap();
+        git(&at, &root, &["checkout", "-q", "-b", "wip"]);
+        commit(&at, &root, "b.txt");
+        git(&at, &root, &["branch", "x"]);
+        git(&at, &root, &["checkout", "-q", "--detach"]);
+        commit(&at, &root, "c.txt");
+        let (refs, _) = back(&repo, &work, &root, &prefix, &seed);
+        assert_eq!(refs, ["HEAD", "heads/wip", "main", "x"]);
+        git(&at, &root, &["branch", "-D", "-q", "x"]);
+        git(&at, &root, &["branch", "x/y"]);
+        git(&at, &root, &["checkout", "-q", "wip"]);
+        git(&at, &root, &["branch", "-D", "-q", "main"]);
+        let (refs, _) = back(&repo, &work, &root, &prefix, &seed);
+        assert_eq!(
+            refs,
+            ["HEAD", "heads/wip", "main", "x/y"],
+            "a deleted branch stays"
+        );
+    }
+
+    /// Scenario: The agent leaves a large file uncommitted, past the deck's limit: its commits still come back, and the answer says the uncommitted changes did not. Once the large file is committed, the return is refused and names the setting.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_uncommitted_changes_past_the_limit_do_not_hold_back_the_commits() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (_repo, work, at, seed) = with_agent(&root);
+        commit(&at, &root, "b.txt");
+        let mut x = 1u64;
+        let noise: Vec<u8> = std::iter::repeat_with(|| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 56) as u8
+        })
+        .take(200_000)
+        .collect();
+        std::fs::write(at.join("big"), noise).unwrap();
+        let have = [seed];
+        let (returned, bundle) = answer(&work, &root, &have, 100_000).unwrap();
+        assert!(returned.uncommitted_too_large && returned.uncommitted.is_none());
+        assert!(bundle.is_some());
+        commit(&at, &root, "c.txt");
+        let refused = answer(&work, &root, &have, 100_000).unwrap_err();
+        assert!(refused.contains("checkout.max_bundle"), "{refused}");
+    }
+
+    /// Scenario: An agent's host sends an answer that names a commit it does not send, a bundle holding a ref it did not announce, a branch name that climbs out of the agent's refs, or a commit git finds malformed. Each is refused, and the person's repository has no new ref.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_an_answer_that_lies_changes_no_ref() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, work, at, seed) = with_agent(&root);
+        let made = commit(&at, &root, "b.txt");
+        let have = [seed.clone()];
+        let before = git(&repo, &root, &["for-each-ref"]);
+        let prefix = saved_work::prefix_for(&repo, "p").unwrap();
+        let keep = |returned: &Returned, bundle: Option<&Path>| {
+            saved_work::keep(&repo, &prefix, returned, bundle, &have).unwrap_err()
+        };
+        let (honest, bundle) = answer(&work, &root, &have, DEFAULT_MAX_BUNDLE).unwrap();
+        let bundle = bundle.unwrap();
+
+        let why = keep(&honest, None);
+        assert!(why.contains("left out"), "{why}");
+        let mut other = honest.clone();
+        other.branches[0].name = "elsewhere".into();
+        let why = keep(&other, Some(&bundle));
+        assert!(why.contains("did not announce"), "{why}");
+        let mut wrong = honest.clone();
+        wrong.branches[0].commit = "--all".into();
+        let why = keep(&wrong, Some(&bundle));
+        assert!(why.contains("not a commit"), "{why}");
+        // In the deck's repository already, under a name that leaves it.
+        let mut climbs = Returned::default();
+        climbs.branches.push(ReturnedBranch {
+            name: "../../../heads/main".into(),
+            commit: seed.clone(),
+        });
+        keep(&climbs, None);
+
+        // A commit with no author, which git itself would not make.
+        let tree = git(&at, &root, &["rev-parse", "HEAD^{tree}"]);
+        let raw = root.join("raw");
+        std::fs::write(&raw, format!("tree {tree}\nparent {made}\n\nno author\n")).unwrap();
+        let bad = git(
+            &at,
+            &root,
+            &[
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                "--literally",
+                raw.to_str().unwrap(),
+            ],
+        );
+        git(&at, &root, &["update-ref", "refs/heads/main", &bad]);
+        let (returned, bundle) = answer(&work, &root, &have, DEFAULT_MAX_BUNDLE).unwrap();
+        let why = keep(&returned, bundle.as_deref());
+        assert!(why.contains("could not keep"), "{why}");
+        assert_eq!(git(&repo, &root, &["for-each-ref"]), before);
     }
 }

@@ -1,0 +1,143 @@
+//! PRD #2662 M5b: a close of an agent in Substrate brings its work back
+//! first. The TUI asks the deck for it in the background, so the screen stays
+//! live, and closes once it is there. When it does not come back, the close
+//! dialog opens again with what the stop would lose and `Stop anyway`; the
+//! desktop asks the same question with the same words (CLAUDE.md rule 22).
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use super::*;
+use crate::agent_pty::LinkView;
+use crate::daemon_client::{ClientError, GatedQuery};
+
+/// Longer than the deck's own wait for the work, so its answer arrives.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// The choice that stops the agent all the same, as both clients show it.
+pub const STOP_ANYWAY: &str = "Stop anyway";
+
+/// What the status line says meanwhile.
+pub const SAVING: &str = "Saving the agent's work before it closes…";
+
+/// What became of the closing agents' work, as the close dialog knows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ClosingWork {
+    /// Not asked for yet.
+    #[default]
+    Unasked,
+    /// All of it is in the deck's repository.
+    Saved,
+    /// What closing loses, one sentence per agent.
+    Lost(Vec<String>),
+}
+
+/// A close waiting for its agents' work.
+pub(super) struct SavingClose {
+    target: CloseTarget,
+    keep_worktree: bool,
+    rx: mpsc::Receiver<Vec<String>>,
+}
+
+/// Ask for the work of every agent in Substrate among `panes` before
+/// `target` closes; `false` when there is none, so the close goes ahead now.
+pub(super) fn save_first(
+    ui: &mut UiState,
+    snapshot: &AppState,
+    panes: &[String],
+    target: &CloseTarget,
+    keep_worktree: bool,
+) -> bool {
+    let agents: Vec<String> = panes
+        .iter()
+        .filter_map(|pane| snapshot.pane_placements.get(pane))
+        .filter(|(_, placement)| {
+            !placement.runs_in.is_local() && placement.link != LinkView::Failed
+        })
+        .map(|(agent, _)| agent.clone())
+        .collect();
+    let Some(link) = ui.substrate.link.clone().filter(|_| !agents.is_empty()) else {
+        return false;
+    };
+    let (tx, rx) = mpsc::channel();
+    link.runtime.spawn(async move {
+        let mut saving = tokio::task::JoinSet::new();
+        for agent in agents {
+            let client = link.client.clone();
+            saving.spawn(async move { lost_by(&client, &agent).await });
+        }
+        let _ = tx.send(saving.join_all().await.into_iter().flatten().collect());
+    });
+    ui.status_message = Some((SAVING.to_string(), std::time::Instant::now()));
+    ui.saving_close = Some(SavingClose {
+        target: target.clone(),
+        keep_worktree,
+        rx,
+    });
+    true
+}
+
+/// What closing `agent` now would lose. An error of the deck's is not an
+/// answer: the stop itself asks the deck again, and shows what it says.
+async fn lost_by(client: &crate::daemon_client::DaemonClient, agent: &str) -> Option<String> {
+    match tokio::time::timeout(SAVE_TIMEOUT, client.fetch_agent_work(agent, true)).await {
+        Ok(Ok(GatedQuery::Answered(work))) => work.lost,
+        Ok(Ok(GatedQuery::Unsupported)) | Ok(Err(ClientError::Server(_))) => None,
+        Ok(Err(other)) => Some(format!("the deck could not say what is saved: {other}")),
+        Err(_) => Some("the deck did not say in time whether the agent's work is saved".into()),
+    }
+}
+
+/// The close whose work came back, for [`dispatch_action`] to do; one whose
+/// work did not asks again instead. Waits while another dialog is open.
+pub(super) fn drain(ui: &mut UiState, snapshot: &AppState, tabs: &TabManager) -> Option<Action> {
+    if !matches!(ui.mode, UiMode::Normal | UiMode::PaneInput) {
+        return None;
+    }
+    let lost = match ui.saving_close.as_ref()?.rx.try_recv() {
+        Ok(lost) => lost,
+        Err(mpsc::TryRecvError::Empty) => {
+            // Kept on screen for as long as it goes on.
+            ui.status_message = Some((SAVING.to_string(), std::time::Instant::now()));
+            return None;
+        }
+        Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+    };
+    let closing = ui.saving_close.take()?;
+    ui.status_message = None;
+    let work = if lost.is_empty() {
+        ClosingWork::Saved
+    } else {
+        ClosingWork::Lost(lost)
+    };
+    let saved = work == ClosingWork::Saved;
+    let scope = resolve_close_plan(&closing.target, tabs, snapshot)
+        .map_or(CloseScope::Pane, |plan| plan.scope());
+    let prompt = CloseConfirmState {
+        work,
+        keep_worktree: closing.keep_worktree,
+        ..CloseConfirmState::default()
+    };
+    arm_close_confirmation(ui, prompt, closing.target, scope, ClosePreview::default());
+    saved.then_some(Action::ConfirmCloseSelected)
+}
+
+/// The dialog's lines on what the close loses, at most `width` wide.
+pub(super) fn lines(work: &ClosingWork, width: usize) -> Vec<String> {
+    let ClosingWork::Lost(lost) = work else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = lost
+        .iter()
+        .flat_map(|sentence| blocked_view::wrap(&capitalized(sentence), width))
+        .collect();
+    lines.push(String::new());
+    lines
+}
+
+fn capitalized(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+    chars.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), chars.as_str())
+    })
+}

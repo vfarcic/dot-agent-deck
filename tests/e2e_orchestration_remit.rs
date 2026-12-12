@@ -1263,6 +1263,7 @@ fn orchestration_remit_010_reattached_tab_rearms_from_the_latest_rearm() {
             .send_attach_request(&AttachRequest::StopAgent {
                 id,
                 keep_worktree: false,
+                discard_work: false,
             })
             .expect("stop an orchestration role");
         assert!(stopped.ok, "stop failed: {:?}", stopped.error);

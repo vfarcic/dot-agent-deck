@@ -110,6 +110,7 @@ const T_MODE_REPLY: u8 = 21;
 const T_INPUT_DISCARDED: u8 = 22;
 const T_NET_BLOCKED: u8 = 23;
 const T_NET_ALLOW: u8 = 24;
+const T_WORK: u8 = 25;
 
 /// The most of a logical connection's bytes one [`Sequenced::ConnData`]
 /// carries.
@@ -128,6 +129,11 @@ pub enum ConnKind {
     /// half-closes. Opened only for a `START` that says there is one, so a
     /// daemon that does not know the kind never meets it.
     BundleIn = 3,
+    /// PRD #2662 M5b: the host's answer to [`Frame::Work`]: one line of JSON
+    /// ([`Returned`]), then the bundle it announces, then its end. Opened
+    /// only for an ask, so a daemon that does not know the kind never meets
+    /// it.
+    BundleOut = 4,
 }
 
 impl ConnKind {
@@ -136,6 +142,7 @@ impl ConnKind {
             1 => Some(ConnKind::Hook),
             2 => Some(ConnKind::Attach),
             3 => Some(ConnKind::BundleIn),
+            4 => Some(ConnKind::BundleOut),
             _ => None,
         }
     }
@@ -196,6 +203,88 @@ pub enum Frame {
     /// frame gave, unless that one is newer ([`ListStamp`]). The host counts refusals against it; a host that does not
     /// know it drops it.
     NetAllow(NetAllow),
+    /// Daemon→host, optional (PRD #2662 M5b): send back the agent's work on
+    /// its project ([`WorkAsk`]), over a [`ConnKind::BundleOut`] connection.
+    /// Sent only to a host that checked the project out
+    /// ([`FEATURE_CHECKOUT`]). It may be lost with the link; the daemon asks
+    /// again.
+    Work(WorkAsk),
+}
+
+/// PRD #2662 M5b: the daemon's ask for the agent's work ([`Frame::Work`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkAsk {
+    /// Numbered by the daemon; the answer names it. A later ask replaces an
+    /// earlier one the host has not finished answering.
+    pub req: u32,
+    /// The commits the deck's repository has already: the one the checkout
+    /// was made from, and what earlier answers brought.
+    pub have: Vec<String>,
+    /// The largest bundle the deck takes, in bytes.
+    pub max: u64,
+}
+
+/// PRD #2662 M5b: what comes back, ahead of its bundle
+/// ([`ConnKind::BundleOut`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Returned {
+    /// The ask it answers.
+    pub req: u32,
+    /// Why nothing comes back; the rest is empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The commit of each of the project's local branches now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<ReturnedBranch>,
+    /// The commit checked out when no branch is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached: Option<String>,
+    /// The changes not committed yet, untracked files included, as a commit
+    /// on top of the one checked out; `None` when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<String>,
+    /// The uncommitted changes were left out: with them the bundle is past
+    /// [`WorkAsk::max`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted_too_large: bool,
+    /// The bytes of the bundle that follows, holding whatever the commits
+    /// above need beside [`WorkAsk::have`]; `None` when that is nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<u64>,
+}
+
+/// One of [`Returned::branches`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedBranch {
+    pub name: String,
+    pub commit: String,
+}
+
+/// The refs a [`Returned`]'s bundle names its commits by: each branch under
+/// [`BUNDLE_BRANCHES`].
+pub const BUNDLE_BRANCHES: &str = "refs/work/heads/";
+/// [`Returned::detached`], in the bundle.
+pub const BUNDLE_DETACHED: &str = "refs/work/detached";
+/// [`Returned::uncommitted`], in the bundle.
+pub const BUNDLE_UNCOMMITTED: &str = "refs/work/uncommitted";
+
+impl Returned {
+    /// Each commit that comes back, under the name the bundle has for it.
+    pub fn refs(&self) -> Vec<(String, &str)> {
+        let branches = self
+            .branches
+            .iter()
+            .map(|b| (format!("{BUNDLE_BRANCHES}{}", b.name), b.commit.as_str()));
+        let detached = self
+            .detached
+            .as_deref()
+            .map(|c| (BUNDLE_DETACHED.into(), c));
+        let uncommitted = self
+            .uncommitted
+            .as_deref()
+            .map(|c| (BUNDLE_UNCOMMITTED.into(), c));
+        branches.chain(detached).chain(uncommitted).collect()
+    }
 }
 
 /// PRD #2662 M5a: the host's table of refused names ([`Frame::NetBlocked`]).
@@ -511,7 +600,8 @@ pub struct Hello {
 }
 
 /// PRD #2662 M5b: the host checks out the project a `START` names
-/// ([`StartSpec::checkout`]) before it starts the agent.
+/// ([`StartSpec::checkout`]) before it starts the agent, and sends the
+/// agent's work on it back when asked ([`Frame::Work`]).
 pub const FEATURE_CHECKOUT: &str = "checkout";
 
 /// What this build's agent host does ([`Hello::features`]).
@@ -865,6 +955,7 @@ impl Frame {
             // them drops them, and the deck shows no blocked hosts.
             Frame::NetBlocked(table) => optional_json_frame(&mut out, T_NET_BLOCKED, table),
             Frame::NetAllow(allow) => optional_json_frame(&mut out, T_NET_ALLOW, allow),
+            Frame::Work(ask) => optional_json_frame(&mut out, T_WORK, ask),
         }
         out
     }
@@ -1009,6 +1100,7 @@ impl Frame {
             T_MODE_REPLY => Frame::ModeReply(json_body(ty, body)?),
             T_NET_BLOCKED => Frame::NetBlocked(json_body(ty, body)?),
             T_NET_ALLOW => Frame::NetAllow(json_body(ty, body)?),
+            T_WORK => Frame::Work(json_body(ty, body)?),
             unknown if flags & FLAG_OPTIONAL != 0 => {
                 tracing::debug!(
                     ty = unknown,

@@ -17,7 +17,8 @@ use crate::event::AgentType;
 use crate::focus_report::FocusReporter;
 use crate::hyperlink::{HyperlinkMap, Osc8Filter, Osc8Segment};
 use crate::pane::{
-    AgentSpawnOptions, BoundPane, PaneController, PaneDirection, PaneError, PaneInfo, RenameOutcome,
+    AgentSpawnOptions, BoundPane, CloseHow, PaneController, PaneDirection, PaneError, PaneInfo,
+    RenameOutcome,
 };
 use crate::terminal_modes::{
     ModeDirective, MouseEncoding, MouseModes, MouseProtocol, PrivateModeScanner,
@@ -2928,7 +2929,7 @@ impl EmbeddedPaneController {
     /// An empty match is reported as SUCCESS: the card is backed by nothing, so
     /// "close it" has already been achieved and the caller should drop the card
     /// rather than preserve an unclosable one.
-    fn stop_unattached_pane(&self, card: &BoundPane, keep_worktree: bool) -> Result<(), PaneError> {
+    fn stop_unattached_pane(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
         let pane_id = card.pane_id.as_str();
         // PRD #1666 part 2 (G-fix5, G-fix6): the card's agent is looked up only
         // on the daemon process it was attached on here, or else the one the
@@ -2992,7 +2993,7 @@ impl EmbeddedPaneController {
         match self.runtime.block_on(async move {
             tokio::time::timeout(
                 CTRL_W_STOP_TIMEOUT,
-                stop_for_close(&stop_client, &stop_id, keep_worktree),
+                stop_for_close(&stop_client, &stop_id, how),
             )
             .await
         }) {
@@ -3787,16 +3788,16 @@ impl StopClass {
 }
 
 /// Issue #1958: the `stop-agent` a Ctrl+W close sends — keeping the dispatched
-/// worktree when `keep_worktree` is set. Every stop of one close carries the
+/// worktree, and discarding unsaved work (PRD #2662 M5b), as `how` says. Every stop of one close carries the
 /// same flag, retries and replacement stops included: the daemon keeps the
 /// tree at the first stop that carries the keep, and a stop sent without it
 /// could remove the tree if it reached the daemon first.
-async fn stop_for_close(
-    client: &DaemonClient,
-    id: &str,
-    keep_worktree: bool,
-) -> Result<(), ClientError> {
-    if keep_worktree {
+async fn stop_for_close(client: &DaemonClient, id: &str, how: CloseHow) -> Result<(), ClientError> {
+    if how.discard_work {
+        client
+            .stop_agent_discarding_work(id, how.keep_worktree)
+            .await
+    } else if how.keep_worktree {
         client.stop_agent_keeping_worktree(id).await
     } else {
         client.stop_agent(id).await
@@ -3949,7 +3950,7 @@ async fn resolve_pane_slot_after_not_found(
     pane_id_env: &str,
     already_stopped: [String; 2],
     io_state: &AtomicU8,
-    keep_worktree: bool,
+    how: CloseHow,
 ) -> (String, StopOutcome) {
     resolve_pane_slot_within(
         CLOSE_SLOT_RESOLVE_TOTAL_BUDGET,
@@ -3957,7 +3958,7 @@ async fn resolve_pane_slot_after_not_found(
         pane_id_env,
         already_stopped,
         io_state,
-        keep_worktree,
+        how,
     )
     .await
 }
@@ -3971,7 +3972,7 @@ async fn resolve_pane_slot_within(
     pane_id_env: &str,
     already_stopped: [String; 2],
     io_state: &AtomicU8,
-    keep_worktree: bool,
+    how: CloseHow,
 ) -> (String, StopOutcome) {
     // Owned out here so the id survives the hard-deadline arm below, which
     // cancels the loop mid-round and therefore cannot return it.
@@ -3984,7 +3985,7 @@ async fn resolve_pane_slot_within(
             already_stopped,
             io_state,
             &mut last_tried,
-            keep_worktree,
+            how,
         ),
     )
     .await;
@@ -4004,7 +4005,7 @@ async fn resolve_pane_slot_within(
         // keep, so nothing says the daemon heard it — and a pane forgotten now
         // leaves the user no way to ask again. Retain the pane and report a
         // failure they can retry; the ordinary close keeps the behaviour above.
-        Err(_) if keep_worktree => {
+        Err(_) if how.keep_worktree => {
             tracing::warn!(
                 pane_id = %pane_id_env,
                 agent_id = %last_tried,
@@ -4050,7 +4051,7 @@ async fn chase_pane_slot_owner(
     already_stopped: [String; 2],
     io_state: &AtomicU8,
     last_tried: &mut String,
-    keep_worktree: bool,
+    how: CloseHow,
 ) -> StopOutcome {
     let mut already_stopped: Vec<String> = already_stopped.into();
     let started = tokio::time::Instant::now();
@@ -4109,11 +4110,9 @@ async fn chase_pane_slot_owner(
                 // Recorded before the stop is sent, so a deadline that cancels
                 // it mid-flight still names the agent it was for.
                 last_tried.clone_from(&id);
-                let stop = tokio::time::timeout(
-                    CTRL_W_STOP_TIMEOUT,
-                    stop_for_close(client, &id, keep_worktree),
-                )
-                .await;
+                let stop =
+                    tokio::time::timeout(CTRL_W_STOP_TIMEOUT, stop_for_close(client, &id, how))
+                        .await;
                 let class = classify_stop(stop, &id);
                 if let Some(outcome) = class.resolved() {
                     return outcome;
@@ -5482,23 +5481,21 @@ impl EmbeddedPaneController {
     /// one that lost its agent is dropped, and the card's own agent is stopped
     /// on its own process.
     ///
-    /// Issue #1958: `keep_worktree` rides on every stop the close sends.
-    fn close_card_with(&self, card: &BoundPane, keep_worktree: bool) -> Result<(), PaneError> {
+    /// Issue #1958: `how` rides on every stop the close sends.
+    fn close_card_with(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
         match self.local_pane_for(card) {
-            LocalPaneFor::Card => self.close_pane_with(&card.pane_id, keep_worktree),
+            LocalPaneFor::Card => self.close_pane_with(&card.pane_id, how),
             LocalPaneFor::Other if !self.drop_replaced_local_pane(card) => Err(PaneError::Refused(
                 crate::daemon_client::AGENT_GONE_AFTER_RESTART.to_string(),
             )),
-            LocalPaneFor::Other | LocalPaneFor::None => {
-                self.stop_unattached_pane(card, keep_worktree)
-            }
+            LocalPaneFor::Other | LocalPaneFor::None => self.stop_unattached_pane(card, how),
         }
     }
 
     /// The Ctrl+W close of `pane_id` — [`PaneController::close_pane`], and
-    /// with `keep_worktree` (issue #1958) every stop it sends asks the daemon
+    /// with `how.keep_worktree` (issue #1958) every stop it sends asks the daemon
     /// to keep the dispatched worktree.
-    fn close_pane_with(&self, pane_id: &str, keep_worktree: bool) -> Result<(), PaneError> {
+    fn close_pane_with(&self, pane_id: &str, how: CloseHow) -> Result<(), PaneError> {
         // Hold the registry lock across the whole close so a stop-agent
         // failure can leave the pane in place for the user to retry. The
         // backend teardown (blocking child reap or async stop-agent) is
@@ -5529,10 +5526,7 @@ impl EmbeddedPaneController {
                     // the pane id is the controller's own, with no card stamp.
                     // A card's close comes through `close_card` and carries
                     // the process the card was learned from.
-                    return self.stop_unattached_pane(
-                        &BoundPane::held_by_controller(pane_id),
-                        keep_worktree,
-                    );
+                    return self.stop_unattached_pane(&BoundPane::held_by_controller(pane_id), how);
                 }
             }
         };
@@ -5598,7 +5592,7 @@ impl EmbeddedPaneController {
             // Attempt 1: the id this pane was bound to when the close started.
             let first = tokio::time::timeout(
                 CTRL_W_STOP_TIMEOUT,
-                stop_for_close(&client, &initial_agent_id, keep_worktree),
+                stop_for_close(&client, &initial_agent_id, how),
             )
             .await;
             if let Some(outcome) = classify_stop(first, &initial_agent_id).resolved() {
@@ -5618,7 +5612,7 @@ impl EmbeddedPaneController {
             );
             let second = tokio::time::timeout(
                 CTRL_W_STOP_TIMEOUT,
-                stop_for_close(&client, &retry_id, keep_worktree),
+                stop_for_close(&client, &retry_id, how),
             )
             .await;
             if let Some(outcome) = classify_stop(second, &retry_id).resolved() {
@@ -5638,7 +5632,7 @@ impl EmbeddedPaneController {
                 &pane_id_env,
                 [initial_agent_id, retry_id],
                 &io_state,
-                keep_worktree,
+                how,
             )
             .await
         });
@@ -5894,11 +5888,21 @@ impl PaneController for EmbeddedPaneController {
 
     /// See [`EmbeddedPaneController::close_card_with`].
     fn close_card(&self, card: &BoundPane) -> Result<(), PaneError> {
-        self.close_card_with(card, false)
+        self.close_card_with(card, CloseHow::default())
+    }
+
+    fn close_card_how(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
+        self.close_card_with(card, how)
     }
 
     fn close_card_keeping_worktree(&self, card: &BoundPane) -> Result<(), PaneError> {
-        self.close_card_with(card, true)
+        self.close_card_with(
+            card,
+            CloseHow {
+                keep_worktree: true,
+                ..CloseHow::default()
+            },
+        )
     }
 
     /// PRD #1666 part 2 (G-fix7): focus the local pane behind `card` only when
@@ -5965,12 +5969,23 @@ impl PaneController for EmbeddedPaneController {
     }
 
     fn close_pane(&self, pane_id: &str) -> Result<(), PaneError> {
-        self.close_pane_with(pane_id, false)
+        self.close_pane_with(pane_id, CloseHow::default())
+    }
+
+    fn close_pane_how(&self, pane_id: &str, how: CloseHow) -> Result<(), PaneError> {
+        self.close_pane_with(pane_id, how)
     }
 
     fn close_pane_keeping_worktree(&self, pane_id: &str) -> Result<(), PaneError> {
-        self.close_pane_with(pane_id, true)
+        self.close_pane_with(
+            pane_id,
+            CloseHow {
+                keep_worktree: true,
+                ..CloseHow::default()
+            },
+        )
     }
+
     fn list_panes(&self) -> Result<Vec<PaneInfo>, PaneError> {
         let panes = self.panes.lock().unwrap();
         let mut list: Vec<(u64, PaneInfo)> = panes
@@ -9808,7 +9823,10 @@ mod keep_close_deadline_tests {
                     "pane",
                     ["agent-0".to_string(), "agent-1".to_string()],
                     &io_state,
-                    keep,
+                    CloseHow {
+                        keep_worktree: keep,
+                        ..CloseHow::default()
+                    },
                 ),
             )
             .await

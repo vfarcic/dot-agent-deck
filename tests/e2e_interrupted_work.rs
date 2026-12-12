@@ -1008,6 +1008,7 @@ fn interrupted_006_a_report_for_a_gone_caller_is_listed_without_a_restart() {
         &dot_agent_deck::daemon_protocol::AttachRequest::StopAgent {
             id: caller.agent.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .expect("stop the dispatcher pane");

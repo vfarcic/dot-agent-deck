@@ -5212,6 +5212,15 @@ pub struct PlacementView {
     /// `blocked` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_note: Option<String>,
+    /// PRD #2662 M5b: when the newest of the agent's work that is in the
+    /// deck's repository was asked for (Unix seconds); `None` for an agent
+    /// with no project, and until any came back. Additive, as `blocked` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_saved_at: Option<u64>,
+    /// PRD #2662 M5b: why the latest return of its work failed; `None` once
+    /// one succeeds. Additive, as `blocked` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_error: Option<String>,
 }
 
 /// PRD #2662 M5a (audit A12-1, A12-2): the card's words while the deck
@@ -5226,6 +5235,14 @@ pub struct BlockedView {
     pub host: String,
     pub count: u32,
     pub last: u64,
+}
+
+/// [`PlacementView::work_line`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkLine {
+    pub text: String,
+    /// Its latest work is not saved, which needs the person.
+    pub failed: bool,
 }
 
 impl PlacementView {
@@ -5252,6 +5269,34 @@ impl PlacementView {
         }
     }
 
+    /// PRD #2662 M5b: the card's line on the agent's work, as both clients
+    /// show it at `now` (Unix seconds): `Work saved 2m ago`, or while its
+    /// latest return failed `Work not saved since 14:02: <why>`. `None` for an
+    /// agent with no project, and until its first work came back.
+    pub fn work_line(&self, now: u64) -> Option<WorkLine> {
+        use crate::substrate::saved_work::{ago, clock};
+        if let Some(why) = &self.work_error {
+            let since = self
+                .work_saved_at
+                .map(|at| format!(" since {}", clock(at)))
+                .unwrap_or_default();
+            return Some(WorkLine {
+                text: format!("Work not saved{since}: {why}"),
+                failed: true,
+            });
+        }
+        let at = self.work_saved_at?;
+        let when = if now.saturating_sub(at) < 60 {
+            "just now".to_string()
+        } else {
+            ago(at, now)
+        };
+        Some(WorkLine {
+            text: format!("Work saved {when}"),
+            failed: false,
+        })
+    }
+
     /// A Substrate agent the deck has not reached yet — what a client shows
     /// between its start and the daemon's first placement notice.
     pub fn starting_in_substrate() -> Self {
@@ -5263,6 +5308,8 @@ impl PlacementView {
             wake_error: None,
             blocked: None,
             network_note: None,
+            work_saved_at: None,
+            work_error: None,
         }
     }
 
@@ -20803,6 +20850,17 @@ impl AgentPtyRegistry {
         let _ = (pane_id, agent_id);
     }
 
+    /// PRD #2662 M5b: agent `id`'s turn ended, so the work of one in
+    /// Substrate comes back to the deck's repository, in the background.
+    pub fn bring_work_back(&self, id: &str) {
+        #[cfg(unix)]
+        if let Some(launch) = self.remote_launch_of(id) {
+            launch.work_turn_ended();
+        }
+        #[cfg(not(unix))]
+        let _ = id;
+    }
+
     /// PRD #2662 M4: the agent host agent `id` runs on, if it runs on one.
     #[cfg(unix)]
     pub fn remote_launch_of(
@@ -22164,7 +22222,9 @@ impl AgentPtyRegistry {
             // put in force, as they stand now.
             let launch = weak.upgrade();
             let blocked = launch.as_ref().and_then(|launch| launch.blocked());
-            let network_note = launch.and_then(|launch| launch.network_note());
+            let network_note = launch.as_ref().and_then(|launch| launch.network_note());
+            // PRD #2662 M5b: and what came back of its work.
+            let work = launch.and_then(|launch| launch.work()).unwrap_or_default();
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
@@ -22173,6 +22233,8 @@ impl AgentPtyRegistry {
                     wake_error,
                     blocked,
                     network_note,
+                    work_saved_at: work.saved_at,
+                    work_error: work.error,
                     ..base.clone()
                 },
             }));
@@ -43800,6 +43862,47 @@ mod sleep_view_tests {
     struct OlderPlacementView {
         runs_in: crate::daemon_protocol::RunsIn,
         link: OlderLinkView,
+    }
+
+    /// Scenario: A Substrate agent's card line says how long ago its work was saved, and, while its latest return failed, since when it is not saved and why. An agent with no project has no such line. The two fields travel only when set, and a reader predating them ignores them.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_the_cards_line_says_what_became_of_the_work() {
+        let now = 1_000_000;
+        let placement = |work_saved_at, work_error: Option<&str>| PlacementView {
+            work_saved_at,
+            work_error: work_error.map(str::to_string),
+            ..PlacementView::starting_in_substrate()
+        };
+        let line = |view: &PlacementView| view.work_line(now).map(|l| (l.text, l.failed));
+        assert_eq!(line(&placement(None, None)), None);
+        assert_eq!(
+            line(&placement(Some(now - 59), None)),
+            Some(("Work saved just now".into(), false))
+        );
+        assert_eq!(
+            line(&placement(Some(now - 120), None)),
+            Some(("Work saved 2m ago".into(), false))
+        );
+        assert_eq!(
+            line(&placement(None, Some("it is late"))),
+            Some(("Work not saved: it is late".into(), true))
+        );
+        let failed = placement(Some(now), Some("it is late"));
+        let since = crate::substrate::saved_work::clock(now);
+        assert_eq!(
+            line(&failed),
+            Some((format!("Work not saved since {since}: it is late"), true))
+        );
+
+        let encoded = serde_json::to_value(&failed).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PlacementView>(encoded.clone()).unwrap(),
+            failed
+        );
+        serde_json::from_value::<OlderPlacementView>(encoded).unwrap();
+        let unset = serde_json::to_value(placement(None, None)).unwrap();
+        assert!(unset.get("work_saved_at").is_none() && unset.get("work_error").is_none());
     }
 
     /// Scenario: Encode a Substrate placement for each of the three sleep states, read it back as this build and as a client predating them, and render its badge and its ended-role mark. The new states travel as `asleep`, `waking` and `wake-failed`, an older client reads them as an unknown state and a plain `Substrate` badge, the badge says `asleep`, `waking` or `wake failed`, a wake error rides along only when there is one, and an ended role keeps no sleep word.

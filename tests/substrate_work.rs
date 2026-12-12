@@ -27,7 +27,23 @@ impl HostProcess {
     fn start() -> Self {
         let dir = common::harness_tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        let child = Self::spawn(&root);
+        let host = Self { child, dir, root };
+        host.listening();
+        host
+    }
+
+    /// This host dies, and another starts in its place.
+    fn replace(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        let _ = std::fs::remove_file(self.root.join("l.sock"));
+        self.child = Self::spawn(&self.root);
+        self.listening();
+    }
+
+    fn spawn(root: &Path) -> std::process::Child {
+        Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
             .arg("agent-host")
             .arg("--listen")
             .arg(format!("unix:{}", root.join("l.sock").display()))
@@ -44,14 +60,15 @@ impl HostProcess {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .unwrap();
-        let host = Self { child, dir, root };
+            .unwrap()
+    }
+
+    fn listening(&self) {
         let by = Instant::now() + Duration::from_secs(20);
-        while std::os::unix::net::UnixStream::connect(host.root.join("l.sock")).is_err() {
+        while std::os::unix::net::UnixStream::connect(self.root.join("l.sock")).is_err() {
             assert!(Instant::now() < by, "the host never listened");
             std::thread::sleep(Duration::from_millis(20));
         }
-        host
     }
 
     fn launch(&self, plan: CheckoutPlan) -> RemoteLaunch {
@@ -279,4 +296,116 @@ fn work_001_what_is_typed_during_the_checkout_reaches_the_agent() {
     let mut seen = String::new();
     read_until(&mut *pty.reader, &mut seen, "got-hello-42");
     pty.child.kill().unwrap();
+}
+
+/// The content of `file` at `what` in `repo`.
+fn show(repo: &Path, what: &str, file: &str) -> String {
+    git(repo, &["show", &format!("{what}:{file}")])
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+const COMMIT: &str = "git add -A && git commit -q -m made";
+
+/// Scenario: An agent commits a large file and leaves another uncommitted. The deck asks for its work while the agent runs, twice at once: both are in the person's repository when the calls return, and the view says when. With the host stopped, the next ask fails within its limit, the view says why, and the time of the last success stays.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_the_deck_brings_the_agents_work_back_over_the_link() {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let launch = host.launch(planned(&repo));
+    assert!(launch.work().unwrap().saved_at.is_none());
+    let mut pty = launch
+        .start(start(&format!(
+            "cat noise noise | tr a-y b-z > more; {COMMIT}; echo left > left.txt; echo ready-$((40+2)); sleep 60"
+        )))
+        .unwrap();
+    read_until(&mut *pty.reader, &mut String::new(), "ready-42");
+    let rt = runtime();
+    let limit = Duration::from_secs(60);
+    let (one, two) =
+        rt.block_on(async { tokio::join!(launch.save_work(limit), launch.save_work(limit)) });
+    assert_eq!((one, two), (Ok(()), Ok(())));
+    let view = launch.work().unwrap();
+    let prefix = view.prefix.clone().unwrap();
+    assert_eq!(prefix, "refs/dot-agent-deck/substrate/p-work/");
+    assert_eq!(show(&repo, &format!("{prefix}wip"), "left.txt"), "left");
+    let size = git(
+        &repo,
+        &["cat-file", "-s", &format!("{prefix}feature/x:more")],
+    );
+    assert_eq!(size, (2u64 << 20).to_string());
+    assert_eq!(view.refs.len(), 2, "{view:?}");
+    assert!(view.error.is_none() && view.saved_at.is_some(), "{view:?}");
+
+    // SAFETY: `kill(2)` on the host this test started and has not reaped.
+    unsafe { libc::kill(host.child.id() as libc::pid_t, libc::SIGSTOP) };
+    let asked = Instant::now();
+    let failed = rt.block_on(launch.save_work(Duration::from_secs(1)));
+    // SAFETY: as above.
+    unsafe { libc::kill(host.child.id() as libc::pid_t, libc::SIGCONT) };
+    assert!(asked.elapsed() < Duration::from_secs(10));
+    assert!(failed.unwrap_err().contains("within 1 seconds"));
+    assert_eq!(launch.work().unwrap().saved_at, view.saved_at);
+    pty.child.kill().unwrap();
+}
+
+/// Scenario: An agent commits and exits by itself, without the deck having asked for anything. Its work is in the person's repository by the time its pane ends.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_an_agent_that_exits_leaves_its_work_behind() {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let launch = host.launch(planned(&repo));
+    let mut pty = launch
+        .start(start(&format!("echo last > last.txt; {COMMIT}")))
+        .unwrap();
+    let mut seen = String::new();
+    pty.reader.read_to_string(&mut seen).unwrap();
+    assert!(pty.child.wait().unwrap().success(), "{seen}");
+    let at = "refs/dot-agent-deck/substrate/p-work/feature/x";
+    assert_eq!(show(&repo, at, "last.txt"), "last", "{seen}");
+}
+
+/// Scenario: The agent deletes its project's repository. The next return fails and says so; nothing it returned before is lost, and once the host is gone the pane's last line says up to when the work was kept and where.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_a_failed_return_keeps_what_came_back_before() {
+    let mut host = HostProcess::start();
+    let repo = project(&host.root);
+    let launch = host.launch(planned(&repo));
+    let mut pty = launch
+        .start(start(&format!(
+            "echo one > one.txt; {COMMIT}; echo ready-$((40+2)); read go; rm -rf .git; echo gone-$((40+2)); sleep 60"
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut *pty.reader, &mut seen, "ready-42");
+    let rt = runtime();
+    let limit = Duration::from_secs(60);
+    rt.block_on(launch.save_work(limit)).unwrap();
+    let saved = launch.work().unwrap();
+    pty.writer.write_all(b"go\r").unwrap();
+    read_until(&mut *pty.reader, &mut seen, "gone-42");
+    let why = rt.block_on(launch.save_work(limit)).unwrap_err();
+    assert!(why.contains("no longer a git repository"), "{why}");
+    let now = launch.work().unwrap();
+    assert_eq!((now.saved_at, &now.refs), (saved.saved_at, &saved.refs));
+    assert_eq!(now.error.as_deref(), Some(why.as_str()));
+    let at = "refs/dot-agent-deck/substrate/p-work/feature/x";
+    assert_eq!(show(&repo, at, "one.txt"), "one");
+
+    host.replace();
+    let mut rest = String::new();
+    pty.reader.read_to_string(&mut rest).unwrap();
+    assert!(
+        rest.contains("its work up to ") && rest.contains("refs/dot-agent-deck/substrate/p-work/"),
+        "{rest:?}"
+    );
 }

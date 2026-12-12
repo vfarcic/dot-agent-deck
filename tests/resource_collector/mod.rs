@@ -389,6 +389,7 @@ pub fn close(deck: &TuiDeck, agent: &AgentRecord) {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .unwrap();

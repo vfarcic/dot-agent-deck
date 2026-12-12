@@ -31,6 +31,7 @@ pub mod egress;
 pub mod kube;
 pub mod placement;
 pub mod router;
+pub mod saved_work;
 pub mod settings;
 pub mod sleep;
 #[cfg(unix)]

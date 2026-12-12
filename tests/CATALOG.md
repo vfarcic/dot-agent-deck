@@ -22024,6 +22024,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** an actor cloning through Substrate's gateway (`substrate/kind/004`), or a private repository on a real git host.
 - **Platform coverage:** mac+linux; the plan's tests also on windows; the L2 test on linux.
 
+##### substrate/work/002 — The work of an agent in Substrate comes back to the deck's repository after its turn.
+- **Layer:** fast unit (`src/agent_host/repo.rs` with `src/substrate/saved_work.rs`, `src/agent_pty.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+- **Agent:** none; shell scripts and local git repositories, with no credential.
+- **Asserts:** the agent's branches, its detached commit and its uncommitted files (as a commit of their own) land under `refs/dot-agent-deck/substrate/<pane>/`, whatever its branches are called, and the person's branches, index, files and status do not change; a second return sends only what is new; an answer naming a commit its bundle does not hold changes no ref; uncommitted files past `checkout.max_bundle` do not hold back the commits; a failed return says why, keeps what came back before and the time of it; an agent that exits by itself leaves its last commit behind; and once the host is gone the pane's last line says up to when the work was kept and where. With the daemon: the end of a turn is enough for it, the agent's placement carries `work_saved_at`, and `fetch-agent-work` answers the refs. The card's line words are pinned, and a reader predating the two fields ignores them.
+- **Does not assert:** an agent crashing in a real actor (`substrate/kind/004`), or a real agent's commits (`substrate/live/004`).
+- **Platform coverage:** mac+linux; the L2 test on linux.
+
+##### substrate/work/003 — A close that would lose an agent's work asks first.
+- **Layer:** L2 PTY (`tests/e2e_substrate_work.rs`), the TUI on the direct host stand-in.
+- **Agent:** none; a shell script.
+- **Asserts:** the card reads `Work saved …` after a turn and `Work not saved since …` once its checkout broke; `dot-agent-deck close` without `--force` refuses with `unsaved-work` and stops nothing; Ctrl+W and Close bring the dialog back with what the close loses and `Stop anyway`; Cancel keeps the agent; `Stop anyway` stops it, and the work saved before is still in the repository.
+- **Does not assert:** the desktop's dialog (`desktop/src/components/ConfirmDialog.test.tsx`).
+- **Platform coverage:** linux.
+
 #### substrate/live
 
 ##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.

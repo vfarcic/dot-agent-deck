@@ -159,13 +159,16 @@ pub(super) fn start(host: &Arc<Host>, spec: StartSpec) {
                 )))
             }
         };
+        if made.is_ok() {
+            host.returns.checked_out(&spec);
+        }
         // Spawning forks and may block: off the executor.
         let _ = tokio::task::spawn_blocking(move || host.agent.prepared(&host, spec, made)).await;
     });
 }
 
 /// Resolve once the preparation is told to stop.
-async fn told(mut stopped: watch::Receiver<bool>) {
+pub(super) async fn told(mut stopped: watch::Receiver<bool>) {
     if stopped.wait_for(|stop| *stop).await.is_err() {
         std::future::pending::<()>().await;
     }

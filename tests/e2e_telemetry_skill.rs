@@ -93,6 +93,7 @@ fn telemetry_otlp_048_a_skill_call_names_a_defined_skill_only() {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .unwrap();

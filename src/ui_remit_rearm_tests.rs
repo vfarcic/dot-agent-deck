@@ -427,7 +427,13 @@ fn remit_018_closing_a_tab_forgets_its_per_tab_state() {
     );
 
     let state: SharedState = Arc::new(RwLock::new(AppState::default()));
-    close_tab_by_index(deck.tab_index, &mut deck.ui, &state, &mut deck.tabs, false);
+    close_tab_by_index(
+        deck.tab_index,
+        &mut deck.ui,
+        &state,
+        &mut deck.tabs,
+        crate::pane::CloseHow::default(),
+    );
     assert!(
         !deck
             .tabs

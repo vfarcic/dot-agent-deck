@@ -10,6 +10,7 @@ use super::*;
 use crate::agent_pty::BlockedView;
 use crate::daemon_client::{ClientError, GatedQuery};
 use crate::daemon_protocol::AllowScope;
+pub use crate::substrate::saved_work::ago;
 
 /// How long an allow may take: the daemon rewrites the agent's policy in the
 /// cluster, and for the deck every running agent's.
@@ -232,20 +233,9 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     });
 }
 
-/// How long ago `last` (Unix seconds) was, in a few characters.
-pub fn ago(last: u64, now: u64) -> String {
-    let secs = now.saturating_sub(last);
-    match secs {
-        0..=59 => format!("{secs}s ago"),
-        60..=3599 => format!("{}m ago", secs / 60),
-        3600..=86_399 => format!("{}h ago", secs / 3600),
-        _ => format!("{}d ago", secs / 86_400),
-    }
-}
-
 /// `text` in lines of at most `width` characters, broken between words (a
 /// longer word gets a line of its own).
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -399,6 +389,8 @@ mod tests {
                     .collect(),
             ),
             network_note: None,
+            work_saved_at: None,
+            work_error: None,
         }
     }
 

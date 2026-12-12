@@ -240,6 +240,7 @@ fn launch(receiver: &Receiver) -> TuiDeck {
         &AttachRequest::StopAgent {
             id: boot.id,
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .unwrap();

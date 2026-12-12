@@ -384,6 +384,7 @@ fn forced_note(t: &CloseTarget) -> Option<String> {
             CloseRefusalReason::StrandsOrchestration => {
                 "one role of a live orchestration".to_string()
             }
+            CloseRefusalReason::UnsavedWork => "its last work was not saved".to_string(),
             other => other.code().to_string(),
         })
         .collect();

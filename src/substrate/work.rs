@@ -364,13 +364,16 @@ fn bundle_of(
     }
 }
 
-/// `bytes` in whole MiB, rounded up.
-fn mib(bytes: u64) -> String {
+/// `bytes` in whole MiB, rounded up; a size below one is given in bytes.
+pub(crate) fn mib(bytes: u64) -> String {
+    if bytes < 1 << 20 {
+        return format!("{bytes} bytes");
+    }
     format!("{} MiB", bytes.div_ceil(1 << 20))
 }
 
 /// How one git command ended.
-enum Ran {
+pub(super) enum Ran {
     Done {
         ok: bool,
         bytes: u64,
@@ -387,9 +390,10 @@ enum Ran {
 /// The pipes are read on threads of their own and the child is reaped only
 /// after both are at their end or its group was killed, so the group's id is
 /// this command's whenever it is signalled.
-fn run(
+pub(super) fn run_git(
     dir: &Path,
     args: &[&str],
+    stdin: std::process::Stdio,
     out: &mut (dyn std::io::Write + Send),
     max: u64,
     limit: Duration,
@@ -397,14 +401,19 @@ fn run(
     use std::io::Read as _;
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let shown = args.first().copied().unwrap_or_default();
+    // The command, past the settings it is given.
+    let mut named = args.iter();
+    let mut shown = named.next().copied().unwrap_or_default();
+    while shown == "-c" {
+        shown = named.nth(1).copied().unwrap_or_default();
+    }
     let mut command = crate::git_env::git_at(dir);
     command
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -488,6 +497,17 @@ fn run(
     })
 }
 
+/// [`run_git`] with nothing on its stdin.
+fn run(
+    dir: &Path,
+    args: &[&str],
+    out: &mut (dyn std::io::Write + Send),
+    max: u64,
+    limit: Duration,
+) -> Result<Ran, String> {
+    run_git(dir, args, std::process::Stdio::null(), out, max, limit)
+}
+
 /// Stop `child` and, on Unix, the process group it leads. It is not reaped
 /// yet, so its id still names that group.
 fn stop(child: &mut std::process::Child) {
@@ -502,7 +522,7 @@ fn stop(child: &mut std::process::Child) {
 
 /// What git printed for a question about the repository; `None` when it
 /// answered with a failure (no such thing, or not a repository).
-fn read(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
+pub(super) fn read(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
     let mut out = Vec::new();
     match run(dir, args, &mut out, 4 << 20, READ_LIMIT)? {
         Ran::Done { ok: true, .. } => Ok(Some(String::from_utf8_lossy(&out).trim().to_string())),

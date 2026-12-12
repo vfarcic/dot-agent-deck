@@ -67,6 +67,10 @@ pub enum RefusalReason {
     /// `--pane` names one role of a live orchestration, which would strand the
     /// rest of it. Forceable.
     StrandsOrchestration,
+    /// PRD #2662 M5b: the target's agent runs in Substrate and its last work
+    /// did not come back to the deck's repository, so stopping it would lose
+    /// that work. Forceable.
+    UnsavedWork,
     /// The caller presented a pane claim whose token does not attest it. Never
     /// forceable.
     NotAttested,
@@ -106,7 +110,10 @@ impl RefusalReason {
     pub fn forceable(self) -> bool {
         matches!(
             self,
-            RefusalReason::NotReported | RefusalReason::Busy | RefusalReason::StrandsOrchestration
+            RefusalReason::NotReported
+                | RefusalReason::Busy
+                | RefusalReason::StrandsOrchestration
+                | RefusalReason::UnsavedWork
         )
     }
 
@@ -116,6 +123,7 @@ impl RefusalReason {
             RefusalReason::NotReported => "not-reported",
             RefusalReason::Busy => "busy",
             RefusalReason::StrandsOrchestration => "strands-orchestration",
+            RefusalReason::UnsavedWork => "unsaved-work",
             RefusalReason::NotAttested => "not-attested",
             RefusalReason::Superseded => "superseded",
             RefusalReason::NotYourUnit => "not-your-unit",
@@ -1454,7 +1462,7 @@ mod tests {
     #[test]
     fn only_the_three_target_state_refusals_are_forceable() {
         use RefusalReason::*;
-        for r in [NotReported, Busy, StrandsOrchestration] {
+        for r in [NotReported, Busy, StrandsOrchestration, UnsavedWork] {
             assert!(r.forceable(), "{r:?}");
         }
         for r in [

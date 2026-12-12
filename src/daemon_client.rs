@@ -6026,6 +6026,65 @@ impl DaemonClient {
         }
     }
 
+    /// PRD #2662 M5b: where agent `id`'s work is kept (`id` may name its
+    /// pane), with `fetch` brought back first. **Withheld unless the daemon
+    /// advertises [`crate::daemon_protocol::CAP_SUBSTRATE_WORK`].**
+    pub async fn fetch_agent_work(
+        &self,
+        id: &str,
+        fetch: bool,
+    ) -> Result<GatedQuery<crate::daemon_protocol::AgentWork>, ClientError> {
+        let req = AttachRequest::FetchAgentWork {
+            id: id.to_string(),
+            fetch,
+        };
+        match self
+            .substrate_request_gated(
+                &req,
+                "fetch-agent-work",
+                crate::daemon_protocol::CAP_SUBSTRATE_WORK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => resp
+                .agent_work
+                .map(GatedQuery::Answered)
+                .ok_or_else(|| ClientError::Malformed("the daemon answered no work".into())),
+        }
+    }
+
+    /// PRD #2662 M5b: [`Self::stop_agent`], losing the work that did not come
+    /// back, which the person was told ([`crate::daemon_protocol::unsaved_work_in`]).
+    /// `keep_worktree` as [`Self::stop_agent_keeping_worktree`]. The daemon
+    /// must advertise [`crate::daemon_protocol::CAP_SUBSTRATE_WORK`], read on
+    /// the connection that carries the stop.
+    pub async fn stop_agent_discarding_work(
+        &self,
+        id: &str,
+        keep_worktree: bool,
+    ) -> Result<(), ClientError> {
+        let req = AttachRequest::StopAgent {
+            id: id.to_string(),
+            keep_worktree,
+            discard_work: true,
+        };
+        match self
+            .substrate_request_gated(
+                &req,
+                "stop-agent",
+                crate::daemon_protocol::CAP_SUBSTRATE_WORK,
+            )
+            .await?
+        {
+            GatedQuery::Answered(_) => Ok(()),
+            GatedQuery::Unsupported => Err(ClientError::Server(
+                "this daemon cannot stop an agent whose work it did not save; nothing was stopped"
+                    .into(),
+            )),
+        }
+    }
+
     /// PRD #2662: run the Substrate connection check on the daemon's
     /// machine. **Withheld unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`].**
@@ -6062,6 +6121,7 @@ impl DaemonClient {
             &AttachRequest::StopAgent {
                 id: id.to_string(),
                 keep_worktree: false,
+                discard_work: false,
             },
         )
         .await?;
@@ -6096,6 +6156,7 @@ impl DaemonClient {
             &AttachRequest::StopAgent {
                 id: id.to_string(),
                 keep_worktree: true,
+                discard_work: false,
             },
         )
         .await?;

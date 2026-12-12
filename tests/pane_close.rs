@@ -256,7 +256,9 @@ async fn handle_connection(
             // tears down the pane and drops its stream task.
             while read_frame(&mut stream).await.ok().flatten().is_some() {}
         }
-        AttachRequest::StopAgent { id, keep_worktree } => {
+        AttachRequest::StopAgent {
+            id, keep_worktree, ..
+        } => {
             stop_requests
                 .lock()
                 .unwrap()

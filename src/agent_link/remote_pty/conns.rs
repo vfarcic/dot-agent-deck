@@ -206,6 +206,9 @@ impl Core {
         if kind == ConnKind::BundleIn {
             return self.send_bundle(conn, generation);
         }
+        if kind == ConnKind::BundleOut {
+            return self.take_returned(conn);
+        }
         let refuse = |why: &str| {
             tracing::warn!(
                 conn,
@@ -259,7 +262,9 @@ impl Core {
                 );
                 Local::Attach(ours)
             }
-            ConnKind::BundleIn => return refuse("the project is not sent to a command"),
+            ConnKind::BundleIn | ConnKind::BundleOut => {
+                return refuse("a project is not moved by a command");
+            }
         };
         let (tx, rx) = mpsc::channel(CONN_QUEUE);
         let handle = Arc::new(ConnHandle::default());

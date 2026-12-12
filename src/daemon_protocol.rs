@@ -1472,6 +1472,60 @@ pub const CAP_VIEWER_SHOWN: &str = "viewer-shown";
 /// beside [`CAP_SUBSTRATE_AGENTS`].
 pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
 
+/// Capability string for PRD #2662 M5b's work: the daemon brings back the
+/// work of an agent in Substrate, fills
+/// [`crate::agent_pty::PlacementView::work_saved_at`], answers
+/// [`AttachRequest::FetchAgentWork`] and reads `StopAgent.discard_work`. A
+/// client sends either only to a daemon whose `Hello` named this, so no
+/// [`PROTOCOL_VERSION`] bump. Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
+pub const CAP_SUBSTRATE_WORK: &str = "substrate-work";
+
+/// PRD #2662 M5b: how a stop refused because the agent's last work did not
+/// come back starts ([`AttachRequest::StopAgent`]); the sentence after it
+/// says what the stop would lose. A client that knows it asks whether to stop
+/// anyway ([`unsaved_work_in`]); an older one shows the whole text.
+pub const STOP_ERR_UNSAVED_WORK: &str = "unsaved-work: ";
+
+/// What a stop refused with [`STOP_ERR_UNSAVED_WORK`] would lose; `None` for
+/// any other error.
+pub fn unsaved_work_in(error: &str) -> Option<&str> {
+    error
+        .split_once(STOP_ERR_UNSAVED_WORK)
+        .map(|(_, lost)| lost)
+}
+
+/// PRD #2662 M5b: [`AttachRequest::FetchAgentWork`]'s answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentWork {
+    /// The repository on the deck's machine the work is kept in.
+    pub repo: String,
+    /// What each ref of the agent's starts with; `None` until any of its
+    /// work came back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// The refs, the agent's branches and what it had not committed.
+    #[serde(default)]
+    pub refs: Vec<AgentWorkRef>,
+    /// When the newest of it was asked for, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<u64>,
+    /// Why the latest return failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What stopping the agent now would lose, as a sentence; `None` when
+    /// that is nothing the deck knows of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<String>,
+}
+
+/// One ref of [`AgentWork`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentWorkRef {
+    /// Its full name.
+    pub name: String,
+    pub commit: String,
+}
+
 /// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
 /// for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1802,6 +1856,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_SUBSTRATE_ROLE_PLACEMENT,
     CAP_VIEWER_SHOWN,
     CAP_SUBSTRATE_NETWORK,
+    CAP_SUBSTRATE_WORK,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -2932,6 +2987,17 @@ pub enum AttachRequest {
         /// `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_worktree: bool,
+        /// PRD #2662 M5b: stop the agent although its last work did not come
+        /// back, which the person was told. Without it, the stop of an agent
+        /// in Substrate waits for its work to come back (at most 30 seconds)
+        /// and is refused with [`STOP_ERR_UNSAVED_WORK`] when it does not.
+        ///
+        /// **Withheld unless the daemon advertises [`CAP_SUBSTRATE_WORK`]**:
+        /// the refusal it answers comes from no other daemon. No
+        /// [`PROTOCOL_VERSION`] bump: an additive optional field, omitted
+        /// when `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discard_work: bool,
     },
     /// PRD #1589: close dispatched units, one agent, or one orchestration
     /// instance — the `dot-agent-deck close` verb.
@@ -4220,6 +4286,17 @@ pub enum AttachRequest {
         id: Option<String>,
         host: String,
         scope: AllowScope,
+    },
+    /// PRD #2662 M5b: where the work of agent `id` (an agent id or a pane id)
+    /// is kept, on [`AttachResponse::agent_work`]. With `fetch`, bring it back
+    /// first, waking the agent if it sleeps; a return that fails is in the
+    /// answer's `error`, beside what was kept before. A person's read: an
+    /// agent caller is refused by PRD #1886's gate. **Withheld unless the
+    /// daemon advertises [`CAP_SUBSTRATE_WORK`].**
+    FetchAgentWork {
+        id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fetch: bool,
     },
     /// PRD #2662: run the Substrate connection check from the daemon's
     /// machine with its stored settings, answering each piece's state on
@@ -5570,6 +5647,10 @@ pub struct AttachResponse {
     /// Additive and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub substrate_test: Option<crate::substrate::check::SubstrateTestReport>,
+    /// PRD #2662 M5b: the answer to [`AttachRequest::FetchAgentWork`].
+    /// Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_work: Option<AgentWork>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -7803,13 +7884,7 @@ async fn allow_substrate_host_pausing(
                     return AttachResponse::err("name the agent to allow the host for");
                 };
                 // A pane id names its agent too (`substrate allow --pane`).
-                let launch = registry.remote_launch_of(&id).or_else(|| {
-                    registry
-                        .agent_records()
-                        .into_iter()
-                        .find(|r| r.pane_id_env.as_deref() == Some(id.as_str()))
-                        .and_then(|r| registry.remote_launch_of(&r.id))
-                });
+                let launch = launch_of(registry, &id);
                 let Some(launch) = launch else {
                     return AttachResponse::err(format!("agent {id} does not run in Substrate"));
                 };
@@ -8578,6 +8653,83 @@ async fn pause_before_seed_post(pane_id: &str) {
     }
 }
 
+/// The launch of agent `id`, which may name its pane instead.
+#[cfg(unix)]
+fn launch_of(
+    registry: &AgentPtyRegistry,
+    id: &str,
+) -> Option<Arc<crate::agent_link::remote_pty::RemoteLaunch>> {
+    registry.remote_launch_of(id).or_else(|| {
+        registry
+            .agent_records()
+            .into_iter()
+            .find(|r| r.pane_id_env.as_deref() == Some(id))
+            .and_then(|r| registry.remote_launch_of(&r.id))
+    })
+}
+
+/// PRD #2662 M5b: what stopping agent `id` now would lose, once its work had
+/// its chance to come back; `None` when that is nothing, and at once for an
+/// agent that runs on the deck's machine.
+pub(crate) async fn unsaved_work_of(registry: &AgentPtyRegistry, id: &str) -> Option<String> {
+    #[cfg(unix)]
+    {
+        registry.remote_launch_of(id)?.unsaved_work().await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (registry, id);
+        None
+    }
+}
+
+/// PRD #2662 M5b: [`AttachRequest::FetchAgentWork`]'s handling.
+async fn fetch_agent_work(registry: &AgentPtyRegistry, id: &str, fetch: bool) -> AttachResponse {
+    #[cfg(unix)]
+    {
+        let Some(launch) = launch_of(registry, id) else {
+            return AttachResponse::err(format!("agent {id} does not run in Substrate"));
+        };
+        if launch.work().is_none() {
+            return AttachResponse::err(format!(
+                "agent {id} was not started in a git repository, so it has no work to bring back"
+            ));
+        }
+        // A return that is late goes on, and its error says it is late.
+        let limit = crate::agent_link::remote_pty::STOP_LIMIT;
+        let failed = if fetch {
+            launch.save_work(limit).await.err()
+        } else {
+            None
+        };
+        let lost = failed.as_deref().and_then(|why| launch.lost(why));
+        let work = launch.work().unwrap_or_default();
+        AttachResponse {
+            agent_work: Some(AgentWork {
+                repo: work.repo.display().to_string(),
+                prefix: work.prefix,
+                refs: work
+                    .refs
+                    .into_iter()
+                    .map(|kept| AgentWorkRef {
+                        name: kept.name,
+                        commit: kept.commit,
+                    })
+                    .collect(),
+                saved_at: work.saved_at,
+                error: failed.or(work.error),
+                lost,
+            }),
+            ..AttachResponse::ok()
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (registry, id, fetch);
+        AttachResponse::err(crate::substrate::placement::NOT_ON_THIS_PLATFORM)
+    }
+}
+
 /// The whole of [`AttachRequest::StopAgent`] for agent `id`: its pane-scoped
 /// cleanup, the stop itself and the dispatched-worktree cleanup or keep. PRD
 /// #2374: shared with an agent card's close, so a card's close is the same
@@ -8587,6 +8739,7 @@ async fn pause_before_seed_post(pane_id: &str) {
 pub(crate) async fn stop_agent_request(
     id: &str,
     keep_worktree: bool,
+    discard_work: bool,
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
     event_tx: &broadcast::Sender<BroadcastMsg>,
@@ -8596,6 +8749,11 @@ pub(crate) async fn stop_agent_request(
     Option<crate::agent_pty::PaneCleanupHold>,
 ) {
     let id = id.to_string();
+    // PRD #2662 M5b: an agent in Substrate leaves its work in the deck's
+    // repository before its sandbox goes, and before anything below is held.
+    if !discard_work && let Some(lost) = unsaved_work_of(registry, &id).await {
+        return (Err(format!("{STOP_ERR_UNSAVED_WORK}{lost}")), None);
+    }
     // PRD #93 round-5: capture the agent's `pane_id_env` BEFORE
     // close_agent removes the registry entry, so we can clean up
     // the daemon's per-pane role-map entries after a successful
@@ -10588,10 +10746,15 @@ async fn handle_connection(
                 }
             }
         }
-        AttachRequest::StopAgent { id, keep_worktree } => {
+        AttachRequest::StopAgent {
+            id,
+            keep_worktree,
+            discard_work,
+        } => {
             let (outcome, pane_cleanup_hold) = stop_agent_request(
                 &id,
                 keep_worktree,
+                discard_work,
                 &registry,
                 &state,
                 &event_tx,
@@ -11183,6 +11346,7 @@ async fn handle_connection(
                     let (outcome, hold) = stop_agent_request(
                         &id,
                         keep,
+                        false,
                         &registry,
                         &state,
                         &event_tx,
@@ -11252,6 +11416,11 @@ async fn handle_connection(
         AttachRequest::AllowSubstrateHost { id, host, scope } => {
             // PRD #1886: an agent caller never reaches this arm.
             let resp = allow_substrate_host(&registry, id, host, scope).await;
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::FetchAgentWork { id, fetch } => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let resp = fetch_agent_work(&registry, &id, fetch).await;
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection => {
@@ -11342,6 +11511,7 @@ async fn handle_connection(
                         let (outcome, hold) = stop_agent_request(
                             &id,
                             keep,
+                            false,
                             &registry,
                             &state,
                             &event_tx,
@@ -18740,12 +18910,14 @@ mod tests {
         let plain = serde_json::to_value(AttachRequest::StopAgent {
             id: "a1".into(),
             keep_worktree: false,
+            discard_work: false,
         })
         .unwrap();
         assert_eq!(plain, serde_json::json!({"op": "stop-agent", "id": "a1"}));
         let keep = serde_json::to_value(AttachRequest::StopAgent {
             id: "a1".into(),
             keep_worktree: true,
+            discard_work: false,
         })
         .unwrap();
         assert_eq!(
@@ -18757,6 +18929,7 @@ mod tests {
             old,
             AttachRequest::StopAgent {
                 keep_worktree: false,
+                discard_work: false,
                 ..
             }
         ));

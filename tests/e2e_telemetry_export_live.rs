@@ -266,6 +266,7 @@ fn telemetry_otlp_005_real_claude_telemetry_joins_deck_run() {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .unwrap();
@@ -641,6 +642,7 @@ fn telemetry_otlp_007_real_opencode_telemetry_joins_deck_run() {
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .unwrap();
@@ -794,6 +796,7 @@ fn finish_native_join(
         &AttachRequest::StopAgent {
             id: agent.id.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .unwrap();

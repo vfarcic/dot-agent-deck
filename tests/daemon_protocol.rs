@@ -1145,6 +1145,7 @@ async fn start_list_stop_round_trip() {
         &AttachRequest::StopAgent {
             id: id.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .await;
@@ -1164,6 +1165,7 @@ async fn stop_unknown_agent_returns_err() {
         &AttachRequest::StopAgent {
             id: "does-not-exist".into(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .await;
@@ -3426,6 +3428,7 @@ async fn killing_agent_emits_stream_end_to_attached_clients() {
         &AttachRequest::StopAgent {
             id: id.clone(),
             keep_worktree: false,
+            discard_work: false,
         },
     )
     .await;

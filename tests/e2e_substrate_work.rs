@@ -12,7 +12,7 @@ dot_agent_deck_test_harness::link!();
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dot_agent_deck::daemon_client::{DaemonClient, StartAgentOptions};
+use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
 use dot_agent_deck::event::AgentType;
 use spec::spec;
 
@@ -124,6 +124,212 @@ fn work_001_the_deck_starts_an_agent_in_a_checkout_of_its_project() {
             .join("state/sd/work-001-big.current")
             .exists()
     );
-    rt.block_on(DaemonClient::new(deck.attach_socket_path().into()).stop_agent(&agent))
+    // Its file is over that limit too, so a plain stop says what it loses.
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    let kept = rt.block_on(client.stop_agent(&agent)).unwrap_err();
+    assert!(kept.to_string().contains("unsaved-work: "), "{kept}");
+    rt.block_on(client.stop_agent_discarding_work(&agent, false))
         .unwrap();
+}
+
+/// The refs the deck keeps of `pane`'s work in `project`: name after the
+/// pane's prefix, and commit.
+fn kept(project: &Path, pane: &str) -> Vec<(String, String)> {
+    let prefix = format!("refs/dot-agent-deck/substrate/{pane}/");
+    git(
+        project,
+        &["for-each-ref", "--format=%(refname) %(objectname)", &prefix],
+    )
+    .lines()
+    .filter_map(|line| line.split_once(' '))
+    .map(|(name, commit)| (name[prefix.len()..].to_string(), commit.to_string()))
+    .collect()
+}
+
+/// A shell agent on its project: each line it is typed is run between a
+/// report that it works and one that its turn ended. It prints how each line
+/// begins when it takes it, which is what [`type_line`] waits for.
+const WORKER: &str = r#"stty -echo
+report() { "$DOT_AGENT_DECK_EXE" agent-event --type "$1"; }
+report finished
+printf 'WORKER-READY\n'
+while IFS= read -r line; do
+    printf 'TOOK %.12s.\n' "$line"
+    report running
+    eval "$line"
+    report finished
+done
+"#;
+
+fn type_line(rt: &tokio::runtime::Runtime, deck: &common::TuiDeck, agent: &str, line: &str) {
+    static TYPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = TYPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mark = format!(": line-{n:05}");
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    rt.block_on(async {
+        let mut pane = client.attach(agent).await.unwrap();
+        pane.write_input(format!("{mark}; {line}\n").as_bytes())
+            .await
+            .unwrap();
+        let took = format!("TOOK {mark}.");
+        let mut seen = String::new();
+        while !seen.contains(&took) {
+            match tokio::time::timeout(LIMIT, pane.next_output()).await {
+                Ok(Ok(Some(bytes))) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                other => panic!("the agent did not take {line:?}: {other:?}; it printed {seen:?}"),
+            }
+        }
+    });
+}
+
+fn record(deck: &common::TuiDeck, agent: &str) -> Option<dot_agent_deck::agent_pty::AgentRecord> {
+    common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|record| record.id == agent)
+}
+
+/// Scenario: Start a shell agent in Substrate (the direct host stand-in) on a git repository. It commits a file on its branch and leaves another uncommitted, and its turn ends. Without anyone asking, both are in the person's repository: the commit under the agent's own refs and the uncommitted file as a commit beside it, while the person's branch, files and status are as they were; the agent's placement says when its work was saved, and asking the deck answers the refs. The agent then commits once more and exits: that commit is kept too.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_an_agents_work_comes_back_when_its_turn_ends() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let project = project(&deck, "widgets");
+    let before = git(&project, &["rev-parse", "HEAD"]);
+    let status = git(&project, &["status", "--porcelain"]);
+    let rt = runtime();
+    let agent = start(&rt, &deck, "work-002", &project, WORKER).expect("starts");
+    let checkout = host_dir(&deck, "work-002").join("work/widgets");
+    assert!(common::wait_for_path(&checkout.join("readme.txt"), LIMIT));
+    type_line(
+        &rt,
+        &deck,
+        &agent,
+        "echo done > made.txt; git add made.txt; git commit -qm made; echo draft > draft.txt",
+    );
+    assert!(
+        common::wait_until(LIMIT, || kept(&project, "work-002").len() == 2),
+        "both came back: {:?}; host log: {}",
+        kept(&project, "work-002"),
+        std::fs::read_to_string(host_dir(&deck, "work-002").join("host.log")).unwrap_or_default()
+    );
+    let refs = kept(&project, "work-002");
+    let of = |name: &str| {
+        refs.iter()
+            .find(|(kept, _)| kept.starts_with(name))
+            .unwrap_or_else(|| panic!("{name} in {refs:?}"))
+            .1
+            .clone()
+    };
+    let (main, wip) = (of("main"), of("wip"));
+    assert_eq!(
+        git(&project, &["show", &format!("{main}:made.txt")]),
+        "done"
+    );
+    assert_eq!(
+        git(&project, &["show", &format!("{wip}:draft.txt")]),
+        "draft"
+    );
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&project, &["status", "--porcelain"]), status);
+    assert!(
+        common::wait_until(LIMIT, || record(&deck, &agent)
+            .and_then(|r| r.placement)
+            .is_some_and(|p| p.work_saved_at.is_some() && p.work_error.is_none())),
+        "{:?}",
+        record(&deck, &agent)
+    );
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    let answer = rt
+        .block_on(client.fetch_agent_work("work-002", true))
+        .unwrap();
+    let GatedQuery::Answered(work) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(work.refs.len(), 2, "{work:?}");
+    assert_eq!((work.error, work.lost), (None, None));
+
+    type_line(
+        &rt,
+        &deck,
+        &agent,
+        "git add -A; git commit -qm last; git rev-parse HEAD > \"$HOME/last\"; exit 0",
+    );
+    let last = host_dir(&deck, "work-002").join("home/last");
+    assert!(common::wait_for_path(&last, LIMIT));
+    let last = std::fs::read_to_string(last).unwrap().trim().to_string();
+    assert!(
+        common::wait_until(LIMIT, || kept(&project, "work-002")
+            .iter()
+            .any(|(_, commit)| *commit == last)),
+        "the commit it made before it exited: {:?}",
+        kept(&project, "work-002")
+    );
+}
+
+/// Scenario: In the TUI, an agent in Substrate (the direct host stand-in) works on a git repository and its first turn's work is saved. Its checkout then breaks, so its next work cannot come back. Press Ctrl+W and choose Close: instead of closing, the dialog comes back, says that the agent's work since a time is not saved and offers Stop anyway. Cancel keeps the agent. Close again and choose Stop anyway: the agent is gone, and the work saved before is still in the repository.
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_the_tui_asks_before_a_close_that_loses_work() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let project = project(&deck, "widgets");
+    let rt = runtime();
+    let agent = start(&rt, &deck, "work-003", &project, WORKER).expect("starts");
+    let checkout = host_dir(&deck, "work-003").join("work/widgets");
+    assert!(common::wait_for_path(&checkout.join("readme.txt"), LIMIT));
+    type_line(
+        &rt,
+        &deck,
+        &agent,
+        "echo done > made.txt; git add made.txt; git commit -qm made",
+    );
+    assert!(
+        common::wait_until(LIMIT, || !kept(&project, "work-003").is_empty()),
+        "the first turn's work is saved"
+    );
+    let saved = kept(&project, "work-003");
+    deck.wait_for_string("Work saved");
+    type_line(&rt, &deck, &agent, "mv .git .git-broken");
+    deck.wait_for_string("Work not saved since");
+
+    let refused = deck.run_deck_cli(deck.workdir(), &["close", "--pane", "work-003"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        !refused.status.success() && said.contains("unsaved-work") && said.contains("--force"),
+        "{said}"
+    );
+
+    let ask_to_close = || {
+        deck.send_keys(b"j"); // the one card
+        deck.send_keys(b"\x17"); // Ctrl+W
+        deck.wait_for_string("Close selected agent?");
+        deck.send_keys(b"j\r"); // Close
+        deck.wait_for_string("Stop anyway");
+        let grid = deck.snapshot_grid();
+        assert!(grid.contains("The agent's work since"), "{grid}");
+    };
+    ask_to_close();
+    deck.send_keys(b"\r"); // Cancel is the default
+    deck.wait_for_absence("Stop anyway");
+    assert!(record(&deck, &agent).is_some(), "Cancel keeps the agent");
+
+    ask_to_close();
+    deck.send_keys(b"j\r");
+    deck.wait_for_string("No active agents");
+    assert!(
+        common::wait_until(LIMIT, || record(&deck, &agent).is_none()),
+        "Stop anyway stops it"
+    );
+    assert_eq!(kept(&project, "work-003"), saved);
 }
