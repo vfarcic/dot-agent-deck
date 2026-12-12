@@ -1673,6 +1673,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       return undefined;
     }, (error: unknown) => refusedWith(error instanceof Error ? error.message : String(error)));
   }, [runtime.allowSubstrateHost]);
+  /* Qodo 4896924964: the agents a person can see on the dashboard, read when
+     voice asks ({@link agentsOnScreen} below writes it after each render). */
+  const onScreen = useRef<ReadonlySet<string>>(new Set());
   const allowBlockedHost = useCallback((target?: Partial<BlockedHostTarget>): string | undefined | Promise<string | undefined> => {
     /* Audit A13-5: an agent whose network the deck could not update has a
        list to show even with no blocked host, and voice opens it. */
@@ -1681,8 +1684,13 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
        is no deck; a target naming a daemon process matches only that process's
        agent, and the allow is bound to the process the target named. */
     const named = target?.agentId ? withHosts.find((one) => one.agent.id === target.agentId && (!target.deckId || one.deckId === target.deckId) && sameProcess(one.agent.incarnation, target.incarnation)) : undefined;
-    const picked = named ?? (target?.agentId ? undefined : withHosts.length === 1 ? withHosts[0] : undefined);
-    if (!picked) return target?.agentId ? BLOCKED_NONE : withHosts.length > 1 ? BLOCKED_SEVERAL : BLOCKED_NONE;
+    /* Qodo 4896924964: an allow that names no agent is for the one whose list
+       is open, or else the only one on screen with a list to show: an agent the
+       filter or Needs you only hides is never allowed anything unnamed. */
+    const open = blockedOpen && withHosts.find((one) => one.agent.id === blockedOpen.agentId && one.deckId === blockedOpen.deckId && sameProcess(one.agent.incarnation, blockedOpen.incarnation));
+    const seen = blockedOpen ? (open ? [open] : []) : withHosts.filter((one) => onScreen.current.has(deckAgentKey(one.deckId, one.agent.id)));
+    const picked = named ?? (target?.agentId ? undefined : seen.length === 1 ? seen[0] : undefined);
+    if (!picked) return target?.agentId ? BLOCKED_NONE : seen.length > 1 ? BLOCKED_SEVERAL : BLOCKED_NONE;
     const incarnation = target?.incarnation ?? picked.agent.incarnation;
     const agentTarget: BlockedHostTarget = { deckId: picked.deckId, agentId: picked.agent.id, ...(incarnation ? { incarnation } : {}) };
     const hosts = picked.agent.blockedHosts ?? [];
@@ -1694,7 +1702,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       return undefined;
     }
     return allowHost({ ...agentTarget, host }, false);
-  }, [allowHost, openBlockedHosts, runtime.fleet]);
+  }, [allowHost, blockedOpen, openBlockedHosts, runtime.fleet]);
   const blockedVoice = useMemo(() => ({
     allowBlockedHost,
     allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => allowHost(target, true),
@@ -2217,6 +2225,16 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       needsYouOnly: true,
     };
   })), [cards.cardFor, cards.decksWithCards, decks, needsYouRows]);
+  /* Qodo 4896924964: the agents on screen, for a spoken allow that names
+     none: the filter's, less the rows Needs you only hides in the Table view,
+     and in the Fleet view only the agents that have a row of their own. */
+  const agentsOnScreen = useMemo(() => new Set(shownDecks.flatMap((deck) => {
+    const views = cards.mode === "fleet" && deck.connected ? fleetView.viewsOf(deck.snapshot.connection.deckId) : undefined;
+    const rows = deck.sections.filter((section) => section.matching).flatMap((section) => section.group.agents);
+    const unowned = views && new Set(views.unownedAgents);
+    return rows.filter((agent) => unowned === undefined || (agent.paneId !== undefined && unowned.has(agent.paneId))).map((agent) => deckAgentKey(agent.daemonId, agent.id));
+  })), [cards.mode, fleetView.viewsOf, shownDecks]);
+  useLayoutEffect(() => { onScreen.current = agentsOnScreen; }, [agentsOnScreen]);
   /* PRD #2374 decision 2026-11-24 — the Card actions editor, over the daemons
      whose cards the dashboard shows, in the dashboard's order. Each daemon's
      ⋯ menu opens it bound to that daemon (PR #2491 decision 2026-11-25). */
@@ -2932,6 +2950,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const blockedShown = blockedOpen === undefined ? undefined : blockedAgent(blockedOpen);
   const blockedDialog = blockedOpen !== undefined && (
     <BlockedHostsDialog
+      key={`${blockedOpen.deckId}:${blockedOpen.agentId}:${blockedOpen.incarnation ?? ""}`}
       name={displayIdentity(blockedShown?.displayName ?? "", DISPLAY_LIMITS.name, "this agent")}
       target={blockedOpen}
       hosts={blockedShown?.blockedHosts ?? []}

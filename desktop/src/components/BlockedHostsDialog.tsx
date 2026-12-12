@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
@@ -55,8 +55,14 @@ export function BlockedHostsDialog({ name, target, hosts, note, voice, status, o
   onClose: () => void;
 }) {
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, onClose);
-  const [selected, setSelected] = useState(0);
-  const chosen = hosts[Math.min(selected, hosts.length - 1)];
+  /* Qodo 4896924963: the pick is a host, not a row, since the list is sorted
+     by the latest refusal and moves under the pointer. A host that leaves the
+     list takes its pick with it, as in the TUI's list, so the buttons wait for
+     a new one. */
+  const [selected, setSelected] = useState<string | undefined>(() => hosts[0]?.host);
+  const chosen = hosts.find((host) => host.host === selected);
+  const gone = selected !== undefined && chosen === undefined;
+  useEffect(() => { if (gone) setSelected(undefined); }, [gone]);
   const now = Date.now() / 1000;
   const busy = status?.pending === true;
   return <div className="dialog-backdrop" role="presentation">
@@ -75,9 +81,9 @@ export function BlockedHostsDialog({ name, target, hosts, note, voice, status, o
       {note && <p className="blocked-hosts-note" role="note" data-testid="blocked-hosts-note">{note}</p>}
       {hosts.length === 0 && <p data-testid="blocked-hosts-none">{NOTHING_BLOCKED}</p>}
       {hosts.length > 0 && <ul className="blocked-hosts-list" role="listbox" aria-label="Blocked hosts">
-        {hosts.map((host, index) => <li key={host.host}>
+        {hosts.map((host) => <li key={host.host}>
           <label>
-            <input type="radio" name="blocked-host" checked={chosen?.host === host.host} onChange={() => setSelected(index)} data-testid={`blocked-host-${host.host}`} />
+            <input type="radio" name="blocked-host" checked={chosen?.host === host.host} onChange={() => setSelected(host.host)} data-testid={`blocked-host-${host.host}`} />
             {" "}{blockedRow(host, now)}
           </label>
         </li>)}

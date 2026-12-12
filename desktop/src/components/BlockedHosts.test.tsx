@@ -5,6 +5,7 @@ import { createFixtureSnapshot } from "../data/fixture";
 import { blockedHostsFromDto, blockedLineOf, DEFAULT_DESKTOP_SETTINGS, networkNoteFromDto, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "../lib/bridge";
 import { dispatchVoiceAction, VOICE_ACTIONS, type VoiceDispatchContext, type VoiceOverviewContext } from "../lib/voiceActions";
 import type { BlockedHost, BlockedHostTarget, DeckRuntimeState, DeckSnapshot } from "../types";
+import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { ALLOW_AGENT, ALLOW_DECK, ROLE_HINT } from "./BlockedHostsDialog";
 
 vi.mock("./TerminalViewport", () => ({
@@ -175,6 +176,78 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
     expect(blockedLineOf([PYPI, DOCS])).toBe("Blocked: pypi.org (+1 more)");
     expect(VOICE_ACTIONS.allowBlockedHost.voice).toBe(true);
     for (const id of ["allowBlockedHostOnDeck", "openBlockedHosts", "closeBlockedHosts"] as const) expect(VOICE_ACTIONS[id].no_voice.length).toBeGreaterThan(40);
+  });
+});
+
+describe("substrate/net/005: an allow is for the host and the agent the person sees", () => {
+  type Allow = (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
+  const EVIL: BlockedHost = { host: "evil.example.com", count: 1, last: now };
+  const overview = (deck: DeckSnapshot, allow: Allow, channel?: { current: Partial<VoiceOverviewContext> | undefined }) =>
+    <AgentOverview runtime={runtimeOf(deck, allow)} onNavigate={vi.fn()} {...(channel ? { voiceChannel: channel as ComponentProps<typeof AgentOverview>["voiceChannel"] } : {})} />;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  afterEach(() => { act(() => setDashboardFilter(clearDashboardFilter())); });
+
+  /** Scenario: the Blocked hosts list is open on pypi.org when the agent looks up evil.example.com, which the deck lists first (Qodo 4896924963). pypi.org stays picked and both buttons allow it. When pypi.org leaves the list, nothing is picked and both buttons are off until a host is picked again, rather than allowing the host that took its row. */
+  it("keeps the picked host when the list is re-sorted, and picks none when it leaves", async () => {
+    const allow = vi.fn<Allow>(async () => undefined);
+    const view = render(overview(deckOf([PYPI, DOCS]), allow));
+    await waitFor(() => expect(screen.getByTestId("overview-blocked-line")).toBeInTheDocument());
+    await act(async () => { fireEvent.click(screen.getByTestId("overview-blocked-line")); });
+    expect(screen.getByTestId("blocked-host-pypi.org")).toBeChecked();
+
+    view.rerender(overview(deckOf([EVIL, PYPI, DOCS]), allow));
+    expect(screen.getByTestId("blocked-host-pypi.org")).toBeChecked();
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-agent")); });
+    expect(allow).toHaveBeenLastCalledWith({ ...AGENT, host: "pypi.org" }, false);
+
+    view.rerender(overview(deckOf([EVIL, DOCS]), allow));
+    expect(screen.getByTestId("blocked-host-evil.example.com")).not.toBeChecked();
+    expect(screen.getByTestId("blocked-hosts-allow-agent")).toBeDisabled();
+    expect(screen.getByTestId("blocked-hosts-allow-deck")).toBeDisabled();
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-host-docs.example.com")); });
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-deck")); });
+    expect(allow).toHaveBeenLastCalledWith({ ...AGENT, host: "docs.example.com" }, true);
+  });
+
+  /** Scenario: "allow the blocked site" is said while the dashboard filter hides the only agent with a blocked host (Qodo 4896924964). Nothing is allowed and voice hears that no agent on screen has one; naming the agent still allows it, and so does the same phrase once Show all brings the agent back. */
+  it("allows nothing by voice for an agent the filter hides", async () => {
+    const allow = vi.fn<Allow>(async () => undefined);
+    const channel: { current: Partial<VoiceOverviewContext> | undefined } = { current: undefined };
+    act(() => setDashboardFilter({ ...clearDashboardFilter(), text: "no agent is called this" }));
+    render(overview(deckOf([PYPI]), allow, channel));
+    await settle();
+    expect(screen.queryByTestId("overview-blocked-line")).toBeNull();
+    let answer: string | undefined;
+    await act(async () => { answer = await channel.current!.allowBlockedHost!(); });
+    expect(answer).toBe(BLOCKED_NONE);
+    expect(allow).not.toHaveBeenCalled();
+    await act(async () => { await channel.current!.allowBlockedHost!(AGENT); });
+    expect(allow).toHaveBeenCalledTimes(1);
+
+    act(() => setDashboardFilter(clearDashboardFilter()));
+    await settle();
+    await act(async () => { answer = await channel.current!.allowBlockedHost!(); });
+    expect(answer).toBeUndefined();
+    expect(allow).toHaveBeenCalledTimes(2);
+  });
+
+  /** Scenario: two agents each have one blocked host and the coder's Blocked hosts list is open when "allow the blocked site" is said (Qodo 4896924964). It is the coder's host that is allowed, the agent whose list is on screen. With the list closed the same phrase asks which agent. */
+  it("takes an unnamed allow for the agent whose list is open", async () => {
+    const allow = vi.fn<Allow>(async () => undefined);
+    const channel: { current: Partial<VoiceOverviewContext> | undefined } = { current: undefined };
+    const deck = deckOf([PYPI]);
+    deck.agents = [...deck.agents, { ...deck.agents[0], id: "2", displayName: "reviewer", blockedHosts: [DOCS], blockedLine: blockedLineOf([DOCS]) }];
+    render(overview(deck, allow, channel));
+    await settle();
+    let answer: string | undefined;
+    await act(async () => { answer = await channel.current!.allowBlockedHost!(); });
+    expect(answer).toBe(BLOCKED_SEVERAL);
+    await act(async () => { fireEvent.click(screen.getAllByTestId("overview-blocked-line")[0]!); });
+    await settle();
+    await act(async () => { answer = await channel.current!.allowBlockedHost!(); });
+    expect(answer).toBeUndefined();
+    expect(allow).toHaveBeenCalledTimes(1);
+    expect(allow).toHaveBeenCalledWith({ ...AGENT, host: "pypi.org" }, false);
   });
 });
 
