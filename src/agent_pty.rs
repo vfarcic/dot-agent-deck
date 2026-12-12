@@ -18854,7 +18854,10 @@ impl AgentPtyRegistry {
     /// says `Substrate`. `None` keeps the predecessor's place.
     /// PRD #2662 M3: place a restarting role's agent in Substrate, answering
     /// the placement and the environment it adds. Review S5: the settings
-    /// are read on a blocking thread, never on the async worker.
+    /// are read on a blocking thread, never on the async worker. `running_env`
+    /// is the environment the pane's agent was started with, which the
+    /// replacement's is made from: what the role names is checked there first,
+    /// and in the daemon's only for a name it does not hold (audit A19-1).
     async fn place_role_in_substrate(
         self: &Arc<Self>,
         pane_id_env: &str,
@@ -18862,6 +18865,7 @@ impl AgentPtyRegistry {
         agent_type: Option<AgentType>,
         network: &[String],
         env_passthrough: &[String],
+        running_env: &[(String, String)],
     ) -> Result<(Placement, Vec<(String, String)>), AgentPtyError> {
         let registry = Arc::clone(self);
         let pane = pane_id_env.to_string();
@@ -18870,8 +18874,13 @@ impl AgentPtyRegistry {
         // read them with its place.
         let network = network.to_vec();
         let env_passthrough = env_passthrough.to_vec();
+        let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane)];
+        let named = running_env
+            .iter()
+            .filter(|(k, _)| env_passthrough.contains(k));
+        env.extend(named.cloned());
+        let given = env.len();
         tokio::task::spawn_blocking(move || {
-            let mut env = vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane)];
             let placement = crate::daemon_protocol::role_placement(
                 crate::daemon_protocol::RunsIn::Substrate,
                 &network,
@@ -18882,8 +18891,7 @@ impl AgentPtyRegistry {
                 Some(&command),
             )
             .map_err(AgentPtyError::Spawn)?;
-            env.remove(0);
-            Ok((placement, env))
+            Ok((placement, env.split_off(given)))
         })
         .await
         .map_err(|_| AgentPtyError::Spawn("placing the role in Substrate did not finish".into()))?
@@ -18909,6 +18917,7 @@ impl AgentPtyRegistry {
             .or_else(|| AgentType::from_command(Some(command)));
         let fresh_remote =
             if runs_in == Some(RunsIn::Substrate) && !self.pane_runs_in_substrate(pane_id_env) {
+                let (running_env, _) = self.started_as(pane_id_env);
                 Some(
                     self.place_role_in_substrate(
                         pane_id_env,
@@ -18916,6 +18925,7 @@ impl AgentPtyRegistry {
                         substrate_agent_type.clone(),
                         network,
                         env_passthrough,
+                        &running_env,
                     )
                     .await?,
                 )
@@ -19171,6 +19181,19 @@ impl AgentPtyRegistry {
                 if inner.closing_generations.contains(&agent_id) {
                     return Err(AgentPtyError::Spawn(GENERATION_CLOSING_REASON.into()));
                 }
+                // Audits A18-1, A19-1: the replacement in Substrate is given the
+                // values this very generation was started with, so they are
+                // checked here, whether it runs there already or moves there now.
+                if runs_in == Some(RunsIn::Substrate)
+                    && let Some(why) = inner.agents.get(&agent_id).and_then(|a| {
+                        use crate::substrate::actor_env;
+                        actor_env::refusal(env_passthrough, &a.spawn_env, actor_env::daemons)
+                    })
+                {
+                    return Err(AgentPtyError::Spawn(format!(
+                        "{why}; the agent was not restarted"
+                    )));
+                }
                 if !commit {
                     break Ok(Lift::Checked(found_remote));
                 }
@@ -19287,26 +19310,7 @@ impl AgentPtyRegistry {
             && fresh_remote.is_none()
             && let Some((launch, session)) = checked
         {
-            // The environment the running agent was started with, and its kind.
-            let (running_env, running_kind) = {
-                let inner = self.inner.lock();
-                let running = |a: &&RunningAgent| a.pane_id_env.as_deref() == Some(pane_id_env);
-                let found = inner.agents.values().find(running);
-                found.map_or_else(Default::default, |a| {
-                    (a.spawn_env.clone(), a.spawn_agent_type.clone())
-                })
-            };
-            // Audit A18-1: what the role names is checked while the running
-            // agent can still be left as it is.
-            if let Some(why) = crate::substrate::actor_env::refusal(
-                env_passthrough,
-                &running_env,
-                crate::substrate::actor_env::daemons,
-            ) {
-                return Err(AgentPtyError::Spawn(format!(
-                    "{why}; the agent was not restarted"
-                )));
-            }
+            let (running_env, running_kind) = self.started_as(pane_id_env);
             let revision = self.deck_network().revision();
             let path = self.deck_network().settings_path();
             let settings = tokio::task::spawn_blocking(move || {
@@ -19714,6 +19718,7 @@ impl AgentPtyRegistry {
                         substrate_agent_type.clone(),
                         network,
                         env_passthrough,
+                        &spawn_env,
                     )
                     .await?;
                 // Review R11-8: after the pane's own `GIT_CONFIG_*` entries.
@@ -20315,6 +20320,19 @@ impl AgentPtyRegistry {
             // PRD #1886 (design 2.3): nothing records what the pane was, so it
             // is an agent's, the kind that is refused rather than served.
             pane_kind: Some(crate::control_plane::PaneKind::Agent),
+        })
+    }
+
+    /// The environment the agent in `pane` was started with, and its kind;
+    /// empty when the pane has none.
+    fn started_as(&self, pane: &str) -> (Vec<(String, String)>, Option<AgentType>) {
+        let inner = self.inner.lock();
+        let found = inner
+            .agents
+            .values()
+            .find(|a| a.pane_id_env.as_deref() == Some(pane));
+        found.map_or_else(Default::default, |a| {
+            (a.spawn_env.clone(), a.spawn_agent_type.clone())
         })
     }
 
@@ -44206,7 +44224,7 @@ mod deck_network_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: as above, but the cluster refuses the write that would put the old policy back. The restart's error says both that it was refused and that the running agent's network could not be put back, and the agent's card says `Network not updated`, with the reason in its Blocked hosts list. (Audit A12-2, review R13-2.)
+    /// Scenario: as above, but the cluster refuses the write that would put the running agent's role network back. The restart's error says both that it was refused and that the running agent's network could not be put back, and the agent's card says `Network not updated`, with the reason in its Blocked hosts list. (Audit A12-2, review R13-2.)
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_008_an_undo_the_cluster_refuses_is_reported() {
@@ -44512,6 +44530,58 @@ mod deck_network_tests {
                 .collect();
             assert_eq!(placeholders, [reads], "{command}: {env:?}");
         }
+        registry.shutdown_all();
+    }
+
+    /// Scenario: a role's agent runs on this machine, started with a token in `TEAM_DEPLOY_2662`, a variable the daemon's own environment does not have. The role now runs in Substrate and names that variable in `env_passthrough`. Its restart is refused before the agent is stopped, naming the variable and not its value, and the same agent still runs; so is the restart of an agent already in Substrate that was started with it. (Audit A19-1.)
+    #[spec("substrate/creds/005")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creds_005_a_restart_checks_the_values_the_running_agent_was_started_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry
+            .deck_network()
+            .use_settings_path(dir.path().join("substrate.toml"));
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        for (pane, placement) in [
+            ("creds-005-here", Placement::Local),
+            (
+                "creds-005-there",
+                Placement::Remote(Arc::new(launch(&recorder, &[], &[]))),
+            ),
+        ] {
+            let running = registry
+                .spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: crate::test_isolation::pin_unreachable_endpoints(vec![
+                        (DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string()),
+                        ("TEAM_DEPLOY_2662".to_string(), "ghp_made-up".to_string()),
+                    ]),
+                    placement,
+                    ..SpawnOptions::default()
+                })
+                .expect("the agent starts");
+            let refused = registry
+                .respawn_agent_for_pane_declared(
+                    pane,
+                    "/bin/cat",
+                    None,
+                    Some(RunsIn::Substrate),
+                    &[],
+                    &["TEAM_DEPLOY_2662".to_string()],
+                )
+                .await
+                .expect_err("a token is not sent")
+                .to_string();
+            assert!(refused.contains("TEAM_DEPLOY_2662"), "{pane}: {refused}");
+            assert!(!refused.contains("ghp_"), "{pane}: {refused}");
+            assert_eq!(
+                registry.pane_current_agent_id(pane),
+                Some(running),
+                "{pane}: the running agent was left as it was"
+            );
+        }
+        assert!(recorder.writes.lock().unwrap().is_empty());
         registry.shutdown_all();
     }
 

@@ -1237,6 +1237,91 @@ fn creds_005_a_role_moved_to_substrate_takes_only_the_variables_it_names() {
     }
 }
 
+/// Scenario: A `clear = true` worker runs on this machine, started with a token in `CONTROL_TEAM_DEPLOY` and a region in `CONTROL_TEAM_REGION`; the daemon's own environment has no `CONTROL_TEAM_DEPLOY`, and a token in `CONTROL_TEAM_REGION`. Its role is moved to Substrate naming the first in `env_passthrough`: a delegate and a `pane restart` both fail, naming the variable and not its value, and the same worker keeps running here with no agent host started. The role then names only the region, and the next delegate moves it: the sandbox has the worker's region, not the daemon's value (PRD #2662 M5a, audit A19-1).
+#[spec("substrate/creds/005")]
+#[test]
+fn creds_005_a_move_to_substrate_is_refused_for_the_running_agents_own_value() {
+    let plane = Plane::with_client(
+        |_| "client.sock".into(),
+        &[
+            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+            ("CONTROL_TEAM_REGION", "ghp_made-up-of-the-daemon"),
+        ],
+    );
+    let script = plane.root.path().join("environment.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "printf %s \"$CONTROL_TEAM_REGION\" > {}/region-\"$DOT_AGENT_DECK_AGENT_ID\"\n{}\n",
+            quote(plane.root.path()),
+            plane.command
+        ),
+    )
+    .unwrap();
+    let command = format!("exec sh {}", quote(&script));
+    let team = |runs_in: &str, passthrough: &str| {
+        std::fs::write(plane.repo.join(".dot-agent-deck.toml"), format!(
+            "[[orchestrations]]\nname='control-team'\n[[orchestrations.roles]]\nname='orchestrator'\nstart=true\nclear=false\ncommand={}\n[[orchestrations.roles]]\nname='worker'\nclear=true\nruns_in='{runs_in}'\nenv_passthrough=['{passthrough}']\ncommand={}\n",
+            toml::Value::String(plane.command.clone()),
+            toml::Value::String(command.clone())
+        )).unwrap();
+        plane.daemon.approve_project_trust(&plane.repo);
+    };
+    let region = |ready: &Value| {
+        let file = format!("region-{}", ready["agent"].as_str().unwrap());
+        std::fs::read_to_string(plane.root.path().join(file)).unwrap()
+    };
+
+    team("local", "CONTROL_TEAM_DEPLOY");
+    plane.shell_probe("orchestrator", Some(team_role("orchestrator", 0)));
+    let mut membership = team_role("worker", 1);
+    membership["orchestration_cwd"] = json!(plane.repo);
+    let reply = plane.person(
+        json!({"op":"start-agent", "command":command, "cwd":plane.repo,
+        "display_name":"worker", "rows":50, "cols":220, "tab_membership":membership,
+        "env":[["DOT_AGENT_DECK_PANE_ID","worker"],
+            ["CONTROL_TEAM_DEPLOY","ghp_made-up-of-the-worker"],
+            ["CONTROL_TEAM_REGION","eu-of-the-worker"]]}),
+    );
+    assert_eq!(reply["ok"], true, "start the local worker: {reply}");
+    let local = plane.ready("worker");
+    assert_eq!(region(&local), "eu-of-the-worker");
+    let pointer = plane.root.path().join("state/sd/worker.current");
+
+    team("substrate", "CONTROL_TEAM_DEPLOY");
+    for args in [
+        &["delegate", "--to", "worker", "--task", "ENV-REFUSED-2662"][..],
+        &["pane", "restart", "worker", "--force"][..],
+    ] {
+        assert_eq!(plane.probe("worker", json!({"idle":true}))["idle"], true);
+        let result = plane.cli("orchestrator", args, false, false);
+        assert_ne!(result["code"], 0, "{args:?} is refused: {result}");
+        let said = result.to_string();
+        assert!(said.contains("CONTROL_TEAM_DEPLOY"), "{args:?}: {said}");
+        assert!(!said.contains("ghp_"), "{args:?} shows the value: {said}");
+        assert!(plane.present(&local), "{args:?}: the worker is still here");
+        assert!(!pointer.exists(), "{args:?}: no agent host was started");
+    }
+    assert!(
+        pane_messages(&plane, "worker").is_empty(),
+        "the task was not delivered"
+    );
+    assert_eq!(plane.ready("worker")["agent"], local["agent"]);
+
+    team("substrate", "CONTROL_TEAM_REGION");
+    std::fs::remove_file(plane.root.path().join("ready-worker.json")).unwrap();
+    ok_cli(&plane.cli(
+        "orchestrator",
+        &["delegate", "--to", "worker", "--task", "ENV-MOVED-2662"],
+        false,
+        false,
+    ));
+    let moved = plane.ready("worker");
+    assert_ne!(moved["agent"], local["agent"]);
+    assert!(pointer.is_file(), "the worker runs on an agent host now");
+    assert_eq!(region(&moved), "eu-of-the-worker");
+}
+
 /// Scenario: The project's committed config gives a Substrate worker `network = ['base.example.com']`, while the caller's checkout has an uncommitted, approved edit giving it `['approved.example.com']`. A pane dispatches the orchestration, whose worktree is cut from the commit: the worker's host is handed the approved host and not the committed one, because the role network comes from the configuration the dispatch approved, never from a second read in the worktree (PRD #2662 M5a, audit A10-1).
 #[spec("substrate/net/009")]
 #[test]
