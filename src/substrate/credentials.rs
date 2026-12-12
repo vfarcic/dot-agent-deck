@@ -379,29 +379,48 @@ pub fn strip_placeholders(env: &mut Vec<(String, String)>) {
 }
 
 /// Whether an environment variable named `name` holds a credential, judged
-/// by its name: the ones the agents, git hosts and clouds use all end in one
-/// of these words. The deck's own (`DOT_AGENT_DECK_*`, its hook capability
-/// among them) are not a person's.
+/// by the words of its name (`AWS_BEARER_TOKEN_BEDROCK`, `MY_API_KEY`,
+/// `PGPASSWORD`). It errs towards yes: a variable left out by mistake can be
+/// set in the sandbox, and a key sent there cannot be taken back. The deck's
+/// own (`DOT_AGENT_DECK_*`, its hook capability among them) are not a
+/// person's.
 fn credential_name(name: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "_KEY",
+    const WORDS: &[&str] = &["KEY", "PAT", "AUTH", "CREDENTIAL", "CREDENTIALS"];
+    const ENDINGS: &[&str] = &[
         "APIKEY",
-        "_KEY_ID",
         "TOKEN",
         "SECRET",
         "PASSWORD",
         "PASSWD",
-        "_PAT",
-        "CREDENTIAL",
-        "CREDENTIALS",
+        "PASSPHRASE",
     ];
     let name = name.to_ascii_uppercase();
-    !name.starts_with("DOT_AGENT_DECK_") && WORDS.iter().any(|word| name.ends_with(word))
+    !name.starts_with("DOT_AGENT_DECK_")
+        && name
+            .split('_')
+            .any(|word| WORDS.contains(&word) || ENDINGS.iter().any(|end| word.ends_with(end)))
 }
 
-/// Whether `text` holds a URL with a password (`scheme://user:password@`) or
-/// an HTTP authorization header.
+/// Whether `text` holds a credential: one in a form a provider gives its keys
+/// and tokens, a URL with a password (`scheme://user:password@`), or an HTTP
+/// authorization header.
 fn credential_text(text: &str) -> bool {
+    const KINDS: &[&str] = &[
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "-----BEGIN",
+    ];
     let url = text.split("://").skip(1).any(|rest| {
         let authority = rest.split(['/', '?', '#', ' ', '\'', '"']).next();
         authority
@@ -409,7 +428,10 @@ fn credential_text(text: &str) -> bool {
             .is_some_and(|(user, _)| user.contains(':'))
     });
     let lower = text.to_ascii_lowercase();
-    url || lower.contains("extraheader") || lower.contains("authorization:")
+    url || KINDS.iter().any(|kind| text.trim_start().starts_with(kind))
+        || ["extraheader", "authorization:", "api-key:"]
+            .iter()
+            .any(|header| lower.contains(header))
 }
 
 /// Qodo 4896924942: `env` without this machine's credentials, for an agent

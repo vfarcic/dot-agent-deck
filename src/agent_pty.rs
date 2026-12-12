@@ -43845,6 +43845,12 @@ mod deck_network_tests {
             ("AWS_SECRET_ACCESS_KEY", "local-secret-6"),
             ("MY_SERVICE_PASSWORD", "local-secret-7"),
             ("DATABASE_URL", "postgres://me:local-secret-8@db/x"),
+            ("AWS_BEARER_TOKEN_BEDROCK", "local-secret-12"),
+            ("ANTHROPIC_CUSTOM_HEADERS", "X-Api-Key: local-secret-13"),
+            ("npm_config__auth", "local-secret-14"),
+            ("DEPLOY_WITH", "ghp_local-secret-15"),
+            ("PGPASSWORD", "local-secret-16"),
+            ("KEYBOARD_LAYOUT", "us"),
             ("EDITOR", "vim"),
             ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096"),
             (
@@ -43880,6 +43886,7 @@ mod deck_network_tests {
         let want: Vec<(String, String)> = [
             ("DOT_AGENT_DECK_PANE_ID", "p"),
             ("DOT_AGENT_DECK_PANE_CAPABILITY", "the-deck's-own"),
+            ("KEYBOARD_LAYOUT", "us"),
             ("EDITOR", "vim"),
             ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096"),
             ("ANTHROPIC_API_KEY", "sk-ant-dad-placeholder-1"),
