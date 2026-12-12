@@ -5,7 +5,8 @@ import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { CardBatchGroup, CardBatchView } from "../hooks/useAgentCardsView";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
-import { deliveryStateWord } from "../lib/agentCards";
+import { deliveryStateWord, wouldLoseWork } from "../lib/agentCards";
+import { STOP_ANYWAY } from "../lib/agentWork";
 import type { CardBatchOutcome } from "../types";
 import { ExactText, ExactTextNote, SourceBadge } from "./AgentCard";
 
@@ -374,6 +375,7 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
   const kinds = new Map(previewed.flatMap((row) => (row.entry.kind ? [[rowKey(row), row.entry.kind] as const] : [])));
   const done = view.stage === "done";
   const results = rowsOf(view.results);
+  const losing = results.filter((row) => wouldLoseWork(row.entry)).length;
   /* Which daemon each agent is on, said only when the batch reaches more than one. */
   const severalDaemons = new Set([...view.groups, ...view.results].map((group) => group.deckId)).size > 1;
   const who = (row: BatchRow, extra?: ReactNode) => (
@@ -507,7 +509,13 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
         </div>
         <footer className="agent-cards-batch-buttons">
           {done
-            ? <button type="button" className="button primary" data-testid="agent-cards-batch-close" onClick={() => VOICE_ACTIONS.closeCardBatch.run(controls)}>Close</button>
+            ? (
+              <>
+                <button type="button" className={`button ${losing > 0 ? "secondary" : "primary"}`} data-testid="agent-cards-batch-close" disabled={view.stopping} onClick={() => VOICE_ACTIONS.closeCardBatch.run(controls)}>Close</button>
+                {/* PRD #2662 M5b — the agents whose close would lose work, each said above. */}
+                {losing > 0 && <button type="button" className="button danger" data-testid="agent-cards-batch-stop-anyway" disabled={view.stopping} onClick={() => VOICE_ACTIONS.sendCardBatch.run(controls)}>{view.stopping ? "Stopping…" : losing === 1 ? STOP_ANYWAY : `${STOP_ANYWAY} (${losing} agents)`}</button>}
+              </>
+            )
             : (
               <>
                 {unseen > 0 && (

@@ -88,6 +88,7 @@ use dot_agent_deck::daemon_client::{
     ClientError, DaemonClient, Endpoint, EventSubscription, GatedQuery, Incarnation,
     LastCommandKeeper, StartAgentOptions,
 };
+use dot_agent_deck::daemon_protocol::unsaved_work_in;
 use dot_agent_deck::daemon_stop::{StopError, StopOutcome, WireStopOutcome, run_daemon_stop};
 use dot_agent_deck::event::{AgentType, BroadcastMsg, PreparedOrchestration, ProjectRole};
 use tauri::ipc::{Channel, Response};
@@ -475,6 +476,9 @@ struct StopHow {
     /// PRD #2662 M5b: lose the work that did not come back, which the person
     /// was told.
     discard_work: bool,
+    /// PRD #2662 M5b: the agent was asked for its work before this stop, which
+    /// asks again for what it did since.
+    saves_work: bool,
 }
 
 impl StopHow {
@@ -482,20 +486,41 @@ impl StopHow {
     const KEEP: Self = Self {
         keep_worktree: true,
         discard_work: false,
+        saves_work: false,
     };
 
     fn new(keep_worktree: bool, work: crate::dto::ClosingWork) -> Self {
         Self {
             keep_worktree,
             discard_work: work == crate::dto::ClosingWork::Discard,
+            saves_work: work == crate::dto::ClosingWork::Save,
+        }
+    }
+
+    /// How long one such stop may take.
+    fn limit(self) -> Duration {
+        if self.saves_work {
+            SAVE_WORK_TIMEOUT
+        } else {
+            ORCHESTRATION_ROLE_STOP_TIMEOUT
         }
     }
 
     async fn stop(self, client: &DaemonClient, agent_id: &str) -> Result<(), ClientError> {
         if self.discard_work {
-            client
+            match client
                 .stop_agent_discarding_work(agent_id, self.keep_worktree)
                 .await
+            {
+                // It ended while the person was asked, such as a role of an
+                // orchestration whose other role held the close up.
+                Err(error)
+                    if dot_agent_deck::embedded_pane::is_agent_not_found(&error, agent_id) =>
+                {
+                    Ok(())
+                }
+                stopped => stopped,
+            }
         } else if self.keep_worktree {
             client.stop_agent_keeping_worktree(agent_id).await
         } else {
@@ -544,6 +569,15 @@ async fn save_work_first(
         Ok(())
     } else {
         Err(DesktopActionError::unsaved_work(lost))
+    }
+}
+
+/// PRD #2662 M5b: a stop's error as the webview reads it: one the deck
+/// refused since it would lose work is the question [`save_work_first`] asks.
+fn stop_error(error: String) -> DesktopActionError {
+    match unsaved_work_in(&error) {
+        Some(lost) => DesktopActionError::unsaved_work(vec![lost.to_string()]),
+        None => error.into(),
     }
 }
 
@@ -621,7 +655,7 @@ async fn bounded_role_stop<D: OrchestrationDaemon + Sync>(
     how: StopHow,
 ) -> Option<UnconfirmedStop> {
     let reason = match tokio::time::timeout(
-        ORCHESTRATION_ROLE_STOP_TIMEOUT,
+        how.limit(),
         daemon.stop_orchestration_agent(&role.agent_id, how),
     )
     .await
@@ -631,7 +665,7 @@ async fn bounded_role_stop<D: OrchestrationDaemon + Sync>(
         Err(_) => format!(
             "{}: the daemon did not answer the stop within {}s",
             safe_message(&role.agent_id),
-            ORCHESTRATION_ROLE_STOP_TIMEOUT.as_secs()
+            how.limit().as_secs()
         ),
     };
     Some(UnconfirmedStop {
@@ -789,6 +823,9 @@ impl RoleStartFailure {
 struct LaunchFailure {
     message: String,
     unconfirmed_stops: Vec<String>,
+    /// PRD #2662 M5b: what each role that was not stopped would lose, when
+    /// that is why none of them was.
+    unsaved_work: Vec<String>,
 }
 
 impl LaunchFailure {
@@ -807,6 +844,7 @@ impl LaunchFailure {
                 .chain(uncertain)
                 .map(|stop| stop.role.clone())
                 .collect(),
+            unsaved_work: Vec::new(),
         }
     }
 }
@@ -817,6 +855,7 @@ impl From<String> for LaunchFailure {
         Self {
             message,
             unconfirmed_stops: Vec::new(),
+            unsaved_work: Vec::new(),
         }
     }
 }
@@ -2610,6 +2649,18 @@ pub(crate) fn card_action_reply_timeout() -> Duration {
     card_batch_reply_timeout(dot_agent_deck::agent_cards::CardBatchMode::Execute, 1)
 }
 
+/// PRD #2662 M5b: `bound`, and for a card's close the time the deck may take to
+/// bring back the work of each agent it closes.
+fn saving_card_timeout(action_id: &str, entries: usize, bound: Duration) -> Duration {
+    if !matches!(action_id, "close" | "close-keep-worktree") {
+        return bound;
+    }
+    let entries = u32::try_from(entries).unwrap_or(u32::MAX);
+    bound
+        .saturating_add(SAVE_WORK_TIMEOUT.saturating_mul(entries))
+        .min(CARD_BATCH_EXECUTE_CEILING)
+}
+
 /// A single press's answer whose fate the bridge cannot confirm (issue
 /// #2490): outcome [`CARD_BATCH_UNKNOWN`] with `code`, as an executed batch
 /// entry's would be. Neither `refused` ("not sent") nor `sent`.
@@ -2657,7 +2708,7 @@ pub(crate) async fn agent_card_invoke_on(
     confirm: bool,
     text: Option<&str>,
 ) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
-    let deadline = card_action_reply_timeout();
+    let deadline = saving_card_timeout(&target.action_id, 1, card_action_reply_timeout());
     let until = tokio::time::Instant::now() + deadline;
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
@@ -3076,7 +3127,14 @@ async fn agent_card_invoke_batch_on(
                 .collect(),
         };
     // One deadline for the whole command, the link's acquisition included.
-    let deadline = card_batch_reply_timeout(mode, entries.len());
+    let deadline = match mode {
+        CardBatchMode::Preview => card_batch_reply_timeout(mode, entries.len()),
+        CardBatchMode::Execute => saving_card_timeout(
+            action_id,
+            entries.len(),
+            card_batch_reply_timeout(mode, entries.len()),
+        ),
+    };
     let until = tokio::time::Instant::now() + deadline;
     let failed = dot_agent_deck::agent_cards::BATCH_FAILED;
     // The request was not written: a preview fails, an execution's entries
@@ -7013,13 +7071,13 @@ async fn stop_agent_action(
     // successor that numbered an unrelated agent with this id is sent nothing.
     let client = daemon.client.bound_to(incarnation.clone());
     let stop = how.stop(&client, agent_id);
-    match tokio::time::timeout(ORCHESTRATION_ROLE_STOP_TIMEOUT, stop).await {
+    match tokio::time::timeout(how.limit(), stop).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => return Err(safe_message(error.to_string())),
         Err(_) => {
             return Err(format!(
                 "the daemon did not answer the stop within {}s",
-                ORCHESTRATION_ROLE_STOP_TIMEOUT.as_secs()
+                how.limit().as_secs()
             ));
         }
     }
@@ -7165,9 +7223,14 @@ async fn stop_orchestration_action(
             .collect::<Vec<_>>()
             .join(", ")
     );
+    let unsaved_work: Option<Vec<String>> = unconfirmed
+        .iter()
+        .map(|stop| unsaved_work_in(&stop.reason).map(str::to_string))
+        .collect();
     (
         Some(scope),
         Err(LaunchFailure {
+            unsaved_work: unsaved_work.unwrap_or_default(),
             message,
             unconfirmed_stops: unconfirmed.into_iter().map(|stop| stop.role).collect(),
         }),
@@ -8428,7 +8491,9 @@ async fn desktop_run_action(
                 save_work_first(&state, &deck_id, &[role]).await?;
             }
             let how = StopHow::new(keep_worktree, work);
-            let scope = stop_agent_action(&state, &deck_id, &agent_id, &incarnation, how).await?;
+            let scope = stop_agent_action(&state, &deck_id, &agent_id, &incarnation, how)
+                .await
+                .map_err(stop_error)?;
             // PRD #1223 U4: the TARGET deck, directly, for the StartAgent
             // arm's reason — the tail below refreshes only the selected one.
             if let Some(snapshot) = target_deck_snapshot(&state.daemon, &scope).await {
@@ -8457,7 +8522,11 @@ async fn desktop_run_action(
                 state.request_refetch(&scope.identity());
             }
             outcome.map_err(|failure| {
-                DesktopActionError::launch(failure.message, failure.unconfirmed_stops)
+                if failure.unsaved_work.is_empty() {
+                    DesktopActionError::launch(failure.message, failure.unconfirmed_stops)
+                } else {
+                    DesktopActionError::unsaved_work(failure.unsaved_work)
+                }
             })?;
             result_agent_ids = roles.into_iter().map(|role| role.agent_id).collect();
         }

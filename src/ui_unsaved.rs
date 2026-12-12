@@ -111,15 +111,60 @@ pub(super) fn drain(ui: &mut UiState, snapshot: &AppState, tabs: &TabManager) ->
         ClosingWork::Lost(lost)
     };
     let saved = work == ClosingWork::Saved;
-    let scope = resolve_close_plan(&closing.target, tabs, snapshot)
-        .map_or(CloseScope::Pane, |plan| plan.scope());
+    arm(
+        ui,
+        snapshot,
+        tabs,
+        closing.target,
+        closing.keep_worktree,
+        work,
+    );
+    saved.then_some(Action::ConfirmCloseSelected)
+}
+
+/// Arm the close of `target` with what became of its agents' work.
+fn arm(
+    ui: &mut UiState,
+    snapshot: &AppState,
+    tabs: &TabManager,
+    target: CloseTarget,
+    keep_worktree: bool,
+    work: ClosingWork,
+) {
+    let scope =
+        resolve_close_plan(&target, tabs, snapshot).map_or(CloseScope::Pane, |plan| plan.scope());
     let prompt = CloseConfirmState {
         work,
-        keep_worktree: closing.keep_worktree,
+        keep_worktree,
         ..CloseConfirmState::default()
     };
-    arm_close_confirmation(ui, prompt, closing.target, scope, ClosePreview::default());
-    saved.then_some(Action::ConfirmCloseSelected)
+    arm_close_confirmation(ui, prompt, target, scope, ClosePreview::default());
+}
+
+/// What a stop that failed with `error` would have lost; `None` when that is
+/// not why it failed.
+pub(super) fn refused_for(error: &str) -> Option<String> {
+    crate::daemon_protocol::unsaved_work_in(error).map(str::to_string)
+}
+
+/// The deck refused a stop since its agent did something after its work came
+/// back, and that did not: ask about `lost`.
+pub(super) fn ask_again(
+    ui: &mut UiState,
+    snapshot: &AppState,
+    tabs: &TabManager,
+    target: CloseTarget,
+    keep_worktree: bool,
+    lost: Vec<String>,
+) {
+    arm(
+        ui,
+        snapshot,
+        tabs,
+        target,
+        keep_worktree,
+        ClosingWork::Lost(lost),
+    );
 }
 
 /// The dialog's lines on what the close loses, at most `width` wide.

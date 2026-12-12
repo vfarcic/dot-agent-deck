@@ -2992,7 +2992,7 @@ impl EmbeddedPaneController {
         let stop_id = agent_id.clone();
         match self.runtime.block_on(async move {
             tokio::time::timeout(
-                CTRL_W_STOP_TIMEOUT,
+                stop_timeout(how),
                 stop_for_close(&stop_client, &stop_id, how),
             )
             .await
@@ -3038,7 +3038,7 @@ impl EmbeddedPaneController {
             ))),
             Err(_) => Err(PaneError::CommandFailed(format!(
                 "stop-agent for {agent_id} (pane {pane_id}) timed out after {}s",
-                CTRL_W_STOP_TIMEOUT.as_secs()
+                stop_timeout(how).as_secs()
             ))),
         }
     }
@@ -3543,6 +3543,20 @@ const CREATE_PANE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// gets the "stop-agent timed out" error message with a retry hint.
 const CTRL_W_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// PRD #2662 M5b: the same for a stop that may first bring the agent's work
+/// back, which the daemon gives 30 s (`STOP_LIMIT`). A save that ended just
+/// before counts, so this is spent only on an agent that went on working.
+const SAVING_STOP_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// How long a close waits for one stop sent as `how` says.
+fn stop_timeout(how: CloseHow) -> Duration {
+    if how.saves_work && !how.discard_work {
+        SAVING_STOP_TIMEOUT
+    } else {
+        CTRL_W_STOP_TIMEOUT
+    }
+}
+
 /// PRD #241 M2: is this `stop-agent` failure the daemon telling us that
 /// **this exact agent id** is already gone?
 ///
@@ -3568,7 +3582,7 @@ const CTRL_W_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// compatibility path while the typed variant moved the wire shape and forced a
 /// `PROTOCOL_VERSION` bump this PRD deliberately does not take. Narrowing the
 /// predicate buys the safety; the wire change would only add surface.
-fn is_agent_not_found(err: &crate::daemon_client::ClientError, agent_id: &str) -> bool {
+pub fn is_agent_not_found(err: &crate::daemon_client::ClientError, agent_id: &str) -> bool {
     match err {
         crate::daemon_client::ClientError::Server(msg) => msg
             .trim()
@@ -5591,7 +5605,7 @@ impl EmbeddedPaneController {
         let (agent_id, stop_outcome) = s.runtime.block_on(async move {
             // Attempt 1: the id this pane was bound to when the close started.
             let first = tokio::time::timeout(
-                CTRL_W_STOP_TIMEOUT,
+                stop_timeout(how),
                 stop_for_close(&client, &initial_agent_id, how),
             )
             .await;
@@ -5611,7 +5625,7 @@ impl EmbeddedPaneController {
                 "close_pane: stop-agent returned 'not found'; retrying once with currently-bound agent id"
             );
             let second = tokio::time::timeout(
-                CTRL_W_STOP_TIMEOUT,
+                stop_timeout(how),
                 stop_for_close(&client, &retry_id, how),
             )
             .await;
@@ -5707,7 +5721,7 @@ impl EmbeddedPaneController {
                 // against rather than a phantom-closed one.
                 tracing::error!(
                     agent_id = %agent_id,
-                    timeout_ms = CTRL_W_STOP_TIMEOUT.as_millis() as u64,
+                    timeout_ms = stop_timeout(how).as_millis() as u64,
                     "stop-agent timed out during Ctrl+W close — pane retained for retry"
                 );
                 let restored = Pane {

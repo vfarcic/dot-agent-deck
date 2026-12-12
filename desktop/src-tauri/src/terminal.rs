@@ -3595,6 +3595,90 @@ mod tests {
             .expect("nothing is lost");
     }
 
+    /// Scenario: close an agent in Substrate, and then an orchestration with it in, on a deck whose stop refuses that agent since what it did after its work came back is not saved. Each close answers with what it loses, as the question a close asks, and not as a failure. Asked again to stop anyway, the orchestration's close is done, though its other role ended the first time.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn work_003_a_stop_refused_after_the_save_is_the_same_question() {
+        use dot_agent_deck::daemon_protocol::{AttachResponse, KIND_RESP, STOP_ERR_UNSAVED_WORK};
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let (_dir, socket) = scratch_socket("dad-unsaved-stop");
+        let (listener, _local_deck) = bind_local_deck(&socket);
+        crate::dto::apply_settings_selection(&fleet_settings(&[]));
+        tokio::spawn(async move {
+            let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            while let Ok((stream, _peer)) = listener.accept().await {
+                let ended = Arc::clone(&ended);
+                tokio::spawn(async move {
+                    let (reader, writer) = stream.into_split();
+                    let mut reader =
+                        dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
+                    let mut writer = TransportWriteHalf::new(writer);
+                    while let Ok(Some((_, payload))) = read_frame(&mut reader).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        let reply = match (request["op"].as_str(), request["id"].as_str()) {
+                            (Some("hello"), _) => matching_hello().with_capabilities(),
+                            (_, Some("busy")) if request["discard_work"] != true => {
+                                AttachResponse::err(format!(
+                                    "{STOP_ERR_UNSAVED_WORK}the work of coder is not saved"
+                                ))
+                            }
+                            (_, Some("other"))
+                                if ended.swap(true, std::sync::atomic::Ordering::SeqCst) =>
+                            {
+                                AttachResponse::err("Agent other not found")
+                            }
+                            _ => AttachResponse::ok(),
+                        };
+                        let reply = serde_json::to_vec(&reply).unwrap();
+                        if write_frame(&mut writer, KIND_RESP, &reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let state = DesktopState::default();
+        let deck = crate::dto::deck_wire_id(&crate::dto::selected_endpoint());
+        let save = crate::StopHow::new(false, crate::dto::ClosingWork::Save);
+        let anyway = crate::StopHow::new(false, crate::dto::ClosingWork::Discard);
+        assert!(save.limit() > dot_agent_deck::agent_link::remote_pty::STOP_LIMIT);
+        assert!(anyway.limit() < save.limit());
+
+        let refused = crate::stop_agent_action(&state, &deck, "busy", &fixture_incarnation(), save)
+            .await
+            .expect_err("the stop is refused");
+        assert_eq!(
+            serde_json::to_value(crate::stop_error(refused)).unwrap()["unsavedWork"],
+            serde_json::json!(["The work of coder is not saved."])
+        );
+
+        let roles = ["busy", "other"].map(|id| crate::dto::StopOrchestrationRole {
+            agent_id: id.to_string(),
+            name: id.to_string(),
+            incarnation: fixture_incarnation(),
+        });
+        let (_, closed) = crate::stop_orchestration_action(&state, &deck, &roles, save).await;
+        assert_eq!(
+            closed.expect_err("one role is refused").unsaved_work,
+            ["the work of coder is not saved"]
+        );
+        let (_, closed) = crate::stop_orchestration_action(&state, &deck, &roles, anyway).await;
+        closed.expect("the other role had ended");
+    }
+
+    /// Scenario: the app waits for a card's close, and a batch of closes, at least as long as the deck may take to bring the agents' work back. Any other press keeps its own wait.
+    #[test]
+    fn work_003_a_cards_close_waits_for_the_agents_work() {
+        use dot_agent_deck::agent_cards::CardBatchMode;
+        let limit = dot_agent_deck::agent_link::remote_pty::STOP_LIMIT;
+        let bound = |entries| crate::card_batch_reply_timeout(CardBatchMode::Execute, entries);
+        let waits = |action, entries| crate::saving_card_timeout(action, entries, bound(entries));
+        assert!(waits("close", 1) > limit);
+        assert!(waits("close-keep-worktree", 3) > limit * 3);
+        assert_eq!(waits("close", 500), crate::CARD_BATCH_EXECUTE_CEILING);
+        assert_eq!(waits("merge", 3), bound(3));
+    }
+
     /// Issue #1116 BLOCKER 2, at the caller — the publication boundary.
     ///
     /// Scenario: an attach for the local deck resolves its endpoint,

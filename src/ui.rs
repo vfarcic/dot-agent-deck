@@ -13079,13 +13079,17 @@ fn hit_test_card(card_rects: &[(usize, Rect)], col: u16, row: u16) -> Option<usi
 ///
 /// Issue #1958: `how.keep_worktree` asks the daemon, on every role's stop, to keep
 /// the dispatched worktree the tab's roles share.
+///
+/// PRD #2662 M5b: answers what the panes it did not close would lose, when
+/// that is the one reason they were refused.
 fn close_tab_by_index(
     idx: usize,
     ui: &mut UiState,
     state: &SharedState,
     tab_manager: &mut TabManager,
     how: crate::pane::CloseHow,
-) {
+) -> Vec<String> {
+    let mut lost = Vec::new();
     // PRD #1790 Stage 4: which team this tab is, as its panes are saved and
     // as the tab has remembered it, so a carried saved orchestration of it is
     // consumed by the person's close — also by a clean retry after an earlier
@@ -13136,8 +13140,17 @@ fn close_tab_by_index(
                 ui.pane_declared_agent.remove(id);
             }
             ui.forget_closed_orchestration_tabs(tab_manager);
+            // PRD #2662 M5b: refused for nothing but unsaved work, which the
+            // caller asks about.
+            let refused: Option<Vec<String>> = outcome
+                .failed
+                .iter()
+                .map(|(_, e)| unsaved_view::refused_for(e))
+                .collect();
             if outcome.is_clean() {
                 ui.status_message = Some(("Closed tab".to_string(), std::time::Instant::now()));
+            } else if let Some(refused) = refused {
+                lost = refused;
             } else if outcome.closed.is_empty()
                 && outcome
                     .failed
@@ -13205,6 +13218,7 @@ fn close_tab_by_index(
     // PRD #89 M1.2 — closing an orchestration tab (via `[×]` click or the
     // CloseTab action) is a meaningful state change; keep the snapshot fresh.
     ui.mark_session_dirty();
+    lost
 }
 
 /// PRD #92 F1 / PRD #80 M5: finalise Stop — tell the daemon to terminate every
@@ -13581,7 +13595,10 @@ fn dispatch_action(
             let how = crate::pane::CloseHow {
                 keep_worktree: asked_to_keep || ui.close_confirm.keep_worktree,
                 discard_work: matches!(work, ClosingWork::Lost(_)),
+                saves_work: work == ClosingWork::Saved,
             };
+            // PRD #2662 M5b: what a stop was refused for, asked about below.
+            let mut lost = Vec::new();
             ui.close_confirm.dispatched_worktree = None;
             // Leaving the modal is unconditional — whether the teardown
             // succeeds or is preserved for retry, the dialog is done. Taking
@@ -13640,7 +13657,7 @@ fn dispatch_action(
                 // live in such a tab — which is why the dialog said "this tab
                 // and all its panes" either way.
                 Some(ClosePlan::Tab { index }) => {
-                    close_tab_by_index(index, ui, state, tab_manager, how);
+                    lost = close_tab_by_index(index, ui, state, tab_manager, how);
                 }
                 // Plain dashboard pane — close just this one and inspect the
                 // result. PRD #92 F4: preserve the card / session on failure so
@@ -13685,6 +13702,9 @@ fn dispatch_action(
                         Err(PaneError::Refused(msg)) => {
                             ui.status_message = Some((msg, std::time::Instant::now()));
                         }
+                        Err(e) if unsaved_view::refused_for(&e.to_string()).is_some() => {
+                            lost.extend(unsaved_view::refused_for(&e.to_string()));
+                        }
                         Err(e) => {
                             tracing::warn!(
                                 pane_id = %pane_id,
@@ -13713,6 +13733,9 @@ fn dispatch_action(
                         ui.selected_index = Some(idx - 1);
                     }
                 }
+            }
+            if let Some(target) = target.filter(|_| !lost.is_empty()) {
+                unsaved_view::ask_again(ui, snapshot, tab_manager, target, how.keep_worktree, lost);
             }
             // PRD #89 M1.3 — Ctrl+W close-pane is a detach path; flush a fresh
             // snapshot reflecting the surviving workspace (every sub-path above:
@@ -37102,7 +37125,7 @@ mod tests {
     use std::collections::HashMap;
     use tempfile::tempdir;
 
-    fn default_ui() -> UiState {
+    pub(super) fn default_ui() -> UiState {
         UiState::default()
     }
 
@@ -62783,6 +62806,9 @@ mod substrate_view;
 #[path = "ui_unsaved.rs"]
 mod unsaved_view;
 pub use unsaved_view::{ClosingWork, STOP_ANYWAY};
+#[cfg(test)]
+#[path = "ui_unsaved_tests.rs"]
+mod unsaved_tests;
 
 // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
 #[path = "ui_blocked.rs"]

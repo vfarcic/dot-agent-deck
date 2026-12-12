@@ -144,6 +144,10 @@ pub const CODE_TEXT_REQUIRED: &str = "text_required";
 pub const CODE_CLIENT_SIDE_ACTION: &str = "client_side_action";
 pub const CODE_DELIVERY_REFUSED: &str = "delivery_refused";
 pub const CODE_CLOSE_FAILED: &str = "close_failed";
+/// PRD #2662 M5b: a close was refused since it would lose an agent's work;
+/// `message` is the sentence that says which, and `stop-agent` with
+/// `discard_work` stops the agent all the same.
+pub const CODE_UNSAVED_WORK: &str = "unsaved_work";
 pub const CODE_NOT_ATTESTED: &str = "not_attested";
 /// The action's definition changed after the card was read (its prompt, its
 /// label, whether it asks for confirmation, or the question it answers), or
@@ -4737,7 +4741,10 @@ where
                         entry_revision: Some(list.revision),
                     }
                 }
-                Err(message) => CardActionResult::refused(rid, CODE_CLOSE_FAILED, message),
+                Err(message) => match crate::daemon_protocol::unsaved_work_in(&message) {
+                    Some(lost) => CardActionResult::refused(rid, CODE_UNSAVED_WORK, lost),
+                    None => CardActionResult::refused(rid, CODE_CLOSE_FAILED, message),
+                },
             }
         }
         _ => {
@@ -7900,6 +7907,42 @@ mod tests {
         })
         .await;
         assert_eq!(result.code.as_deref(), Some(CODE_DAEMON_REPLACED));
+    }
+
+    /// Scenario: A person presses Close on a card and the stop is refused since the agent's work did not come back, and then on another press for another reason. The first answer carries its own code and the sentence that says what the close loses, which is what an app asks Stop anyway about; the second stays a failed close.
+    #[spec::spec("substrate/work/003")]
+    #[tokio::test]
+    async fn work_003_a_cards_close_says_the_work_it_would_lose() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let agent = registry.insert_idle_member_for_test("p1", "team-1", true);
+        let list = refresh(&registry, &state).await;
+        let key = entry_key("p1", &agent);
+        let entry = list.entries.iter().find(|e| e.key == key).unwrap();
+        let action = entry.action("close").unwrap();
+        let lost = "the agent's work since 14:02 is not saved (why)";
+        let unsaved = format!("{}{lost}", crate::daemon_protocol::STOP_ERR_UNSAVED_WORK);
+        for (rid, error, code, says) in [
+            ("close-lost", unsaved, CODE_UNSAVED_WORK, lost),
+            ("close-failed", "why".into(), CODE_CLOSE_FAILED, "why"),
+        ] {
+            let request = CardActionRequest {
+                pane_id: "p1".into(),
+                agent_id: agent.clone(),
+                action_id: "close".into(),
+                action_token: action.token.clone(),
+                instance_id: own_instance_id(),
+                request_id: rid.into(),
+                confirm: true,
+                text: None,
+            };
+            let close = move |_: String, _: bool| async move { Err(error) };
+            let result = invoke(&registry, &state, request, close).await;
+            assert!(result.is_refused(), "{result:?}");
+            assert_eq!(result.code.as_deref(), Some(code));
+            assert_eq!(result.message.as_deref(), Some(says));
+        }
     }
 
     /// Review B1: a subscription that did not opt in — every subscriber

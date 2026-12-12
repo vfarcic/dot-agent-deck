@@ -136,6 +136,10 @@ pub struct CloseHow {
     /// PRD #2662 M5b: stop an agent in Substrate although its last work did
     /// not come back, which the person was told.
     pub discard_work: bool,
+    /// PRD #2662 M5b: agents in Substrate were asked for their work before
+    /// this close. A stop asks again for what one did since, which takes as
+    /// long as a save does.
+    pub saves_work: bool,
 }
 
 /// Issue #1958: [`close_panes_concurrently`], keeping the dispatched worktree
