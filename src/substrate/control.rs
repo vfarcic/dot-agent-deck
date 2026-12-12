@@ -597,7 +597,7 @@ mod policy_write_tests {
             },
         )
         .unwrap();
-        made.metadata.as_mut().unwrap().version = version as _;
+        made.metadata.as_mut().unwrap().version = version;
         made
     }
 
@@ -620,7 +620,7 @@ mod policy_write_tests {
         ) -> BoxFuture<'_, Result<(), tonic::Status>> {
             self.writes += 1;
             let reply = self.replies.pop_front().unwrap_or(Reply::Answer);
-            let version = policy.metadata.as_ref().unwrap().version as i64;
+            let version = policy.metadata.as_ref().unwrap().version;
             let outcome = if version != self.version {
                 Err(tonic::Status::aborted("another version"))
             } else {

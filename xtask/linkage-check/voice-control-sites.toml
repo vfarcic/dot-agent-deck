@@ -1140,5 +1140,5 @@ reason = "Upgrade all results Close: a dismissal."
 [[site]]
 file = "desktop/src/components/BlockedHostsDialog.tsx"
 handler = "onChange"
-code = "() => setSelected(index)"
+code = "() => setSelected(host.host)"
 reason = "PRD #2662 M5a: picks which listed host the list's allow buttons act on, inside the blocked hosts list; it allows nothing. Voice allows a host only when the agent has exactly one, since host names are not dictated, so there is nothing for voice to pick"
