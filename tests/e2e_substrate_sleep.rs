@@ -42,6 +42,12 @@ const SLEEP_AFTER_MS: u64 = 1500;
 /// waits for.
 const PAST_THE_DELAY: Duration = Duration::from_millis(SLEEP_AFTER_MS * 3);
 
+/// The size these tests' agents start at and their viewers declare. An attach
+/// at another size resizes the pane, and a resize drops the output kept for
+/// the next attach (PRD #104 M3): a shell does not draw its `READY` again, so
+/// a viewer that attached after it never saw it.
+const PANE_SIZE: (u16, u16) = (24, 100);
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -113,6 +119,8 @@ fn start(daemon: &common::DaemonProc, fixture: &Path, pane: &str) -> String {
                     ("DOT_AGENT_DECK_PANE_ID".into(), pane.into()),
                     ("FIXTURE".into(), fixture.to_string_lossy().into()),
                 ],
+                rows: PANE_SIZE.0,
+                cols: PANE_SIZE.1,
                 ..Default::default()
             }),
         )
@@ -187,8 +195,14 @@ fn sleep_008_an_idle_unviewed_agent_sleeps_and_mail_or_showing_it_wakes_it() {
     let rt = runtime();
     let client = DaemonClient::new(daemon.attach_socket.clone())
         .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    // The deck has the agent's first line before the viewer attaches, so the
+    // viewer reads it from the replay whichever of the two was first.
+    {
+        let mut first = rt.block_on(client.attach(&id)).expect("a first attach");
+        read_until(&rt, &mut first, &mut String::new(), "READY");
+    }
     let mut hidden = rt
-        .block_on(client.attach_as_viewer_shown(&id, (24, 100), false))
+        .block_on(client.attach_as_viewer_shown(&id, PANE_SIZE, false))
         .expect("attach without showing the pane");
     let token = hidden.viewer().expect("a viewer").to_string();
     let mut output = String::new();
@@ -279,7 +293,7 @@ fn own_session_command_keeps_the_agent_awake(pane: &str, command: &str, started:
     let client = DaemonClient::new(daemon.attach_socket.clone())
         .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
     let mut hidden = rt
-        .block_on(client.attach_as_viewer_shown(&id, (24, 100), false))
+        .block_on(client.attach_as_viewer_shown(&id, PANE_SIZE, false))
         .expect("attach without showing the pane");
     let mut output = String::new();
     read_until(&rt, &mut hidden, &mut output, "READY");
@@ -323,7 +337,7 @@ fn sleep_011_a_failed_wake_says_why_and_typing_tries_again() {
     let client = DaemonClient::new(daemon.attach_socket.clone())
         .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
     let mut hidden = rt
-        .block_on(client.attach_as_viewer_shown(&id, (24, 100), false))
+        .block_on(client.attach_as_viewer_shown(&id, PANE_SIZE, false))
         .expect("attach without showing the pane");
     let mut output = String::new();
     read_until(&rt, &mut hidden, &mut output, "READY");
