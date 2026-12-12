@@ -2,22 +2,20 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTileProps } from "./components/AgentTile";
-import { OVERVIEW_CLOCK_TICK_MS } from "./components/AgentOverview";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto } from "./lib/bridge";
-import type { AgentCardEntry, AgentTarget, DeckActionResult, DeckRuntimeState } from "./types";
+import type { AgentCardEntry, DeckActionResult, DeckRuntimeState } from "./types";
 
 /**
  * Two spies, because the property PRD #1105 M3 needs is about BUILDS and the
  * DOM can only speak about what is on screen now.
  *
  * `terminalBuilt` fires from a mount effect and `terminalDisposed` from its
- * cleanup, so a tile that unmounted its viewport into an overlay and mounted a
- * fresh one there — which renders an identical-looking element and reads
- * identically to every DOM query — is a build and a dispose here. That is the
- * difference between promoting the tile's element in place and re-parenting it,
- * and it is what the real `TerminalViewport` pays for in a rebuilt xterm, a
- * second WebGL context and a client-side transcript re-write.
+ * cleanup, so a viewport that was unmounted and mounted afresh — which renders
+ * an identical-looking element and reads identically to every DOM query — is a
+ * build and a dispose here, and so is what the real `TerminalViewport` pays
+ * for in a rebuilt xterm, a second WebGL context and a client-side transcript
+ * re-write.
  */
 const terminalBuilt = vi.fn();
 const terminalDisposed = vi.fn();
@@ -47,13 +45,8 @@ vi.mock("./components/AgentTile", async () => {
   };
 });
 
-import { AGENT_OPENED_ATTEMPTS, AGENT_OPENED_RETRY_MS, DeckShell as AppDeckShell } from "./App";
+import { AGENT_OPENED_ATTEMPTS, AGENT_OPENED_RETRY_MS, DeckShell } from "./App";
 import { AgentTile } from "./components/AgentTile";
-
-/** Existing deck-specific cases enter the deck explicitly after the app default changes. */
-function DeckShell(props: Parameters<typeof AppDeckShell>[0]) {
-  return <AppDeckShell initialView={{ kind: "deck" }} {...props} />;
-}
 
 function settingsStore() {
   let document: DesktopSettingsDto = { ...DEFAULT_DESKTOP_SETTINGS };
@@ -81,8 +74,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: settings.getSettings,
     saveSettings: settings.saveSettings,
@@ -99,7 +90,7 @@ const disposesFor = (agentId: string) => terminalDisposed.mock.calls.filter(([id
  * per agent at any moment, and it is a correctness requirement rather than a
  * preference: `terminalRegistry` is a module-level `Map` keyed by BARE agent
  * id, so a second viewport's `registerTerminal` overwrites the first's entry
- * and the first's unmount then cleans up nothing — the Reader would snapshot
+ * and the first's unmount then cleans up nothing — voice's scroll would reach
  * whichever mounted last, and `registerRefit` has the same shape, so a zoom
  * would re-fit only one of the two. Two WebGL contexts and two
  * `ResizeObserver`s reporting different geometries into one per-agent coalesced
@@ -115,22 +106,13 @@ describe("agent pane overlay", () => {
   });
 
   /**
-   * Scenario: start directly in Planner's pane once from each origin. The same
-   * real AgentTile component mounts at overlay presentation in both paths, so
-   * a parallel large-pane component cannot impersonate it with matching DOM.
+   * Scenario: start directly in Planner's pane over the dashboard. The real
+   * AgentTile component mounts once, so a parallel large-pane component cannot
+   * impersonate it with matching DOM.
    */
-  it("renders the same AgentTile component from the deck and overview origins", () => {
-    const deckView = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "deck" as const };
-    const deck = render(<DeckShell runtime={runtime()} initialView={deckView} />);
-
-    expect(screen.getByTestId("agent-tile-planner")).toHaveAttribute("data-presentation", "overlay");
-    expect(agentTileMounted.mock.calls.filter(([id]) => id === "planner")).toHaveLength(1);
-    deck.unmount();
-    agentTileMounted.mockClear();
-    agentTileDisposed.mockClear();
-
-    const overviewView = { ...deckView, from: "overview" as const };
-    render(<DeckShell runtime={runtime()} initialView={overviewView} />);
+  it("renders the real AgentTile component in the pane", () => {
+    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" as const };
+    render(<DeckShell runtime={runtime()} initialView={view} />);
 
     expect(screen.getByTestId("agent-tile-planner")).toHaveAttribute("data-presentation", "overlay");
     expect(agentTileMounted).toHaveBeenCalledTimes(1);
@@ -139,163 +121,55 @@ describe("agent pane overlay", () => {
   });
 
   /**
-   * Scenario: open Planner's pane from the deck and close it again. Planner's
-   * terminal is built once for the whole round trip and is never disposed, and
-   * the element on screen is the same DOM node throughout.
+   * Scenario: open Planner's pane from the dashboard, close it, and open it
+   * again. Each open builds exactly one terminal for Planner and each close
+   * disposes it, so the agent never has two live viewports at once.
    */
-  it("promotes the deck tile in place, so the agent keeps one terminal across open and close", () => {
+  it("keeps exactly one terminal for the agent across open, close and reopen", () => {
     render(<DeckShell runtime={runtime()} />);
-    const before = screen.getByTestId("terminal-planner");
-    expect(buildsFor("planner")).toBe(1);
+    expect(buildsFor("planner")).toBe(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     expect(screen.getAllByTestId("terminal-planner")).toHaveLength(1);
-    expect(screen.getByTestId("terminal-planner")).toBe(before);
     expect(buildsFor("planner")).toBe(1);
     expect(disposesFor("planner")).toBe(0);
 
     fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
     expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    expect(screen.getByTestId("terminal-planner")).toBe(before);
-    expect(buildsFor("planner")).toBe(1);
-    expect(disposesFor("planner")).toBe(0);
-    // And the deck underneath is untouched: four agents, four viewports, one
-    // each, none of them rebuilt by the pane opening over them. The lookahead
-    // excludes `terminal-input-status-*`, which the tile renders beside the
-    // viewport and which this count would otherwise double.
-    expect(screen.getAllByTestId(/^terminal-(?!input-status)/)).toHaveLength(4);
-    expect(terminalBuilt).toHaveBeenCalledTimes(4);
-    expect(terminalDisposed).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("terminal-planner")).not.toBeInTheDocument();
+    expect(disposesFor("planner")).toBe(1);
+
+    fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
+    expect(screen.getAllByTestId("terminal-planner")).toHaveLength(1);
+    expect(buildsFor("planner")).toBe(2);
+    // No other agent's terminal was built by the pane opening.
+    expect(terminalBuilt).toHaveBeenCalledTimes(2);
   });
 
   /**
-   * Scenario: open the Reader on Planner's tile, then enlarge that same agent.
-   * The pane renders neither the Reader launcher nor the Reader itself — the
-   * launcher alone is not enough, because `readerOpen` is tile-local state that
-   * only `agent.id` resets and it rides across the promotion.
+   * Scenario: open Planner's pane from the dashboard and read its tab strip
+   * and header. The Terminal tab is there, and the header keeps the agent's
+   * name and its status.
    */
-  it("carries no Output Reader into the pane, launcher or panel", () => {
+  it("keeps the terminal tab and the whole header in the pane", () => {
     render(<DeckShell runtime={runtime()} />);
-    fireEvent.click(screen.getByTestId("reader-open-planner"));
-    expect(screen.getByTestId("reader-planner")).toBeVisible();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     const overlay = screen.getByTestId("agent-pane-overlay");
-    // Both halves, because hiding the button while still rendering the panel
-    // would leave two `window` `keydown` listeners answering one `Escape`, and
-    // `stopPropagation` does nothing between listeners on the same target.
-    expect(within(overlay).queryByTestId("reader-open-planner")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("reader-planner")).not.toBeInTheDocument();
-  });
-
-  /**
-   * Scenario: open the Reader on Planner's tile, then open the pane on a
-   * DIFFERENT agent, and press `Escape` once. Planner's Reader is already gone
-   * by the time the key is pressed, so the one `Escape` reaches the pane and
-   * nothing else.
-   *
-   * The test above covers the same agent being enlarged, which the
-   * `presentation` prop settles on its own. This is the case it cannot see: the
-   * tiles the pane is drawn OVER stay at `presentation="tile"`, so a background
-   * Reader kept its own `window` `keydown` listener behind the scrim and both
-   * answered the same key — closing the pane and a Reader the user could not
-   * see, which falsified the "exactly one listener" claim in `DeckShell` and in
-   * `AgentTile`.
-   */
-  it("dismisses a Reader open on another tile when a pane opens over it", () => {
-    render(<DeckShell runtime={runtime()} />);
-    fireEvent.click(screen.getByTestId("reader-open-planner"));
-    expect(screen.getByTestId("reader-planner")).toBeVisible();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Desktop implementation agent" }));
-    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
-    // The discriminating assertion: dismissed on OPEN, not left mounted for
-    // `Escape` to find.
-    expect(screen.queryByTestId("reader-planner")).not.toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    // And it does not come back, which would only move the collision one key
-    // press later.
-    expect(screen.queryByTestId("reader-planner")).not.toBeInTheDocument();
-  });
-
-  /**
-   * Scenario: compare Planner's tab strip at tile size with the same strip
-   * inside the pane. All five stay, because the tab set is a property of the
-   * agent and `DeckSurface` owns the chosen tab keyed by agent id — a pane that
-   * dropped tabs would have to coerce that shared state behind the user's back.
-   */
-  it("keeps all five panel tabs and the whole header at both presentations", () => {
-    render(<DeckShell runtime={runtime()} />);
-    const tile = screen.getByTestId("agent-tile-planner");
-    expect(within(tile).getAllByRole("tab")).toHaveLength(5);
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
-    const overlay = screen.getByTestId("agent-pane-overlay");
-    expect(within(overlay).getAllByRole("tab")).toHaveLength(5);
+    expect(within(overlay).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
     expect(within(overlay).getByRole("heading", { name: "Plan / architecture" })).toBeVisible();
-    // Nothing is removed from the header, and identity matters MORE here: in
-    // the grid, position tells a reader which tile they are looking at.
-    expect(within(overlay).getByText("passed")).toBeVisible();
   });
 
   /**
-   * Scenario: open Planner from the deck and read back the promoted tile's
-   * presentation attribute. It is the seam every overlay CSS rule keys off, so
-   * a tile promoted without it would be a full-window box still wearing the
-   * grid's fixed terminal band.
+   * Scenario: open Planner from the dashboard and read back the pane's
+   * presentation attribute. It is the seam every pane CSS rule keys off, so
+   * a pane without it would be a full-window box still wearing the base
+   * rules' fixed terminal band.
    */
-  it("marks the promoted tile with the overlay presentation and selects it", () => {
+  it("marks the pane with the overlay presentation", () => {
     render(<DeckShell runtime={runtime()} />);
-    expect(screen.getByTestId("agent-tile-planner")).toHaveAttribute("data-presentation", "tile");
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     expect(screen.getByTestId("agent-tile-planner")).toHaveAttribute("data-presentation", "overlay");
-    expect(screen.getByTestId("agent-tile-builder")).toHaveAttribute("data-presentation", "tile");
-    // Opening SELECTS as well, which makes the pane's `selected` true rather
-    // than merely degenerate — and settles `.agent-tile:not(.is-selected)
-    // { display: none }` under 680px without relying on a specificity race.
-    expect(screen.getByTestId("agent-tile-planner")).toHaveClass("is-selected");
-  });
-
-  /**
-   * Scenario: open Planner and look for both pane controls at once. The pane
-   * offers Back to dashboard, while the tiles behind it offer Open; only one
-   * of these actions is live for Planner at a time.
-   */
-  it("offers Open on a tile and Back to dashboard on the pane, never both", () => {
-    render(<DeckShell runtime={runtime()} />);
-    expect(screen.queryByRole("button", { name: "Back to dashboard" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
-    expect(screen.queryByRole("button", { name: "Open Plan / architecture agent" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Back to dashboard" })).toBeVisible();
-    // The tiles underneath keep theirs — the deck is mounted, not frozen.
-    expect(screen.getByRole("button", { name: "Open Desktop implementation agent" })).toBeInTheDocument();
-  });
-
-  /**
-   * Scenario: open and close Planner over the deck after its four-terminal
-   * shown set has been declared. Neither transition declares the unchanged set
-   * again, so promoting a tile cannot create per-tile or per-pane ownership.
-   */
-  it("does not redeclare the unchanged deck shown set while the pane opens or closes", () => {
-    const setShownTerminals = vi.fn(async () => undefined);
-    render(<DeckShell runtime={runtime({ setShownTerminals })} />);
-
-    expect(setShownTerminals).toHaveBeenCalledTimes(1);
-    expect(setShownTerminals).toHaveBeenLastCalledWith([{ deckId: FIXTURE_DAEMON_ID, agentId: "planner" }, { deckId: FIXTURE_DAEMON_ID, agentId: "builder" }, { deckId: FIXTURE_DAEMON_ID, agentId: "reviewer" }, { deckId: FIXTURE_DAEMON_ID, agentId: "tester" }]);
-    setShownTerminals.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
-    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
-    expect(setShownTerminals).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    expect(setShownTerminals).not.toHaveBeenCalled();
   });
 
   /**
@@ -324,8 +198,8 @@ describe("agent pane overlay", () => {
   });
 
   /**
-   * Scenario: open Planner from the overview's row and from the deck's tile,
-   * closing it in between, and re-render while it is open. Each open tells
+   * Scenario: open Planner from the overview's row, re-render while it is
+   * open, close it and open it again. Each open tells
    * Planner's daemon once that the user opened it (issue #2454: that clears
    * the "Needs you" its card report raised), with the agent's deck, id, pane
    * and the process that listed it; re-renders and closing tell it nothing.
@@ -462,27 +336,15 @@ describe("agent pane overlay", () => {
     }
   });
 
-  /** Scenario: the deck's tile opens Planner's overlay; that open is reported too. */
-  it("tells the agent's daemon when its overlay opens from the deck", () => {
-    const agentOpened = vi.fn(async () => undefined);
-    const initial = runtime({ agentOpened });
-    const snapshot = { ...initial.snapshot, agents: initial.snapshot.agents.map((agent) => ({ ...agent, incarnation: "process-a", paneId: `pane-${agent.id}` })) };
-    render(<DeckShell runtime={{ ...initial, snapshot, fleet: [snapshot] } as DeckRuntimeState} />);
-    expect(agentOpened).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
-    expect(agentOpened).toHaveBeenCalledTimes(1);
-    expect(agentOpened).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, "planner", "pane-planner", "process-a");
-  });
-
-  /** Scenario: close the viewed agent from either screen origin, reading the kept-worktree warning and cancelling once first. The daemon receives the captured target only after confirmation; its refreshed listing removes the pane and returns to the dashboard, not an empty agent screen. */
-  it.each(["overview", "deck"] as const)("confirms closing the viewed agent from %s and returns to the dashboard", async (from) => {
+  /** Scenario: close the viewed agent from its pane over the dashboard, reading the kept-worktree warning and cancelling once first. The daemon receives the captured target only after confirmation; its refreshed listing removes the pane and returns to the dashboard, not an empty agent screen. */
+  it("confirms closing the viewed agent and returns to the dashboard", async () => {
     const initial = runtime();
     const snapshot = { ...initial.snapshot, agents: initial.snapshot.agents.map((agent) => ({ ...agent, incarnation: "process-a", paneId: `pane-${agent.id}` })) };
     let settle!: (result: DeckActionResult) => void;
     const runAction = vi.fn(() => new Promise<DeckActionResult>((resolve) => { settle = resolve; }));
     const previewWorktreeClose = vi.fn(async () => ({ kept: { path: "/remote/kept-dispatch", confirmed_dirty: true }, keepWorktree: null }));
     const rt = { ...initial, snapshot, fleet: [snapshot], runAction, previewWorktreeClose };
-    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-a", from };
+    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-a", from: "overview" as const };
     const { rerender } = render(<DeckShell runtime={rt} initialView={view} />);
     const pane = () => screen.getByTestId("agent-pane-overlay");
     const close = () => within(pane()).getByRole("button", { name: "Close agent" });
@@ -572,9 +434,9 @@ describe("agent pane overlay", () => {
   });
 
   /** Scenario: an agent disappears while its close confirmation is awaiting a click. The pane and its confirmation close together, without sending the captured stop request. */
-  it.each(["overview", "deck"] as const)("dismisses an unconfirmed close when its agent retires from %s", (from) => {
+  it("dismisses an unconfirmed close when its agent retires", () => {
     const rt = runtime();
-    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from };
+    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" as const };
     const { rerender } = render(<DeckShell runtime={rt} initialView={view} />);
     fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
     expect(screen.getByRole("alertdialog")).toBeVisible();
@@ -590,14 +452,14 @@ describe("agent pane overlay", () => {
   it.each([false, true])("scopes a late successful stop to its owning pane (different pane: %s)", async (differentPane) => {
     let settle!: (result: DeckActionResult) => void;
     const runAction = vi.fn(() => new Promise<DeckActionResult>((resolve) => { settle = resolve; }));
-    render(<DeckShell runtime={runtime({ runAction })} initialView={{ kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "deck" }} />);
+    render(<DeckShell runtime={runtime({ runAction })} initialView={{ kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" }} />);
     const ask = () => fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
     ask();
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close agent" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
     if (differentPane) {
       fireEvent.keyDown(window, { key: "Escape" });
-      fireEvent.click(screen.getByRole("button", { name: "Open Desktop implementation agent" }));
+      fireEvent.click(screen.getByRole("row", { name: "Open Desktop implementation agent" }));
     }
     ask();
     expect(screen.getByRole("alertdialog")).toBeVisible();
@@ -613,12 +475,12 @@ describe("agent pane overlay", () => {
     expect(runAction).toHaveBeenCalledTimes(1);
   });
 
-  /** Scenario: cancel a pending stop and confirm another for the same deck-origin pane. If the first fails and the listing then retires the agent before the second reply, return to the dashboard and dismiss its confirmation. */
+  /** Scenario: cancel a pending stop and confirm another for the same pane. If the first fails and the listing then retires the agent before the second reply, return to the dashboard and dismiss its confirmation. */
   it("keeps a newer stop's dashboard destination after an older stop fails", async () => {
     const pending: Array<(result: DeckActionResult) => void> = [];
     const runAction = vi.fn(() => new Promise<DeckActionResult>((resolve) => { pending.push(resolve); }));
     const rt = runtime({ runAction });
-    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "deck" as const };
+    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "overview" as const };
     const { rerender } = render(<DeckShell runtime={rt} initialView={view} />);
     const confirm = () => {
       fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
@@ -689,14 +551,11 @@ describe("agent pane overlay", () => {
 });
 
 /**
- * Issue #1400. With the `experimental` flag off — the shipped default — the
- * agent screen offers only what a live daemon supplies: the Terminal tab, and
- * TIME and TOOLS among the readings. The Diff, Checks, Delegations and
- * Artifacts tabs come back with the flag; the readings stay TIME and TOOLS.
+ * Issue #1399. The agent screen offers what a live daemon supplies: the
+ * Terminal tab, and TIME and TOOLS among the readings, with the `experimental`
+ * flag off or on. The Diff, Checks, Delegations and Artifacts tabs were removed.
  */
-describe("agent details behind the experimental flag", () => {
-  const DETAILS_OFF = { ...fixtureDesktopFeatures("?experimental=1"), showAgentDetails: false };
-
+describe("the agent screen's tabs and readings", () => {
   beforeEach(() => {
     terminalBuilt.mockClear();
     window.localStorage.clear();
@@ -713,99 +572,26 @@ describe("agent details behind the experimental flag", () => {
   }
 
   /**
-   * Scenario: with the flag off, open a live agent's pane from the dashboard.
-   * The tab strip holds Terminal alone, the readings are TIME and TOOLS, and
-   * TIME counts the agent's uptime from the spawn instant the daemon reported.
+   * Scenario: open a live agent's pane from the dashboard, once with the
+   * experimental flag off and once with it on. Each time the tab strip holds
+   * Terminal alone, the readings are TIME and TOOLS (no ATT), and TIME counts
+   * the agent's uptime from the spawn instant the daemon reported.
    */
-  it("shows only the terminal tab and the readings the daemon supplies while the flag is off", () => {
+  it.each([
+    ["off", undefined],
+    ["on", fixtureDesktopFeatures("?experimental=1")],
+  ])("shows only the terminal tab and the readings the daemon supplies with the flag %s", (_flag, desktopFeatures) => {
     const view = { kind: "agent" as const, deckId: "deck-000000000000dec1", agentId: "7", from: "overview" as const };
-    render(<DeckShell runtime={liveRuntime(Date.now() - 5 * 60_000 - 5_000)} initialView={view} />);
+    render(<DeckShell runtime={{ ...liveRuntime(Date.now() - 5 * 60_000 - 5_000), desktopFeatures }} initialView={view} />);
     const pane = screen.getByTestId("agent-pane-overlay");
 
     expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
+    expect(within(pane).queryByText("ATT")).not.toBeInTheDocument();
     const metrics = within(pane).getByLabelText(/run metrics$/);
     expect(Array.from(metrics.children, (cell) => cell.querySelector("span")?.textContent)).toEqual(["TIME", "TOOLS"]);
     const time = within(metrics).getByText("TIME").parentElement!;
     expect(time).toHaveTextContent("5m");
     expect(time.getAttribute("title")).toMatch(/^Spawned by the daemon at: \d{4}-/);
-  });
-
-  /**
-   * Scenario: the same live agent with the flag on. All five tabs are back,
-   * the readings are still only TIME and TOOLS (no ATT, MODEL or USAGE, which
-   * a daemon reports nothing for), and TIME still reads the uptime.
-   */
-  it("brings back the four tabs with the flag on, and no reading the daemon cannot fill", () => {
-    const view = { kind: "agent" as const, deckId: "deck-000000000000dec1", agentId: "7", from: "overview" as const };
-    render(<DeckShell runtime={{ ...liveRuntime(Date.now() - 2 * 3_600_000), desktopFeatures: fixtureDesktopFeatures("?experimental=1") }} initialView={view} />);
-    const pane = screen.getByTestId("agent-pane-overlay");
-
-    expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal", "Diff", "Checks", "Delegations", "Artifacts"]);
-    expect(within(pane).queryByText("ATT")).not.toBeInTheDocument();
-    const metrics = within(pane).getByLabelText(/run metrics$/);
-    expect(Array.from(metrics.children, (cell) => cell.querySelector("span")?.textContent)).toEqual(["TIME", "TOOLS"]);
-    expect(within(metrics).getByText("TIME").parentElement).toHaveTextContent("2h");
-  });
-
-  /**
-   * Scenario: open a deck of three live agents and let four minutes pass. All
-   * three TIME readings count on ONE shared interval rather than one per tile,
-   * and leaving the deck stops it.
-   */
-  it("counts every tile's TIME on one shared clock that stops with the deck", () => {
-    vi.useFakeTimers();
-    const started = vi.spyOn(window, "setInterval");
-    const stopped = vi.spyOn(window, "clearInterval");
-    try {
-      vi.setSystemTime(new Date("2026-09-29T09:00:00.000Z").getTime());
-      const spawnedAtMs = Date.now() - 60_000;
-      const snapshot = mapDesktopSnapshot({
-        connection: { status: "connected", deckId: "deck-000000000000dec1", socketPath: "/tmp/deck.sock", deckKind: "local", clientProtocolVersion: 8, serverProtocolVersion: 8, clientBuildVersion: "0.1.0", daemonBuildVersion: "0.1.0" },
-        agents: ["7", "8", "9"].map((id) => ({ id, displayName: `Coder ${id}`, cwd: "/tmp/project", rows: 32, cols: 120, agentType: "claude_code", status: "working", toolCount: 0, spawnedAtMs, tab: { kind: "dashboard" as const } })),
-        protocolVersion: 8,
-        source: "daemon",
-      });
-      const { container, unmount } = render(<DeckShell runtime={runtime({ mode: "live", snapshot, fleet: [snapshot] })} />);
-      const times = () => Array.from(container.querySelectorAll(".agent-instruments > div:first-child strong"), (cell) => cell.textContent);
-      const tileTicks = () => started.mock.calls.filter(([, ms]) => ms === OVERVIEW_CLOCK_TICK_MS);
-
-      expect(times()).toEqual(["1m", "1m", "1m"]);
-      expect(tileTicks()).toHaveLength(1);
-
-      act(() => { vi.advanceTimersByTime(4 * 60_000); });
-      expect(times()).toEqual(["5m", "5m", "5m"]);
-      expect(tileTicks()).toHaveLength(1);
-
-      const interval = started.mock.results[started.mock.calls.indexOf(tileTicks()[0])]?.value;
-      unmount();
-      expect(stopped).toHaveBeenCalledWith(interval);
-    } finally {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    }
-  });
-
-  /**
-   * Scenario: pick Planner's Diff tab on the deck, then render the same deck
-   * with the agent details hidden. Planner shows its terminal with the
-   * Terminal tab selected rather than a Diff panel no tab selects, and the
-   * deck declares Planner's terminal as shown again.
-   */
-  it("falls back to the terminal for an agent whose stored tab is hidden", () => {
-    const setShownTerminals = vi.fn(async (_targets: AgentTarget[]) => undefined);
-    const { rerender } = render(<DeckShell runtime={runtime({ setShownTerminals })} />);
-    const tile = () => screen.getByTestId("agent-tile-planner");
-    fireEvent.click(within(tile()).getByRole("tab", { name: "Diff" }));
-    expect(within(tile()).queryByTestId("terminal-planner")).not.toBeInTheDocument();
-    expect(setShownTerminals.mock.lastCall?.[0]).not.toContainEqual({ deckId: FIXTURE_DAEMON_ID, agentId: "planner" });
-
-    rerender(<DeckShell runtime={runtime({ setShownTerminals, desktopFeatures: DETAILS_OFF })} />);
-
-    expect(within(tile()).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
-    expect(within(tile()).getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
-    expect(within(tile()).getByTestId("terminal-planner")).toBeInTheDocument();
-    expect(tile().querySelector(".diff-panel")).toBeNull();
-    expect(setShownTerminals.mock.lastCall?.[0]).toContainEqual({ deckId: FIXTURE_DAEMON_ID, agentId: "planner" });
   });
 });
 
@@ -843,7 +629,7 @@ describe("idle and needs input are two states (issue #1676)", () => {
    * Input and Idle, and the header counts one needing input and two idle.
    */
   it("labels an idle agent and one that needs the user differently on the dashboard", () => {
-    render(<AppDeckShell runtime={liveRuntime()} initialView={{ kind: "overview" }} />);
+    render(<DeckShell runtime={liveRuntime()} initialView={{ kind: "overview" }} />);
     const rows = screen.getAllByRole("row").filter((row) => row.classList.contains("overview-row"));
 
     expect(labels(rows, (row) => row.querySelector(".overview-agent-name strong")?.textContent)).toEqual({ Resting: "idle", Asking: "needs input", Unheard: "idle" });
@@ -852,17 +638,14 @@ describe("idle and needs input are two states (issue #1676)", () => {
   });
 
   /**
-   * Scenario: open the deck with the same three agents, then open the agent
-   * that needs the user. Each tile's status reads idle or needs input, and the
-   * agent screen's header keeps saying needs input.
+   * Scenario: with the same three agents, open the one that needs the user
+   * and the one that is idle. The agent screen's header says needs input for
+   * the first and idle for the second.
    */
-  it("labels them differently on the deck's tiles and on the agent screen", () => {
+  it("labels them differently on the agent screen", () => {
     const deck = liveRuntime();
-    const { unmount } = render(<DeckShell runtime={deck} />);
-    // Every tile is titled by its agent type, so they are read in the daemon's order.
-    const tiles = Array.from(document.querySelectorAll<HTMLElement>("article.agent-tile"));
-
-    expect(tiles.map((tile) => tile.querySelector(".status-label")?.textContent)).toEqual(["idle", "needs input", "idle"]);
+    const { unmount } = render(<DeckShell runtime={deck} initialView={{ kind: "agent", deckId: "deck-000000000000dec1", agentId: "1", from: "overview" }} />);
+    expect(within(screen.getByTestId("agent-pane-overlay")).getAllByText("idle")[0]).toHaveClass("status-label");
     unmount();
 
     render(<DeckShell runtime={deck} initialView={{ kind: "agent", deckId: "deck-000000000000dec1", agentId: "2", from: "overview" }} />);
@@ -872,12 +655,12 @@ describe("idle and needs input are two states (issue #1676)", () => {
 
 /**
  * Issue #1678. After an agent's turn ends with work it started still running,
- * the tile and the enlarged agent screen — one `AgentTile` header at two
- * presentations — show the TUI card's words under the status, the duration
+ * the agent screen shows the TUI card's words under the status, the duration
  * keeps counting on the shared tile clock, and a held record claims none.
  */
 describe("background work on the tile and the agent screen", () => {
   const DECK_ID = "deck-000000000000dec1";
+  const PANE = { kind: "agent" as const, deckId: DECK_ID, agentId: "7", from: "overview" as const };
 
   function backgroundSnapshot(background: DesktopAgentDto["background"], spawnedAtMs?: number, status: DesktopAgentDto["status"] = "idle") {
     return mapDesktopSnapshot({
@@ -900,37 +683,31 @@ describe("background work on the tile and the agent screen", () => {
 
   /**
    * Scenario: a live Idle agent left two commands and a subagent running,
-   * the oldest started 3h 12m ago. Its tile reads `Background: 2 commands, 1
-   * subagent · 3h 12m` beside the Idle status, and opening the agent screen
-   * shows the same line in the same words.
+   * the oldest started 3h 12m ago. Opening the agent screen shows
+   * `Background: 2 commands, 1 subagent · 3h 12m` beside the Idle status.
    */
-  it("shows the TUI card's words on the tile and on the agent screen", () => {
+  it("shows the TUI card's words on the agent screen", () => {
     const sinceMs = Date.now() - (3 * 3_600_000 + 12 * 60_000 + 5_000);
-    const deck = render(<DeckShell runtime={liveRuntime({ commands: 2, subagents: 1, sinceMs })} />);
-    const tile = screen.getByTestId("agent-tile-claude-code");
-    expect(within(tile).getByText("idle")).toHaveClass("status-label");
-    expect(within(tile).getByTestId("background-work-7")).toHaveTextContent("Background: 2 commands, 1 subagent · 3h 12m");
-    deck.unmount();
-
-    render(<DeckShell runtime={liveRuntime({ commands: 2, subagents: 1, sinceMs })} initialView={{ kind: "agent", deckId: DECK_ID, agentId: "7", from: "overview" }} />);
+    render(<DeckShell runtime={liveRuntime({ commands: 2, subagents: 1, sinceMs })} initialView={PANE} />);
     const pane = screen.getByTestId("agent-pane-overlay");
+    expect(within(pane).getByText("idle")).toHaveClass("status-label");
     expect(within(pane).getByTestId("background-work-7")).toHaveTextContent("Background: 2 commands, 1 subagent · 3h 12m");
   });
 
   /**
    * Scenario (issue #1757): an agent whose turn ended while a command it
-   * started in that turn still runs. Its tile reads `waiting` — not `idle` —
-   * with `Background: 1 command · 5m` under it, the TUI card's Waiting and
-   * background line in the same words.
+   * started in that turn still runs. Its agent screen reads `waiting` — not
+   * `idle` — with `Background: 1 command · 5m` under it, the TUI card's
+   * Waiting and background line in the same words.
    */
   it("shows a Waiting agent as waiting with its background line", () => {
     const sinceMs = Date.now() - (5 * 60_000 + 5_000);
     const snapshot = backgroundSnapshot({ commands: 1, subagents: 0, sinceMs }, undefined, "waiting" as DesktopAgentDto["status"]);
-    render(<DeckShell runtime={runtime({ mode: "live", snapshot, fleet: [snapshot] })} />);
-    const tile = screen.getByTestId("agent-tile-claude-code");
-    expect(within(tile).getByText("waiting")).toHaveClass("status-label");
-    expect(within(tile).queryByText("idle")).not.toBeInTheDocument();
-    expect(within(tile).getByTestId("background-work-7")).toHaveTextContent("Background: 1 command · 5m");
+    render(<DeckShell runtime={runtime({ mode: "live", snapshot, fleet: [snapshot] })} initialView={PANE} />);
+    const pane = screen.getByTestId("agent-pane-overlay");
+    expect(within(pane).getAllByText("waiting")[0]).toHaveClass("status-label");
+    expect(within(pane).queryByText("idle")).not.toBeInTheDocument();
+    expect(within(pane).getByTestId("background-work-7")).toHaveTextContent("Background: 1 command · 5m");
   });
 
   /**
@@ -940,7 +717,7 @@ describe("background work on the tile and the agent screen", () => {
    */
   it("counts a Waiting agent under WAITING, not IDLE, in the dashboard header", () => {
     const snapshot = backgroundSnapshot({ commands: 1, subagents: 0, sinceMs: Date.now() - 60_000 }, undefined, "waiting" as DesktopAgentDto["status"]);
-    render(<AppDeckShell runtime={runtime({ mode: "live", snapshot, fleet: [snapshot] })} initialView={{ kind: "overview" }} />);
+    render(<DeckShell runtime={runtime({ mode: "live", snapshot, fleet: [snapshot] })} initialView={{ kind: "overview" }} />);
     const waiting = screen.getByTestId("overview-count-waiting");
     expect(waiting).toHaveTextContent("WAITING");
     expect(waiting).toHaveTextContent("1");
@@ -951,21 +728,22 @@ describe("background work on the tile and the agent screen", () => {
 
   /** Scenario: the same agent with nothing left running shows no background line at all. */
   it("shows nothing when the agent left nothing running", () => {
-    render(<DeckShell runtime={liveRuntime(undefined)} />);
+    render(<DeckShell runtime={liveRuntime(undefined)} initialView={PANE} />);
+    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     expect(screen.queryByTestId("background-work-7")).not.toBeInTheDocument();
     expect(screen.queryByText(/^Background:/)).not.toBeInTheDocument();
   });
 
   /**
    * Scenario: an agent with no uptime to count left one command running a
-   * minute ago. Four minutes later, with no new snapshot, the tile reads
-   * `· 5m`: the background duration alone keeps the tile clock ticking.
+   * minute ago. Four minutes later, with no new snapshot, its agent screen
+   * reads `· 5m`: the background duration alone keeps the tile clock ticking.
    */
   it("keeps the duration counting on the tile clock with no uptime to count", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-09-29T09:00:00.000Z").getTime());
-      render(<DeckShell runtime={liveRuntime({ commands: 1, subagents: 0, sinceMs: Date.now() - 60_000 })} />);
+      render(<DeckShell runtime={liveRuntime({ commands: 1, subagents: 0, sinceMs: Date.now() - 60_000 })} initialView={PANE} />);
       const line = () => screen.getByTestId("background-work-7").textContent;
       expect(line()).toBe("Background: 1 command · 1m");
       act(() => { vi.advanceTimersByTime(4 * 60_000); });
@@ -984,17 +762,11 @@ describe("background work on the tile and the agent screen", () => {
     const agent = backgroundSnapshot({ commands: 1, subagents: 2, sinceMs: Date.now() - 60_000 }).agents[0]!;
     const props = {
       agent,
-      presentation: "tile" as const,
-      showDetails: false,
       mode: "live" as const,
-      selected: false,
       tab: "terminal" as const,
-      evidence: [],
-      onSelect: vi.fn(),
       onTabChange: vi.fn(),
       onTerminalInput: vi.fn(async () => undefined),
       onTerminalResize: vi.fn(async () => undefined),
-      onEvidenceSelect: vi.fn(),
     };
     const { rerender } = render(<AgentTile {...props} recordFreshness="held" />);
     expect(screen.getByText("last seen: idle")).toBeInTheDocument();

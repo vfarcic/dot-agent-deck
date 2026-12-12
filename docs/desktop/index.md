@@ -90,10 +90,7 @@ By voice, say "star the repo", "remind me later" or "don't ask again" ([Voice Co
 
 ## Features behind the `experimental` flag
 
-Some desktop surfaces are hidden unless the `experimental` flag is on, and these pages do not describe them:
-
-- The **Daemons** rail entry and the Dashboard's **Open daemons** button, which lead to a multi-pane screen with its own **Stop**, **Replace daemon**, agent renaming, command palette (`Ctrl+K` / `⌘K`), shortcut sheet (`?`) and output **Reader**.
-- The **Projects**, **Orchestrations** and **Agent Profiles** rail entries. **Orchestrations** starts a project's orchestration after the [review of the project's commands](../project-trust.md); **Agent Profiles** edits each role's command and saves it into the project's `.dot-agent-deck.toml` ([Changing a role's command from the desktop app](../project-trust.md#changing-a-roles-command-from-the-desktop-app)).
+The Dashboard's [Fleet view](../fleet-view.md) is hidden unless the `experimental` flag is on.
 
 **How the desktop app reads the flag**: once, at start, from its environment. Set `DOT_AGENT_DECK_EXPERIMENTAL=1`, or set `DOT_AGENT_DECK_FEATURES_CONFIG` to the path of a `.dot-agent-deck.toml` whose `[features]` table sets `experimental = true`; `DOT_AGENT_DECK_EXPERIMENTAL` wins when both are set. The app does not look for `.dot-agent-deck.toml` in any directory. An app launched from the Dock, Finder or a Linux desktop menu does not inherit your shell profile's variables; on Linux, start it from a terminal: `DOT_AGENT_DECK_EXPERIMENTAL=1 dot-agent-deck-desktop`.
 

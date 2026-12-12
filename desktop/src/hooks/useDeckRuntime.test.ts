@@ -34,8 +34,6 @@ const { bridge } = vi.hoisted(() => ({
     saveSettings: vi.fn(async (settings: unknown) => settings),
     testEndpoint: vi.fn(),
     setShownTerminals: vi.fn(async () => {}),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(),
     declareVoiceScreen: vi.fn(),
     dispose: vi.fn(async () => {}),
   },
@@ -94,7 +92,7 @@ describe("useDeckRuntime", () => {
     await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
 
     await act(async () => {
-      await expect(result.current.runAction({ type: "pause_run" })).rejects.toThrow("publish-failed");
+      await expect(result.current.runAction({ type: "start_daemon" })).rejects.toThrow("publish-failed");
     });
     expect(result.current.error).toBe("daemon returned error: publish-failed");
 
@@ -150,8 +148,8 @@ describe("useDeckRuntime", () => {
     await act(async () => {
       // Both start before either answers, so the second one's clear runs first
       // and neither rejection can be read as "the only one in flight".
-      const first = result.current.runAction({ type: "pause_run" }).catch(() => {});
-      const second = result.current.runAction({ type: "pause_run" }).catch(() => {});
+      const first = result.current.runAction({ type: "start_daemon" }).catch(() => {});
+      const second = result.current.runAction({ type: "start_daemon" }).catch(() => {});
       rejectFirst?.(new LaunchCleanupError("launch failed; cleanup could not confirm stop for 2 role(s)", ["planner", "coder"]));
       rejectSecond?.(new Error("daemon returned error: publish-failed"));
       await Promise.all([first, second]);
@@ -177,7 +175,7 @@ describe("useDeckRuntime", () => {
     await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
 
     await act(async () => {
-      const launch = result.current.runAction({ type: "pause_run" }).catch(() => {});
+      const launch = result.current.runAction({ type: "start_daemon" }).catch(() => {});
       // Refresh, which clears the failure before either answer lands.
       bridge.connect.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectConnect = reject; }));
       const refresh = result.current.reconnect();
@@ -332,13 +330,13 @@ describe("useDeckRuntime", () => {
     await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
 
     await act(async () => {
-      await result.current.runAction({ type: "pause_run" }).catch(() => {});
+      await result.current.runAction({ type: "start_daemon" }).catch(() => {});
     });
     expect(result.current.cleanupWarnings).toHaveLength(1);
 
     bridge.runAction.mockResolvedValue({ ok: true });
     await act(async () => {
-      await result.current.runAction({ type: "pause_run" });
+      await result.current.runAction({ type: "start_daemon" });
       await result.current.reconnect();
     });
     act(() => result.current.clearError());
@@ -348,7 +346,7 @@ describe("useDeckRuntime", () => {
     // A second rejection naming the same role is a second warning.
     bridge.runAction.mockRejectedValue(new LaunchCleanupError("launch failed; cleanup could not confirm stop for 1 role(s)", ["planner"]));
     await act(async () => {
-      await result.current.runAction({ type: "pause_run" }).catch(() => {});
+      await result.current.runAction({ type: "start_daemon" }).catch(() => {});
     });
     const [first, second] = result.current.cleanupWarnings ?? [];
     expect(second).toBeDefined();
@@ -376,7 +374,7 @@ describe("useDeckRuntime", () => {
 
     await act(async () => {
       await result.current.runAction({ type: "stop_orchestration", deckId: FIXTURE_REMOTE_DAEMON_ID, roles: [{ agentId: "agent-1", name: "planner" }] }).catch(() => {});
-      await result.current.runAction({ type: "pause_run" }).catch(() => {});
+      await result.current.runAction({ type: "start_daemon" }).catch(() => {});
     });
 
     expect(result.current.snapshot.connection.deckId).not.toBe(FIXTURE_REMOTE_DAEMON_ID);

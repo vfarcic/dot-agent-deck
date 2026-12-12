@@ -281,22 +281,21 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
 /// agent on every delegate.
 fn ordinary_follow_up_paragraph(bin: &str) -> String {
     format!(
-        "To add information to a task a worker is still working on, mind which kind of worker \
-         it is. A worker marked *starts fresh for every task* above is restarted by every \
-         delegate it receives, `--supersede` included: its agent is replaced, the new agent \
-         sees only the text you send, and whatever the old one had not written to disk is lost. \
-         For that worker, wait for its work-done and delegate a follow-up; if the addition \
-         cannot wait, `{bin} delegate --supersede` with the whole task restated together with \
-         the addition, knowing the worker starts over. A worker without that mark keeps its \
-         agent, so `{bin} delegate --supersede` reaches the running agent with its work intact: \
-         say in the task that it adds to the task the worker is doing. The addition replaces \
-         the original task, so the worker owes one work-done, for both together: tell it to \
-         report the whole of its work in that one. The marks show `.dot-agent-deck.toml` as it \
-         was when this orchestration started, and every delegate reads it again, so if it may \
-         have changed, check the role's `clear` there before relying on a worker keeping its \
-         agent. A follow-up after a work-done is a new task too, so restate everything a worker \
-         that starts fresh for every task needs: the files, the branch, and what its last \
-         report said.\n\n"
+        "To add information to a task a worker is still working on, use \
+         `{bin} delegate --to <role> --addendum --task-file '.dot-agent-deck/<addendum-slug>.md'` \
+         (or `--task` for one plain line). The addendum reaches the agent that is working on \
+         the task, with its work intact, whatever kind of worker it is: it restarts nothing, \
+         and the worker still sends one work-done, for the task and the addendum together. It \
+         is refused for a worker that owes no work-done for a task you delegated to it, and \
+         when the agent that took the task has exited or been replaced: then delegate the task \
+         again, with the addition included. Keep `{bin} delegate --supersede` for abandoning a \
+         task and replacing it with another: a worker marked *starts fresh for every task* \
+         above is restarted by every delegate it receives, `--supersede` included, so its agent \
+         is replaced, the new agent sees only the text you send, and whatever the old one had \
+         not written to disk is lost. The marks show `.dot-agent-deck.toml` as it was when this \
+         orchestration started, and every delegate reads it again. A follow-up after a \
+         work-done is a new task, not an addendum, so restate everything a worker that starts \
+         fresh for every task needs: the files, the branch, and what its last report said.\n\n"
     )
 }
 
@@ -304,14 +303,18 @@ fn ordinary_follow_up_paragraph(bin: &str) -> String {
 /// instances keep their agents until the orchestrator closes them.
 fn on_demand_follow_up_paragraph(bin: &str) -> String {
     format!(
-        "To add information to a task an instance is still working on, \
-         `{bin} delegate --supersede --to <role>-N` reaches its running agent with its work \
-         intact: say in the task that it adds to the task the instance is doing. The addition \
-         replaces the original task, so the instance owes one work-done, for both together: \
-         tell it to report the whole of its work in that one. A follow-up after a work-done \
-         sent to the instance's name goes into the same conversation, so it need not restate \
-         what that instance already knows; a task sent to the role's name starts a new \
-         instance that knows nothing, so restate everything it needs.\n\n"
+        "To add information to a task an instance is still working on, use \
+         `{bin} delegate --to <role>-N --addendum --task-file '.dot-agent-deck/<addendum-slug>.md'` \
+         (or `--task` for one plain line), naming the instance: the role's name alone reaches \
+         no instance with an addendum. The addendum reaches the running agent with its work \
+         intact, and the instance still sends one work-done, for the task and the addendum \
+         together. It is refused for an instance that owes no work-done for a task you \
+         delegated to it. Keep `{bin} delegate --supersede --to <role>-N` for abandoning an \
+         instance's task and replacing it with another. A follow-up after a work-done is a new \
+         task, not an addendum: sent to the instance's name it goes into the same \
+         conversation, so it need not restate what that instance already knows; a task sent to \
+         the role's name starts a new instance that knows nothing, so restate everything it \
+         needs.\n\n"
     )
 }
 
@@ -5747,8 +5750,34 @@ mod tests {
         );
         assert!(
             c.contains("*starts fresh for every task*")
-                && c.contains("`--supersede` included: its agent is replaced"),
+                && c.contains("`--supersede` included, so its agent"),
             "the guidance must say what --supersede does to a worker marked that way; got: {c}"
+        );
+        assert!(
+            c.contains("delegate --to <role> --addendum")
+                && c.contains("restarts nothing")
+                && c.contains("one work-done, for the task and the addendum together"),
+            "the guidance must name --addendum as the way to add to a task in progress; got: {c}"
+        );
+    }
+
+    /// Issues #929 and #1784: an on-demand orchestrator adds to an instance's
+    /// open task with `--addendum` too, addressed by the instance's name, and
+    /// is told nothing about workers that start fresh for every task.
+    #[test]
+    fn on_demand_context_adds_to_an_instances_task_with_an_addendum() {
+        let mut config = config();
+        config.on_demand = true;
+        config.roles[1].clear = true;
+        let c = build_orchestrator_context(&config);
+        assert!(
+            c.contains("delegate --to <role>-N --addendum")
+                && c.contains("one work-done, for the task and the addendum together"),
+            "the guidance must name --addendum for an instance's open task; got: {c}"
+        );
+        assert!(
+            !c.contains(FRESH_FOR_EVERY_TASK) && !c.contains("*starts fresh for every task*"),
+            "no role of an on-demand orchestration starts fresh; got: {c}"
         );
     }
 }

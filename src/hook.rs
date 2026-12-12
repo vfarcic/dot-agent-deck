@@ -3940,6 +3940,42 @@ pub fn send_instance_request(request: &crate::event::InstanceRequest) -> Gated {
     )
 }
 
+/// Issue #1784: whether a capabilities answer confirms
+/// [`crate::event::DELEGATE_ADDENDUM`], by equality. A refusal of the question
+/// comes back with its code and message.
+pub fn confirms_delegate_addendum(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.delegate_addendum == Some(crate::event::DELEGATE_ADDENDUM) {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
+/// Issue #1784: send an addendum, only on a connection whose capabilities
+/// answer named [`crate::event::DELEGATE_ADDENDUM`]. A daemon that predates
+/// the verb answers the question without it, or not at all, so it is never
+/// sent the addendum and cannot read it as a fresh task.
+pub fn send_delegate_addendum(signal: &crate::event::DelegateAddendumSignal) -> Gated {
+    let question =
+        crate::event::DaemonMessage::HookCapabilities(crate::event::HookCapabilitiesRequest {
+            pane_id: signal.pane_id.clone(),
+            token: signal.token.clone(),
+        });
+    let mutation = crate::event::DaemonMessage::DelegateAddendum(signal.clone());
+    let (Ok(question), Ok(mutation)) = (
+        serde_json::to_string(&question),
+        serde_json::to_string(&mutation),
+    ) else {
+        return Gated::NotConfirmed {
+            refusal: None,
+            why: "the request could not be encoded",
+        };
+    };
+    send_gated(&question, &mutation, confirms_delegate_addendum)
+}
+
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook
 /// socket at all: no daemon is running.
 pub const GATED_NO_DAEMON: &str = "no daemon answered";

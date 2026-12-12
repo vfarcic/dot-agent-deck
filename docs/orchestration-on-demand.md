@@ -37,6 +37,7 @@ The deck tells the orchestrator how the mode works, so you give it requests as y
 |---|---|
 | `dot-agent-deck delegate --to reviewer …` | Starts a new instance of `reviewer` (`reviewer-1`, then `reviewer-2`, …) with the task. A task to a role's name always starts a new instance, which knows only that task. |
 | `dot-agent-deck delegate --to reviewer-2 …` | Sends a follow-up into `reviewer-2`'s running conversation, which still holds its earlier work. |
+| `dot-agent-deck delegate --to reviewer-2 --addendum …` | Adds to the task `reviewer-2` is still working on, without restarting it ([Adding to a task in progress](orchestration-delegation.md#adding-to-a-task-in-progress)). Name the instance: an addendum to `reviewer` is refused. |
 | `dot-agent-deck instance list` | Lists the open instances: `NAME`, `ROLE` and `STATE`, where `busy` means it still owes a report and `idle` means it is waiting. `--json` prints the same as JSON. |
 | `dot-agent-deck instance close reviewer-2` | Stops that instance's agent and removes it. Prints `Closed instance reviewer-2`. |
 

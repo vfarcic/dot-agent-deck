@@ -837,7 +837,7 @@ async fn question_desktop_004_a_non_answer_falls_through_and_no_is_the_question_
     let result = handle_utterance(
         &resolver,
         table(),
-        Screen::Deck,
+        Screen::Overview,
         &[],
         &[],
         None,

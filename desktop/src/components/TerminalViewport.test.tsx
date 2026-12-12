@@ -103,14 +103,9 @@ vi.mock("@xterm/addon-webgl", () => ({
   } as unknown as typeof import("@xterm/addon-webgl").WebglAddon,
 }));
 
-import { DeckShell as AppDeckShell } from "../App";
-
-/** The terminal case opens the deck explicitly. */
-function DeckShell(props: Parameters<typeof AppDeckShell>[0]) {
-  return <AppDeckShell initialView={{ kind: "deck" }} {...props} />;
-}
+import { DeckShell } from "../App";
 import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "../data/fixture";
-import { agentKey, boundAgentKey } from "../lib/agentKey";
+import { boundAgentKey } from "../lib/agentKey";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "../lib/bridge";
 import type { AgentTarget, DeckActionResult, DeckRuntimeState } from "../types";
 import { TerminalViewport } from "./TerminalViewport";
@@ -170,8 +165,6 @@ function overlayRuntime(resizeTerminal: DeckRuntimeState["resizeTerminal"]): Dec
     resizeTerminal,
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: vi.fn(async () => ({ settings: structuredClone(document), path: undefined })),
     saveSettings: vi.fn(async (next: DesktopSettingsDto) => {
@@ -421,12 +414,11 @@ describe("TerminalViewport agent pane geometry", () => {
   });
 
   /**
-   * Scenario: measure Planner as a deck tile, open its promoted full-window
-   * pane, then close it. The resize callback reports a larger proposed grid
-   * while open and the original tile grid after close — and xterm itself is put
-   * straight back to the daemon-applied grid after the pane's larger proposal,
-   * because the PTY is still at that size and parsing its bytes at the pane's
-   * geometry is PRD #104's mis-parse relocated into the desktop.
+   * Scenario: open Planner's full-window pane from the dashboard. The resize
+   * callback reports the pane's larger proposed grid — and xterm itself is put
+   * straight back to the daemon-applied grid after that proposal, because the
+   * PTY is still at that size and parsing its bytes at the pane's geometry is
+   * PRD #104's mis-parse relocated into the desktop.
    *
    * The two halves need separate observations and only one of them is
    * `resizeTerminal`: `fit()` reports the proposal BEFORE `applyAppliedGrid()`
@@ -437,27 +429,18 @@ describe("TerminalViewport agent pane geometry", () => {
   it("reports the pane's larger proposed grid and restores the applied grid", () => {
     const resizeTerminal = vi.fn(async (_target: AgentTarget, _cols: number, _rows: number) => undefined);
     render(<DeckShell runtime={overlayRuntime(resizeTerminal)} />);
+
+    fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     const terminal = terminalFor("planner");
-
-    triggerResize("planner");
-    expect(resizeTerminal).toHaveBeenLastCalledWith({ deckId: FIXTURE_DAEMON_ID, agentId: "planner" }, 80, 24);
-    const [, tileCols, tileRows] = resizeTerminal.mock.calls.at(-1)!;
     resizeTerminal.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
     triggerResize("planner");
     expect(resizeTerminal).toHaveBeenCalledTimes(1);
-    const [, overlayCols, overlayRows] = resizeTerminal.mock.calls[0];
-    expect(overlayCols).toBeGreaterThan(tileCols);
-    expect(overlayRows).toBeGreaterThan(tileRows);
+    const [target, overlayCols, overlayRows] = resizeTerminal.mock.calls[0];
+    expect(target).toMatchObject({ deckId: FIXTURE_DAEMON_ID, agentId: "planner" });
+    expect(overlayCols).toBeGreaterThan(APPLIED_GRID.cols);
+    expect(overlayRows).toBeGreaterThan(APPLIED_GRID.rows);
     // The pane PROPOSED 160x48 and the daemon has not applied it, so the grid
     // xterm is left at is the applied one — not the one just reported above.
     expect({ cols: terminal.cols, rows: terminal.rows }).toEqual(APPLIED_GRID);
-    resizeTerminal.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
-    triggerResize("planner");
-    expect(resizeTerminal).toHaveBeenCalledTimes(1);
-    expect(resizeTerminal).toHaveBeenLastCalledWith({ deckId: FIXTURE_DAEMON_ID, agentId: "planner" }, tileCols, tileRows);
   });
 });

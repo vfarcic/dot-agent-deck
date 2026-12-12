@@ -634,11 +634,22 @@ impl DashboardConfig {
     /// made, or a file system that cannot lock) it keeps its existing writer
     /// and saves unlocked, as it did before the lock.
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
+        self.save_to_waiting(path, CONFIG_LOCK_WAIT)
+    }
+
+    /// [`Self::save_to`], waiting up to `wait` for the other writer rather
+    /// than [`CONFIG_LOCK_WAIT`]: a test whose other writer needs an unknown
+    /// time on a loaded machine waits for it to finish (issue #2769).
+    pub(crate) fn save_to_waiting(
+        &self,
+        path: &Path,
+        wait: std::time::Duration,
+    ) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config directory: {e}"))?;
         }
-        let _locked = match lock_config_edit(path, CONFIG_LOCK_WAIT) {
+        let _locked = match lock_config_edit(path, wait) {
             Ok(file) => Some(file),
             Err(ConfigLockProblem::Busy(why) | ConfigLockProblem::Unsafe(why)) => {
                 return Err(format!("Not saving config at {}: {why}", path.display()));

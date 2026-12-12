@@ -980,118 +980,6 @@ desktopScenario("project-trust", async (page) => {
   await expect(dialog.getByRole("button", { name: "Approve and start" })).toBeVisible();
 });
 
-/**
- * Issue #824 — resolve `demo-project` in the Projects sheet from its pasted
- * path, as a user can, and close the sheet: the screen a user is on before
- * opening Agent Profiles or Orchestrations from the rail.
- */
-async function roleCommandsProject(page: Page, mode = "1"): Promise<void> {
-  await page.goto(`/?fixture=1&state=docs&experimental=1&roleCommands=${mode}`);
-  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-  await page.getByTestId("open-projects").click();
-  await page.getByLabel("Project directory").fill("/home/dev/demo-project");
-  await page.getByTestId("resolve-project").click();
-  await expect(page.getByTestId("selected-project")).toBeVisible();
-  await page.getByRole("button", { name: "Close projects" }).click();
-  await expect(page.getByTestId("selected-project")).toHaveCount(0);
-}
-
-/**
- * Issue #824 — open the Agent Profiles panel (experimental) on `demo-project`,
- * resolved in the Projects sheet from its pasted path, as a user can. `?roleCommands=` is the
- * preview's switch for these scenes (`FixtureDeckBridge.roleCommandsMode`).
- */
-async function roleCommandsEditor(page: Page, mode = "1"): Promise<Locator> {
-  await roleCommandsProject(page, mode);
-  await page.getByTestId("open-agent-profiles").click();
-  const panel = page.getByTestId("agent-profiles-panel");
-  await expect(panel.getByTestId("role-commands-role")).toHaveCount(2);
-  // The Agent selectors offer the deck's agents once its list is read.
-  await expect(panel.getByLabel("Agent for planner").locator("option[value=codex]")).toHaveCount(1);
-  await expect(panel.getByLabel("Agent for planner")).toHaveValue("claude");
-  await expect(panel.getByLabel("Agent for builder")).toHaveValue("codex");
-  return panel;
-}
-
-desktopScenario("role-commands", async (page) => {
-  const panel = await roleCommandsEditor(page);
-  await expect(panel.getByLabel("Command for planner")).toHaveValue("claude");
-  await expect(panel.getByTestId("role-commands-writes-file")).toBeVisible();
-});
-
-// Commands an earlier version kept on this device: the planner's matches a
-// role of `demo-loop` and names the agent it already declares, the release one
-// does not match.
-desktopScenario("role-commands-migration", async (page) => {
-  await page.addInitScript(() => {
-    const profile = (id: string, command: string) => ({ id, roleId: id, role: id, provider: "Anthropic", cli: command.split(" ")[0], model: "", effort: "medium", commandMode: "custom", command, customCommand: command, permissionMode: "default", enabled: true, savedToProject: false });
-    window.localStorage.setItem("dot-agent-deck.desktop.agent-profiles.v1.fixture", JSON.stringify([profile("planner", "claude --model opus --permission-mode plan"), profile("release", "devbox run release")]));
-  });
-  const panel = await roleCommandsEditor(page);
-  const banner = panel.getByTestId("role-commands-migration");
-  await expect(banner.getByTestId("role-commands-migration-row")).toHaveCount(1);
-  await expect(banner.getByTestId("role-commands-migration-agent")).toHaveText("Agent stays claude, as the saved profile names.");
-  await expect(banner.getByTestId("role-commands-migration-unused")).toHaveText("Not used here: release.");
-});
-
-desktopScenario("role-commands-saved", async (page) => {
-  const panel = await roleCommandsEditor(page);
-  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
-  await panel.getByTestId("role-commands-save").click();
-  await expect(panel.getByTestId("role-commands-saved")).toBeVisible();
-  await expect(panel.getByTestId("role-commands-reapprove")).toBeVisible();
-  await expect(panel.getByLabel("Command for builder")).toHaveValue("codex --model gpt-5.6-sol --sandbox workspace-write");
-});
-
-desktopScenario("role-commands-refused", async (page) => {
-  const panel = await roleCommandsEditor(page, "stale");
-  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
-  await panel.getByTestId("role-commands-save").click();
-  await expect(panel.getByTestId("role-commands-refused")).toContainText("changed since it was read");
-  await expect(panel.getByTestId("role-commands-reload")).toBeVisible();
-});
-
-// Where the editor is reached from: `demo-project` resolved and its sheet
-// closed, the pointer on the rail's Agent Profiles button, whose label the rail
-// draws beside it on hover.
-desktopScenario("role-commands-entry", async (page) => {
-  await roleCommandsProject(page);
-  const entry = page.getByTestId("open-agent-profiles");
-  await entry.hover();
-  expect(await entry.evaluate((node) => node.matches(":hover"))).toBe(true);
-  await expect(entry.getByText("Agent Profiles", { exact: true })).toHaveCSS("opacity", "1");
-}, { hover: true });
-
-// The Orchestrations sheet on `demo-project`: the From the project notice and
-// `demo-loop`'s roles in the order its config lists them, with no per-device
-// enable or reorder controls. The preview has no daemon to activate on, so the
-// footer offers Use preview where a live deck offers Activate orchestration.
-desktopScenario("role-commands-orchestrations", async (page) => {
-  await roleCommandsProject(page);
-  await page.getByRole("complementary", { name: "Primary navigation" }).getByRole("button", { name: "Orchestrations" }).click();
-  const sheet = page.getByTestId("orchestration-editor");
-  await expect(sheet.getByTestId("orchestration-from-config")).toContainText("From the project");
-  await expect(sheet.getByTestId("orchestration-roles").locator(".orchestration-editor-row")).toHaveText([/^01planner/, /^02builder/]);
-  await expect(sheet.getByRole("checkbox")).toHaveCount(0);
-});
-
-// After the save in `role-commands-saved`, Review and approve opens the
-// project-commands review for the commands just written; approving starts
-// nothing, so its button reads Approve.
-desktopScenario("role-commands-review", async (page) => {
-  const panel = await roleCommandsEditor(page);
-  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
-  await panel.getByTestId("role-commands-save").click();
-  await expect(panel.getByTestId("role-commands-saved")).toBeVisible();
-  await panel.getByTestId("role-commands-reapprove").click();
-  const dialog = page.getByTestId("project-trust-dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Approve and start" })).toHaveCount(0);
-  await expect(dialog.getByTestId("project-trust-intro")).toHaveText(/^Approving lets the next start/);
-  await expect(dialog).toContainText("codex --model gpt-5.6-sol --sandbox workspace-write");
-});
-
 // PRD #2174 — the star reminder the TUI `star-prompt` image shows, on a launch
 // it shows at (`?star=1`), over the empty dashboard.
 desktopScenario("star-prompt", async (page) => {
@@ -1191,25 +1079,21 @@ desktopScenario("agent-pane", async (page) => {
 });
 
 desktopScenario("agent-messaging", async (page) => {
-  await page.goto("/?fixture=1&state=docs&messaging=1&experimental=1");
-  await page.getByTestId("open-deck").click();
-  await page.getByRole("button", { name: "Close events drawer" }).click();
-  await expect(page.getByTestId("inbox-badge-1")).toBeVisible();
-  await expect(page.getByTestId("inbox-badge-2")).toBeVisible();
-  await expect(page.getByTestId("inbox-badge-1")).toHaveText("✉1 queued");
-  await expect(page.getByTestId("inbox-badge-2")).toHaveText("✉1 queued");
-  await expect(page.getByTestId("terminal-1").locator(".xterm-screen canvas").first()).toBeVisible();
-  await expect(page.getByTestId("terminal-2").locator(".xterm-screen canvas").first()).toBeVisible();
+  await overview(page, "docs", "&messaging=1");
+  await page.getByRole("row", { name: "Open planner agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("inbox-badge-1")).toHaveText("✉1 queued");
+  await expect(pane.locator(".xterm-screen canvas").first()).toBeVisible();
 });
 
 desktopScenario("inbox-attention", async (page) => {
-  await page.goto("/?fixture=1&state=docs&messaging=attention&experimental=1");
-  await page.getByTestId("open-deck").click();
-  await page.getByRole("button", { name: "Close events drawer" }).click();
-  const row = page.getByTestId("inbox-attention-m-k3xzq2ab-0000000000000001");
-  await expect(row).toBeVisible();
-  await expect(row.getByRole("button", { name: "Retry" })).toBeVisible();
-  await expect(row.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await overview(page, "docs", "&messaging=attention");
+  await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("inbox-attention-m-k3xzq2ab-0000000000000001")).toBeVisible();
+  await expect(pane.getByTestId("inbox-attention-tui-1")).toBeVisible();
 });
 
 desktopScenario("settings-daemons", async (page) => {

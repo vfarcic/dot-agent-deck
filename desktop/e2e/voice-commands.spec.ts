@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { enterDeck, selectOverview } from "./support/overview";
+import { ROW_EDGE, selectOverview } from "./support/overview";
 
 const SETTINGS_KEY = "dot-agent-deck.desktop-settings";
 
@@ -24,7 +24,7 @@ const SETTINGS_KEY = "dot-agent-deck.desktop-settings";
  * treats as *no backend*, so a document naming the section is what turns the
  * simulated microphone on.
  */
-async function openSpeaking(page: Page, script: string[], state = "connected", startOnOverview = false) {
+async function openSpeaking(page: Page, script: string[], state = "connected") {
   await page.addInitScript((key) => {
     window.localStorage.setItem(key, JSON.stringify({
       version: 1,
@@ -35,7 +35,6 @@ async function openSpeaking(page: Page, script: string[], state = "connected", s
   }, SETTINGS_KEY);
   const spoken = script.map((phrase) => `voice=${encodeURIComponent(phrase)}`).join("&");
   await page.goto(`/?fixture=1&state=${state}&${spoken}`);
-  if (!startOnOverview) await enterDeck(page);
 }
 
 function voiceButton(page: Page) {
@@ -49,31 +48,15 @@ test.describe("voice off, said out loud", () => {
    * beside it, which is the whole loop — resolve, dispatch, release — driven
    * with no microphone and no credential anywhere near it.
    */
-  test("turns the Voice button off from the daemon", async ({ page }) => {
+  test("turns the Voice button off from the dashboard", async ({ page }) => {
     await openSpeaking(page, ["voice off"]);
-    const trigger = voiceButton(page);
-
-    await trigger.click();
-
-    await expect(page.getByText("Voice control off.")).toBeVisible();
-    await expect(trigger).toHaveText(/voice\s+off/i);
-    await expect(trigger).toHaveAttribute("aria-pressed", "false");
-  });
-
-  /**
-   * Scenario: say it from the agent overview instead, the screen that mounts no
-   * deck and therefore serves the fewest context members. It still stops —
-   * because the member the row needs comes from the voice surface, which is a
-   * peer of the screen switch rather than part of either screen.
-   */
-  test("turns the Voice button off from the overview as well", async ({ page }) => {
-    await openSpeaking(page, ["show me every agent", "voice off"]);
     const trigger = voiceButton(page);
 
     await trigger.click();
 
     await expect(page.getByTestId("overview-table-region")).toBeVisible();
     await expect(page.getByText("Voice control off.")).toBeVisible();
+    await expect(trigger).toHaveText(/voice\s+off/i);
     await expect(trigger).toHaveAttribute("aria-pressed", "false");
   });
 });
@@ -84,7 +67,7 @@ test.describe("Settings from the overview by voice", () => {
    * fixture microphone. The Settings sheet opens on that screen.
    */
   test("opens Settings on the overview", async ({ page }) => {
-    await openSpeaking(page, ["open settings"], "connected", true);
+    await openSpeaking(page, ["open settings"]);
     await selectOverview(page);
     await voiceButton(page).click();
     await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
@@ -96,7 +79,7 @@ test.describe("Settings from the overview by voice", () => {
    * the overview remains visible.
    */
   test("closes Settings by voice on the overview", async ({ page }) => {
-    await openSpeaking(page, ["close this"], "connected", true);
+    await openSpeaking(page, ["close this"]);
     await selectOverview(page);
     await page.getByRole("button", { name: "Settings" }).click();
     await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
@@ -110,7 +93,7 @@ test.describe("Settings from the overview by voice", () => {
 
 test.describe("what can I say?", () => {
   /**
-   * Scenario: ask the preview what can be said. An overlay opens over the daemon
+   * Scenario: ask the preview what can be said. An overlay opens over the dashboard
    * listing the rows the browser fixture can actually resolve, split by whether
    * this screen can run them, and its Close button dismisses it — all of it
    * generated from the same vocabulary the fixture resolves against.
@@ -123,7 +106,6 @@ test.describe("what can I say?", () => {
     const overlay = page.getByTestId("voice-help");
     await expect(overlay).toBeVisible();
     await expect(overlay.locator('[data-where="here"] [data-command="open_overview"]')).toBeVisible();
-    await expect(overlay.locator('[data-where="here"] [data-command="open_deck"]')).toBeVisible();
     await expect(overlay.locator('[data-where="here"] [data-command="open_settings"]')).toBeVisible();
     await expect(overlay.locator('[data-where="elsewhere"] [data-command="dictate_to_agent"]')).toBeVisible();
 
@@ -139,7 +121,7 @@ test.describe("what can I say?", () => {
    */
   test("is reachable from behind an enlarged agent pane", async ({ page }) => {
     await openSpeaking(page, ["what can I say?"]);
-    await page.getByRole("button", { name: "Open Plan / architecture agent" }).click();
+    await page.getByRole("row", { name: "Open Plan / architecture agent" }).click({ position: ROW_EDGE });
     await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
 
     await voiceButton(page).click();
@@ -205,7 +187,7 @@ test.describe("typing into the open agent", () => {
    * feature's own requirement rather than an arbitrary pick.
    */
   async function openCoder(page: Page) {
-    await page.getByRole("button", { name: "Open PRD 745 · agent dashboard / coder agent" }).click();
+    await page.getByRole("row", { name: "Open coder agent", exact: true }).click({ position: ROW_EDGE });
     await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
   }
 
@@ -233,7 +215,7 @@ test.describe("typing into the open agent", () => {
   });
 
   /**
-   * Scenario: the same words said on the DECK, with no pane open. Rust's own
+   * Scenario: the same words said on the dashboard, with no pane open. Rust's own
    * not-here sentence names the prerequisite rather than typing into a terminal
    * nobody can see, which is the whole of the new targeting rule.
    */
@@ -304,7 +286,7 @@ test.describe("closing what is on top", () => {
    */
   test("closes the agent's pane when no overlay is up", async ({ page }) => {
     await openSpeaking(page, ["close this"]);
-    await page.getByRole("button", { name: "Open Plan / architecture agent" }).click();
+    await page.getByRole("row", { name: "Open Plan / architecture agent" }).click({ position: ROW_EDGE });
     await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
 
     await voiceButton(page).click();

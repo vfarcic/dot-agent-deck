@@ -1,5 +1,5 @@
 import { Children, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, SquareTerminal, Wrench, X } from "lucide-react";
+import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
@@ -781,7 +781,7 @@ const OpenAgentContext = createContext<((agent: OverviewAgent) => void) | undefi
  * PRD #1223 U4 — closing what the New agent flow creates, from the screen it
  * creates it on: one agent from its row, a whole orchestration from its card.
  *
- * Each asks the same {@link ConfirmDialog} the deck screen's stop asks, then
+ * Each asks a {@link ConfirmDialog}, then
  * sends a deck-scoped action — `stop_agent`, or `stop_orchestration` over every
  * role the card lists — to the deck the agent is ON, never the selected one.
  * A failure is filed by the runtime under its global error, which the overview's
@@ -1051,7 +1051,7 @@ type OrchestrationStopRole = { agentId: string; name: string; incarnation?: stri
  * own Close and an orchestration role's Close dialog (issue #2436) read the
  * same copy, so both name the orchestration and every role it stops.
  */
-export function orchestrationCloseOf(group: OverviewGroup, connection: ConnectionView): { title: string; body: string; label: string; roles: OrchestrationStopRole[] } {
+function orchestrationCloseOf(group: OverviewGroup, connection: ConnectionView): { title: string; body: string; label: string; roles: OrchestrationStopRole[] } {
   const roles = group.agents.map((agent) => ({ agentId: agent.id, name: stopTargetName(agent), ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) }));
   const title = displayIdentity(group.title, DISPLAY_LIMITS.name, unnamedGroupLabel(group));
   const count = roles.length === 1 ? "its 1 role" : `all ${roles.length} of its roles`;
@@ -1247,8 +1247,7 @@ function interruptedSeveral(names: string[], definite: boolean, then: string): s
  * rather than rendering a broken one (PRD #741 M9).
  *
  * The alternative — falling back to a `useDesktopSettings` of this screen's own
- * — is the trap `ControlDeck`'s doc comment describes: two live settings
- * instances in one tree, one of them rendered by nothing, so a save against the
+ * — is a trap: two live settings instances in one tree, one of them rendered by nothing, so a save against the
  * wrong one writes state no screen reads. `DeckShell` owns the one instance and
  * passes it to whichever view is mounted; a caller that renders this screen
  * standalone gets everything except the control that needs a document.
@@ -1436,10 +1435,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const heldOnDecks = useMemo(() => decks.filter((deck) => deck.connected).flatMap((deck) => deck.snapshot.agents), [decks]);
   const countOf = (status: StatusWord) => aggregate.counts.find((entry) => entry.status === status)?.count ?? 0;
   /**
-   * PRD #802 M2 — the overview's "Open deck" controls and
-   * its row-level open all dispatch through the action registry. The context is
-   * one member wide because that is all this screen can serve: the overlays, the
-   * selection and the fixture loop belong to `DeckSurface`.
+   * PRD #802 M2 — the overview's row-level open dispatches through the action
+   * registry.
    */
   /**
    * PRD #1223 M4 — the New agent flow, and the runtime it runs against.
@@ -1482,7 +1479,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    * replayed by the next open. Here rather than in the dialog because closing
    * is the dialog's unmount; cleared by the dialog's Discard (which hands back
    * nothing) and by a start the deck accepted. It lives as long as this screen
-   * does, so leaving the overview for the deck screen loses it — see
+   * does — see
    * `lib/newAgentDraft.ts` for the whole keep/discard list.
    */
   const [newAgentDraft, setNewAgentDraft] = useState<NewAgentDraft>();
@@ -1895,10 +1892,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     return () => { voiceChannel.current = undefined; };
   });
   const voiceContext = useMemo(() => ({ navigate: onNavigate, openNewAgent, revealAgent, showHostMetrics, showDashboardCounters }), [onNavigate, openNewAgent, revealAgent, showHostMetrics, showDashboardCounters]);
-  /* Issue #1198 — the deck is an experimental surface, so every "Open deck"
-     door on this screen exists only while it is shown. `undefined` removes
-     the top bar's button and each deck group's alike. */
-  const openDeck = desktopFeaturesOf(runtime).showDeck ? () => VOICE_ACTIONS.openDeck.run(voiceContext) : undefined;
   /*
     Issue #2663 — Add a deck, at the foot of the Dashboard however many
     daemons there are: it starts the agent that installs the deck on another
@@ -2624,7 +2617,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           </div>
           <div className="top-actions">
             {/* Issue #2387: the held agents, inline; each name opens its agent. */}
-            <DeckAttention agents={heldOnDecks} from="overview" context={voiceContext} />
+            <DeckAttention agents={heldOnDecks} context={voiceContext} />
             {/*
               Issue #2312 follow-up: the counters are one button that names
               only what needs someone (needs input, error, daemons not
@@ -2661,8 +2654,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title="New agent (Ctrl+N / ⌘N)" onClick={() => VOICE_ACTIONS.openNewAgent.run(voiceContext)}><Plus size={14} /><span>New agent</span></button>}
             {/* Issue #1600: shown while a remote deck runs an older daemon than this app, as each deck's own Upgrade is. */}
             {runtime.upgradeAll && runtime.decideUpgrade && upgradeAllOffered(decks.map((deck) => deck.snapshot.connection)) && <button type="button" className="button secondary compact" data-testid="overview-upgrade-all" aria-label="Upgrade all daemons" title="Upgrade every remote daemon older than this app" onClick={() => setUpgradeAllOpen(true)}><CircleArrowUp size={14} /><span>Upgrade all</span></button>}
-            {/* Icon-only (issue #1308): with its label the top bar ran past 1440px on CI's font. The rail's Daemons entry is the labelled door. */}
-            {openDeck && <button className="button secondary compact" data-testid="overview-open-deck" aria-label="Open daemons" title="Open daemons" onClick={openDeck}><SquareTerminal size={14} /></button>}
             {cards.shown && <OverviewModeSwitch mode={cards.mode} controls={cards.controls} consumeCards={runtime.consumeAgentCards} fleet={fleetView.shown} />}
             <DashboardFilterControls filter={filter} daemons={filterDaemons} />
             {/* PR #2491 decision 2026-11-25 — while Needs you only is on, a chip beside Filter says so, and one press anywhere on it turns it off. */}
@@ -2794,7 +2785,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               columns={columns}
               filtering={filtering}
               fleetSize={decks.length}
-              onOpenDeck={openDeck}
               onReconnect={() => {
                 setOverrideError(undefined);
                 setStartError(deck.snapshot.connection.deckId, undefined);
@@ -2960,7 +2950,7 @@ function startErrorKey(deckId: string | undefined): string {
   return deckId ?? "";
 }
 
-function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onOpenDeck, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems }: {
+function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems }: {
   /** PRD #1790 stage 2 — this deck's interrupted work banner, while its daemon lists any. */
   interruptedBanner?: ReactNode;
   /** PR #2491 decision 2026-11-25 — the items of this daemon's ⋯ menu; no menu while it has none. */
@@ -2980,7 +2970,6 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
   /** Issue #1490 — Start daemon on this deck. Absent unless its reason offers it. */
   onStartDaemon?: () => void;
   /** Absent while the deck is hidden (issue #1198), which removes this group's Open deck buttons. */
-  onOpenDeck?: () => void;
   onReconnect: () => void;
   onConnectAnyway?: () => void;
   /** PRD #1487 — Upgrade this deck's daemon, and on the local deck this machine's CLI (issue #1753). Absent unless something is behind. */
@@ -3157,7 +3146,6 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
           compactNote={fleetSize > 1}
           overrideError={overrideError}
           startError={startError}
-          onOpenDeck={onOpenDeck}
           onReconnect={onReconnect}
           onStartDaemon={onStartDaemon}
           onConnectAnyway={onConnectAnyway}
@@ -3185,7 +3173,7 @@ function unknownPipsTitle(connection: ConnectionView): string {
   return "Not known — this daemon is not answering, so its agents cannot be counted.";
 }
 
-function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, connection, message, compactNote, overrideError, startError, onOpenDeck, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, onReplaceDaemon, onNewAgent }: {
+function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, connection, message, compactNote, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, onReplaceDaemon, onNewAgent }: {
   agents: OverviewAgent[];
   sections: OverviewSection[];
   /** PR #2491 decision 2026-11-25 — `sections` are what Needs you only keeps in the Table view. */
@@ -3208,7 +3196,6 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
   /** Issue #1490 — why the last Start daemon on this deck failed, in the crate's words, and its technical detail. */
   startError?: StartErrorView;
   /** Absent while the deck is hidden (issue #1198): no Open deck button, and no sentence sending the user to it. */
-  onOpenDeck?: () => void;
   onReconnect: () => void;
   /** Issue #1490 — offered in place of Reconnect when the deck's reason says no daemon runs. */
   onStartDaemon?: () => void;
@@ -3256,8 +3243,7 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
     PRD #742 M12, and BEFORE the disconnected branch because it is a narrower
     case of the same status. A configured deck with no socket path yet is not
     a deck that stopped answering — nothing was asked of it — so "no deck is
-    listening on the configured socket" and "start one from the deck screen,
-    then reconnect" are both false, and Reconnect is a button that cannot help.
+    listening on the configured socket" and "start one, then reconnect" are both false, and Reconnect is a button that cannot help.
     It says what is actually missing and points at the panel that fills it in,
     in the same words #741's selector uses for the same state.
 
@@ -3286,7 +3272,7 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
     return (
       <OverviewNote className={noteClass} testId="overview-disconnected" icon={<ShieldAlert size={24} />} title="Daemon disconnected">
         <p>{reason ? displayText(reason.message, DISPLAY_LIMITS.message) : message ?? DECK_STATE_FALLBACK.disconnected}</p>
-        <p className="overview-note-hint">Nothing can be said about the fleet until a daemon answers, so this list is blank rather than stale.{reason ? "" : onOpenDeck ? " Start one from the Daemons screen, then reconnect." : " Start one, then reconnect."}</p>
+        <p className="overview-note-hint">Nothing can be said about the fleet until a daemon answers, so this list is blank rather than stale.{reason ? "" : " Start one, then reconnect."}</p>
         {/*
           PR #1623 review: the reason's sentence is the headline, and the
           connection's own error stays visible — on the card's header line
@@ -3302,7 +3288,6 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
           </div>
         )}
         <div>
-          {onOpenDeck && <button className="button secondary" onClick={onOpenDeck}><SquareTerminal size={14} /> Open daemons</button>}
           {offersStart
             ? <button className="button primary" data-testid="start-daemon" onClick={onStartDaemon}><Play size={14} /> Start daemon</button>
             : <button className="button primary" onClick={onReconnect}><RefreshCw size={14} /> Reconnect</button>}
@@ -3340,12 +3325,11 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
             : `The daemon reports ${connection.runningAgentCount} running ${connection.runningAgentCount === 1 ? "agent" : "agents"}, but this app cannot show ${connection.runningAgentCount === 1 ? "it" : "them"} until the two match, so nothing is listed rather than guessed.`}
           {" "}
           {/* Names exactly the buttons rendered below, with what each does (CLAUDE.md rule 21). */}
-          {incompatibleRemedy(connection, { upgrade: Boolean(onUpgrade), replaceDaemon: Boolean(onReplaceDaemon), openDaemons: Boolean(onOpenDeck), connectAnyway: Boolean(onConnectAnyway), reconnect: true })}
+          {incompatibleRemedy(connection, { upgrade: Boolean(onUpgrade), replaceDaemon: Boolean(onReplaceDaemon), connectAnyway: Boolean(onConnectAnyway), reconnect: true })}
         </p>
         <ConnectionDetail detail={connection.detail} />
         {overrideError && <p className="overview-note-hint" data-testid="overview-connect-anyway-error">{overrideError}</p>}
         <div>
-          {onOpenDeck && <button className="button secondary" onClick={onOpenDeck}><SquareTerminal size={14} /> Open daemons</button>}
           {onUpgrade && <button className="button primary" data-testid="overview-upgrade" onClick={onUpgrade}><CircleArrowUp size={14} /> Upgrade</button>}
           {onReplaceDaemon && <button className="button primary" data-testid="overview-replace" onClick={onReplaceDaemon}><RefreshCw size={14} /> Replace daemon</button>}
           {onConnectAnyway && <button className="button primary" data-testid="overview-connect-anyway" onClick={onConnectAnyway}><ShieldAlert size={14} /> Connect anyway</button>}
@@ -3377,16 +3361,10 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
       a healthy daemon with nothing to show is not worth a third of the
       window, and the green lamp in the group's header already says it is
       healthy. The words are PRD #2274's plain ones, run together as one hint.
-      No "Open daemons" here: it opened the Daemons screen for the SELECTED
-      daemon, not this group's, so under All daemons it landed on a "choose a
-      daemon" note; with experimental features on, the top bar and the rail
-      keep that door. The Orchestrations panel is named only where the screen
-      it lives on is shown (issue #1198); a sentence pointing at a hidden
-      screen is a door that is not there.
     */
     const next = onNewAgent
-      ? onOpenDeck ? "Create an agent on this daemon, or activate an orchestration from the Daemons screen's Orchestrations panel." : "Create an agent on this daemon."
-      : onOpenDeck ? "Activate an orchestration from the Daemons screen's Orchestrations panel, or start an agent from the CLI in a project directory." : "Start an agent from the CLI in a project directory.";
+      ? "Create an agent on this daemon."
+      : "Start an agent from the CLI in a project directory.";
     return (
       <div className="overview-note overview-note-row" data-testid="overview-first-run">
         <Blocks size={22} aria-hidden="true" />

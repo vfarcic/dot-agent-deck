@@ -56,9 +56,7 @@ use super::filter::grounded_filter_text;
 use super::meaning::{Ballot, MeaningRequest, MeaningVerdict, Place, Strictness, every_action};
 use super::resolver::IntentStep;
 use super::resolver::{IntentAnswer, IntentError, IntentRequest, IntentResolver};
-use super::schema::{
-    DECK_HIDDEN_HINT, LABELS_WITHHELD_HINT, annotate_for, hidden_by_flag, needs_labels,
-};
+use super::schema::{LABELS_WITHHELD_HINT, annotate_for, needs_labels};
 use super::table::{CommandRow, CommandTable, ParamKind, Requirement, Screen, spoken_words};
 use super::{
     DesktopAgent, Transcript, VoiceChoice, VoiceDeck, VoiceDictationTarget, VoiceDirectories,
@@ -126,9 +124,6 @@ const GENERATE_CONFIG_ROW: &str = "generate_config";
 /// is the pane's own control and phrase that reach the viewed one.
 const GENERATE_CONFIG_PANE_HINT: &str =
     "To generate config for this agent, say 'generate config' or press Generate config.";
-/// The Daemons screen's row, whose bare "go back" is [`CLOSE_ROW`]'s where it
-/// cannot run.
-const OPEN_DECK_ROW: &str = "open_deck";
 /// The rows the dictation mode's own phrases dispatch (PRD #1260), and the one
 /// that turns voice off from inside it.
 const DICTATION_ON_ROW: &str = "dictation_on";
@@ -393,15 +388,6 @@ fn readings_of<'t>(
 ///   anything: the chooser sets the form's directory, and the user still
 ///   presses Start.
 ///
-/// - `close` → `open_deck` (issue #2138; fixture `open-deck-back`), anywhere
-///   the Daemons screen can be opened: a bare "go back" on the agent
-///   dashboard was answered with `close` in 3 of 9 full runs on `main`, although
-///   `close`'s own description says a callable `open_deck` wins for those
-///   words, and refused, since nothing was open over the dashboard. Both votes
-///   of the meaning check read them as `open_deck` every time. The Daemons
-///   screen stops nothing and loses nothing; with it hidden, the reading is
-///   refused as `open_deck` itself would be, and the hidden-screen `close`
-///   below still answers a bare "go back".
 /// - `filter_dashboard` → `filter_directories` (issue #2138; fixture
 ///   `filter-directories-leading-dot`), anywhere the directory listing is:
 ///   "filter .git" over the listing was answered with the dashboard's filter
@@ -410,14 +396,13 @@ fn readings_of<'t>(
 ///
 /// A row's readings are tried in order and the first the meaning check
 /// answers `yes` for wins. The reading still has to pass every gate a pick of
-/// it would — screen, `requires`, the flag, its own guards — because it is
+/// it would — screen, `requires`, its own guards — because it is
 /// answered exactly as one.
-const UNGROUNDED_READS_AS: [(&str, &[Reading]); 6] = [
+const UNGROUNDED_READS_AS: [(&str, &[Reading]); 5] = [
     (
         "clear_dashboard_filter",
         &[("open_overview", ReadWhere::Anywhere)],
     ),
-    ("close", &[("open_deck", ReadWhere::Anywhere)]),
     (
         "filter_dashboard",
         &[("filter_directories", ReadWhere::Anywhere)],
@@ -917,17 +902,6 @@ impl VoiceOutcome {
         }
     }
 
-    /// Issue #1198 — a pick of the row whose screen the experimental flag
-    /// hides, refused with [`DECK_HIDDEN_HINT`] rather than dispatched.
-    fn hidden_by_flag(transcript: Transcript, row: &CommandRow) -> Self {
-        Self::Unavailable {
-            sentence: format!("Not here — {DECK_HIDDEN_HINT}."),
-            action: row.id.clone(),
-            hint: DECK_HIDDEN_HINT.to_string(),
-            transcript,
-        }
-    }
-
     /// PRD #1541 — a typing-mode prompt command asked for outside typing mode:
     /// [`VoiceOutcome::unavailable`]'s shape with [`TYPING_MODE_FIRST_HINT`]
     /// in place of the row's own hint, and a sentence that is not "Not here",
@@ -1067,10 +1041,6 @@ pub async fn handle_utterance(
         new_agent,
         transcript,
         LabelSharing::Shared,
-        // The deck SHOWN — the experimental configuration, and the one the
-        // phrase fixtures and this module's tests resolve against. The shipped
-        // app calls `handle_utterance_with` with the flag's own answer.
-        true,
     )
     .await
 }
@@ -1100,14 +1070,6 @@ pub async fn handle_utterance(
 /// question about the screen, not about what the model was told. That is also
 /// why the command table still carries a `callable` flag per row, and the
 /// voice panel's disclosure says so.
-///
-/// # `show_deck` (issue #1198)
-///
-/// `false` while the experimental flag hides the deck: the row that goes there
-/// is offered `callable: false` with [`DECK_HIDDEN_HINT`], and picked anyway it
-/// is [`VoiceOutcome::Unavailable`] with that hint. Held to the transcript
-/// first, like every row, so a pick the user did not ask for is still answered
-/// as that. `desktop_voice_resolve` passes `features::show_desktop_deck()`.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_utterance_with(
     resolver: &dyn IntentResolver,
@@ -1119,7 +1081,6 @@ pub async fn handle_utterance_with(
     new_agent: Option<&VoiceNewAgent>,
     transcript: Transcript,
     labels: LabelSharing,
-    show_deck: bool,
 ) -> VoiceResult {
     handle_utterance_with_dictation(
         resolver,
@@ -1132,7 +1093,6 @@ pub async fn handle_utterance_with(
         None,
         transcript,
         labels,
-        show_deck,
     )
     .await
 }
@@ -1157,7 +1117,6 @@ pub async fn handle_utterance_with_dictation(
     dictation: Option<&VoiceDictationTarget>,
     transcript: Transcript,
     labels: LabelSharing,
-    show_deck: bool,
 ) -> VoiceResult {
     handle_utterance_with_modes(
         resolver,
@@ -1172,7 +1131,6 @@ pub async fn handle_utterance_with_dictation(
         None,
         transcript,
         labels,
-        show_deck,
     )
     .await
 }
@@ -1188,7 +1146,7 @@ pub async fn handle_utterance_with_dictation(
 /// and while the app was speaking (`reading.speaking`), nothing else is
 /// answered at all: every other utterance is [`VoiceOutcome::Dropped`], with
 /// no backend call (D8).
-// Thirteen: each piece of live state from its own owner, for
+// Twelve: each piece of live state from its own owner, for
 // `handle_utterance_with`'s reason.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_utterance_with_modes(
@@ -1204,7 +1162,6 @@ pub async fn handle_utterance_with_modes(
     dashboard: Option<&super::VoiceDashboard>,
     transcript: Transcript,
     labels: LabelSharing,
-    show_deck: bool,
 ) -> VoiceResult {
     let backend = resolver.backend_name();
     let finish = |outcome, resolve_ms| VoiceResult {
@@ -1254,7 +1211,6 @@ pub async fn handle_utterance_with_modes(
         dashboard,
         transcript,
         labels,
-        show_deck,
     )
     .await
 }
@@ -1262,7 +1218,7 @@ pub async fn handle_utterance_with_modes(
 /// The production pipeline that runs once no local fast path answered — the
 /// Commands backend's pick and the meaning check sent beside it
 /// ([`super::meaning::Ballot`]), the redirects and the outcome — under
-/// [`handle_utterance`]'s settings: labels shared and the deck shown.
+/// [`handle_utterance`]'s settings: labels shared.
 ///
 /// **A test seam, and its only callers are tests.** It exists for forced-pick
 /// verification: a test resolver that forces a pick can reach the meaning
@@ -1295,7 +1251,6 @@ pub async fn handle_utterance_after_local_intercepts(
         None,
         transcript,
         LabelSharing::Shared,
-        true,
     )
     .await
 }
@@ -1303,7 +1258,7 @@ pub async fn handle_utterance_after_local_intercepts(
 /// Everything [`handle_utterance_with_modes`] does once no intercept answered
 /// the utterance; [`handle_utterance_after_local_intercepts`] is its door for
 /// tests.
-// Eleven: `handle_utterance_with`'s reason.
+// Ten: `handle_utterance_with`'s reason.
 #[allow(clippy::too_many_arguments)]
 async fn after_local_intercepts(
     resolver: &dyn IntentResolver,
@@ -1316,7 +1271,6 @@ async fn after_local_intercepts(
     dashboard: Option<&super::VoiceDashboard>,
     transcript: Transcript,
     labels: LabelSharing,
-    show_deck: bool,
 ) -> VoiceResult {
     let withheld = labels == LabelSharing::Withheld;
     let backend = resolver.backend_name();
@@ -1326,7 +1280,7 @@ async fn after_local_intercepts(
         backend,
     };
 
-    let mut commands = annotate_for(table, screen, directories, new_agent, labels, show_deck);
+    let mut commands = annotate_for(table, screen, directories, new_agent, labels);
     // PR #2491 (2026-11-25): the rows whose meaning the dashboard's state
     // changes say what it is right now.
     super::schema::annotate_dashboard(&mut commands, dashboard);
@@ -1360,8 +1314,7 @@ async fn after_local_intercepts(
         directories,
         new_agent,
     )
-    .dashboard(dashboard)
-    .daemons_screen(show_deck));
+    .dashboard(dashboard));
     let mut ballot = Ballot::new([
         resolver.judge_meaning(classification.clone()),
         resolver.judge_meaning(classification),
@@ -1415,7 +1368,6 @@ async fn after_local_intercepts(
                     directories,
                     new_agent,
                     withheld,
-                    show_deck,
                 };
                 let outcome = one_of_outcome(&context, transcript, &rows).await;
                 return result(outcome, Some(millis(started.elapsed())));
@@ -1431,7 +1383,6 @@ async fn after_local_intercepts(
                     directories,
                     new_agent,
                     withheld,
-                    show_deck,
                 };
                 let outcome = chain_outcome(&context, transcript, &rows).await;
                 return result(outcome, Some(millis(started.elapsed())));
@@ -1476,7 +1427,6 @@ async fn after_local_intercepts(
         new_agent,
         transcript: &transcript,
         withheld,
-        show_deck,
         answer: &answer,
         row,
     };
@@ -1556,7 +1506,6 @@ struct ChainContext<'c> {
     directories: Option<&'c VoiceDirectories>,
     new_agent: Option<&'c VoiceNewAgent>,
     withheld: bool,
-    show_deck: bool,
 }
 
 /// The words of a refusal after its "Heard: “…” — " and without its full
@@ -1584,8 +1533,7 @@ async fn settle_step(
         screen,
         context.directories,
         context.new_agent,
-    )
-    .daemons_screen(context.show_deck));
+    ));
     let mut ballot = Ballot::new([
         context.resolver.judge_meaning(classification.clone()),
         context.resolver.judge_meaning(classification),
@@ -1600,7 +1548,6 @@ async fn settle_step(
         new_agent: context.new_agent,
         transcript: &said,
         withheld: context.withheld,
-        show_deck: context.show_deck,
         answer: &answer,
         row,
     };
@@ -1925,7 +1872,6 @@ struct Picked<'p> {
     new_agent: Option<&'p VoiceNewAgent>,
     transcript: &'p Transcript,
     withheld: bool,
-    show_deck: bool,
     answer: &'p IntentAnswer,
     row: &'p CommandRow,
 }
@@ -1943,7 +1889,6 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
         directories,
         new_agent,
         withheld,
-        show_deck,
         answer,
         row,
         ..
@@ -1977,8 +1922,8 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
     // for.
     if !asked
         && read_as.is_none()
-        && !((hidden_by_flag(row, show_deck) || !row.callable(screen, directories, new_agent))
-            && redirect_targets(table, row, transcript.text(), show_deck)
+        && !(!row.callable(screen, directories, new_agent)
+            && redirect_targets(table, row, transcript.text())
                 .into_iter()
                 .any(|target| judged.reaches(target)))
     {
@@ -1995,36 +1940,6 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
     // answer for that row refuses (PRD #1733's audit, A1).
     let reaches = |target: &CommandRow| judged.reaches(target);
 
-    // Issue #1198: the deck is hidden, so the row that goes there is refused
-    // with that reason — ahead of the screen check, whose own hint ("opens
-    // from the rail") would name a door the rail does not have.
-    if hidden_by_flag(row, show_deck) {
-        // A bare "go back" with the Daemons screen hidden is `close`'s, which
-        // its own description already says ("a bare go back means THIS one
-        // ONLY when `open_deck` is not callable") and which the model was
-        // measured ignoring for that sentence — 3 times in 8 on `main`, every
-        // time once issue #1495 lengthened `open_agent`'s description. Only
-        // for words that name nothing the Daemons screen alone is (so "back to
-        // the deck" still hears why it is hidden) and that the meaning check
-        // finds ask for `close`, so this reaches nothing those words could
-        // not.
-        if let Some(close) = table.row(CLOSE_ROW).filter(|close| {
-            !names_the_daemons_screen(transcript.text())
-                && close.callable(screen, directories, new_agent)
-                && reaches(close)
-        }) {
-            return VoiceOutcome::Dispatch {
-                sentence: report(close, &[]),
-                transcript,
-                action: close.id.clone(),
-                invoke: close.invoke.clone(),
-                params: Vec::new(),
-                then_submit: false,
-            };
-        }
-        return VoiceOutcome::hidden_by_flag(transcript, row);
-    }
-
     // The screen AND the row's `requires` (PRD #1223): a directory row picked
     // with the dialog closed, or `go_to_parent` at a root, is refused here with
     // the row's own hint rather than dispatched into a dialog that cannot take
@@ -2032,25 +1947,14 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
     let row = if row.callable(screen, directories, new_agent) {
         row
     } else {
-        // A "go back" over an agent's pane is `close`'s, as it is with the
-        // Daemons screen hidden above, and for the same measured reason: the
-        // model answered it with `open_deck`, which cannot run there, 3 times
-        // in 10 once issue #1496 added the dashboard filter's rows. Only for
-        // words that name nothing the Daemons screen alone is, so "back to the
-        // deck" still hears that it is not here.
-        //
-        // PRD #1401: "close the PR" over the pull request browser is the same
-        // case — the model may answer it with `open_pr`, which cannot run over
-        // the browser, and its close word asks for `close`, which closes the
-        // page.
-        //
-        // Either way the words must ask for the close itself (`reaches`).
-        if (row.id == OPEN_DECK_ROW || row.id == OPEN_PR_ROW)
-            && let Some(close) = table.row(CLOSE_ROW).filter(|close| {
-                close.callable(screen, directories, new_agent)
-                    && (row.id == OPEN_PR_ROW || !names_the_daemons_screen(transcript.text()))
-                    && reaches(close)
-            })
+        // PRD #1401: "close the PR" over the pull request browser — the model
+        // may answer it with `open_pr`, which cannot run over the browser, and
+        // its close word asks for `close`, which closes the page. The words
+        // must ask for the close itself (`reaches`).
+        if row.id == OPEN_PR_ROW
+            && let Some(close) = table
+                .row(CLOSE_ROW)
+                .filter(|close| close.callable(screen, directories, new_agent) && reaches(close))
         {
             return VoiceOutcome::Dispatch {
                 sentence: report(close, &[]),
@@ -2065,11 +1969,7 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
         // here ([`go_up_elsewhere`]).
         if let Some(target) = go_up_elsewhere(&row.id, transcript.text())
             .and_then(|id| table.row(id))
-            .filter(|target| {
-                target.callable(screen, directories, new_agent)
-                    && !hidden_by_flag(target, show_deck)
-                    && reaches(target)
-            })
+            .filter(|target| target.callable(screen, directories, new_agent) && reaches(target))
         {
             return VoiceOutcome::Dispatch {
                 sentence: report(target, &[]),
@@ -2091,11 +1991,7 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             .unavailable_redirects
             .as_deref()
             .and_then(|id| table.row(id))
-            .filter(|target| {
-                target.callable(screen, directories, new_agent)
-                    && !hidden_by_flag(target, show_deck)
-                    && reaches(target)
-            })
+            .filter(|target| target.callable(screen, directories, new_agent) && reaches(target))
         else {
             return VoiceOutcome::unavailable(transcript, row);
         };
@@ -3781,10 +3677,10 @@ fn resolve_param(
 /// function inventing a refusal for an utterance it has no opinion about.
 ///
 /// The screen still decides availability: a fast path that typed into an agent
-/// from the deck would be a second control surface with capabilities the first
-/// one lacks. Both paths go through the row's own `callable_on`, so *"type run
-/// the tests"* on the deck renders the table's hint exactly as the model's
-/// answer would have.
+/// from the dashboard would be a second control surface with capabilities the
+/// first one lacks. Both paths go through the row's own `callable_on`, so
+/// *"type run the tests"* on the dashboard renders the table's hint exactly as
+/// the model's answer would have.
 fn local_intercept(
     table: &CommandTable,
     screen: Screen,
@@ -4719,8 +4615,8 @@ impl Judged<'_> {
 
     /// A row a declared context makes whole-sentence needs both votes there:
     /// the context is the one in which its action loses something — `close`
-    /// and `open_deck` over the New agent dialog, which leave the form only a
-    /// draft or none ([`CommandRow::meaning_for`]).
+    /// over the New agent dialog, which leaves the form only a draft
+    /// ([`CommandRow::meaning_for`]).
     fn held(&self, row: &CommandRow, two_votes: bool) -> bool {
         let meant = || match row.meaning_for(self.directories, self.new_agent) {
             Some((strictness, context)) => {
@@ -4832,18 +4728,16 @@ impl Judged<'_> {
     }
 }
 
-/// The rows a pick of `row` that cannot run here (or is hidden) may be
-/// answered as instead: `close` for a "go back" to the Daemons screen or a
-/// close of the pull request page; the other half of a bare "go up"
+/// The rows a pick of `row` that cannot run here may be answered as instead:
+/// `close` for a close of the pull request page; the other half of a bare "go up"
 /// ([`go_up_elsewhere`]); and the row's `unavailable_redirects` target.
 fn redirect_targets<'t>(
     table: &'t CommandTable,
     row: &CommandRow,
     text: &str,
-    show_deck: bool,
 ) -> Vec<&'t CommandRow> {
     let mut targets = Vec::new();
-    if row.id == OPEN_DECK_ROW || row.id == OPEN_PR_ROW || hidden_by_flag(row, show_deck) {
+    if row.id == OPEN_PR_ROW {
         targets.extend(table.row(CLOSE_ROW));
     }
     targets.extend(go_up_elsewhere(&row.id, text).and_then(|id| table.row(id)));
@@ -5464,25 +5358,6 @@ fn go_up_elsewhere(row: &str, text: &str) -> Option<&'static str> {
         "scroll_up" => Some("go_to_parent"),
         _ => None,
     }
-}
-
-/// Whether `text` names the Daemons screen itself rather than only asking to
-/// go back — a word `open_deck` answers to that a bare "go back" does not
-/// carry.
-fn names_the_daemons_screen(text: &str) -> bool {
-    const NOUNS: [&str; 8] = [
-        "daemon",
-        "daemons",
-        "deck",
-        "decks",
-        "terminal",
-        "terminals",
-        "pane",
-        "panes",
-    ];
-    words(&normalize(&spoken_text(text)))
-        .iter()
-        .any(|word| NOUNS.contains(&word.as_str()))
 }
 
 /// What a spoken agent reference resolved to.
@@ -7942,7 +7817,6 @@ fn word_subset(reference_words: &BTreeSet<String>, name: &str) -> bool {
 mod tests {
     use super::*;
 
-    use crate::voice::schema::DECK_HIDDEN_HINT;
     /// The labels of an ambiguous resolver answer, or `None` for any other —
     /// what the assertions written before PRD #1261 carried candidates as.
     trait AmbiguousLabels {
@@ -8221,7 +8095,7 @@ mod tests {
                 said,
                 IntentAnswer::new("open_agent").with_param("agent", answered),
             );
-            run(&resolver, Screen::Deck, &fleet, said).await
+            run(&resolver, Screen::Overview, &fleet, said).await
         };
         for (said, answered, want) in [
             ("open the waiting agent", "the waiting agent", "1"),
@@ -8370,7 +8244,7 @@ mod tests {
                 said,
                 IntentAnswer::new("open_agent").with_param("agent", answered),
             );
-            let outcome = run(&resolver, Screen::Deck, &fleet, said).await;
+            let outcome = run(&resolver, Screen::Overview, &fleet, said).await;
             assert!(
                 matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "2"),
                 "{said:?} must open the agent that Needs input, got {outcome:?}"
@@ -8382,7 +8256,7 @@ mod tests {
             said,
             IntentAnswer::new("open_agent").with_param("agent", "the waiting agent"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet, said).await;
+        let outcome = run(&resolver, Screen::Overview, &fleet, said).await;
         assert!(
             !matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "1"),
             "{said:?} answered as Waiting must not open the Waiting agent: {outcome:?}"
@@ -8497,7 +8371,7 @@ mod tests {
             "remove the filter",
             "reset",
         ] {
-            for screen in [Screen::Overview, Screen::Deck, Screen::Agent] {
+            for screen in [Screen::Overview, Screen::Agent] {
                 let resolver = StubResolver::new()
                     .answering(said, IntentAnswer::new("clear_dashboard_filter"));
                 let outcome = run(&resolver, screen, &fleet(), said).await;
@@ -8529,7 +8403,7 @@ mod tests {
         }
         let resolver =
             StubResolver::new().answering("show the dashboard", IntentAnswer::new("open_overview"));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "show the dashboard").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "show the dashboard").await;
         assert!(
             matches!(&outcome, VoiceOutcome::Dispatch { action, invoke, .. }
             if action == "open_overview" && invoke == "openOverview"),
@@ -8596,31 +8470,6 @@ mod tests {
         );
     }
 
-    /// Scenario: over an agent's pane the model answers "go back" with the
-    /// Daemons screen, which cannot open there. A bare "go back" closes the
-    /// pane instead; "go back to the deck" still hears that it is not here.
-    #[tokio::test]
-    async fn voice_outcome_go_back_over_a_pane_picked_as_the_daemons_screen_closes_it() {
-        let said = "go back";
-        let resolver = StubResolver::new()
-            .answering(said, IntentAnswer::new("open_deck"))
-            .judging(said, CLOSE_ROW, true);
-        let outcome = run(&resolver, Screen::Agent, &fleet(), said).await;
-        assert!(
-            matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == "close"),
-            "{outcome:?}"
-        );
-        let said = "go back to the deck";
-        let resolver = StubResolver::new()
-            .answering(said, IntentAnswer::new("open_deck"))
-            .judging(said, CLOSE_ROW, true);
-        let outcome = run(&resolver, Screen::Agent, &fleet(), said).await;
-        assert!(
-            matches!(&outcome, VoiceOutcome::Unavailable { action, .. } if action == "open_deck"),
-            "{outcome:?}"
-        );
-    }
-
     /// Scenario: the model answers "show me the one that's stuck" with the
     /// user's words instead of the stuck agent's label. The only agent waiting
     /// for input is opened; with two stuck agents the app asks which, and a
@@ -8636,7 +8485,7 @@ mod tests {
             said,
             IntentAnswer::new("open_agent").with_param("agent", "the one that's stuck"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet, said).await;
+        let outcome = run(&resolver, Screen::Overview, &fleet, said).await;
         assert!(
             matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "1"),
             "{outcome:?}"
@@ -8645,7 +8494,7 @@ mod tests {
             role_agent_in_state("1", "tester", "waiting_for_input"),
             role_agent_in_state("2", "coder", "error"),
         ];
-        let outcome = run(&resolver, Screen::Deck, &two_stuck, said).await;
+        let outcome = run(&resolver, Screen::Overview, &two_stuck, said).await;
         assert!(
             matches!(&outcome, VoiceOutcome::ParamAmbiguous { .. }),
             "{outcome:?}"
@@ -8655,7 +8504,7 @@ mod tests {
             said,
             IntentAnswer::new("open_agent").with_param("agent", "the stuck reviewer"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet, said).await;
+        let outcome = run(&resolver, Screen::Overview, &fleet, said).await;
         assert!(
             matches!(&outcome, VoiceOutcome::ParamUnresolved { .. }),
             "{outcome:?}"
@@ -8745,11 +8594,11 @@ mod tests {
     #[tokio::test]
     async fn voice_outcome_an_agent_named_by_state_is_held_to_the_facts_the_user_said() {
         for (said, row, screen) in [
-            ("open the stuck Codex agent", "open_agent", Screen::Deck),
+            ("open the stuck Codex agent", "open_agent", Screen::Overview),
             (
                 "open the stuck agent in billing",
                 "open_agent",
-                Screen::Deck,
+                Screen::Overview,
             ),
             ("stop the stuck Codex agent", "stop_agent", Screen::Overview),
         ] {
@@ -8769,7 +8618,7 @@ mod tests {
             said,
             IntentAnswer::new("open_agent").with_param("agent", "the one that's stuck"),
         );
-        let outcome = run(&resolver, Screen::Deck, &stuck_fleet(), said).await;
+        let outcome = run(&resolver, Screen::Overview, &stuck_fleet(), said).await;
         assert!(
             matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "agent-vega"),
             "{outcome:?}"
@@ -8786,12 +8635,12 @@ mod tests {
     async fn voice_outcome_an_agent_named_by_state_alone_is_held_to_the_facts_the_user_said() {
         let alone = || vec![stuck_fleet().remove(1)];
         for (said, row, screen) in [
-            ("open the stuck Codex agent", "open_agent", Screen::Deck),
+            ("open the stuck Codex agent", "open_agent", Screen::Overview),
             ("stop the stuck Codex agent", "stop_agent", Screen::Overview),
             (
                 "open the stuck agent in billing",
                 "open_agent",
-                Screen::Deck,
+                Screen::Overview,
             ),
             (
                 "stop the stuck agent in billing",
@@ -8818,7 +8667,7 @@ mod tests {
                 said,
                 IntentAnswer::new("open_agent").with_param("agent", "the one that's stuck"),
             );
-            let outcome = run(&resolver, Screen::Deck, &alone(), said).await;
+            let outcome = run(&resolver, Screen::Overview, &alone(), said).await;
             assert!(
                 matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "agent-vega"),
                 "{said:?}: {outcome:?}"
@@ -8840,7 +8689,7 @@ mod tests {
                 said,
                 IntentAnswer::new("open_agent").with_param("agent", "the one that's stuck"),
             );
-            let outcome = run(&resolver, Screen::Deck, &only, said).await;
+            let outcome = run(&resolver, Screen::Overview, &only, said).await;
             if reached {
                 assert!(
                     matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "review-docs"),
@@ -8880,7 +8729,7 @@ mod tests {
                 said,
                 IntentAnswer::new("open_agent").with_param("agent", "the one that's stuck"),
             );
-            let outcome = run(&resolver, Screen::Deck, &alone(), said).await;
+            let outcome = run(&resolver, Screen::Overview, &alone(), said).await;
             if reached {
                 assert!(
                     matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "agent-vega"),
@@ -8907,7 +8756,7 @@ mod tests {
                 said,
                 IntentAnswer::new("open_agent").with_param("agent", "the one that's stuck"),
             );
-            run(&resolver, Screen::Deck, &fleet, said).await
+            run(&resolver, Screen::Overview, &fleet, said).await
         };
         let mut fixing = stuck_fleet().remove(1);
         fixing.last_user_prompt = Some("Fix the scroll in the install guide".to_string());
@@ -8973,7 +8822,7 @@ mod tests {
             vec![agent]
         };
         for (verb, row, screen) in [
-            ("open", "open_agent", Screen::Deck),
+            ("open", "open_agent", Screen::Overview),
             ("stop", "stop_agent", Screen::Overview),
         ] {
             for place in [
@@ -9036,7 +8885,7 @@ mod tests {
             vec![agent]
         };
         for (verb, row, screen) in [
-            ("open", "open_agent", Screen::Deck),
+            ("open", "open_agent", Screen::Overview),
             ("stop", "stop_agent", Screen::Overview),
         ] {
             for place in [
@@ -9088,7 +8937,7 @@ mod tests {
             vec![agent]
         };
         for (verb, row, screen) in [
-            ("open", "open_agent", Screen::Deck),
+            ("open", "open_agent", Screen::Overview),
             ("stop", "stop_agent", Screen::Overview),
         ] {
             for (said, spoken) in [
@@ -9136,7 +8985,7 @@ mod tests {
             reviewer("review-1487", "prd-1487", "blocked"),
             reviewer("review-docs", "docs-1502", "error"),
         ];
-        let outcome = run(&resolver, Screen::Deck, &both_stuck, said).await;
+        let outcome = run(&resolver, Screen::Overview, &both_stuck, said).await;
         assert!(
             matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "review-1487"),
             "{outcome:?}"
@@ -9145,7 +8994,7 @@ mod tests {
             reviewer("review-1487", "prd-1487", "working"),
             reviewer("review-docs", "docs-1502", "error"),
         ];
-        let outcome = run(&resolver, Screen::Deck, &docs_stuck, said).await;
+        let outcome = run(&resolver, Screen::Overview, &docs_stuck, said).await;
         assert!(
             matches!(&outcome, VoiceOutcome::ParamUnresolved { .. }),
             "{outcome:?}"
@@ -9165,7 +9014,12 @@ mod tests {
                 Screen::Overview,
                 "the one that's stuck",
             ),
-            ("open that one", "open_agent", Screen::Deck, "the idle one"),
+            (
+                "open that one",
+                "open_agent",
+                Screen::Overview,
+                "the idle one",
+            ),
         ] {
             let mut fleet = stuck_fleet();
             fleet[0].status = "idle".to_string();
@@ -9188,7 +9042,7 @@ mod tests {
             said,
             IntentAnswer::new("open_agent").with_param("agent", "the stuck one"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet, said).await;
+        let outcome = run(&resolver, Screen::Overview, &fleet, said).await;
         assert!(
             matches!(&outcome, VoiceOutcome::Dispatch { params, .. } if params[0].value == "2"),
             "{outcome:?}"
@@ -9329,7 +9183,7 @@ mod tests {
                 said,
                 IntentAnswer::new("switch_deck").with_param("deck", spoken),
             );
-            let outcome = run(&resolver, Screen::Deck, &fleet(), said).await;
+            let outcome = run(&resolver, Screen::Overview, &fleet(), said).await;
             match (said, spoken) {
                 (
                     "switch deck to the build box" | "switch daemon to the build box",
@@ -9391,7 +9245,7 @@ mod tests {
         let said = "switch deck to the ghost box";
         let outcome = run(
             &in_daemon_slot(said, "ghost box"),
-            Screen::Deck,
+            Screen::Overview,
             &fleet(),
             said,
         )
@@ -9405,7 +9259,7 @@ mod tests {
         let said = "switch deck to the build box";
         let outcome = run(
             &in_daemon_slot(said, "build box"),
-            Screen::Deck,
+            Screen::Overview,
             &fleet(),
             said,
         )
@@ -9421,7 +9275,7 @@ mod tests {
         // resolver's glued spelling of the one they did say still counts.
         for (said, screen) in [
             ("select the tester", Screen::Overview),
-            ("switch daemon", Screen::Deck),
+            ("switch daemon", Screen::Overview),
         ] {
             let outcome = run(&in_daemon_slot(said, "build box"), screen, &fleet(), said).await;
             assert!(
@@ -9433,7 +9287,7 @@ mod tests {
         let said = "switch deck to BuildBoxDeck";
         let outcome = run(
             &in_daemon_slot(said, "build box"),
-            Screen::Deck,
+            Screen::Overview,
             &fleet(),
             said,
         )
@@ -9514,17 +9368,22 @@ mod tests {
                 .outcome
             };
         for (said, value, screen, decks) in [
-            ("switch daemon", "Switch", Screen::Deck, switch.clone()),
+            ("switch daemon", "Switch", Screen::Overview, switch.clone()),
             ("select the tester", "Select", Screen::Overview, select),
-            ("switch daemon", "daemon", Screen::Deck, host_daemon),
+            ("switch daemon", "daemon", Screen::Overview, host_daemon),
             (
                 "switch daemon to build box",
                 "build cache",
-                Screen::Deck,
+                Screen::Overview,
                 builds,
             ),
-            ("switch to build box", "build", Screen::Deck, build_and_box),
-            ("build switch box", "BuildBox", Screen::Deck, glued),
+            (
+                "switch to build box",
+                "build",
+                Screen::Overview,
+                build_and_box,
+            ),
+            ("build switch box", "BuildBox", Screen::Overview, glued),
         ] {
             let outcome = outcome_for(said, value, screen, decks).await;
             assert!(
@@ -9533,7 +9392,7 @@ mod tests {
                 "{said:?} with {value:?} in the other slot: {outcome:?}"
             );
         }
-        let outcome = outcome_for("switch to Switch", "Switch", Screen::Deck, switch).await;
+        let outcome = outcome_for("switch to Switch", "Switch", Screen::Overview, switch).await;
         assert!(
             matches!(&outcome, VoiceOutcome::Dispatch { action, params, .. }
                 if action == "switch_deck" && params[0].value == "deck-switch"),
@@ -9858,7 +9717,7 @@ mod tests {
             "open the deployer",
             IntentAnswer::new("open_agent").with_param("agent", "deployer"),
         );
-        let outcome = run(&ghost, Screen::Deck, &fleet(), "open the deployer").await;
+        let outcome = run(&ghost, Screen::Overview, &fleet(), "open the deployer").await;
         assert!(
             matches!(&outcome, VoiceOutcome::ParamUnresolved { sentence, .. }
                 if sentence.contains("no agent here matches")),
@@ -9881,7 +9740,7 @@ mod tests {
     async fn voice_outcome_open_new_agent_is_unavailable_off_the_overview() {
         let resolver =
             StubResolver::new().answering("new agent", IntentAnswer::new("open_new_agent"));
-        for screen in [Screen::Deck, Screen::Agent] {
+        for screen in [Screen::Agent, Screen::PullRequest] {
             let outcome = run(&resolver, screen, &fleet(), "new agent").await;
             assert_eq!(
                 outcome.sentence(),
@@ -9897,7 +9756,7 @@ mod tests {
         // The optional branch must not have widened: `open_agent`'s `agent`
         // is required and its absence is still `ParamMissing`.
         let resolver = StubResolver::new().answering("open it", IntentAnswer::new("open_agent"));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open it").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open it").await;
         assert!(
             matches!(outcome, VoiceOutcome::ParamMissing { .. }),
             "{outcome:?}"
@@ -10600,7 +10459,8 @@ mod tests {
             ),
         ] {
             let resolver = StubResolver::new().answering(said, IntentAnswer::new(id));
-            for screen in [Screen::Overview, Screen::Deck] {
+            {
+                let screen = Screen::Overview;
                 assert_eq!(
                     run_with(&resolver, screen, None, said).await,
                     VoiceOutcome::Dispatch {
@@ -10627,8 +10487,8 @@ mod tests {
     /// Scenario: "scroll down", "scroll up", "scroll to the top" and "scroll
     /// to the bottom" on the agent dashboard dispatch the dashboard's scroll
     /// (issue #1492), and over an open agent's pane the same rows, which the
-    /// app sends to the pane (issue #1673). They are not available on the
-    /// Daemons screen, or while the New agent dialog covers the dashboard.
+    /// app sends to the pane (issue #1673). They are not available while the
+    /// New agent dialog covers the dashboard.
     #[tokio::test]
     async fn voice_outcome_scrolls_dispatch_on_the_dashboard_and_an_agent_pane() {
         let dialog = VoiceNewAgent { form: None };
@@ -10672,13 +10532,6 @@ mod tests {
                     VoiceOutcome::Dispatch { ref action, .. } if action == id
                 ),
                 "{said} over an agent's pane"
-            );
-            assert!(
-                matches!(
-                    run_with(&resolver, Screen::Deck, None, said).await,
-                    VoiceOutcome::Unavailable { .. }
-                ),
-                "{said} on the Daemons screen"
             );
             let under_dialog = handle_utterance(
                 &resolver,
@@ -10826,7 +10679,6 @@ mod tests {
             new_agent,
             Transcript::new(said),
             labels,
-            true,
         )
         .await
         .outcome
@@ -11556,7 +11408,7 @@ mod tests {
     async fn voice_outcome_show_host_is_unavailable_off_the_dashboard() {
         let resolver =
             StubResolver::new().answering("show host", IntentAnswer::new(SHOW_HOST_METRICS_ROW));
-        for screen in [Screen::Agent, Screen::Deck] {
+        for screen in [Screen::Agent, Screen::PullRequest] {
             let outcome = run(&resolver, screen, &fleet(), "show host").await;
             assert!(
                 matches!(&outcome, VoiceOutcome::Unavailable { .. }),
@@ -12056,34 +11908,13 @@ mod tests {
         );
     }
 
-    /// Scenario: the model answers two sentences with a neighbour of the row
-    /// they ask for — "go back" on the dashboard with `close`, and "filter
-    /// .git" over the directory listing with the dashboard's filter —
-    /// and the meaning check refuses the pick and answers the right row
-    /// `yes`. Each runs that row. With the meaning check refusing both, the
-    /// pick is refused and nothing runs.
+    /// Scenario: the model answers "filter .git" over the directory listing
+    /// with a neighbour of the row it asks for, the dashboard's filter, and
+    /// the meaning check refuses the pick and answers the right row `yes`. It
+    /// runs that row. With the meaning check refusing both, the pick is
+    /// refused and nothing runs.
     #[tokio::test]
     async fn voice_outcome_a_refused_neighbour_is_read_as_the_row_the_words_ask_for() {
-        let said = "go back";
-        let resolver = StubResolver::new()
-            .answering(said, IntentAnswer::new(CLOSE_ROW))
-            .judging(said, CLOSE_ROW, false)
-            .judging(said, "open_deck", true);
-        let outcome = run_with(&resolver, Screen::Overview, None, said).await;
-        assert!(
-            matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == "open_deck"),
-            "{outcome:?}"
-        );
-        let resolver = StubResolver::new()
-            .answering(said, IntentAnswer::new(CLOSE_ROW))
-            .judging(said, CLOSE_ROW, false)
-            .judging(said, "open_deck", false);
-        let outcome = run_with(&resolver, Screen::Overview, None, said).await;
-        assert!(
-            matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == CLOSE_ROW),
-            "{outcome:?}"
-        );
-
         let code = code_dir();
         let said = "filter .git";
         let resolver = StubResolver::new()
@@ -12147,10 +11978,10 @@ mod tests {
     #[tokio::test]
     async fn voice_outcome_directory_rows_are_unavailable_off_the_overview() {
         // Even with a declaration: `requires` narrows `screens`, it never
-        // widens it, so a listing that somehow arrived with the deck screen
+        // widens it, so a listing that somehow arrived with another screen
         // declared buys nothing.
         let code = code_dir();
-        for screen in [Screen::Deck, Screen::Agent] {
+        for screen in [Screen::Agent, Screen::PullRequest] {
             let resolver = StubResolver::new().answering(
                 "use this directory",
                 IntentAnswer::new("use_this_directory"),
@@ -12985,7 +12816,7 @@ mod tests {
             for (screen, declared) in [
                 (Screen::Overview, None),
                 (Screen::Overview, Some(&no_form)),
-                (Screen::Deck, Some(&form)),
+                (Screen::PullRequest, Some(&form)),
                 (Screen::Agent, Some(&form)),
             ] {
                 let outcome = run_form(&resolver, screen, declared, said).await;
@@ -13167,9 +12998,9 @@ mod tests {
             }
         );
         // Off the overview neither row can run, and the start's own hint stands.
-        let deck = run_form(&resolver, Screen::Deck, None, "start it").await;
+        let elsewhere = run_form(&resolver, Screen::PullRequest, None, "start it").await;
         assert_eq!(
-            deck.sentence(),
+            elsewhere.sentence(),
             "Not here — starting a new agent needs the New agent dialog; say \u{201c}new agent\u{201d} first."
         );
     }
@@ -13217,9 +13048,10 @@ mod tests {
             "Confirm stopping build tester — nothing has been stopped yet."
         );
 
-        let deck = run_agents(&resolver, Screen::Deck, &fleet(), "stop the tester").await;
+        let elsewhere =
+            run_agents(&resolver, Screen::PullRequest, &fleet(), "stop the tester").await;
         assert_eq!(
-            deck.sentence(),
+            elsewhere.sentence(),
             "Not here — named stops work from the agent dashboard with the New agent dialog closed; in a pane with typing off, say 'close this agent' to close the viewed agent."
         );
     }
@@ -13957,7 +13789,7 @@ mod tests {
             "show me the tester",
             IntentAnswer::new("open_agent").with_param("agent", "tester"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "show me the tester").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "show me the tester").await;
         let VoiceOutcome::Dispatch {
             action,
             invoke,
@@ -14569,7 +14401,7 @@ mod tests {
     async fn voice_outcome_dispatches_a_paramless_action() {
         let resolver =
             StubResolver::new().answering("show me everything", IntentAnswer::new("open_overview"));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "show me everything").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "show me everything").await;
         assert_eq!(outcome.sentence(), "Opening the agent dashboard.");
         assert!(outcome.is_dispatch());
     }
@@ -14582,7 +14414,7 @@ mod tests {
             "show me everything",
             IntentAnswer::new("open_overview").with_param("agent", "tester"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "show me everything").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "show me everything").await;
         let VoiceOutcome::Dispatch { params, .. } = &outcome else {
             panic!("expected a dispatch, got {outcome:?}");
         };
@@ -14599,7 +14431,7 @@ mod tests {
             "open the tester",
             IntentAnswer::new("open_agent").with_param("agent", "tester"),
         );
-        let outcome = run(&resolver, Screen::Deck, &agents, "open the tester").await;
+        let outcome = run(&resolver, Screen::Overview, &agents, "open the tester").await;
         assert_eq!(outcome.sentence(), "Opening build Release Tester.");
     }
 
@@ -14608,7 +14440,7 @@ mod tests {
     #[tokio::test]
     async fn voice_outcome_no_match_shows_the_transcript_verbatim() {
         let resolver = StubResolver::new();
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "go beck").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "go beck").await;
         assert!(
             matches!(outcome, VoiceOutcome::NoMatch { .. }),
             "got {outcome:?}"
@@ -14635,7 +14467,7 @@ mod tests {
             "  Open   the TESTER  ",
             "zoom the \"tester\"",
         ] {
-            let outcome = run(&resolver, Screen::Deck, &fleet(), said).await;
+            let outcome = run(&resolver, Screen::Overview, &fleet(), said).await;
             assert!(
                 outcome.sentence().contains(said),
                 "{said:?} is not verbatim in {}",
@@ -14649,7 +14481,7 @@ mod tests {
         // A failing resolver proves the backend was not consulted: had it been,
         // this would be a ResolutionFailed.
         let resolver = StubResolver::failing(IntentError::Backend("should not be called".into()));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "   ").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "   ").await;
         assert!(
             matches!(outcome, VoiceOutcome::NoMatch { .. }),
             "got {outcome:?}"
@@ -14662,7 +14494,7 @@ mod tests {
     async fn voice_outcome_refuses_an_action_that_is_not_in_the_table() {
         let resolver =
             StubResolver::new().answering("open the agnet", IntentAnswer::new("open_agnet"));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open the agnet").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open the agnet").await;
         let VoiceOutcome::UnknownAction { action, .. } = &outcome else {
             panic!("expected an unknown action, got {outcome:?}");
         };
@@ -14686,13 +14518,10 @@ mod tests {
             panic!("expected unavailable, got {outcome:?}");
         };
         assert_eq!(action, "open_agent");
-        assert_eq!(
-            hint,
-            "opening an agent works from the Daemons screen or the agent dashboard"
-        );
+        assert_eq!(hint, "opening an agent works from the agent dashboard");
         assert_eq!(
             outcome.sentence(),
-            "Not here — opening an agent works from the Daemons screen or the agent dashboard."
+            "Not here — opening an agent works from the agent dashboard."
         );
     }
 
@@ -14766,7 +14595,7 @@ mod tests {
     #[tokio::test]
     async fn voice_outcome_refuses_a_missing_param() {
         let resolver = StubResolver::new().answering("open it", IntentAnswer::new("open_agent"));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open it").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open it").await;
         let VoiceOutcome::ParamMissing { action, param, .. } = &outcome else {
             panic!("expected a missing param, got {outcome:?}");
         };
@@ -14784,7 +14613,7 @@ mod tests {
             "open it",
             IntentAnswer::new("open_agent").with_param("agent", "   "),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open it").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open it").await;
         assert!(
             matches!(outcome, VoiceOutcome::ParamMissing { .. }),
             "got {outcome:?}"
@@ -14797,7 +14626,7 @@ mod tests {
             "open the deployer",
             IntentAnswer::new("open_agent").with_param("agent", "deployer"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open the deployer").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open the deployer").await;
         let VoiceOutcome::ParamUnresolved { param, spoken, .. } = &outcome else {
             panic!("expected an unresolved param, got {outcome:?}");
         };
@@ -14816,7 +14645,7 @@ mod tests {
             "open the tester",
             IntentAnswer::new("open_agent").with_param("agent", "tester"),
         );
-        let outcome = run(&resolver, Screen::Deck, &agents, "open the tester").await;
+        let outcome = run(&resolver, Screen::Overview, &agents, "open the tester").await;
         let VoiceOutcome::ParamAmbiguous {
             matches, spoken, ..
         } = &outcome
@@ -14851,7 +14680,7 @@ mod tests {
             "open Atlas",
             IntentAnswer::new("open_agent").with_param("agent", "Atlas"),
         );
-        let outcome = run(&resolver, Screen::Deck, &agents, "open Atlas").await;
+        let outcome = run(&resolver, Screen::Overview, &agents, "open Atlas").await;
         let VoiceOutcome::ParamAmbiguous { candidates, .. } = &outcome else {
             panic!("expected an ambiguous param, got {outcome:?}");
         };
@@ -14876,7 +14705,7 @@ mod tests {
             "open a tester",
             IntentAnswer::new("open_agent").with_param("agent", "tester"),
         );
-        let outcome = run(&resolver, Screen::Deck, &agents, "open a tester").await;
+        let outcome = run(&resolver, Screen::Overview, &agents, "open a tester").await;
         assert!(
             outcome
                 .sentence()
@@ -14891,7 +14720,7 @@ mod tests {
         let resolver = StubResolver::failing(IntentError::NotConfigured(
             "no intent backend is configured".into(),
         ));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open the tester").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open the tester").await;
         let VoiceOutcome::ResolutionFailed { detail, .. } = &outcome else {
             panic!("expected a resolution failure, got {outcome:?}");
         };
@@ -14911,7 +14740,7 @@ mod tests {
         // covers. The TRANSCRIPT deliberately does not, because verbatim is the
         // point of showing it.
         let resolver = StubResolver::failing(IntentError::Backend("bad\u{7}exit".into()));
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open the tester").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open the tester").await;
         assert!(
             !outcome.sentence().contains('\u{7}'),
             "got {}",
@@ -14938,7 +14767,7 @@ mod tests {
             "open the ghost",
             IntentAnswer::new("open_agent").with_param("agent", "gh\u{7}ost"),
         );
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "open the ghost").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "open the ghost").await;
         assert!(
             !outcome.sentence().contains('\u{7}') && outcome.sentence().contains("ghost"),
             "got {}",
@@ -14957,7 +14786,7 @@ mod tests {
             "open a tester",
             IntentAnswer::new("open_agent").with_param("agent", "tes\u{7}ter"),
         );
-        let outcome = run(&resolver, Screen::Deck, &agents, "open a tester").await;
+        let outcome = run(&resolver, Screen::Overview, &agents, "open a tester").await;
         assert!(
             matches!(outcome, VoiceOutcome::ParamAmbiguous { .. }),
             "got {outcome:?}"
@@ -14975,7 +14804,7 @@ mod tests {
 
         // And the transcript is still verbatim, control character and all.
         let resolver = StubResolver::new();
-        let outcome = run(&resolver, Screen::Deck, &fleet(), "wha\u{7}t").await;
+        let outcome = run(&resolver, Screen::Overview, &fleet(), "wha\u{7}t").await;
         assert!(
             outcome.sentence().contains('\u{7}'),
             "the transcript was scrubbed: {}",
@@ -15087,7 +14916,7 @@ mod tests {
             id: "two_params".to_string(),
             description: "d".to_string(),
             invoke: "twoParams".to_string(),
-            screens: vec![Screen::Deck],
+            screens: vec![Screen::Overview],
             requires: Vec::new(),
             unavailable_hint: "h".to_string(),
             report: "{first} then {second}.".to_string(),
@@ -15189,7 +15018,7 @@ mod tests {
             id: "spaced".to_string(),
             description: "d".to_string(),
             invoke: "spaced".to_string(),
-            screens: vec![Screen::Deck],
+            screens: vec![Screen::Overview],
             requires: Vec::new(),
             unavailable_hint: "h".to_string(),
             report: "Opening { agent }.".to_string(),
@@ -15233,7 +15062,7 @@ mod tests {
                  id = \"open_agent\"\n\
                  invoke = \"openAgent\"\n\
                  description = \"Open one agent\"\n\
-                 screens = [\"deck\"]\n\
+                 screens = [\"overview\"]\n\
                  unavailable_hint = \"open the deck first\"\n\
                  report = \"Opening {spelling}.\"\n\
                  asks_to = \"open an agent\"\n\
@@ -15249,7 +15078,7 @@ mod tests {
             let outcome = handle_utterance(
                 &resolver,
                 &parsed,
-                Screen::Deck,
+                Screen::Overview,
                 &fleet(),
                 &[],
                 None,
@@ -15554,7 +15383,7 @@ mod tests {
         let result = handle_utterance(
             &Slow,
             table(),
-            Screen::Deck,
+            Screen::Overview,
             &fleet(),
             &[],
             None,
@@ -15580,7 +15409,7 @@ mod tests {
         // would claim a measurement never taken. The backend is still named,
         // because that names what WOULD have answered.
         let resolver = StubResolver::failing(IntentError::Backend("never called".into()));
-        let result = result(&resolver, Screen::Deck, &fleet(), "   ").await;
+        let result = result(&resolver, Screen::Overview, &fleet(), "   ").await;
         assert!(matches!(result.outcome, VoiceOutcome::NoMatch { .. }));
         assert_eq!(result.resolve_ms, None);
         assert_eq!(result.backend, "stub");
@@ -15592,7 +15421,7 @@ mod tests {
         // four seconds for "I could not work out what to do" should be able to
         // see that they waited four seconds.
         let resolver = StubResolver::failing(IntentError::Backend("boom".into()));
-        let result = result(&resolver, Screen::Deck, &fleet(), "show me the tester").await;
+        let result = result(&resolver, Screen::Overview, &fleet(), "show me the tester").await;
         assert!(matches!(
             result.outcome,
             VoiceOutcome::ResolutionFailed { .. }
@@ -15604,7 +15433,7 @@ mod tests {
     async fn voice_outcome_result_serializes_for_the_webview() {
         let resolver =
             StubResolver::new().answering("go to the overview", IntentAnswer::new("open_overview"));
-        let result = result(&resolver, Screen::Deck, &fleet(), "go to the overview").await;
+        let result = result(&resolver, Screen::Overview, &fleet(), "go to the overview").await;
         let json = serde_json::to_value(&result).expect("serializes");
         assert_eq!(json["outcome"]["kind"], "dispatch");
         assert_eq!(json["outcome"]["invoke"], "openOverview");
@@ -15897,7 +15726,6 @@ mod tests {
                 Some(&target),
                 Transcript::new(said),
                 LabelSharing::Shared,
-                true,
             )
             .await;
             assert!(
@@ -15949,7 +15777,6 @@ mod tests {
             Some(&typing_target()),
             Transcript::new(said),
             LabelSharing::Shared,
-            true,
         )
         .await
     }
@@ -16190,7 +16017,6 @@ mod tests {
                 None,
                 Transcript::new(said),
                 LabelSharing::Withheld,
-                true,
             )
             .await;
             assert!(
@@ -16225,7 +16051,6 @@ mod tests {
             None,
             Transcript::new(said),
             LabelSharing::Withheld,
-            true,
         )
         .await;
         assert!(
@@ -16235,70 +16060,12 @@ mod tests {
         );
     }
 
-    /// Scenario: on the Daemons screen the user says "retry the message to
-    /// the tester" or "cancel the message to the tester", and the model picks
-    /// the matching row. Each dispatches its confirmation entry for the
-    /// tester, since neither retries or cancels anything until the user
-    /// presses the confirmation's button; on the dashboard, which draws no
-    /// deck message, each is refused as not available here (issue #2148).
-    #[tokio::test]
-    async fn voice_outcome_inbox_retry_and_cancel_name_the_agent_and_only_ask() {
-        for (said, row, entry) in [
-            (
-                "retry the message to the tester",
-                "retry_inbox_message",
-                "confirmRetryInboxMessage",
-            ),
-            (
-                "cancel the message to the tester",
-                "cancel_inbox_message",
-                "confirmCancelInboxMessage",
-            ),
-        ] {
-            let pick = || IntentAnswer::new(row).with_param("agent", "tester");
-            let outcome = heard_as_user_said(said, pick(), Screen::Deck, &fleet(), None).await;
-            assert!(
-                matches!(&outcome, VoiceOutcome::Dispatch { action, invoke, params, .. }
-                    if action == row && invoke == entry
-                    && params.iter().any(|param| param.name == "agent" && param.value == "1")),
-                "{said}: {outcome:?}"
-            );
-            let outcome = heard_as_user_said(said, pick(), Screen::Overview, &fleet(), None).await;
-            assert!(
-                matches!(&outcome, VoiceOutcome::Unavailable { action, .. } if action == row),
-                "{said} on the dashboard: {outcome:?}"
-            );
-        }
-    }
-
-    /// Scenario: on the Daemons screen the user says a bare "cancel", or
-    /// "cancel the tester", and the model picks the deck message's Cancel.
-    /// No message is cancelled: "cancel" alone is `close`'s, so the row
-    /// needs the message named (`must_name`, issue #2148).
-    #[tokio::test]
-    async fn voice_outcome_a_cancel_that_names_no_message_cancels_none() {
-        for said in ["cancel", "cancel the tester"] {
-            let outcome = heard_as_user_said(
-                said,
-                IntentAnswer::new("cancel_inbox_message").with_param("agent", "tester"),
-                Screen::Deck,
-                &fleet(),
-                None,
-            )
-            .await;
-            assert!(
-                !matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == "cancel_inbox_message"),
-                "{said}: {outcome:?}"
-            );
-        }
-    }
-
-    /// Scenario: on the Daemons screen and the dashboard, an interrupt, clear
-    /// or scratch phrase is not intercepted locally; it goes to the model,
+    /// Scenario: on the dashboard and over a pull request page, an interrupt,
+    /// clear or scratch phrase is not intercepted locally; it goes to the model,
     /// and a pick of the row is refused with the row's own hint.
     #[tokio::test]
     async fn voice_outcome_prompt_commands_on_other_screens_are_the_model_s_to_answer() {
-        for screen in [Screen::Deck, Screen::Overview] {
+        for screen in [Screen::Overview, Screen::PullRequest] {
             for (said, row_id) in [
                 ("interrupt", INTERRUPT_ROW),
                 ("clear the prompt", CLEAR_PROMPT_ROW),
@@ -16440,7 +16207,6 @@ mod tests {
                 Some(&target),
                 Transcript::new(said),
                 LabelSharing::Shared,
-                true,
             )
             .await;
             assert_eq!(
@@ -16477,7 +16243,6 @@ mod tests {
                     Some(&target),
                     Transcript::new(said),
                     LabelSharing::Shared,
-                    true,
                 )
                 .await
                 .outcome
@@ -16630,7 +16395,7 @@ mod tests {
 
     #[tokio::test]
     async fn voice_outcome_dictating_with_no_pane_open_names_the_prerequisite() {
-        for screen in [Screen::Deck, Screen::Overview] {
+        for screen in [Screen::Overview, Screen::PullRequest] {
             let resolver = CountingResolver::default();
             let answer = handle_utterance(
                 &resolver,
@@ -16954,11 +16719,10 @@ mod tests {
             ("go_to_parent", Screen::Overview),
             ("use_this_directory", Screen::Overview),
             ("close", Screen::Agent),
-            ("voice_off", Screen::Deck),
-            ("list_commands", Screen::Deck),
-            ("open_overview", Screen::Deck),
-            ("open_deck", Screen::Overview),
-            ("open_settings", Screen::Deck),
+            ("voice_off", Screen::Overview),
+            ("list_commands", Screen::Overview),
+            ("open_overview", Screen::Overview),
+            ("open_settings", Screen::Overview),
             ("start_new_agent", Screen::Overview),
             ("open_new_agent", Screen::Overview),
             (SHOW_HOST_METRICS_ROW, Screen::Overview),
@@ -16982,8 +16746,7 @@ mod tests {
                             .to_string()
                     } else if let Some(like) = over_the_dialog(action) {
                         // `run_everything` declares the New agent dialog, which
-                        // holds `close` and `open_deck` to the whole utterance
-                        // too (H1) — and the sentence names that context.
+                        // holds `close` to the whole utterance too (H1) — and the sentence names that context.
                         format!(
                             "Heard: \u{201c}open docs\u{201d} — asking to {} needs \
                              to be said on its own while the New agent dialog is open, like \
@@ -17141,16 +16904,19 @@ mod tests {
             ),
             ("close", Screen::Agent, "I'm done with this"),
             ("close", Screen::Agent, "stop looking at this agent"),
-            ("voice_off", Screen::Deck, "stop listening"),
-            ("voice_off", Screen::Deck, "mute the mic"),
-            ("list_commands", Screen::Deck, "what can you do?"),
-            ("open_overview", Screen::Deck, "what needs my attention?"),
+            ("voice_off", Screen::Overview, "stop listening"),
+            ("voice_off", Screen::Overview, "mute the mic"),
+            ("list_commands", Screen::Overview, "what can you do?"),
             (
-                "open_deck",
+                "open_overview",
                 Screen::Overview,
-                "take me back to the terminals",
+                "what needs my attention?",
             ),
-            ("open_settings", Screen::Deck, "where do I set my API key?"),
+            (
+                "open_settings",
+                Screen::Overview,
+                "where do I set my API key?",
+            ),
             (
                 "start_new_agent",
                 Screen::Overview,
@@ -17173,9 +16939,9 @@ mod tests {
                     START_ROW,
                     action == "open_new_agent" || action == START_ROW,
                 );
-            // `close` and `open_deck` are read as whole-sentence requests while
-            // the New agent dialog is declared (H1), and `run_everything`
-            // declares it — so their ordinary phrasings are asked with nothing
+            // `close` is read as a whole-sentence request while the New agent
+            // dialog is declared (H1), and `run_everything` declares it — so
+            // its ordinary phrasings are asked with nothing
             // declared. Over the dialog they are the H1 tests below. The Host
             // row needs the dialog closed, so it is asked with nothing
             // declared too.
@@ -17276,7 +17042,7 @@ mod tests {
         }
     }
 
-    /// Scenario: on the agent dashboard and on the Daemons screen, with no
+    /// Scenario: on the agent dashboard and over a pull request page, with no
     /// agent's pane open, the user says "okay, send it please". It is answered
     /// with no model call — refused with the row's own hint, which names what
     /// to open first — rather than left to the model's pick between that
@@ -17284,7 +17050,7 @@ mod tests {
     /// measured 22 of 30).
     #[tokio::test]
     async fn voice_outcome_a_polite_submit_with_no_pane_open_is_refused_locally() {
-        for screen in [Screen::Overview, Screen::Deck] {
+        for screen in [Screen::Overview, Screen::PullRequest] {
             for said in ["okay, send it please", "send it", "yes, submit"] {
                 let resolver = CountingResolver::default();
                 let answer = handle_utterance(
@@ -17456,8 +17222,8 @@ mod tests {
         }
     }
 
-    /// Scenario: on the Daemons screen and the agent dashboard, dialog open or
-    /// not, every one of `submit_prompt`'s whole utterances that
+    /// Scenario: on the agent dashboard and over a pull request page, dialog
+    /// open or not, every one of `submit_prompt`'s whole utterances that
     /// `SUBMIT_PHRASES` does not hold falls through the local fast path to
     /// the model, exactly as before issue #1246.
     #[test]
@@ -17465,7 +17231,7 @@ mod tests {
         let level = listing(&["docs", "billing"], true);
         let form = new_agent_form();
         let dialog = VoiceNewAgent { form: None };
-        for screen in [Screen::Deck, Screen::Overview] {
+        for screen in [Screen::Overview, Screen::PullRequest] {
             for (directories, new_agent) in [
                 (None, None),
                 (None, Some(&dialog)),
@@ -17547,7 +17313,7 @@ mod tests {
                         Screen::Agent => {
                             matches!(&intercepted, Some(VoiceOutcome::Dispatch { action, .. }) if action == SUBMIT_ROW)
                         }
-                        Screen::Deck | Screen::Overview | Screen::PullRequest => {
+                        Screen::Overview | Screen::PullRequest => {
                             matches!(&intercepted, Some(VoiceOutcome::Unavailable { action, .. }) if action == SUBMIT_ROW)
                         }
                     };
@@ -17724,7 +17490,7 @@ mod tests {
             (Screen::Agent, "I'm done with this agent"),
             (Screen::Agent, "leave this agent, it's fine"),
             (Screen::Agent, "stop looking at this one"),
-            (Screen::Deck, "hide the list of commands"),
+            (Screen::Overview, "hide the list of commands"),
             (Screen::Overview, "get rid of the command list"),
         ] {
             let resolver = StubResolver::new().answering(said, IntentAnswer::new(CLOSE_ROW));
@@ -17762,139 +17528,12 @@ mod tests {
         );
     }
 
-    /// Scenario: with the New agent dialog open and filled, the user says
-    /// "name it back-end worker" or "call it deck-helper" while an observed
-    /// name steers the model to `open_deck` — which would leave the overview
-    /// and unmount the dialog with its form (and, since #1247, with the draft
-    /// the overview keeps). Refused; "go back to the deck" said on its own
-    /// still goes, and a bare "go back" over the dialog does not, since a user
-    /// filling a form may mean the dialog or the parent. Nor does a bare "deck"
-    /// or "the deck" since #1263: over the dialog that is its Deck field's
-    /// label, whose row is `choose_deck`.
-    #[tokio::test]
-    async fn voice_outcome_a_deck_word_in_passing_does_not_leave_the_new_agent_dialog() {
-        let form = new_agent_form();
-        // `asks`: whether the meaning check, reading the whole sentence as
-        // the dialog requires, finds it to be only a request for the Daemons
-        // screen.
-        let ask = |said: &'static str, asks: bool| {
-            let form = form.clone();
-            async move {
-                let resolver = StubResolver::new()
-                    .answering(said, IntentAnswer::new("open_deck"))
-                    .judging(said, "open_deck", asks);
-                handle_utterance(
-                    &resolver,
-                    table(),
-                    Screen::Overview,
-                    &fleet(),
-                    &decks(),
-                    None,
-                    Some(&form),
-                    Transcript::new(said),
-                )
-                .await
-                .outcome
-            }
-        };
-        for said in [
-            "name it back-end worker",
-            "call it deck-helper",
-            "go back",
-            "back",
-            "take me back",
-            "deck",
-            "the deck please",
-        ] {
-            let outcome = ask(said, false).await;
-            assert!(
-                matches!(&outcome, VoiceOutcome::ActionUngrounded { action, sentence, .. }
-                    if action == "open_deck"
-                        && sentence.contains("while the New agent dialog is open")),
-                "{said}: {outcome:?}"
-            );
-        }
-        for said in [
-            "go back to the deck",
-            "Okay, back to the deck.",
-            "show the deck please",
-        ] {
-            let outcome = ask(said, true).await;
-            assert!(
-                matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == "open_deck"),
-                "{said}: {outcome:?}"
-            );
-        }
-        // With no dialog declared, the bare phrase keeps working.
-        let resolver = StubResolver::new().answering("go back", IntentAnswer::new("open_deck"));
-        let outcome = run(&resolver, Screen::Overview, &fleet(), "go back").await;
-        assert!(outcome.is_dispatch(), "{outcome:?}");
-    }
-
-    /// Scenario: on the overview with the deck hidden (issue #1198), the user
-    /// says "take me back to the deck" and the model answers `open_deck`
-    /// anyway. It is refused as unavailable, naming the flag, rather than
-    /// dispatched — and a pick the user did not ask for is still refused as
-    /// that first. A bare "go back" picked the same way closes what is on top
-    /// instead, since it names nothing the hidden screen alone is.
-    #[tokio::test]
-    async fn voice_outcome_refuses_the_deck_while_it_is_hidden() {
-        // Every sentence here is read as asking for the Daemons screen and
-        // for closing what is on top, except "open docs", which asks for
-        // neither.
-        let ask = |said: &'static str| async move {
-            let resolver = StubResolver::new()
-                .answering(said, IntentAnswer::new("open_deck"))
-                .judging_everything(said != "open docs");
-            handle_utterance_with(
-                &resolver,
-                table(),
-                Screen::Overview,
-                &fleet(),
-                &decks(),
-                None,
-                None,
-                Transcript::new(said),
-                LabelSharing::Shared,
-                false,
-            )
-            .await
-            .outcome
-        };
-        let outcome = ask("take me back to the deck").await;
-        assert_eq!(
-            outcome,
-            VoiceOutcome::Unavailable {
-                sentence: format!("Not here — {DECK_HIDDEN_HINT}."),
-                action: "open_deck".to_string(),
-                hint: DECK_HIDDEN_HINT.to_string(),
-                transcript: Transcript::new("take me back to the deck"),
-            }
-        );
-        assert!(
-            matches!(ask("open docs").await, VoiceOutcome::ActionUngrounded { action, .. } if action == "open_deck")
-        );
-        // A bare "go back" names nothing the Daemons screen alone is, and with
-        // that screen hidden it is `close`'s — which `close`'s description
-        // already says and the model was measured ignoring (issue #1495).
-        for said in ["go back", "take me back"] {
-            assert!(
-                matches!(&ask(said).await, VoiceOutcome::Dispatch { action, .. } if action == "close"),
-                "{said:?}"
-            );
-        }
-        assert!(matches!(
-            ask("back to the terminals").await,
-            VoiceOutcome::Unavailable { action, .. } if action == "open_deck"
-        ));
-    }
-
-    /// Scenario: the five phrase fixtures the A1 fix turned red (2026-10-20):
-    /// "go back" picked as the hidden Daemons screen, and four daemon choices
-    /// picked as the Daemon selector over the open New agent dialog. Each
+    /// Scenario: four of the phrase fixtures the A1 fix turned red
+    /// (2026-10-20): daemon choices picked as the Daemon selector over the
+    /// open New agent dialog. Each
     /// reaches its target only by the target's own `yes`, so both votes list
-    /// the target in the words those sentences ask for — going back for
-    /// `close`, choosing which daemon to use for `choose_deck` — under
+    /// the target in the words those sentences ask for — choosing which
+    /// daemon to use for `choose_deck` — under
     /// instructions that say to list every action a request fits. Judged yes
     /// for the target and no for the pick, the target runs; judged no for the
     /// target and yes for the pick, it does not (A1).
@@ -17903,42 +17542,31 @@ mod tests {
         let form = new_agent_form();
         let cases = [
             (
-                "go back",
-                IntentAnswer::new("open_deck"),
-                None,
-                false,
-                CLOSE_ROW,
-            ),
-            (
                 "use the build box deck",
                 IntentAnswer::new("switch_deck").with_param("deck", "build box"),
                 Some(&VoiceNewAgent { form: None }),
-                true,
                 "choose_deck",
             ),
             (
                 "switch to the local deck",
                 IntentAnswer::new("switch_deck").with_param("deck", "local"),
                 Some(&form),
-                true,
                 "choose_deck",
             ),
             (
                 "deck build box",
                 IntentAnswer::new("switch_deck").with_param("deck", "build box"),
                 Some(&form),
-                true,
                 "choose_deck",
             ),
             (
                 "Daemon BuildBoxDeck.",
                 IntentAnswer::new("switch_deck").with_param("deck", "BuildBoxDeck"),
                 Some(&form),
-                true,
                 "choose_deck",
             ),
         ];
-        for (said, answer, new_agent, show_deck, target) in cases {
+        for (said, answer, new_agent, target) in cases {
             let line = format!(
                 "- {target}: {}. About: ",
                 table().row(target).expect("a shipped row").asks_to
@@ -17959,7 +17587,6 @@ mod tests {
                     new_agent,
                     Transcript::new(said),
                     LabelSharing::Shared,
-                    show_deck,
                 )
                 .await
                 .outcome;
@@ -18506,7 +18133,6 @@ mod tests {
             None,
             Transcript::new(said),
             LabelSharing::Shared,
-            true,
         )
         .await
         .outcome
@@ -18648,7 +18274,6 @@ mod tests {
                 None,
                 Transcript::new("switch deck to zephyr prod"),
                 labels,
-                true,
             )
             .await;
             let (data, commands) = resolver.sent();
@@ -19422,7 +19047,7 @@ mod tests {
         let switch = ask(
             "switch daemon to daemon",
             IntentAnswer::new("switch_deck").with_param("deck", "daemon"),
-            Screen::Deck,
+            Screen::Overview,
             false,
         )
         .await;
@@ -19460,7 +19085,7 @@ mod tests {
         let destination = ask(
             "switch deck to daemon",
             IntentAnswer::new("switch_deck").with_param("deck", "daemon"),
-            Screen::Deck,
+            Screen::Overview,
             false,
         )
         .await;
@@ -19673,14 +19298,13 @@ mod tests {
     async fn voice_outcome_the_row_walk_gaps_are_heard() {
         let dialog = VoiceNewAgent { form: None };
         let form = new_agent_form();
-        let cases: [(&str, &str, Option<&VoiceNewAgent>); 7] = [
+        let cases: [(&str, &str, Option<&VoiceNewAgent>); 6] = [
             ("spawn an agent", "open_new_agent", None),
             ("I want another agent", "open_new_agent", None),
             ("cancel", "close", Some(&dialog)),
             ("never mind", "close", Some(&form)),
             ("Cancel.", "close", Some(&form)),
             ("close the new agent dialog", "close", Some(&form)),
-            ("show me the deck", "open_deck", Some(&form)),
         ];
         let mut refused = Vec::new();
         for (said, action, new_agent) in cases {
@@ -19762,10 +19386,7 @@ mod tests {
     const STAR_PROMPT_TS: &str = include_str!("../../../src/lib/starPrompt.ts");
     /// PRD #211 — the Antigravity notice's words, which its buttons render.
     const ANTIGRAVITY_NOTICE_TS: &str = include_str!("../../../src/lib/antigravityNotice.ts");
-    /// Issue #2148 — the deck messages' words, which the tile's Retry and
-    /// Cancel buttons render.
-    const INBOX_WORDS_TS: &str = include_str!("../../../src/lib/inboxWords.ts");
-    /// The one rail, shown beside the overview as well as the deck (#1197).
+    /// The one rail, shown beside the overview (#1197).
     const NAVIGATION_RAIL_TSX: &str = include_str!("../../../src/components/NavigationRail.tsx");
     const NEW_AGENT_TS: &str = include_str!("../../../src/lib/newAgent.ts");
     const AGENT_TILE_TSX: &str = include_str!("../../../src/components/AgentTile.tsx");
@@ -19793,7 +19414,7 @@ mod tests {
     /// included — whose control has a voice row, with that row. `docs/develop/voice-first-design.md`
     /// section 5 has the rule; the labels left out on purpose are listed there
     /// with their reasons.
-    const CONTROL_LABELS: [ControlLabel; 37] = [
+    const CONTROL_LABELS: [ControlLabel; 34] = [
         // PRD #2174 — the star reminder's three buttons, each its own row.
         // Shown at startup over the dashboard, never over the New agent form.
         ControlLabel {
@@ -19964,20 +19585,6 @@ mod tests {
             over_the_form: false,
         },
         ControlLabel {
-            source: "aria-label=\"Open daemons\"",
-            file: AGENT_OVERVIEW_TSX,
-            said: "Open daemons",
-            row: "open_deck",
-            over_the_form: false,
-        },
-        ControlLabel {
-            source: "label=\"Daemons\"",
-            file: NAVIGATION_RAIL_TSX,
-            said: "Daemons",
-            row: "open_deck",
-            over_the_form: false,
-        },
-        ControlLabel {
             source: "label=\"Dashboard\"",
             file: NAVIGATION_RAIL_TSX,
             said: "Dashboard",
@@ -20069,17 +19676,6 @@ mod tests {
             file: AGENT_TILE_TSX,
             said: "Update config",
             row: "generate_config",
-            over_the_form: false,
-        },
-        // Issue #2148 — Retry beside a deck message on the Daemons screen's
-        // tile. Its neighbour Cancel is not a voice phrase on its own: a bare
-        // "cancel" is `close`'s, and `cancel_inbox_message` needs the message
-        // named (voice-first-design.md section 5 lists it).
-        ControlLabel {
-            source: "retry: \"Retry\"",
-            file: INBOX_WORDS_TS,
-            said: "Retry",
-            row: "retry_inbox_message",
             over_the_form: false,
         },
     ];
@@ -20295,8 +19891,6 @@ mod tests {
             ("start_new_agent", "start the run"),
             ("close", "close new agent"),
             ("close", "back to dashboard"),
-            ("open_deck", "open daemons"),
-            ("open_deck", "open deck"),
             ("open_agent", "open tester agent"),
             ("stop_agent", "stop tester agent"),
             ("show_host_metrics", "host warning"),
@@ -20324,10 +19918,6 @@ mod tests {
             // PRD #2119 — the Generate config button's words.
             ("generate_config", "generate config"),
             ("generate_config", "update config"),
-            // Issue #2148 — the deck message's Retry button, and Cancel with
-            // the message named.
-            ("retry_inbox_message", "retry"),
-            ("cancel_inbox_message", "cancel the message"),
             ("close", "deny it"),
             ("close", "decline"),
         ] {
@@ -20957,7 +20547,6 @@ mod tests {
             None,
             Transcript::new(said),
             LabelSharing::Shared,
-            true,
         )
         .await
         .outcome
@@ -21018,7 +20607,7 @@ mod tests {
     /// an agent's pane alike — with no agent's pane needed.
     #[tokio::test]
     async fn voice_outcome_reading_on_and_off_work_on_every_screen() {
-        for screen in [Screen::Overview, Screen::Deck, Screen::Agent] {
+        for screen in [Screen::Overview, Screen::Agent] {
             for (said, action, state) in [
                 ("reading on", "reading_on", NOT_READING),
                 ("reading off", "reading_off", READING),
@@ -21039,7 +20628,7 @@ mod tests {
     /// agent, and with reading off it is not answered here.
     #[tokio::test]
     async fn voice_outcome_quiet_and_stop_silence_speech_without_ending_reading() {
-        for screen in [Screen::Agent, Screen::Overview, Screen::Deck] {
+        for screen in [Screen::Agent, Screen::Overview] {
             for said in ["quiet", "Be quiet.", "hush", "silence please", "shush"] {
                 let outcome = reading_answer(said, screen, false, READING).await;
                 assert_eq!(
@@ -21327,9 +20916,9 @@ mod tests {
                 None,
             ),
             (
-                Screen::Agent,
-                "return to the previous view",
-                IntentAnswer::new("open_deck"),
+                Screen::PullRequest,
+                "shut this page",
+                IntentAnswer::new(OPEN_PR_ROW).with_param("agent", PICKED_AGENT),
                 Some(CLOSE_ROW),
             ),
             (
@@ -22004,10 +21593,9 @@ mod tests {
     }
 
     /// Scenario: a pick refused on its own terms — a stop forced for "close
-    /// the tester agent", which the stop's guard refuses, and "go back" over
-    /// the New agent dialog on an agent's pane, picked as the Daemons screen
-    /// the first vote does not list — beside a `close` examined in its place,
-    /// which the first vote lists and needs a second `yes` for. When the
+    /// the tester agent", which the stop's guard refuses — beside a `close`
+    /// examined in its place, which the first vote lists and needs a second
+    /// `yes` for. When the
     /// second vote fails or never answers, the refusal is that the app could
     /// not check the close, never the pick; a readable second `no` refuses the
     /// pick as not asked for, and a second `yes` closes.
@@ -22015,20 +21603,12 @@ mod tests {
     async fn voice_outcome_a_failed_vote_for_an_alternative_is_not_put_down_to_the_pick() {
         use Vote::{Fails, Hangs, Lists};
         let close = table().row(CLOSE_ROW).expect("present");
-        let cases = [
-            (
-                "close the tester agent",
-                Screen::Overview,
-                false,
-                IntentAnswer::new("stop_agent").with_param("agent", "tester"),
-            ),
-            (
-                "go back",
-                Screen::Agent,
-                true,
-                IntentAnswer::new(OPEN_DECK_ROW),
-            ),
-        ];
+        let cases = [(
+            "close the tester agent",
+            Screen::Overview,
+            false,
+            IntentAnswer::new("stop_agent").with_param("agent", "tester"),
+        )];
         for (said, screen, form, answer) in cases {
             let picked = table().row(&answer.action).expect("present");
             for second in [Fails, Hangs] {
