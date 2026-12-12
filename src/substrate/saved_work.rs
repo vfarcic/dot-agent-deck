@@ -2,11 +2,14 @@
 //! deck's machine: refs of the project's own repository, under
 //! `refs/dot-agent-deck/substrate/<pane>/`.
 //!
-//! What comes back was written by the agent, so it is checked before any ref
-//! names it: git checks each object, only the refs the answer announces are
-//! read from its bundle, and a commit the answer says the deck has already
-//! must be one it does. The refs move together or not at all. Nothing here
-//! touches the person's branches, work tree or index.
+//! What comes back was written by the agent, or by a host that is no longer
+//! the deck's, so it is checked before git is told anything of it: a branch's
+//! name is one git takes ([`branch_name_ok`]), the refs written are named here
+//! and are under the agent's prefix ([`Refs`]), git checks each object, only
+//! the refs the answer announces are read from its bundle, and a commit the
+//! answer says the deck has already must be one it does. The refs move in one
+//! transaction, so a save that fails leaves the one before it as it was.
+//! Nothing here touches the person's branches, work tree or index.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -21,8 +24,16 @@ pub const ROOT: &str = "refs/dot-agent-deck/substrate/";
 /// The ref, under an agent's own, of its uncommitted changes.
 pub const WIP: &str = "wip";
 
+/// Where, under an agent's own, the last commit of a branch goes that another
+/// branch's name is in the way of ([`set`]), each under its commit's name.
+const REPLACED: &str = "replaced";
+
 /// The most branches one answer may name.
 const MAX_BRANCHES: usize = 1000;
+
+/// The longest name of a branch, in bytes: past what a file system takes for
+/// most repositories, and short enough for every git command here.
+const MAX_NAME: usize = 1000;
 
 /// How long reading a bundle into the repository may take.
 const FETCH_LIMIT: Duration = Duration::from_secs(300);
@@ -94,9 +105,113 @@ pub fn list(repo: &Path, prefix: &str) -> Result<Vec<SavedRef>, String> {
 /// the deck's own two there.
 fn branch_ref(branch: &str) -> String {
     match branch.split('/').next() {
-        Some(WIP | "HEAD" | "heads") => format!("heads/{branch}"),
+        Some(WIP | REPLACED | "HEAD" | "heads") => format!("heads/{branch}"),
         _ => branch.to_string(),
     }
+}
+
+/// Whether git takes `name` for a branch: the rules of `git check-ref-format
+/// --branch`, without the `@{-1}` spellings it expands. A name is checked
+/// here before it is part of anything git is given, since a NUL in it would
+/// end a command of `git update-ref --stdin -z` and begin another, and a
+/// colon would give a fetch a destination.
+pub(crate) fn branch_name_ok(name: &str) -> bool {
+    let character_ok = |c: char| {
+        !c.is_ascii_control() && !matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    };
+    let part_ok = |part: &str| {
+        // An empty part is a slash at an end, or two in a row.
+        !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock")
+    };
+    name.len() <= MAX_NAME
+        && !name.starts_with('-')
+        && name != "HEAD"
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && name.chars().all(character_ok)
+        && name.split('/').all(part_ok)
+}
+
+/// The commands of one `git update-ref --stdin -z`, each for a ref under one
+/// agent's prefix: the only way this module writes a ref.
+struct Refs<'a> {
+    prefix: &'a str,
+    commands: Vec<u8>,
+}
+
+impl<'a> Refs<'a> {
+    fn new(prefix: &'a str) -> Self {
+        Self {
+            prefix,
+            commands: Vec::new(),
+        }
+    }
+
+    /// Add the command `verb` for ref `name`, with its `values`; refused
+    /// unless the ref is under the prefix and nothing in the command ends it
+    /// early.
+    fn add(&mut self, verb: &str, name: &str, values: &[&str]) -> Result<(), String> {
+        let agent = self.prefix.strip_prefix(ROOT).and_then(|rest| {
+            let agent = rest.strip_suffix('/')?;
+            (!agent.contains('/')).then_some(agent)
+        });
+        let under = name.strip_prefix(self.prefix);
+        if !agent.is_some_and(branch_name_ok) || !under.is_some_and(branch_or_head) {
+            return Err(format!(
+                "the deck keeps an agent's work under {ROOT}, and {name:?} is not there"
+            ));
+        }
+        if !values.iter().all(|value| is_commit(value)) {
+            return Err("the agent's host named something that is not a commit".into());
+        }
+        self.commands
+            .extend(format!("{verb} {name}\0").into_bytes());
+        for value in values {
+            self.commands.extend(format!("{value}\0").into_bytes());
+        }
+        // An update ends with the value the ref has now, which is not asked.
+        if verb == "update" {
+            self.commands.push(0);
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, name: &str, commit: &str) -> Result<(), String> {
+        self.add("update", name, &[commit])
+    }
+
+    fn delete(&mut self, old: &SavedRef) -> Result<(), String> {
+        self.add("delete", &old.name, &[&old.commit])
+    }
+
+    /// Move them all, or none.
+    fn commit(self, repo: &Path) -> Result<(), String> {
+        if self.commands.is_empty() {
+            return Ok(());
+        }
+        let args = [
+            // A ref's earlier values stay readable (`git reflog`).
+            "-c",
+            "core.logAllRefUpdates=always",
+            "update-ref",
+            "-m",
+            "DOT Deck: an agent's work",
+            "--no-deref",
+            "--stdin",
+            "-z",
+        ];
+        done(repo, &args, stdin_of(&self.commands)?, REFS_LIMIT)
+    }
+}
+
+/// A name under an agent's prefix: a branch's, or the deck's own `HEAD`.
+fn branch_or_head(name: &str) -> bool {
+    name == "HEAD" || branch_name_ok(name)
+}
+
+fn is_commit(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Keep what `returned` says, with its `bundle`, under `prefix` in `repo`;
@@ -109,17 +224,26 @@ pub fn keep(
     bundle: Option<&Path>,
     have: &[String],
 ) -> Result<Vec<SavedRef>, String> {
-    let refs = returned.refs();
-    if refs.len() > MAX_BRANCHES {
+    if returned.branches.len() > MAX_BRANCHES {
         return Err(format!(
             "the agent's project has over {MAX_BRANCHES} branches"
         ));
     }
-    for (_, commit) in &refs {
-        let hex = commit.bytes().all(|b| b.is_ascii_hexdigit());
-        if !hex || !matches!(commit.len(), 40 | 64) {
-            return Err("the agent's host named something that is not a commit".into());
+    let mut named = HashSet::new();
+    for branch in &returned.branches {
+        if !branch_name_ok(&branch.name) {
+            let shown: String = branch.name.chars().take(60).collect();
+            return Err(format!(
+                "the agent's host sent a branch name git does not take: {shown:?}"
+            ));
         }
+        if !named.insert(branch.name.as_str()) {
+            return Err("the agent's host sent one branch name twice".into());
+        }
+    }
+    let refs = returned.refs();
+    if !refs.iter().all(|(_, commit)| is_commit(commit)) {
+        return Err("the agent's host named something that is not a commit".into());
     }
     let bundled = match bundle {
         Some(bundle) => take(repo, &refs, bundle)?,
@@ -164,16 +288,13 @@ fn take(repo: &Path, refs: &[(String, &str)], bundle: &Path) -> Result<HashSet<S
         }
         held.insert(name.to_string());
     }
+    check_objects(repo, bundle)?;
+    // Reads nothing new from the bundle: it answers whether all its commits
+    // build on is here. Hooks are off, as in every git command of the deck's
+    // (`crate::git_env`), and each name is one `keep` checked.
     let mut args = vec![
         "-c",
         "fetch.fsckObjects=true",
-        // Old commits of real projects have these, and they harm nothing.
-        "-c",
-        "fetch.fsck.zeroPaddedFilemode=ignore",
-        "-c",
-        "fetch.fsck.badTimezone=ignore",
-        "-c",
-        "fetch.fsck.missingSpaceBeforeDate=ignore",
         "-c",
         "fetch.writeCommitGraph=false",
         "-c",
@@ -188,8 +309,40 @@ fn take(repo: &Path, refs: &[(String, &str)], bundle: &Path) -> Result<HashSet<S
         &path,
     ];
     args.extend(held.iter().map(String::as_str));
-    done(repo, &args, None, FETCH_LIMIT)?;
+    done(repo, &args, std::process::Stdio::null(), FETCH_LIMIT)?;
     Ok(held)
+}
+
+/// Add the objects of `bundle` to the repository, each one checked by git; one
+/// it finds malformed keeps all of them out. Not left to `git fetch`, which
+/// reads a bundle without checking its objects before git 2.46, whatever
+/// `fetch.fsckObjects` says.
+fn check_objects(repo: &Path, bundle: &Path) -> Result<(), String> {
+    use std::io::{BufRead as _, Seek as _};
+    let failed = |e: std::io::Error| format!("the agent's work could not be read back: {e}");
+    let mut file = std::io::BufReader::new(std::fs::File::open(bundle).map_err(failed)?);
+    // Its refs end with an empty line, and the pack follows.
+    let mut line = Vec::new();
+    let mut pack = 0u64;
+    while line != b"\n" {
+        line.clear();
+        let read = file.read_until(b'\n', &mut line).map_err(failed)?;
+        if read == 0 {
+            return Err("the agent's host sent something that is not a git bundle".into());
+        }
+        pack += read as u64;
+    }
+    // The child reads from where this handle is.
+    let mut file = file.into_inner();
+    file.seek(std::io::SeekFrom::Start(pack)).map_err(failed)?;
+    let args = [
+        "index-pack",
+        "--stdin",
+        "--fix-thin",
+        // Old commits of real projects have these, and they harm nothing.
+        "--strict=zeroPaddedFilemode=ignore,badTimezone=ignore,missingSpaceBeforeDate=ignore",
+    ];
+    done(repo, &args, file.into(), FETCH_LIMIT)
 }
 
 /// Whether the repository has `commit` and all it builds on: it is one of
@@ -209,9 +362,15 @@ fn has(repo: &Path, commit: &str, have: &[&str]) -> Result<bool, String> {
     Ok(read(repo, &args)?.is_some_and(|missing| missing.is_empty()))
 }
 
-/// Make the refs under `prefix` say `wanted`, in one step. The uncommitted
-/// changes' ref goes when there are none any more, unless they were
-/// `left_out`.
+/// Make the refs under `prefix` say `wanted`, in one transaction, so a save
+/// that fails leaves them as they were. The uncommitted changes' ref goes
+/// when there are none any more, unless they were `left_out`.
+///
+/// A branch `a` the agent deleted is in the way of its new `a/b`, and the
+/// other way round: git keeps no two such refs, and does not trade one for the
+/// other in one transaction. So the old one is moved first, to
+/// [`REPLACED`]`/<its commit>`, where it stays unless what is wanted builds
+/// on it.
 fn set(
     repo: &Path,
     prefix: &str,
@@ -220,8 +379,7 @@ fn set(
 ) -> Result<(), String> {
     let now = list(repo, prefix)?;
     let wip = format!("{prefix}{WIP}");
-    // A branch `a` the agent deleted is in the way of its new `a/b`, and the
-    // other way round; git keeps no two such refs.
+    let replaced = format!("{prefix}{REPLACED}/");
     let in_the_way = |old: &str| {
         wanted.keys().any(|new| {
             new.strip_prefix(old).is_some_and(|r| r.starts_with('/'))
@@ -230,54 +388,60 @@ fn set(
                     .is_some_and(|r| r.starts_with('/'))
         })
     };
-    let mut gone = Vec::new();
+    let mut aside = Refs::new(prefix);
     let mut moved = Vec::new();
-    for old in &now {
-        let past = old.name == wip && !left_out && !wanted.contains_key(&wip);
-        if past || in_the_way(&old.name) {
-            gone.extend(format!("delete {}\0{}\0", old.name, old.commit).into_bytes());
+    for old in now.iter().filter(|old| in_the_way(&old.name)) {
+        let to = SavedRef {
+            name: format!("{replaced}{}", old.commit),
+            commit: old.commit.clone(),
+        };
+        aside.delete(old)?;
+        if !now.contains(&to) && !moved.contains(&to) {
+            aside.update(&to.name, &to.commit)?;
+            moved.push(to);
         }
+    }
+    aside.commit(repo)?;
+
+    let mut refs = Refs::new(prefix);
+    if !left_out
+        && !wanted.contains_key(&wip)
+        && let Some(old) = now.iter().find(|old| old.name == wip)
+    {
+        refs.delete(old)?;
     }
     for (name, commit) in wanted {
-        if !now
-            .iter()
-            .any(|old| old.name == *name && old.commit == *commit)
-        {
-            moved.extend(format!("update {name}\0{commit}\0\0").into_bytes());
+        let there = |old: &SavedRef| old.name == *name && old.commit == *commit;
+        if !now.iter().any(there) {
+            refs.update(name, commit)?;
         }
     }
-    for changes in [gone, moved] {
-        if !changes.is_empty() {
-            let args = [
-                // A ref's earlier values stay readable (`git reflog`).
-                "-c",
-                "core.logAllRefUpdates=always",
-                "update-ref",
-                "-m",
-                "DOT Deck: an agent's work",
-                "--no-deref",
-                "--stdin",
-                "-z",
-            ];
-            done(repo, &args, Some(&changes), REFS_LIMIT)?;
+    let commits: Vec<&str> = wanted.values().copied().collect();
+    for old in &moved {
+        if has(repo, &old.commit, &commits)? {
+            refs.delete(old)?;
         }
     }
-    Ok(())
+    refs.commit(repo)
 }
 
-/// Run git in `repo` for what it does, with `input` on its stdin.
-fn done(repo: &Path, args: &[&str], input: Option<&[u8]>, limit: Duration) -> Result<(), String> {
-    let stdin = match input {
-        None => std::process::Stdio::null(),
-        Some(bytes) => {
-            use std::io::{Seek as _, Write as _};
-            let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
-            file.write_all(bytes)
-                .and_then(|()| file.rewind())
-                .map_err(|e| e.to_string())?;
-            file.into()
-        }
-    };
+/// `bytes` as a git command's stdin.
+fn stdin_of(bytes: &[u8]) -> Result<std::process::Stdio, String> {
+    use std::io::{Seek as _, Write as _};
+    let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|()| file.rewind())
+        .map_err(|e| e.to_string())?;
+    Ok(file.into())
+}
+
+/// Run git in `repo` for what it does, with `stdin`.
+fn done(
+    repo: &Path,
+    args: &[&str],
+    stdin: std::process::Stdio,
+    limit: Duration,
+) -> Result<(), String> {
     match run_git(repo, args, stdin, &mut std::io::sink(), 1 << 20, limit)? {
         Ran::Done { ok: true, .. } => Ok(()),
         Ran::Done { stderr, .. } => Err(format!("git could not keep the agent's work: {stderr}")),
@@ -306,5 +470,95 @@ pub fn ago(last: u64, now: u64) -> String {
         60..=3599 => format!("{}m ago", secs / 60),
         3600..=86_399 => format!("{}h ago", secs / 3600),
         _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spec::spec;
+
+    /// Scenario: Git and the deck are asked about the same branch names, among them every character below 128 at the start, in the middle and at the end of one. They give the same answer for each, so the deck refuses nothing git lets an agent name a branch, and takes nothing git would not.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_the_deck_takes_the_branch_names_git_takes() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let mut names: Vec<String> = [
+            "main",
+            "feature/x",
+            "a+b",
+            "+a",
+            "a@b",
+            "@",
+            "a@",
+            "é/ü",
+            "a.b",
+            "a.locks",
+            "HEAD/a",
+            "a/HEAD",
+            "HEAD",
+            "a/-b",
+            "-a",
+            "a..b",
+            "a@{b",
+            "@{",
+            "a.lock",
+            "a.lock/b",
+            "a/.b",
+            "a//b",
+            "/a",
+            "a/",
+            "a.",
+            "a/b.",
+            "a./b",
+        ]
+        .map(String::from)
+        .to_vec();
+        // A NUL cannot be in a program's argument: `work_002_a_branch_name_…`
+        // has it.
+        for c in (1..128u8).map(char::from) {
+            names.extend([format!("{c}a"), format!("a{c}a"), format!("a{c}")]);
+        }
+        for name in names {
+            let out = crate::git_env::git_at(scratch.path())
+                .args(["check-ref-format", "--branch", &name])
+                .output()
+                .unwrap();
+            assert_eq!(branch_name_ok(&name), out.status.success(), "{name:?}");
+        }
+        assert!(!branch_name_ok("") && !branch_name_ok("a\0b"));
+        assert!(!branch_name_ok(&"a".repeat(MAX_NAME + 1)));
+    }
+
+    /// Scenario: A ref outside the agent's own folder, or a value with a second command in it, is handed to the one place that writes refs. It is refused there, whatever checked it before.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_only_refs_under_the_agents_own_folder_are_written() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let prefix = format!("{ROOT}p/");
+        for (prefix, name) in [
+            (prefix.as_str(), "refs/heads/main".to_string()),
+            (&prefix, format!("{ROOT}q/main")),
+            (&prefix, prefix.clone()),
+            (&prefix, format!("{prefix}../q/main")),
+            (
+                &prefix,
+                format!("{prefix}a\0{commit}\0\0update refs/heads/main"),
+            ),
+            ("refs/heads/", "refs/heads/main".into()),
+            ("", "refs/heads/main".into()),
+            (ROOT, format!("{ROOT}p/main")),
+        ] {
+            let mut refs = Refs::new(prefix);
+            assert!(refs.update(&name, commit).is_err(), "{prefix:?} {name:?}");
+            assert!(refs.commands.is_empty(), "{prefix:?} {name:?}");
+        }
+        let mut refs = Refs::new(&prefix);
+        let value = format!("{commit}\0\0update refs/heads/main\0{commit}");
+        assert!(refs.update(&format!("{prefix}main"), &value).is_err());
+        assert!(refs.commands.is_empty());
+        refs.update(&format!("{prefix}HEAD"), commit).unwrap();
+        refs.update(&format!("{prefix}feature/x"), commit).unwrap();
+        assert!(!refs.commands.is_empty());
     }
 }

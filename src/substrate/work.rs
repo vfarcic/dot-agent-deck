@@ -169,11 +169,14 @@ pub fn for_start(
 }
 
 /// `url`, a git remote's, as an agent in an actor reaches it: over HTTPS,
-/// the one way through the gateway (it carries no SSH), with no user or
-/// password in it. A token in the remote's URL is this machine's, and no
-/// route of its own into an actor: the gateway adds the deck's git token.
+/// the one way through the gateway (it carries no SSH), without its user and
+/// password, its query and its fragment, each of which can hold a token. A
+/// token in the remote's URL is this machine's, and no route of its own into
+/// an actor: the gateway adds the deck's git token. What is left is the host
+/// and the path: a server that takes a token as part of the path has it there.
 pub fn remote_for_actor(url: &str) -> ActorRemote {
     let unreachable = ActorRemote::Unreachable;
+    let url = url.split(['?', '#']).next().unwrap_or_default();
     if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return unreachable;
     }
@@ -785,6 +788,44 @@ mod tests {
             "project"
         );
         assert_eq!(checkout_name(None, Path::new("/x/-rf")), "rf");
+    }
+
+    /// Scenario: A project's remote carries a person's credentials as its user and password, in its query or in its fragment, in each spelling git takes. None of them is in what the start sends the agent's host: its URL, its folder name and the rest.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_no_credential_of_a_remotes_url_is_sent() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        for (n, given) in [
+            "https://me:s3cret@github.com/o/r.git",
+            "https://github.com/o/r.git?access_token=s3cret",
+            "https://github.com/o/r.git#s3cret",
+            "https://s3cret@github.com/o/r.git?a=s3cret&b=s3cret#s3cret",
+            "https://github.com/o/r.git/?access_token=s3cret/x",
+            "http://github.com/o/r.git?access_token=s3cret",
+            "ssh://me:s3cret@github.com/o/r.git?t=s3cret",
+            "me@github.com:o/r.git?t=s3cret",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (dir, pushed) = repo(&root, &format!("clone{n}"));
+            with_remote(&dir, &root, given, &pushed);
+            let Seed::Checkout(plan) = plan(&dir, DEFAULT_MAX_BUNDLE, &[]).unwrap() else {
+                panic!("{given:?} gives a checkout");
+            };
+            let sent = serde_json::to_string(&plan.spec).unwrap();
+            assert!(!sent.contains("s3cret"), "{given:?}: {sent}");
+            let url = plan.spec.url.unwrap();
+            let url = url.trim_end_matches('/');
+            assert_eq!(url, "https://github.com/o/r.git", "{given:?}");
+            assert_eq!(plan.spec.name, "r", "{given:?}");
+        }
+        // Nothing is left to clone once the query is gone.
+        assert_eq!(
+            remote_for_actor("https://github.com/?access_token=s3cret"),
+            ActorRemote::Unreachable
+        );
     }
 
     /// Scenario: A repository cloned from GitHub over SSH gets one more commit that was never pushed, and one uncommitted file. The plan clones the remote over HTTPS at that commit and branch, and its bundle holds just the unpushed commit; once the commit is pushed there is no bundle. The uncommitted file is in neither.

@@ -897,4 +897,144 @@ mod tests {
         assert!(why.contains("could not keep"), "{why}");
         assert_eq!(git(&repo, &root, &["for-each-ref"]), before);
     }
+
+    /// Scenario: An agent's host answers with branch names git would not take: ones that carry a second command or a destination of their own (a NUL, a colon), that climb out of the agent's refs, or that git refuses for any other reason. Each answer is refused for its name, and no ref of the person's repository is made, moved or deleted.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_branch_name_git_would_not_take_reaches_no_ref() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, _work, _at, seed) = with_agent(&root);
+        // The person's branch is past the seed, so moving it there shows.
+        commit(&repo, &root, "mine.txt");
+        let before = git(&repo, &root, &["for-each-ref"]);
+        let prefix = saved_work::prefix_for(&repo, "p").unwrap();
+        let have = [seed.clone()];
+        let mut names: Vec<String> = [
+            "../../../heads/main",
+            "a:refs/heads/main",
+            "refs/heads/main:refs/heads/main",
+            "a..b",
+            "a/../b",
+            "-a",
+            "HEAD",
+            "@{-1}",
+            "a@{1}",
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            ".a",
+            "a/.b",
+            "a.",
+            "a.lock",
+            "a.lock/b",
+            "a b",
+            "a\tb",
+            "a\nb",
+            "a\u{1}b",
+            "a\u{7f}b",
+            "a~1",
+            "a^",
+            "a?",
+            "a*",
+            "a[b",
+            "a\\b",
+        ]
+        .map(String::from)
+        .to_vec();
+        // First: the ones that name a command of their own.
+        names.insert(0, format!("a\0{seed}\0\0update refs/heads/main"));
+        names.insert(1, format!("a\0{seed}\0\0update refs/heads/made"));
+        for name in names {
+            let mut returned = Returned::default();
+            returned.branches.push(ReturnedBranch {
+                name: name.clone(),
+                commit: seed.clone(),
+            });
+            let why = saved_work::keep(&repo, &prefix, &returned, None, &have);
+            assert_eq!(git(&repo, &root, &["for-each-ref"]), before, "{name:?}");
+            let why = why.expect_err(&format!("{name:?} is refused"));
+            assert!(why.contains("branch name"), "{name:?}: {why}");
+        }
+    }
+
+    /// Scenario: An agent's host sends a bundle that holds its branch twice, the second time under a name with a destination in it (`main:refs/heads/pwned`), and an answer that announces both. The answer is refused, and the person's repository has no branch of that name nor any other new ref.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_bundle_cannot_name_where_its_commits_go() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, work, at, seed) = with_agent(&root);
+        commit(&at, &root, "b.txt");
+        let before = git(&repo, &root, &["for-each-ref"]);
+        let prefix = saved_work::prefix_for(&repo, "p").unwrap();
+        let have = [seed];
+        let (mut returned, bundle) = answer(&work, &root, &have, DEFAULT_MAX_BUNDLE).unwrap();
+        let bundle = bundle.unwrap();
+        let commit = returned.branches[0].commit.clone();
+        let bytes = std::fs::read(&bundle).unwrap();
+        let line = format!("{commit} refs/work/heads/main\n");
+        let at = bytes
+            .windows(line.len())
+            .position(|w| w == line.as_bytes())
+            .unwrap();
+        let mut both = bytes[..at + line.len()].to_vec();
+        both.extend(format!("{commit} refs/work/heads/main:refs/heads/pwned\n").into_bytes());
+        both.extend(&bytes[at + line.len()..]);
+        std::fs::write(&bundle, both).unwrap();
+        returned.branches.push(ReturnedBranch {
+            name: "main:refs/heads/pwned".into(),
+            commit,
+        });
+        let kept = saved_work::keep(&repo, &prefix, &returned, Some(&bundle), &have);
+        assert_eq!(git(&repo, &root, &["for-each-ref"]), before);
+        let why = kept.unwrap_err();
+        assert!(why.contains("branch name"), "{why}");
+    }
+
+    /// Scenario: An agent's uncommitted changes and a branch `x` were saved. It commits the changes and replaces `x` with `x/y`, whose work `x` is no part of, but the next save cannot move one ref. The save fails and every commit saved before is still under the agent's refs. Once the ref can move, the save goes through, the uncommitted changes' ref is gone, and the replaced branch's commit is still there.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_save_that_fails_loses_nothing_saved_before() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, work, at, seed) = with_agent(&root);
+        let prefix = saved_work::prefix_for(&repo, "p").unwrap();
+        git(&at, &root, &["checkout", "-q", "-b", "x"]);
+        let replaced = commit(&at, &root, "x.txt");
+        git(&at, &root, &["checkout", "-q", "main"]);
+        commit(&at, &root, "b.txt");
+        std::fs::write(at.join("left.txt"), "left").unwrap();
+        let (refs, _) = back(&repo, &work, &root, &prefix, &seed);
+        assert_eq!(refs, ["main", "wip", "x"]);
+        let saved = |repo: &Path| -> Vec<String> {
+            let refs = saved_work::list(repo, &prefix).unwrap();
+            refs.into_iter().map(|r| r.commit).collect()
+        };
+        let before = saved(&repo);
+
+        commit(&at, &root, "c.txt");
+        git(&at, &root, &["branch", "-D", "-q", "x"]);
+        git(&at, &root, &["branch", "x/y"]);
+        let mut have = before.clone();
+        have.push(seed.clone());
+        let (returned, bundle) = answer(&work, &root, &have, DEFAULT_MAX_BUNDLE).unwrap();
+        let held = repo.join(".git").join(format!("{prefix}main.lock"));
+        std::fs::write(&held, "").unwrap();
+        let keep = || saved_work::keep(&repo, &prefix, &returned, bundle.as_deref(), &have);
+        let why = keep().unwrap_err();
+        assert!(why.contains("could not keep"), "{why}");
+        let now = saved(&repo);
+        for commit in &before {
+            assert!(now.contains(commit), "{commit} is gone from {now:?}");
+        }
+
+        std::fs::remove_file(&held).unwrap();
+        keep().unwrap();
+        let refs = saved_work::list(&repo, &prefix).unwrap();
+        let named = |name: &str| refs.iter().any(|r| r.name == format!("{prefix}{name}"));
+        assert!(named("main") && named("x/y") && !named("wip"), "{refs:?}");
+        assert!(refs.iter().any(|r| r.commit == replaced), "{refs:?}");
+    }
 }
