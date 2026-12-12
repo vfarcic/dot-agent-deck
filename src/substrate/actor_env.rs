@@ -244,7 +244,8 @@ pub fn validate_name(name: &str) -> Result<String, String> {
     if runs_code(name) {
         return Err(format!(
             "{name:?}, which can make the programs in the sandbox run other code, so it is not \
-             passed whatever its value: set it in the agent's image if the agent needs it"
+             passed whatever its value: if the agent needs it, write it into the role's command, \
+             as in `{name}=… claude`"
         ));
     }
     if credentials::credential_name(name) {
@@ -386,6 +387,14 @@ mod tests {
             assert!(
                 said.contains(&format!("{name:?}")) && said.contains("run other code"),
                 "{said}"
+            );
+            // Where the message sends the reader, which still reads as Claude
+            // Code's command.
+            assert!(said.contains("the role's command"), "{said}");
+            assert_eq!(
+                crate::event::AgentType::from_command(Some(&format!("{name}=x claude"))),
+                Some(crate::event::AgentType::ClaudeCode),
+                "{name}"
             );
             assert_eq!(
                 for_actor(&env(&[(name, "x")]), &names(&[name]), |_| None),
