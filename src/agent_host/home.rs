@@ -133,17 +133,23 @@ pub struct SeedRequest {
     /// is signed in with it, and nothing of Claude Code's is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_key: Option<String>,
+    /// The `CODEX_HOME` Codex starts with, when it has one: where it reads
+    /// its login instead of `~/.codex`, against `cwd` when it is relative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_home: Option<String>,
 }
 
 /// Make `home` ready for the agent `spec` starts in `cwd`. Only Claude Code,
-/// and Codex started with a placeholder key, need anything.
+/// and Codex started with a placeholder key, need anything. Codex's login is
+/// written where that Codex reads it, its `CODEX_HOME` when it has one
+/// (audit A18-5).
 ///
 /// The home belongs to the agent, which may have planted anything in it
 /// since its last start. When the host runs as root with an agent `uid`, the
 /// seed runs with the agent's rights, in a child that `setpriv` drops to that
 /// uid ([`seed_as`]), within [`SEED_LIMIT`]; otherwise it runs here, as the
 /// host's own user. Either way [`seed_here`] refuses a symlink at the home,
-/// at `~/.claude` and at each file it reads, reads each file once through
+/// at `~/.claude` or Codex's home and at each file it reads, reads each file once through
 /// [`read_regular`], and writes through [`replace_file`]. The directories
 /// above those names are resolved by path, so these checks narrow what a
 /// planted path can do; the agent's rights are what bound it.
@@ -175,6 +181,7 @@ pub fn seed(
         cwd: cwd.to_string(),
         exe: exe.to_path_buf(),
         api_key: env("ANTHROPIC_API_KEY").filter(|_| codex_key.is_none()),
+        codex_home: env("CODEX_HOME").filter(|home| codex_key.is_some() && !home.is_empty()),
         codex_key,
     };
     // SAFETY: `geteuid(2)` has no preconditions.
@@ -511,14 +518,18 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Seed Claude Code's files in `request.home`, as the user running this.
-/// Each file is read once, through [`read_regular`], and written with
-/// [`replace_file`].
+/// Write what `request`'s agent needs, as the user running this: Codex's
+/// login when it names a `codex_key`, and otherwise Claude Code's files in
+/// `request.home`. Each file is read once, through [`read_regular`], and
+/// written with [`replace_file`].
 pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
     let home = request.home.as_path();
     refuse_symlink(home)?;
     if let Some(key) = &request.codex_key {
-        let dir = home.join(".codex");
+        let dir = match &request.codex_home {
+            Some(codex_home) => Path::new(&request.cwd).join(codex_home),
+            None => home.join(".codex"),
+        };
         refuse_symlink(&dir)?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         refuse_symlink(&dir)?;
@@ -691,6 +702,7 @@ mod tests {
             exe: "/x".into(),
             api_key: None,
             codex_key: None,
+            codex_home: None,
         };
         let back: SeedRequest =
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
@@ -792,6 +804,7 @@ mod tests {
             exe: "/x".into(),
             api_key: None,
             codex_key: None,
+            codex_home: None,
         }
     }
 
@@ -944,5 +957,40 @@ mod tests {
         std::fs::remove_file(&auth).unwrap();
         start("sk-a-real-looking-key").unwrap();
         assert!(!auth.exists(), "only a placeholder is ever written");
+    }
+
+    /// Scenario: Codex is started with `CODEX_HOME` naming a directory that does not exist yet, absolute or relative to its work directory. It is signed in there, where it looks, and nothing is written to `~/.codex`; a symlink planted at that directory is refused; and an empty `CODEX_HOME` means `~/.codex`, as it does to Codex. (Audit A18-5.)
+    #[spec::spec("substrate/creds/001")]
+    #[test]
+    fn creds_001_codex_is_signed_in_where_codex_home_says() {
+        let exe = Path::new("/usr/local/bin/dot-agent-deck");
+        let start = |home: &Path, work: &Path, codex_home: &str| {
+            let mut spec = codex_spec("sk-dad-placeholder-1");
+            spec.env.push(("CODEX_HOME".into(), codex_home.into()));
+            seed(home, &work.to_string_lossy(), exe, None, &spec)
+        };
+        let signed_in = |dir: &Path| -> bool {
+            let auth = std::fs::read(dir.join("auth.json")).unwrap_or_default();
+            serde_json::from_slice::<Value>(&auth)
+                .is_ok_and(|auth| auth["OPENAI_API_KEY"] == "sk-dad-placeholder-1")
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let profile = home.path().join("profiles/codex");
+        start(home.path(), work.path(), &profile.to_string_lossy()).unwrap();
+        assert!(signed_in(&profile));
+        start(home.path(), work.path(), "codex-here").unwrap();
+        assert!(signed_in(&work.path().join("codex-here")));
+        assert!(!home.path().join(".codex").exists());
+
+        let planted = home.path().join("planted");
+        std::os::unix::fs::symlink(work.path(), &planted).unwrap();
+        start(home.path(), work.path(), &planted.to_string_lossy())
+            .expect_err("a symlink is not followed");
+        assert!(!work.path().join("auth.json").exists());
+
+        start(home.path(), work.path(), "").unwrap();
+        assert!(signed_in(&home.path().join(".codex")));
     }
 }
