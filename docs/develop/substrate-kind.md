@@ -18,7 +18,7 @@ scripts/substrate-kind.sh secret-delete     # delete that Secret and its grant a
 scripts/substrate-kind.sh secret --dummy    # for kind/004: a Secret of fixed DUMMY values (dad-secrets/dad-dummy), never a real key
 scripts/substrate-kind.sh secret-delete --dummy   # delete the dummy Secret (the grant stays while the real one uses it)
 scripts/substrate-kind.sh stub     # for kind/004: a stub upstream in dad-stub that logs the credential headers it gets
-scripts/substrate-kind.sh stub-delete       # delete the stub's namespace
+scripts/substrate-kind.sh stub-delete       # delete the stub, and its namespace once nothing else is in it
 scripts/substrate-kind.sh down     # delete the cluster (tools and checkout stay as a cache)
 scripts/substrate-kind.sh down --purge      # also delete the tools and the Substrate checkout
 scripts/substrate-kind.sh claim    # record a cluster an earlier version of this script created
