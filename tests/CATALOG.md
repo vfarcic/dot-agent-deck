@@ -21339,6 +21339,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the desktop's prepared role start (`start_prepared_role_placed`, which already reused the connection), a Substrate role on that daemon (`substrate/placement/005`), or a real daemon.
 - **Platform coverage:** mac+linux.
 
+##### substrate/placement/013 — A restart that cannot be placed in Substrate stops nothing, also when the pane changed hands.
+- **Layer:** fast unit (`src/agent_pty.rs`).
+- **Agent:** none; a stand-in program, first on a host the deck never reaches and then on this machine.
+- **Asserts:** an agent in Substrate that is replaced by one on this machine after its restart began, and before the restart's checks, leaves the restart refused for the deck's missing Substrate settings with the agent on this machine still running.
+- **Does not assert:** a placement refused by a real cluster after the old agent stopped (its actor is made by the new agent's start).
+- **Platform coverage:** mac+linux.
+
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.

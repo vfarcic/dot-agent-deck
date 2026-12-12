@@ -10219,6 +10219,10 @@ pub struct AgentPtyRegistry {
     /// may still refuse it.
     #[cfg(test)]
     respawn_written: Mutex<Option<RespawnWritten>>,
+    /// PRD #2662 M5a (audit A20-1) test seam: run once by the next respawn,
+    /// after it read where the pane's agent runs and before its checks.
+    #[cfg(test)]
+    respawn_unchecked: Mutex<Option<RespawnWritten>>,
     /// Issue #1950 test seam: replaces [`RESPAWN_SETTLE_TIMEOUT`] in
     /// [`Self::freeze_admission`] — see
     /// [`Self::shorten_respawn_settle_for_test`].
@@ -12832,6 +12836,8 @@ impl AgentPtyRegistry {
             respawn_pause: Mutex::new(None),
             #[cfg(test)]
             respawn_written: Mutex::new(None),
+            #[cfg(test)]
+            respawn_unchecked: Mutex::new(None),
             #[cfg(test)]
             respawn_settle: Mutex::new(None),
             #[cfg(test)]
@@ -18915,20 +18921,22 @@ impl AgentPtyRegistry {
         let substrate_agent_type = declared
             .cloned()
             .or_else(|| AgentType::from_command(Some(command)));
-        let fresh_remote =
+        let place = || async {
+            let (running_env, _) = self.started_as(pane_id_env);
+            self.place_role_in_substrate(
+                pane_id_env,
+                command,
+                substrate_agent_type.clone(),
+                network,
+                env_passthrough,
+                &running_env,
+            )
+            .await
+        };
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut fresh_remote =
             if runs_in == Some(RunsIn::Substrate) && !self.pane_runs_in_substrate(pane_id_env) {
-                let (running_env, _) = self.started_as(pane_id_env);
-                Some(
-                    self.place_role_in_substrate(
-                        pane_id_env,
-                        command,
-                        substrate_agent_type.clone(),
-                        network,
-                        env_passthrough,
-                        &running_env,
-                    )
-                    .await?,
-                )
+                Some(place().await?)
             } else {
                 None
             };
@@ -19269,9 +19277,26 @@ impl AgentPtyRegistry {
         // started. `leaving_substrate` is whether the predecessor ran in
         // Substrate and the role now says `Local`: its replacement starts
         // here, without what placed it there.
+        #[cfg(test)]
+        {
+            let unchecked = self.respawn_unchecked.lock().unwrap().take();
+            if let Some(hook) = unchecked {
+                hook(self);
+            }
+        }
         let Lift::Checked(checked) = lift(false, None)? else {
             unreachable!("a lift that does not commit lifts nothing")
         };
+        // Audit A20-1: the pane's agent ran in Substrate when it was asked
+        // above, so nothing was placed, and the checks found one on this
+        // machine that took its place meanwhile. The role is placed now, while
+        // that agent still runs, so a placement that is refused stops nothing.
+        // The committing lift then finds either this agent or the host written
+        // to below, and answers `NotFound` for any other.
+        #[cfg(unix)]
+        if runs_in == Some(RunsIn::Substrate) && fresh_remote.is_none() && checked.is_none() {
+            fresh_remote = Some(place().await?);
+        }
         // PRD #2662 M5a (audit A10-2): an agent in Substrate that restarts on
         // its host under a role that still runs there gets the role's newly
         // read `network` and the deck's network as it now stands, written to
@@ -19706,24 +19731,13 @@ impl AgentPtyRegistry {
                 crate::substrate::credentials::merge_placement_env(&mut spawn_env, added);
                 placement
             }
-            // Review S5: the pane ran in Substrate when it was checked above,
-            // so nothing was placed then, and its agent was replaced by a
-            // local one before the lift. A Substrate role is placed now
-            // rather than started on this machine.
+            // Review S5: a Substrate role never starts on this machine. Not
+            // reached: before the lift above, the role was placed or its
+            // agent's host was found (audit A20-1).
             (None, None) if runs_in == Some(RunsIn::Substrate) => {
-                let (placement, added) = self
-                    .place_role_in_substrate(
-                        pane_id_env,
-                        command,
-                        substrate_agent_type.clone(),
-                        network,
-                        env_passthrough,
-                        &spawn_env,
-                    )
-                    .await?;
-                // Review R11-8: after the pane's own `GIT_CONFIG_*` entries.
-                crate::substrate::credentials::merge_placement_env(&mut spawn_env, added);
-                placement
+                return Err(AgentPtyError::Spawn(
+                    "the role runs in Substrate and was not placed there".into(),
+                ));
             }
             (None, None) => Placement::Local,
         };
@@ -44593,6 +44607,49 @@ mod deck_network_tests {
             );
         }
         assert!(recorder.writes.lock().unwrap().is_empty());
+        registry.shutdown_all();
+    }
+
+    /// Scenario: a role's agent runs in Substrate when its restart begins, and before the restart's checks it is replaced by one on this machine, in the same pane. The role still says Substrate, whose settings are missing on this deck, so the restart is refused for that. It is refused before anything is stopped: the agent on this machine still runs. (Audit A20-1.)
+    #[spec("substrate/placement/013")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn placement_013_a_restart_that_cannot_be_placed_stops_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry
+            .deck_network()
+            .use_settings_path(dir.path().join("substrate.toml"));
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let pane = "placement-013";
+        let there = spawn_remote(&registry, pane, None, launch(&recorder, &[], &[]));
+        let here = Arc::new(Mutex::new(None));
+        let replaced_by = Arc::clone(&here);
+        let same = Arc::clone(&registry);
+        *registry.respawn_unchecked.lock().unwrap() = Some(Box::new(move |registry| {
+            registry.close_agent(&there).expect("the first one ends");
+            let id = same
+                .spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                        DOT_AGENT_DECK_PANE_ID.to_string(),
+                        pane.to_string(),
+                    )]),
+                    ..SpawnOptions::default()
+                })
+                .expect("one on this machine takes the pane");
+            *replaced_by.lock().unwrap() = Some(id);
+        }));
+        let refused = restart(&registry, pane, "new.example.com")
+            .await
+            .expect_err("the deck has no Substrate settings");
+        let here = here.lock().unwrap().clone();
+        assert!(here.is_some(), "the seam ran");
+        assert_eq!(
+            registry.pane_current_agent_id(pane),
+            here,
+            "the agent on this machine was left as it was: {refused}"
+        );
+        assert!(matches!(refused, AgentPtyError::Spawn(_)), "{refused}");
         registry.shutdown_all();
     }
 
