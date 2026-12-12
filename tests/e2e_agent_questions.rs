@@ -42,7 +42,8 @@ fn submit_claude(deck: &TuiDeck, id: &str, prompt: &str, probe: &str) {
 fn screen_no(deck: &TuiDeck, q: &dot_agent_deck::question::PendingQuestion) -> u32 {
     let options = &q.questions[0].options;
     let no = options.last().unwrap().index;
-    visible(deck, "Esc to cancel");
+    // Claude Code 2.1.346 lowercases "esc"; older releases capitalized it.
+    visible(deck, "to cancel");
     let grid = deck.snapshot_grid();
     let left_out = options
         .iter()
@@ -106,9 +107,8 @@ fn question_live_001_claude_permission_allow_once_continues() {
     visible(&deck, "Idle");
 }
 
-/// Scenario: Interactive Haiku asks a two-question form with multiple sizes.
-/// Answer Green plus Small and Large in one client request; the pane reports
-/// all three chosen labels and the pending form clears.
+/// Scenario: Interactive Haiku asks a two-question form with multiple sizes and shows its free-text and chat controls, accepting the labels used by older and newer Claude releases.
+/// Answer Green plus Small and Large in one client request; the pane reports all three chosen labels and the pending form clears.
 #[spec("question/live/002")]
 #[test]
 fn question_live_002_claude_whole_multiselect_form() {
@@ -130,8 +130,20 @@ fn question_live_002_claude_whole_multiselect_form() {
                 .any(|o| o.label == "Chat about this" && o.keyboard_only)
         );
     }
-    visible(&deck, "Type something.");
-    visible(&deck, "Chat about this");
+    visible(&deck, "Type something");
+    // Newer Claude releases draw the chat control as an Ask tab.
+    assert!(
+        deck.wait_for_grid_predicate_within(TURN, |grid| {
+            grid.contains("Chat about this")
+                || grid.lines().any(|line| {
+                    ["Ask", "Colour", "Sizes", "Submit"]
+                        .iter()
+                        .all(|label| line.contains(label))
+                })
+        }),
+        "form never displayed its chat control:\n{}",
+        deck.snapshot_grid()
+    );
     assert_eq!(
         answer(
             &deck,

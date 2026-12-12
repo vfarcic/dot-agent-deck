@@ -160,7 +160,7 @@ class Session:
         time.sleep(.3)
         self.send('\x1b', 'dismiss')
         self.pump(.15)
-        if 'Esc to cancel' in self.text():
+        if 'esc to cancel' in self.text().lower():
             self.send('\x1b', 'dismiss-dialog')
             self.pump(.15)
         self.send('reset', 'reset')
