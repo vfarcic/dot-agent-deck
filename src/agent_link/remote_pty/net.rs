@@ -437,13 +437,18 @@ impl NetState {
     /// The host's table, less what the allow list covers. Answers whether
     /// what the clients show changed.
     pub fn set_blocked(&self, table: NetBlocked) -> bool {
+        // A name that is not a DNS name is not shown: the host reads names
+        // from answers the agent's network gave.
+        let mut hosts = table.hosts;
+        hosts.retain(|h| is_dns_name(&h.name));
+        // The host keeps at most this many, but the table comes from inside
+        // the sandbox, so the deck holds it to that itself: each client is
+        // sent this list on every change.
+        hosts.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.name.cmp(&b.name)));
+        hosts.truncate(MAX_BLOCKED);
         let mut inner = self.lock();
-        inner.reported = table
-            .hosts
+        inner.reported = hosts
             .into_iter()
-            // A name that is not a DNS name is not shown: the host reads
-            // names from answers the agent's network gave.
-            .filter(|h| is_dns_name(&h.name))
             .map(|h| {
                 (
                     h.name.clone(),
@@ -1066,6 +1071,10 @@ impl NetState {
     }
 }
 
+/// The most refused names kept for one agent, the most recent: as many as
+/// the deck's own agent host keeps (its DNS stub's `MAX_NAMES`).
+const MAX_BLOCKED: usize = 256;
+
 /// Whether `name` reads as a DNS name: letters, digits, hyphens, underscores
 /// and dots, at most 253 characters.
 fn is_dns_name(name: &str) -> bool {
@@ -1342,6 +1351,23 @@ mod tests {
         );
         net.allow("docs.example.com", Some(deck)).await.unwrap();
         assert!(net.blocked().is_none(), "every blocked name is now allowed");
+    }
+
+    /// Scenario: a misbehaving agent host reports a table of 5000 refused names, far past the 256 the deck's own host keeps (Qodo 4896924983). The deck keeps, and shows both clients, only the 256 most recent, and allowing one of them does not bring an older one back.
+    #[spec("substrate/net/005")]
+    #[tokio::test]
+    async fn net_005_an_oversized_table_is_capped() {
+        let net = NetState::default();
+        net.set(Vec::new(), Vec::new(), None);
+        let names: Vec<String> = (0..5000).map(|i| format!("n{i}.example.com")).collect();
+        let rows: Vec<(&str, u64)> = names.iter().map(String::as_str).zip(0u64..).collect();
+        net.set_blocked(table(&rows));
+        let shown = net.blocked().unwrap();
+        assert_eq!(shown.len(), 256);
+        assert_eq!(shown[0].host, "n4999.example.com", "the most recent first");
+        assert_eq!(shown[255].host, "n4744.example.com");
+        net.allow("n4999.example.com", None).await.unwrap();
+        assert_eq!(net.blocked().unwrap().len(), 255);
     }
 }
 
