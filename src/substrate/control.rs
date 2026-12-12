@@ -493,6 +493,16 @@ fn may_have_been_applied(code: tonic::Code) -> bool {
     )
 }
 
+/// Whether a write that failed with `code` was made over a version that is no
+/// longer the actor's.
+fn met_another_write(code: tonic::Code) -> bool {
+    use tonic::Code;
+    matches!(
+        code,
+        Code::Aborted | Code::FailedPrecondition | Code::AlreadyExists | Code::NotFound
+    )
+}
+
 /// How long a write whose answer was lost is read back and written again
 /// before it is reported as unconfirmed.
 const SETTLE_LIMIT: Duration = Duration::from_secs(20);
@@ -504,7 +514,10 @@ const SETTLE_PAUSE: Duration = Duration::from_millis(500);
 /// policy is read back: when it holds `policy`'s rules the write was applied,
 /// and otherwise `policy` is written again. Each write carries the version it
 /// read, so once a later one lands, the lost one can no longer be applied
-/// over it.
+/// over it. A write refused for its version met another one, which the next
+/// read shows. Any other refusal is of `policy` itself, so writing it again
+/// is no use and it is answered at once, as unconfirmed: the lost write was
+/// not applied when the policy was read, and may still be.
 async fn write_policy(
     calls: &mut dyn PolicyCalls,
     policy: api::EgressPolicy,
@@ -540,18 +553,22 @@ async fn write_policy(
     let wanted = rules(&policy);
     let settle = async {
         loop {
-            if let Ok(current) = calls.read().await
-                && (current.as_ref().is_some_and(|found| rules(found) == wanted)
-                    || calls.write(over(&current), current.is_none()).await.is_ok())
-            {
-                return;
+            if let Ok(current) = calls.read().await {
+                if current.as_ref().is_some_and(|found| rules(found) == wanted) {
+                    return Ok(());
+                }
+                match calls.write(over(&current), current.is_none()).await {
+                    Ok(()) => return Ok(()),
+                    Err(s) if may_have_been_applied(s.code()) || met_another_write(s.code()) => {}
+                    Err(s) => return Err(PolicyWriteError::Unconfirmed(status_error(&s))),
+                }
             }
             tokio::time::sleep(SETTLE_PAUSE).await;
         }
     };
     tokio::time::timeout(SETTLE_LIMIT, settle)
         .await
-        .map_err(|_| PolicyWriteError::Unconfirmed(status_error(&lost)))
+        .unwrap_or_else(|_| Err(PolicyWriteError::Unconfirmed(status_error(&lost))))
 }
 
 #[cfg(test)]
@@ -641,7 +658,7 @@ mod policy_write_tests {
         }
     }
 
-    /// Scenario: Substrate's control API loses the answer to an egress policy write (Qodo 4896924959). When it had applied the write, the deck reads the policy back and takes it as written, writing once. When it had not, the deck writes it again over the version it read. A write refused outright is refused with no second write, and one that cannot be settled because the API stopped answering is reported as unconfirmed, not as refused.
+    /// Scenario: Substrate's control API loses the answer to an egress policy write (Qodo 4896924959). When it had applied the write, the deck reads the policy back and takes it as written, writing once. When it had not, the deck writes it again over the version it read. A write refused outright is refused with no second write, and one that cannot be settled, because the API stopped answering or refuses the second write, is reported as unconfirmed, not as refused, the latter at once.
     #[spec("substrate/net/012")]
     #[tokio::test(start_paused = true)]
     async fn net_012_a_lost_reply_is_settled_by_reading_back() {
@@ -681,6 +698,22 @@ mod policy_write_tests {
             "{refused:?}"
         );
         assert_eq!(denied.writes, 1);
+
+        // Review R19-6: refused when it is written again, so it is not tried
+        // until the limit.
+        let replies = vec![
+            Reply::Fail(Code::Unavailable, false),
+            Reply::Fail(Code::PermissionDenied, false),
+        ];
+        let mut denied_later = cluster(replies, false);
+        let began = tokio::time::Instant::now();
+        let unknown = write_policy(&mut denied_later, wanted()).await;
+        assert!(
+            matches!(unknown, Err(PolicyWriteError::Unconfirmed(_))),
+            "{unknown:?}"
+        );
+        assert_eq!(denied_later.writes, 2);
+        assert!(began.elapsed() < SETTLE_LIMIT);
 
         let mut gone = cluster(vec![Reply::Fail(Code::Unavailable, true)], true);
         let unknown = write_policy(&mut gone, wanted()).await;

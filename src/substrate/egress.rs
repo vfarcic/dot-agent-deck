@@ -21,7 +21,7 @@
 
 use super::ateapi_v1 as api;
 use super::credentials::Credential;
-use super::settings::SubstrateSettings;
+use super::settings::{NetworkSettings, SubstrateSettings};
 
 /// The name of the actor's egress policy (Substrate requires `default`).
 pub const EGRESS_POLICY: &str = "default";
@@ -116,8 +116,11 @@ pub fn allowed_by(list: &[String], name: &str) -> bool {
 
 /// Whether the curated registries are on (`network.defaults`, default on).
 pub fn defaults_on(settings: &SubstrateSettings) -> bool {
-    !settings
-        .network
+    registries_on(&settings.network)
+}
+
+fn registries_on(network: &NetworkSettings) -> bool {
+    !network
         .defaults
         .as_deref()
         .is_some_and(|v| v.eq_ignore_ascii_case("off"))
@@ -126,15 +129,19 @@ pub fn defaults_on(settings: &SubstrateSettings) -> bool {
 /// The deck's own allow list: `network.allow`, plus [`DEFAULT_REGISTRIES`]
 /// unless they are off. What `substrate show` lists as the resolved set.
 pub fn deck_list(settings: &SubstrateSettings) -> Vec<String> {
-    let mut list: Vec<String> = if defaults_on(settings) {
+    network_list(&settings.network)
+}
+
+/// [`deck_list`], of the deck's network settings alone.
+pub fn network_list(network: &NetworkSettings) -> Vec<String> {
+    let mut list: Vec<String> = if registries_on(network) {
         DEFAULT_REGISTRIES.iter().map(|h| h.to_string()).collect()
     } else {
         Vec::new()
     };
     // A hand edit that does not parse is treated as unset, as every key is.
     list.extend(
-        settings
-            .network
+        network
             .allow
             .as_deref()
             .and_then(|v| parse_patterns(v).ok())
@@ -143,6 +150,67 @@ pub fn deck_list(settings: &SubstrateSettings) -> Vec<String> {
     list.sort();
     list.dedup();
     list
+}
+
+/// `network` less every host `newest` does not allow: what is left of an
+/// older list once a newer one was saved. The same settings when nothing is
+/// taken out.
+pub fn narrowed(network: &NetworkSettings, newest: &NetworkSettings) -> NetworkSettings {
+    let allowed = network_list(newest);
+    let registries = registries_on(newest) || !registries_on(network);
+    let mut hosts = if registries {
+        own_hosts(network)
+    } else {
+        network_list(network)
+    };
+    let before = hosts.len();
+    hosts.retain(|host| allowed_by(&allowed, host));
+    if registries && hosts.len() == before {
+        return network.clone();
+    }
+    naming(network, registries, &hosts)
+}
+
+/// As much of `network` as `fits` takes: its hosts in order, less each one
+/// that does not fit beside those before it. A list is taken with fewer hosts
+/// whenever it is taken with more.
+pub fn as_much_as_fits(
+    network: &NetworkSettings,
+    fits: impl Fn(&NetworkSettings) -> bool,
+) -> NetworkSettings {
+    let registries = fits(&naming(network, true, &[]));
+    let hosts = if registries {
+        own_hosts(network)
+    } else {
+        network_list(network)
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for host in hosts {
+        kept.push(host);
+        if !fits(&naming(network, registries, &kept)) {
+            kept.pop();
+        }
+    }
+    naming(network, registries, &kept)
+}
+
+/// `network.allow`'s hosts, without the registries.
+fn own_hosts(network: &NetworkSettings) -> Vec<String> {
+    let allow = network.allow.as_deref().unwrap_or("");
+    parse_patterns(allow).unwrap_or_default()
+}
+
+/// Settings allowing `hosts`, with the registries as `network` has them, or
+/// off.
+fn naming(network: &NetworkSettings, registries: bool, hosts: &[String]) -> NetworkSettings {
+    NetworkSettings {
+        allow: Some(hosts.join(",")),
+        defaults: if registries {
+            network.defaults.clone()
+        } else {
+            Some("off".into())
+        },
+    }
 }
 
 /// The host patterns the agent may reach, sorted and deduplicated.
@@ -297,6 +365,55 @@ mod tests {
             s.apply(k, v).unwrap_or_else(|e| panic!("{k}={v}: {e}"));
         }
         s
+    }
+
+    /// Scenario: the deck's network is changed from one list to another, with the curated registries on or off in each. What is left of the older list names nothing the newer one does not allow, keeps a site a newer wildcard covers, keeps the registries only while the newer list has them, and is the same settings when nothing was taken out. Cut to a number of rules, a list keeps as many of its sites as fit, the registries as a whole first.
+    #[spec("substrate/net/014")]
+    #[test]
+    fn net_014_an_older_list_is_narrowed_to_a_newer_one() {
+        let network = |allow: &str, defaults: Option<&str>| NetworkSettings {
+            allow: Some(allow.into()),
+            defaults: defaults.map(str::to_string),
+        };
+        for (older, newer, left) in [
+            (
+                ("a.x.com,b.x.com", None),
+                ("b.x.com,c.x.com", None),
+                "b.x.com",
+            ),
+            (("a.x.com", None), ("*.x.com", None), "a.x.com"),
+            (("*.x.com", None), ("a.x.com", None), ""),
+            (
+                ("pypi.org,a.x.com", None),
+                ("pypi.org", Some("off")),
+                "pypi.org",
+            ),
+            (("pypi.org,a.x.com", Some("off")), ("", None), "pypi.org"),
+            (("", None), ("a.x.com", Some("off")), ""),
+        ] {
+            let older = network(older.0, older.1);
+            let newer = network(newer.0, newer.1);
+            let narrow = narrowed(&older, &newer);
+            let mut want = parse_patterns(left).unwrap();
+            if registries_on(&older) && registries_on(&newer) {
+                want.extend(DEFAULT_REGISTRIES.iter().map(|h| h.to_string()));
+            }
+            want.sort();
+            want.dedup();
+            assert_eq!(network_list(&narrow), want, "{older:?} under {newer:?}");
+            assert_eq!(narrowed(&older, &older), older);
+        }
+
+        let full = network("a.x.com,b.x.com", None);
+        let cut = |rules: usize| {
+            network_list(&as_much_as_fits(&full, |n| network_list(n).len() <= rules))
+        };
+        let registries = DEFAULT_REGISTRIES.len();
+        assert_eq!(cut(registries + 2), network_list(&full));
+        assert!(cut(registries + 1).contains(&"a.x.com".to_string()));
+        assert_eq!(cut(registries + 1).len(), registries + 1);
+        assert_eq!(cut(3).len(), 3);
+        assert!(cut(0).is_empty());
     }
 
     fn rule<'a>(policy: &'a api::EgressPolicy, host: &str) -> Option<&'a api::HttpsRule> {

@@ -44069,7 +44069,7 @@ mod deck_network_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: the same agent's role is restarted under `new.example.com`, and the pane is taken for a close after the restart wrote the new policy and before it lifted the agent out, so the restart is refused there. The refusal writes back the policy the running agent was started with, the deck's `old-deck.example.com` as well as the role's `old.example.com`, and its card has no network note. (Review R13-2.)
+    /// Scenario: the same agent's role is restarted under `new.example.com`, and the pane is taken for a close after the restart wrote the new policy and before it lifted the agent out, so the restart is refused there. The refusal writes back the role's `old.example.com`, with the deck's settings as they stand: `old-deck.example.com` was taken out of them, so it is not allowed again. The card has no network note. (Review R13-2, R19-1.)
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_008_a_restart_refused_after_its_write_puts_the_deck_network_back_too() {
@@ -44104,10 +44104,12 @@ mod deck_network_tests {
             2,
             "the new policy, then the old one: {written:?}"
         );
+        let in_force = recorder.in_force();
+        assert_eq!(in_force.role, ["old.example.com"]);
         assert_eq!(
-            recorder.in_force(),
-            started_with(&recorder),
-            "the deck's network is put back with the role's"
+            in_force.deck,
+            ["new-deck.example.com"],
+            "a site taken out of the deck's network does not come back"
         );
         let launch = registry.remote_launch_of(&id).expect("the old agent runs");
         assert!(launch.network_note().is_none());
@@ -44258,7 +44260,7 @@ mod deck_network_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: an agent in Substrate runs under the deck's `old-deck.example.com`, and the deck's settings now name `new-deck.example.com`. Its role is restarted with its `network` unchanged; the restart is refused after its write and the cluster refuses the put-back, so the agent keeps the deck's new settings. Its card says `Network not updated`, and still does after a host is allowed for that agent; once a restart's put-back is written, the note is gone. (Audit A14-3.)
+    /// Scenario: an agent in Substrate runs under the deck's `old-deck.example.com`, and the deck's settings now name `new-deck.example.com`. Its role is restarted with its `network` unchanged; the restart is refused after its write and the cluster refuses the put-back, so the agent keeps the deck's new settings. Its card says `Network not updated`, and still does after a host is allowed for that agent; once a restart's put-back is written, with the deck's settings as they stand, the note is gone. (Audit A14-3, review R19-1.)
     #[spec("substrate/net/008")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_008_a_failed_put_back_of_the_deck_network_alone_warns_too() {
@@ -44300,7 +44302,8 @@ mod deck_network_tests {
         restart(&registry, pane, "old.example.com")
             .await
             .expect_err("a pane taken for a close refuses the restart");
-        assert_eq!(recorder.in_force(), started_with(&recorder));
+        assert_eq!(recorder.in_force().role, ["old.example.com"]);
+        assert_eq!(recorder.in_force().deck, ["new-deck.example.com"]);
         assert!(
             launch.network_note().is_none(),
             "{:?}",

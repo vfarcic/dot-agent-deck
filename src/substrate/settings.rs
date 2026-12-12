@@ -870,7 +870,17 @@ fn apply_edit(text: &str, edit: &SubstrateSettingEdit) -> Result<String, EditRef
 /// the lock the daemon's other config writers take, written atomically.
 /// Nothing is written when the edit is refused.
 pub fn edit_at(path: &Path, edit: &SubstrateSettingEdit) -> Result<SubstrateSettings, String> {
-    edit_at_with(path, |_| Ok(edit.clone()), |_| Ok(()))
+    edit_at_checked(path, edit, |_, _| Ok(()))
+}
+
+/// [`edit_at`], with `check` handed the settings as the file has them and as
+/// they would be saved, under the file's lock; its refusal saves nothing.
+pub fn edit_at_checked(
+    path: &Path,
+    edit: &SubstrateSettingEdit,
+    check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
+) -> Result<SubstrateSettings, String> {
+    edit_at_with(path, |_| Ok(edit.clone()), check)
 }
 
 /// PRD #2662 M5a: add `host` (a host pattern) to `network.allow` in the
@@ -905,16 +915,17 @@ pub fn allow_at(
                 value: hosts.join(","),
             })
         },
-        check,
+        |_, candidate| check(candidate),
     )
 }
 
 /// [`edit_at`] with the edit made from the file's text, read under the lock,
-/// and `check` asked about the settings it makes before they are written.
+/// and `check` asked about the settings before it and those it makes before
+/// they are written.
 fn edit_at_with(
     path: &Path,
     make: impl FnOnce(&str) -> Result<SubstrateSettingEdit, String>,
-    check: impl FnOnce(&SubstrateSettings) -> Result<(), String>,
+    check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
 ) -> Result<SubstrateSettings, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -942,7 +953,7 @@ fn edit_at_with(
         ),
     })?;
     let settings = parse(&updated)?;
-    check(&settings)?;
+    check(&parse(&text).unwrap_or_default(), &settings)?;
     crate::config::write_config_atomically(path, updated.as_bytes())
         .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
     Ok(settings)

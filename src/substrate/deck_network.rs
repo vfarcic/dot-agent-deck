@@ -123,15 +123,32 @@ impl DeckNetwork {
 
     /// Blocking: apply a person's `edit` to the settings file. One to the
     /// deck's network is numbered and handed to `publish` under the save's
-    /// lock, as a deck allow's is ([`Self::save_allow`]).
+    /// lock, as a deck allow's is ([`Self::save_allow`]). One that allows a
+    /// host the settings did not is asked of `check` first, and its refusal
+    /// saves nothing (audit A18-3); one that only takes hosts out is always
+    /// saved.
     pub fn edit(
         &self,
         edit: &super::settings::SubstrateSettingEdit,
+        check: impl FnOnce(&NetworkSettings) -> Result<(), String>,
         publish: impl FnOnce(u64, &NetworkSettings),
     ) -> Result<(), String> {
         let _save = self.saves.lock().unwrap_or_else(|e| e.into_inner());
-        let settings = super::settings::edit_at(&self.settings_path(), edit)?;
-        if edit.key.starts_with("network.") {
+        let _saving = Saving(self);
+        let network = edit.key.starts_with("network.");
+        let path = self.settings_path();
+        let settings = super::settings::edit_at_checked(&path, edit, |before, after| {
+            let had = super::egress::deck_list(before);
+            let adds = super::egress::deck_list(after)
+                .iter()
+                .any(|host| !super::egress::allowed_by(&had, host));
+            if !network || !adds {
+                return Ok(());
+            }
+            *self.in_flight.lock().unwrap_or_else(|e| e.into_inner()) = Some(after.network.clone());
+            check(&after.network)
+        })?;
+        if network {
             let revision = {
                 let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
                 self.number(&mut latest, &settings.network)

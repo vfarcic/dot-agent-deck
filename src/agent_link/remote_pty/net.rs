@@ -19,10 +19,17 @@
 //! network and the put-back of a refused restart, a catch-up to the deck's
 //! latest settings. One task ([`NetState::start_writer`]) takes them and is
 //! what writes the agent's policy and records what is in force. It writes
-//! from what is in force and the messages it took (a deck revision is
-//! superseded by a newer one), checks the result against the policy's rule
-//! limit, writes it, and only then records it (audit A10-3): a refused write
-//! leaves in force what was there, and its messages are answered with why.
+//! from what is in force and the messages it took, checks the result against
+//! the policy's rule limit, writes it, and only then records it (audit
+//! A10-3): a refused write leaves in force what was there, and its messages
+//! are answered with why.
+//!
+//! Once the deck's network settings were changed, no policy is written with a
+//! deck host the newest ones do not allow (review R19-1, audit A18-4): older
+//! settings are written only less the hosts taken out since
+//! ([`crate::substrate::egress::narrowed`]). That holds for a restart, for
+//! its put-back, and for what follows a write that was not confirmed, which
+//! is made from the newest settings too (review R19-2).
 //!
 //! A restart's role and the deck's settings it read are in force before the
 //! restart is settled, so the agent's own inputs are kept beside what is in
@@ -30,9 +37,9 @@
 //! the deck settings written for it. Both records hold what was written; a
 //! deck change that was not is kept apart (`Inner::missed`, review R16-2).
 //! A refused restart's put-back carries nothing of its own (audit A14-1):
-//! the writer makes the policy again from that role, the newest deck
-//! settings that fit it and the agent's hosts as they are when it writes, so
-//! a deck allow written meanwhile stays.
+//! the writer makes the policy again from that role, the deck's newest
+//! settings when they fit it and the agent's hosts as they are when it
+//! writes, so a deck allow written meanwhile stays.
 //!
 //! The writer starts once the agent's host is ready (for Substrate, once the
 //! start made its actor) and ends when its session ends; until it starts,
@@ -50,9 +57,11 @@
 //!
 //! A deck change the agent missed holds up no restart (review R16-1). A
 //! restart's policy is written with the deck's newest settings when they
-//! fit its role, and otherwise with the ones in force, the card saying which
-//! change is missing. So a restart under a role that names no new host fits,
-//! as what is in force does, and so does a put-back.
+//! fit its role, and otherwise with what those leave of the ones in force,
+//! the card saying which change is missing. A restart under a role that names
+//! no host the agent's own does not, and a put-back, fall back further, to as
+//! much of the agent's own deck settings as fits, so neither is refused for
+//! the limit (audit A18-3).
 //!
 //! What the deck asked for and could not put in force shows on the agent's
 //! card ([`NetState::note`]): a deck change the agent missed, until a write of
@@ -188,8 +197,8 @@ enum Op {
     /// A refused restart: the agent's own inputs ([`Inner::settled`]) as
     /// they are when this is written.
     PutBack,
-    /// What is in force, written again: an earlier write was not confirmed
-    /// ([`Inner::unconfirmed`]).
+    /// The agent's network, written again with the deck's newest settings: an
+    /// earlier write was not confirmed ([`Inner::unconfirmed`]).
     Rewrite,
 }
 
@@ -203,6 +212,17 @@ impl Op {
             self,
             Op::Role { .. } | Op::PutBack | Op::Rewrite | Op::Deck { host: None, .. }
         )
+    }
+
+    /// The deck's settings this message brings, with their revision.
+    fn deck(&self) -> Option<(u64, &NetworkSettings)> {
+        match self {
+            Op::Deck {
+                revision, network, ..
+            } => Some((*revision, network)),
+            Op::Role { deck, .. } => deck.as_ref().map(|(revision, deck)| (*revision, deck)),
+            Op::Agent(_) | Op::PutBack | Op::Rewrite => None,
+        }
     }
 }
 
@@ -252,9 +272,21 @@ struct Missed {
 struct Target {
     inputs: Inputs,
     change: PolicyChange,
-    /// The deck's newest settings, when the last message was written with
-    /// older ones because they do not fit.
+    /// The deck's newest settings, when the last message was written without
+    /// them because they do not fit.
     passed: Option<Missed>,
+}
+
+impl Target {
+    /// The write, naming what it keeps as well as what it changes.
+    fn whole(&self) -> PolicyChange {
+        PolicyChange {
+            agent: self.change.agent.clone(),
+            deck: self.inputs.deck.clone(),
+            role: Some(self.inputs.role.clone()),
+            access: self.inputs.access.clone(),
+        }
+    }
 }
 
 /// One agent's network, as the daemon keeps it.
@@ -300,6 +332,9 @@ struct Inner {
     /// force yet, so a check counts it as it counts the queue.
     writing: Vec<Op>,
     closed: bool,
+    /// The deck's newest settings this agent was told of, written or not
+    /// ([`Self::newest`]).
+    newest: Option<(u64, NetworkSettings)>,
     /// The newest deck change that was asked of the agent and not written
     /// (audit A12-1): shown while it is not in force.
     missed: Option<Missed>,
@@ -331,6 +366,41 @@ impl Inner {
                         .as_ref()
                         .is_some_and(|deck| *deck != missed.network))
         })
+    }
+
+    /// The deck's newest settings this agent knows of, with their revision.
+    /// Once they exist, no policy is written with a deck host they do not
+    /// allow (review R19-1, audit A18-4).
+    fn newest(&self) -> Option<(u64, NetworkSettings)> {
+        let in_force = self.in_force.deck().map(|(at, deck)| (at, deck.clone()));
+        match &self.newest {
+            Some(told) if in_force.as_ref().is_none_or(|(at, _)| told.0 >= *at) => {
+                Some(told.clone())
+            }
+            _ => in_force,
+        }
+    }
+
+    /// The deck's settings `deck` were saved at `revision`.
+    fn note_newest(&mut self, revision: u64, deck: &NetworkSettings) {
+        if self.newest().is_none_or(|(at, _)| revision >= at) {
+            self.newest = Some((revision, deck.clone()));
+        }
+    }
+
+    /// What a policy is made from, to make later ones from without writing
+    /// anything ([`NetState::fits`]).
+    fn model(&self) -> Inner {
+        Inner {
+            in_force: self.in_force.clone(),
+            settled: self.settled.clone(),
+            restarting: self.restarting,
+            agent: self.agent.clone(),
+            newest: self.newest.clone(),
+            missed: self.missed.clone(),
+            put_back: self.put_back.clone(),
+            ..Inner::default()
+        }
     }
 
     fn miss(&mut self, missed: Missed) {
@@ -370,8 +440,8 @@ impl RoleChange {
     }
 
     /// The restart was refused: the policy is written again from the role
-    /// the running agent was started with and the newest deck settings that
-    /// fit it (review R13-2, R16-1, audit A14-1). A write that fails leaves
+    /// the running agent was started with and the deck's newest settings, or
+    /// what they leave of older ones (review R13-2, R16-1, audit A14-1). A write that fails leaves
     /// the restart's network in force; the card says so ([`NetState::note`])
     /// and the reason is answered.
     pub async fn undo(mut self) -> Result<(), String> {
@@ -602,43 +672,43 @@ impl NetState {
 
     /// Whether the writer would take `op`: the policy it makes for it, after
     /// the messages before it, fits ([`Self::target`]), and leaves the deck
-    /// change being saved (`in_flight`) its room.
+    /// change being saved (`in_flight`) its room. Each message before it is
+    /// taken as the writer takes it, so what is asked about is the state `op`
+    /// is written from: one that does not fit changes nothing, and one that
+    /// is written can become the agent's own (audit A18-3).
     ///
     /// With a restart not settled (or not put back), an allow is also checked
     /// in the policy the put-back would write. A restart itself is not: the
-    /// put-back of one is made from what was written for the agent, which
-    /// fits (`Inner::settled`, review R16-1).
+    /// put-back of one always has a policy that fits ([`Self::target`]).
     fn fits(
         inner: &Inner,
         policy: &dyn NetworkPolicy,
         op: &Op,
         in_flight: Option<&NetworkSettings>,
     ) -> Result<(), String> {
-        let mut ops: Vec<&Op> = Vec::new();
-        let make = |ops: &[&Op], last: Option<&Op>| {
-            let ops = ops.iter().copied().chain(last);
-            Self::target(inner, Some(policy), ops).change
-        };
+        let mut model = inner.model();
         for queued in Self::pending(inner) {
-            // A catch-up was not checked when it was queued: one the writer
-            // will refuse changes nothing.
-            let unchecked = matches!(queued, Op::Deck { host: None, .. });
-            if !unchecked || policy.check(&make(&ops, Some(queued))).is_ok() {
-                ops.push(queued);
+            let target = Self::target(&model, Some(policy), [queued]);
+            match policy.check(&target.whole()) {
+                Ok(()) => Self::put_in_force(&mut model, Some(policy), [queued], target, None),
+                Err(why) => Self::note_refused(&mut model, [queued], &why),
             }
         }
-        let before = make(&ops, None);
-        let after = make(&ops, Some(op));
+        let before = Self::target(&model, Some(policy), []).whole();
+        let target = Self::target(&model, Some(policy), [op]);
+        let after = target.whole();
+        // A deck change is taken whole or refused.
+        if let (Op::Deck { .. }, Some(missed)) = (op, target.passed) {
+            return Err(missed.why);
+        }
         Self::takes(policy, &before, &after, in_flight)?;
-        let unsettled = inner.restarting
-            || inner.put_back.is_some()
-            || ops.iter().any(|op| matches!(op, Op::Role { .. }));
+        let unsettled = model.restarting || model.put_back.is_some();
         if !unsettled || matches!(op, Op::Role { .. }) {
             return Ok(());
         }
         // The put-back keeps the deck settings it would have had without
         // `op`, or `op`'s own, so it withdraws neither.
-        let before = make(&ops, Some(&Op::PutBack));
+        let before = Self::target(&model, Some(policy), [&Op::PutBack]).whole();
         let after = PolicyChange {
             agent: after.agent,
             deck: match op {
@@ -682,16 +752,27 @@ impl NetState {
     }
 
     /// What in force and `ops`, in order, make: the policy the writer writes
-    /// for them, and the one [`Self::fits`] checks. A deck revision older
-    /// than the newest seen is superseded. A restart and a put-back take the
-    /// newest deck settings that fit beside their role (`policy` says which
-    /// do; with none, all do).
+    /// for them, and the one [`Self::fits`] checks (`policy` says what fits;
+    /// with none, everything does).
+    ///
+    /// The deck's part is its newest settings when they fit, and otherwise
+    /// what is left of the settings in force once every host the newest do
+    /// not allow is taken out ([`crate::substrate::egress::narrowed`]). No
+    /// older settings are written as they were, so a host taken out of the
+    /// deck's network never comes back (review R19-1, audit A18-4), and an
+    /// unconfirmed write is followed by the newest (review R19-2). For the
+    /// agent's own role, or a narrower one, what is left of its own settings
+    /// follows, and then as much of them as fits, so a restart that adds no
+    /// host and a put-back are not refused for the rule limit.
     fn target<'a>(
         inner: &Inner,
         policy: Option<&dyn NetworkPolicy>,
         ops: impl IntoIterator<Item = &'a Op>,
     ) -> Target {
+        use crate::substrate::egress::{allowed_by, as_much_as_fits, narrowed};
+        type Deck = Option<(u64, NetworkSettings)>;
         let mut inputs = inner.in_force.clone();
+        let mut newest = inner.newest();
         let settled = &inner.settled;
         let mut passed = None;
         let mut change = PolicyChange {
@@ -699,94 +780,102 @@ impl NetState {
             ..PolicyChange::default()
         };
         for op in ops {
-            passed = None;
-            let (role, access, decks) = match op {
-                Op::Rewrite => continue,
+            if let Some((revision, network)) = op.deck()
+                && newest.as_ref().is_none_or(|(at, _)| revision >= *at)
+            {
+                newest = Some((revision, network.clone()));
+            }
+            // The deck's settings `deck`, less what the newest took out.
+            let left = |deck: Option<(u64, &NetworkSettings)>| -> Deck {
+                let (revision, deck) = deck?;
+                Some((
+                    revision,
+                    match &newest {
+                        Some((_, newest)) => narrowed(deck, newest),
+                        None => deck.clone(),
+                    },
+                ))
+            };
+            let in_force = left(inputs.deck());
+            // The deck settings to try, and whether the agent's own follow.
+            let (decks, own): ([Deck; 2], bool) = match op {
                 Op::Agent(host) => {
                     if !change.agent.contains(host) {
                         change.agent.push(host.clone());
                     }
-                    continue;
+                    ([in_force, None], false)
                 }
                 Op::Deck {
                     revision, network, ..
-                } => {
-                    if *revision >= inputs.revision {
-                        inputs.set_deck(*revision, network);
-                        change.deck = Some(network.clone());
-                    }
-                    continue;
+                } if *revision >= inputs.revision => {
+                    ([left(Some((*revision, network))), in_force], false)
                 }
-                Op::Role { role, deck, access } => {
-                    let read = deck
-                        .as_ref()
-                        .map(|(revision, network)| (*revision, network))
-                        .filter(|(revision, _)| *revision >= inputs.revision);
-                    // After a put-back that failed, the agent's own deck
-                    // settings fit its own role, and so a narrower one; those
-                    // in force may not.
-                    let own = role
-                        .iter()
-                        .all(|host| crate::substrate::egress::allowed_by(&settled.role, host));
-                    let access = access.as_ref().or(inputs.access.as_ref()).cloned();
-                    (
-                        role,
-                        access,
-                        [read, inputs.deck(), settled.deck().filter(|_| own)],
-                    )
+                Op::Deck { .. } => ([in_force, None], false),
+                Op::Rewrite => {
+                    change.role = Some(inputs.role.clone());
+                    change.access.clone_from(&inputs.access);
+                    change.deck.clone_from(&inputs.deck);
+                    ([newest.clone(), in_force], false)
+                }
+                Op::Role { role, access, .. } => {
+                    if access.is_some() {
+                        inputs.access.clone_from(access);
+                    }
+                    inputs.role.clone_from(role);
+                    change.role = Some(role.clone());
+                    change.access.clone_from(&inputs.access);
+                    change.deck.clone_from(&inputs.deck);
+                    let own = role.iter().all(|host| allowed_by(&settled.role, host));
+                    ([newest.clone(), in_force], own)
                 }
                 Op::PutBack => {
-                    let newer = |deck: &(u64, &NetworkSettings)| deck.0 > settled.revision;
-                    let missed = inner
-                        .missed
-                        .as_ref()
-                        .map(|missed| (missed.revision, &missed.network));
-                    let mut newest = [missed.filter(newer), inputs.deck().filter(newer)];
-                    newest.sort_by_key(|deck| std::cmp::Reverse(deck.map(|(at, _)| at)));
-                    let [first, second] = newest;
-                    (
-                        &settled.role,
-                        settled.access.clone(),
-                        [first, second, settled.deck()],
-                    )
+                    inputs.role.clone_from(&settled.role);
+                    inputs.access.clone_from(&settled.access);
+                    change.role = Some(settled.role.clone());
+                    change.access.clone_from(&settled.access);
+                    change.deck.clone_from(&inputs.deck);
+                    ([newest.clone(), in_force], true)
                 }
             };
-            let decks: Vec<(u64, &NetworkSettings)> = decks.into_iter().flatten().collect();
             let refusal = |network: &NetworkSettings| {
                 policy?
                     .check(&PolicyChange {
                         agent: change.agent.clone(),
                         deck: Some(network.clone()),
-                        role: Some(role.clone()),
-                        access: access.clone(),
+                        role: Some(inputs.role.clone()),
+                        access: inputs.access.clone(),
                     })
                     .err()
             };
-            let newest = decks.first().map(|(at, network)| (*at, *network));
-            let taken = decks
-                .iter()
-                .copied()
-                .find(|(_, network)| refusal(network).is_none())
-                // None fits: the write is refused, naming the newest.
-                .or(newest);
-            if let (Some((revision, network)), Some(taken)) = (newest, taken)
-                && taken != (revision, network)
-                && let Some(why) = refusal(network)
+            let mut decks: Vec<(u64, NetworkSettings)> = decks.into_iter().flatten().collect();
+            let fits = |network: &NetworkSettings| refusal(network).is_none();
+            let mut taken = decks.iter().position(|(_, network)| fits(network));
+            if taken.is_none()
+                && own
+                && let Some((revision, network)) = left(settled.deck())
+            {
+                taken = Some(decks.len());
+                decks.push((revision, as_much_as_fits(&network, fits)));
+            }
+            // None fits: the write is refused, naming the newest.
+            let taken = taken.unwrap_or(0);
+            passed = None;
+            if taken > 0
+                && let Some((revision, network)) = &newest
+                && let Some(why) = refusal(&decks[0].1)
             {
                 passed = Some(Missed {
-                    revision,
+                    revision: *revision,
                     network: network.clone(),
                     why,
                 });
             }
-            let taken = taken.map(|(revision, network)| (revision, network.clone()));
-            change.role = Some(role.clone());
-            inputs.role = role.clone();
-            change.access.clone_from(&access);
-            inputs.access = access;
-            if let Some((revision, network)) = taken {
+            if let Some((revision, network)) = decks.into_iter().nth(taken) {
+                let asked = matches!(op, Op::Deck { .. });
+                if asked || inputs.deck.as_ref() != Some(&network) {
+                    change.deck = Some(network.clone());
+                }
                 inputs.set_deck(revision, &network);
-                change.deck = Some(network);
             }
         }
         Target {
@@ -809,6 +898,7 @@ impl NetState {
         inner.in_force = target.inputs;
         inner.list_revision += 1;
         inner.unconfirmed = None;
+        let whole = target.passed.is_none();
         if let Some(missed) = target.passed {
             inner.miss(missed);
         }
@@ -840,7 +930,10 @@ impl NetState {
         // meanwhile settled ([`RoleChange::keep`]).
         if !inner.restarting && inner.put_back.is_none() {
             inner.settled = inner.in_force.clone();
-        } else if deck_asked && let Some((revision, network)) = inner.in_force.deck() {
+        } else if deck_asked
+            && whole
+            && let Some((revision, network)) = inner.in_force.deck()
+        {
             // A deck change written while a restart's role is in force is
             // the agent's own too, when it fits the agent's own role.
             let own = PolicyChange {
@@ -898,6 +991,11 @@ impl NetState {
         let mut inner = self.lock();
         if inner.closed {
             return Ok(Pending(oneshot::channel().1));
+        }
+        // Noted before the check: the settings were saved whether or not this
+        // change is taken.
+        if let Some((revision, network)) = op.deck() {
+            inner.note_newest(revision, network);
         }
         let Some(policy) = policy else {
             let target = Self::target(&inner, None, [&op]);
@@ -1047,10 +1145,12 @@ impl NetState {
                         retry = REWRITE_FIRST;
                     } else if due {
                         // A refused restart's put-back is what is to be in
-                        // force, not the restart's policy.
-                        let op = match inner.put_back {
-                            Some(_) => Op::PutBack,
-                            None => Op::Rewrite,
+                        // force, not the restart's policy, until another
+                        // restart is under way.
+                        let op = if inner.put_back.is_some() && !inner.restarting {
+                            Op::PutBack
+                        } else {
+                            Op::Rewrite
                         };
                         inner.writing = vec![op.clone()];
                         break vec![Queued { op, reply: None }];
@@ -1081,12 +1181,22 @@ impl NetState {
         let Some(policy) = self.policy() else {
             return false;
         };
-        let target = Self::target(
-            &self.lock(),
-            Some(policy.as_ref()),
-            batch.iter().map(|q| &q.op),
-        );
-        let written = {
+        let (target, idle) = {
+            let inner = self.lock();
+            let target = Self::target(&inner, Some(policy.as_ref()), batch.iter().map(|q| &q.op));
+            // A deck change that does not fit and takes nothing out leaves the
+            // policy as it is, so it is not written again.
+            let idle = matches!(batch[0].op, Op::Deck { host: None, .. })
+                && inner.unconfirmed.is_none()
+                && target.inputs.same(&inner.in_force);
+            (target, idle)
+        };
+        // Why the deck's newest settings were left out, for who asked for
+        // them.
+        let passed = target.passed.as_ref().map(|missed| missed.why.clone());
+        let written = if let (true, Some(why)) = (idle, &passed) {
+            Err(WriteError::Refused(why.clone()))
+        } else {
             let closing = self.closing.notified();
             tokio::pin!(closing);
             closing.as_mut().enable();
@@ -1131,7 +1241,11 @@ impl NetState {
         };
         for queued in batch {
             if let Some(reply) = queued.reply {
-                let _ = reply.send(outcome.clone());
+                let outcome = match (&passed, &queued.op) {
+                    (Some(why), Op::Deck { .. }) => Err(why.clone()),
+                    _ => outcome.clone(),
+                };
+                let _ = reply.send(outcome);
             }
         }
         self.notify(list);
@@ -1257,6 +1371,8 @@ pub(crate) mod test_policy {
         pub limit: Option<usize>,
         pub in_force: Mutex<InForce>,
         pub writes: Mutex<Vec<PolicyChange>>,
+        /// What each write made, in order.
+        pub written: Mutex<Vec<InForce>>,
         pub script: Mutex<std::collections::VecDeque<Step>>,
         /// What the agent signs in with, when the test keeps it.
         pub access: Mutex<Option<Access>>,
@@ -1272,6 +1388,7 @@ pub(crate) mod test_policy {
                     agent: Vec::new(),
                 }),
                 writes: Mutex::new(Vec::new()),
+                written: Mutex::new(Vec::new()),
                 script: Mutex::new(std::collections::VecDeque::new()),
                 access: Mutex::new(None),
             }
@@ -1327,6 +1444,7 @@ pub(crate) mod test_policy {
                     *self.access.lock().unwrap() = Some(access.clone());
                 }
                 self.writes.lock().unwrap().push(change);
+                self.written.lock().unwrap().push(next.clone());
                 let granted: Vec<String> = next.deck.iter().chain(&next.role).cloned().collect();
                 *self.in_force.lock().unwrap() = next;
                 if matches!(step, Some(Step::LoseReply)) {
@@ -2190,6 +2308,178 @@ mod writer_tests {
         assert!(net.allow_for_agent("a1.example.com", &|| None).is_ok());
     }
 
+    /// Whether any write from the `from`th on let the agent reach `host`
+    /// through the deck's list.
+    fn deck_had(recorder: &Recorder, from: usize, host: &str) -> bool {
+        recorder.written.lock().unwrap()[from..]
+            .iter()
+            .any(|written| written.deck.iter().any(|h| h == host))
+    }
+
+    fn written(recorder: &Recorder) -> usize {
+        recorder.written.lock().unwrap().len()
+    }
+
+    async fn idle(net: &NetState) {
+        until("the writer is idle", || {
+            let inner = net.lock();
+            inner.queue.is_empty() && inner.writing.is_empty() && inner.unconfirmed.is_none()
+        })
+        .await;
+    }
+
+    /// Scenario: an agent's policy has room for two rules, its role takes one, and the deck's network names `gone.example.com`. Its role is restarted under no host, and while the restart is unsettled the person replaces the deck's list with two other sites, which fit the restart's role and not the agent's own. The restart is refused, or its put-back fails and the role is restarted again: either way the agent's own role is written with the sites both deck lists share, so `gone.example.com` is never written again, and the card says the deck's newest list is missing. The same holds when `gone.example.com` was a change the agent missed. (Review R19-1, audit A18-4.)
+    #[spec("substrate/net/014")]
+    #[tokio::test]
+    async fn net_014_a_put_back_never_writes_a_site_taken_out_of_the_deck() {
+        let gone = "gone.example.com";
+        let newest = || deck("a.example.com,b.example.com");
+        for put_back_fails in [false, true] {
+            for missed in [false, true] {
+                let what = format!("put-back fails: {put_back_fails}, missed first: {missed}");
+                let before: &[&str] = if missed { &[] } else { &[gone] };
+                let recorder = Arc::new(Recorder::new(before, &["r1.example.com"], Some(2)));
+                let net = writer(&recorder, &["r1.example.com"]);
+                if missed {
+                    recorder.then(Step::Refuse("the control API is unavailable".into()));
+                    let refused = net.push_deck(1, deck(gone), Some(gone)).outcome().await;
+                    assert!(matches!(refused, Some(Err(_))), "{what}: {refused:?}");
+                }
+                let change = net
+                    .begin_role(Vec::new(), Some((1, deck(gone))), &|| None)
+                    .await
+                    .expect("a narrowing restart goes ahead");
+                let from = if put_back_fails {
+                    recorder.then(Step::Refuse("the control API is unavailable".into()));
+                    change.undo().await.expect_err("the put-back is refused");
+                    let from = written(&recorder);
+                    net.catch_up(2, &newest());
+                    idle(&net).await;
+                    net.begin_role(vec!["r1.example.com".into()], Some((2, newest())), &|| None)
+                        .await
+                        .unwrap_or_else(|why| panic!("{what}: its own role is refused: {why}"))
+                        .keep();
+                    from
+                } else {
+                    let from = written(&recorder);
+                    net.catch_up(2, &newest());
+                    idle(&net).await;
+                    assert_eq!(
+                        recorder.in_force().deck,
+                        ["a.example.com", "b.example.com"],
+                        "{what}"
+                    );
+                    change.undo().await.expect("the started role is put back");
+                    from
+                };
+                assert_eq!(recorder.in_force().role, ["r1.example.com"], "{what}");
+                assert!(!deck_had(&recorder, from, gone), "{what}: granted again");
+                assert!(recorder.in_force().deck.is_empty(), "{what}");
+                let note = net.note().unwrap_or_default();
+                assert!(note.contains("change 2"), "{what}: {note:?}");
+            }
+        }
+    }
+
+    /// Scenario: an agent's policy has room for two rules and its role takes one; the deck's list names `gone.example.com`. The person replaces the deck's list by hand with two other sites, which do not fit beside the role. The agent loses `gone.example.com` at once, though it does not get the two, and the card says which change is missing. (Audit A18-4.)
+    #[spec("substrate/net/014")]
+    #[tokio::test]
+    async fn net_014_a_deck_list_that_does_not_fit_still_takes_its_removals() {
+        let recorder = Arc::new(Recorder::new(
+            &["gone.example.com"],
+            &["r1.example.com"],
+            Some(2),
+        ));
+        let net = writer(&recorder, &["r1.example.com"]);
+        net.catch_up(1, &deck("a.example.com,b.example.com"));
+        until("change 1 is recorded as missing", || net.note().is_some()).await;
+        idle(&net).await;
+        assert!(
+            recorder.in_force().deck.is_empty(),
+            "{:?}",
+            recorder.in_force()
+        );
+        assert!(!net.allow_list().contains(&"gone.example.com".to_string()));
+        assert!(net.note().unwrap().contains("change 1"));
+    }
+
+    /// Scenario: the person takes `kept.example.com` out of the deck's network; the cluster takes the change and its answer is lost. The deck writes the agent's network again from the settings as they stand, so the site stays out, the card's notes go, and no write puts the site back. (Review R19-2.)
+    #[spec("substrate/net/014")]
+    #[tokio::test(start_paused = true)]
+    async fn net_014_a_removal_whose_reply_is_lost_is_not_undone() {
+        let recorder = Arc::new(Recorder::new(&["kept.example.com"], &[], None));
+        let net = writer(&recorder, &[]);
+        recorder.then(Step::LoseReply);
+        net.catch_up(1, &deck(""));
+        until("the reply is lost", || net.lock().unconfirmed.is_some()).await;
+        assert!(recorder.in_force().deck.is_empty(), "the cluster took it");
+        idle(&net).await;
+        assert!(written(&recorder) >= 2, "written again");
+        assert!(!deck_had(&recorder, 0, "kept.example.com"), "granted again");
+        assert!(recorder.in_force().deck.is_empty());
+        assert_eq!(net.deck_revision(), 1);
+        assert!(net.note().is_none(), "{:?}", net.note());
+    }
+
+    /// Scenario: a restart's role network is written and its answer is lost, so the restart is refused. The deck writes the agent's network again, from the role the running agent was started with, which goes back in force, and the note goes. (Review R19-7.)
+    #[spec("substrate/net/012")]
+    #[tokio::test(start_paused = true)]
+    async fn net_012_a_restart_whose_reply_is_lost_leaves_the_started_role() {
+        let recorder = Arc::new(Recorder::new(
+            &["d1.example.com"],
+            &["old.example.com"],
+            None,
+        ));
+        let net = writer(&recorder, &["old.example.com"]);
+        recorder.then(Step::LoseReply);
+        assert!(
+            net.begin_role(vec!["new.example.com".into()], None, &|| None)
+                .await
+                .is_err()
+        );
+        assert_eq!(recorder.in_force().role, ["new.example.com"]);
+        idle(&net).await;
+        assert_eq!(recorder.in_force().role, ["old.example.com"]);
+        assert_eq!(recorder.in_force().deck, ["d1.example.com"]);
+        assert!(net.note().is_none(), "{:?}", net.note());
+    }
+
+    /// Scenario: an agent's policy has room for two rules and its role takes one. Its role was restarted under no host, the restart was refused and its put-back failed. While the deck's change 1 (`d1.example.com`) is being written to it, a hand edit of the settings adds `d2.example.com`, which reaches it as a catch-up, and the person allows `d2.example.com` for that agent alone, which would leave its own role no room beside change 1 and is refused. Once the writer is done, its role is restarted under its own host and is not refused for the limit, and change 1 stays. (Audit A18-3.)
+    #[spec("substrate/net/008")]
+    #[tokio::test]
+    async fn net_008_a_queued_settings_edit_never_wedges_the_agents_own_role() {
+        let recorder = Arc::new(Recorder::new(&[], &["r1.example.com"], Some(2)));
+        let net = writer(&recorder, &["r1.example.com"]);
+        let change = net.begin_role(Vec::new(), None, &|| None).await.unwrap();
+        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        change.undo().await.expect_err("the put-back is refused");
+
+        let first = deck("d1.example.com");
+        assert!(net.check(&first).is_ok());
+        let release = Arc::new(tokio::sync::Notify::new());
+        recorder.then(Step::Stall(Arc::clone(&release)));
+        let allowed = net.push_deck(1, first, Some("d1.example.com"));
+        until("change 1 is being written", || {
+            !net.lock().writing.is_empty()
+        })
+        .await;
+        let both = deck("d1.example.com,d2.example.com");
+        net.catch_up(2, &both);
+        let for_agent = net.allow_for_agent("d2.example.com", &|| None);
+        release.notify_one();
+        assert_eq!(allowed.outcome().await, Some(Ok(())));
+        assert!(for_agent.is_err(), "it would take the room of change 1");
+        idle(&net).await;
+        net.begin_role(vec!["r1.example.com".into()], Some((2, both)), &|| None)
+            .await
+            .expect("its own role is never refused for the limit")
+            .keep();
+        let in_force = recorder.in_force();
+        assert_eq!(in_force.role, ["r1.example.com"]);
+        assert_eq!(in_force.deck, ["d1.example.com"], "change 1 stays");
+        assert!(net.note().unwrap_or_default().contains("change 2"));
+    }
+
     /// A small fixed-seed generator (xorshift), so a failing sequence runs
     /// again the same.
     struct Dice(u64);
@@ -2207,6 +2497,14 @@ mod writer_tests {
         }
     }
 
+    /// What the cluster does with the next write.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Next {
+        Takes,
+        Refuses,
+        LosesReply,
+    }
+
     /// One agent whose policy takes four rules, driven at random, and what
     /// was approved for it.
     struct Driven {
@@ -2219,9 +2517,12 @@ mod writer_tests {
         restarted: Option<Vec<String>>,
         /// The deck's settings after each change, the first before any.
         decks: Vec<Vec<String>>,
-        /// The newest change a checked deck allow was told was written.
-        promised: usize,
+        /// The hosts a checked deck allow was told were written, less those
+        /// taken out of the deck's settings since.
+        promised: Vec<String>,
         granted: Vec<String>,
+        /// How many of the recorder's writes [`Self::settle`] has seen.
+        seen: usize,
         done: Vec<String>,
     }
 
@@ -2236,8 +2537,9 @@ mod writer_tests {
                 started: started.iter().map(|h| h.to_string()).collect(),
                 restarted: None,
                 decks: vec![Vec::new()],
-                promised: 0,
+                promised: Vec::new(),
                 granted: Vec::new(),
+                seen: 0,
                 done: vec![format!("seed {seed}")],
             }
         }
@@ -2247,27 +2549,38 @@ mod writer_tests {
             (revision as u64, deck(&self.decks[revision].join(",")))
         }
 
-        /// The next write is refused, one time in four.
-        fn maybe_refuse(&mut self) -> bool {
-            let refuse = self.dice.one_in(4);
-            if refuse {
-                self.recorder.then(Step::Refuse("unavailable".into()));
+        /// The next write is refused one time in eight, and as often taken
+        /// with its answer lost.
+        fn roll_cluster(&mut self) -> Next {
+            match self.dice.roll(8) {
+                0 => {
+                    self.recorder.then(Step::Refuse("unavailable".into()));
+                    Next::Refuses
+                }
+                1 => {
+                    self.recorder.then(Step::LoseReply);
+                    Next::LosesReply
+                }
+                _ => Next::Takes,
             }
-            refuse
         }
 
-        /// Every queued write is done, and what is in force is approved and
-        /// fits.
+        /// Every queued write is done and confirmed, and what is in force is
+        /// approved and fits.
         async fn settle(&mut self) {
-            let net = Arc::clone(&self.net);
-            until("the writer is idle", || {
-                let inner = net.lock();
-                inner.queue.is_empty() && inner.writing.is_empty()
-            })
-            .await;
+            idle(&self.net).await;
             self.recorder.script.lock().unwrap().clear();
             let now = self.recorder.in_force();
             let done = &self.done;
+            let newest = self.decks.last().unwrap();
+            for written in &self.recorder.written.lock().unwrap()[self.seen..] {
+                assert!(
+                    written.deck.iter().all(|host| newest.contains(host)),
+                    "{written:?} has a host the deck's newest settings {newest:?} do not, after \
+                     {done:#?}"
+                );
+            }
+            self.seen = written(&self.recorder);
             assert!(now.rules().len() <= 4, "{now:?} after {done:#?}");
             assert!(
                 now.role == self.started || Some(&now.role) == self.restarted.as_ref(),
@@ -2276,71 +2589,84 @@ mod writer_tests {
                 self.restarted
             );
             assert_eq!(now.agent, self.granted, "after {done:#?}");
-            assert!(self.decks.contains(&now.deck), "{now:?} after {done:#?}");
             assert!(
-                now.deck.len() >= self.decks[self.promised].len(),
-                "{now:?} lost deck change {} after {done:#?}",
+                self.promised.iter().all(|host| now.deck.contains(host)),
+                "{now:?} lost one of {:?} after {done:#?}",
                 self.promised
             );
             assert!(
-                Some(&now.deck) == self.decks.last() || self.net.note().is_some(),
+                now.deck == *newest || self.net.note().is_some(),
                 "{now:?} lacks the newest deck change and the card does not say so, after {done:#?}"
             );
         }
 
         async fn allow_for_agent(&mut self) {
             let host = format!("a{}.example.com", self.dice.roll(3));
-            let refuse = self.maybe_refuse();
+            let cluster = self.roll_cluster();
             let outcome = match self.net.allow_for_agent(&host, &|| None) {
                 Ok(pending) => pending.outcome().await.unwrap(),
                 Err(why) => Err(why),
             };
             self.done
-                .push(format!("agent {host}, refuse {refuse}: {outcome:?}"));
+                .push(format!("agent {host}, cluster {cluster:?}: {outcome:?}"));
             if outcome.is_ok() && !self.granted.contains(&host) {
                 self.granted.push(host);
             }
             self.settle().await;
         }
 
-        /// A deck allow, checked against this agent or (an agent still
-        /// being placed) only caught up.
+        /// A deck allow checked against this agent, or any other change of
+        /// the deck's settings (sites added, taken out or replaced), which
+        /// only catches it up.
         async fn change_deck(&mut self) {
             let mut next = self.decks.last().unwrap().clone();
-            if next.len() == 3 {
+            let free: Vec<String> = (0..6)
+                .map(|n| format!("d{n}.example.com"))
+                .filter(|host| !next.contains(host))
+                .collect();
+            let checked = self.dice.one_in(2);
+            if checked {
+                next.push(free[self.dice.roll(free.len() as u64) as usize].clone());
+                next.sort();
+            } else {
+                next = (0..6)
+                    .map(|n| format!("d{n}.example.com"))
+                    .filter(|_| self.dice.one_in(3))
+                    .collect();
+            }
+            if next.len() > 4 {
                 return;
             }
-            next.push(format!("d{}.example.com", next.len()));
             let settings = deck(&next.join(","));
-            let checked = self.dice.one_in(2);
             if checked && self.net.check(&settings).is_err() {
                 self.done.push(format!("deck {next:?}: refused"));
                 return;
             }
             self.decks.push(next.clone());
-            let revision = self.decks.len() - 1;
-            let refuse = self.maybe_refuse();
+            self.promised.retain(|host| next.contains(host));
+            let revision = self.decks.len() as u64 - 1;
+            let cluster = self.roll_cluster();
             if checked {
                 let outcome = self
                     .net
-                    .push_deck(revision as u64, settings, next.last().map(String::as_str))
+                    .push_deck(revision, settings, next.last().map(String::as_str))
                     .outcome()
                     .await
                     .unwrap();
                 self.done
-                    .push(format!("deck {next:?}, refuse {refuse}: {outcome:?}"));
+                    .push(format!("deck {next:?}, cluster {cluster:?}: {outcome:?}"));
                 assert!(
-                    outcome.is_ok() || refuse,
+                    outcome.is_ok() || cluster != Next::Takes,
                     "it was checked: {:#?}",
                     self.done
                 );
                 if outcome.is_ok() {
-                    self.promised = revision;
+                    self.promised = next;
                 }
             } else {
-                self.net.catch_up(revision as u64, &settings);
+                self.net.catch_up(revision, &settings);
                 self.done
-                    .push(format!("catch up {next:?}, refuse {refuse}"));
+                    .push(format!("catch up {next:?}, cluster {cluster:?}"));
             }
             self.settle().await;
         }
@@ -2351,20 +2677,20 @@ mod writer_tests {
                 .filter(|_| self.dice.one_in(2))
                 .collect();
             let narrower = role.iter().all(|h| self.started.contains(h));
-            let refuse = self.maybe_refuse();
+            let cluster = self.roll_cluster();
             let begun = self
                 .net
                 .begin_role(role.clone(), Some(self.newest()), &|| None)
                 .await;
             self.done.push(format!(
-                "restart {role:?}, refuse {refuse}: {:?}",
+                "restart {role:?}, cluster {cluster:?}: {:?}",
                 begun.as_ref().map(|_| ()).map_err(|why| why.clone())
             ));
             let change = match begun {
                 Ok(change) => change,
                 Err(_) => {
                     assert!(
-                        refuse || !narrower,
+                        cluster != Next::Takes || !narrower,
                         "a narrowing restart was refused: {:#?}",
                         self.done
                     );
@@ -2386,15 +2712,18 @@ mod writer_tests {
                 self.started = role;
                 self.restarted = None;
             } else {
-                let refuse = self.maybe_refuse();
+                let cluster = self.roll_cluster();
                 let undone = change.undo().await;
-                self.done.push(format!("undo, refuse {refuse}: {undone:?}"));
+                self.done
+                    .push(format!("undo, cluster {cluster:?}: {undone:?}"));
                 assert!(
-                    undone.is_ok() || refuse,
+                    undone.is_ok() || cluster != Next::Takes,
                     "a put-back was refused for the limit: {:#?}",
                     self.done
                 );
-                if undone.is_ok() {
+                // One whose answer was lost is written again until it is
+                // confirmed.
+                if cluster != Next::Refuses {
                     self.restarted = None;
                 }
             }
@@ -2402,7 +2731,7 @@ mod writer_tests {
         }
     }
 
-    /// Scenario: one agent whose policy takes four rules gets 300 random sequences of allows for it alone, deck changes it was or was not checked against, and role restarts that go ahead or are refused, the cluster refusing one write in four. After every step the policy written fits and holds the started (or the restart's) role, one of the deck's lists and exactly the hosts allowed for the agent; a deck allow that answered success is never withdrawn; the card says so whenever the newest deck change is missing; and no restart under fewer hosts, and no put-back, is ever refused for the rule limit. (Review R16-1, R16-2.)
+    /// Scenario: one agent whose policy takes four rules gets 300 random sequences of allows for it alone, deck allows it was checked against, settings edits that add, take out and replace sites, and role restarts that go ahead or are refused, the cluster refusing one write in eight and losing its answer to another. After every step the policy written fits and holds the started (or the restart's) role and exactly the hosts allowed for the agent; no write holds a site the deck's newest settings do not name; a deck allow that answered success is withdrawn only by taking its site out of the settings; the card says so whenever the newest deck change is missing; and no restart under fewer hosts, and no put-back, is ever refused for the rule limit. (Review R16-1, R16-2, R19-1, R19-2, audit A18-3, A18-4.)
     #[spec("substrate/net/008")]
     #[tokio::test(start_paused = true)]
     async fn net_008_random_changes_at_the_rule_limit_never_wedge_a_restart() {

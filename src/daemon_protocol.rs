@@ -7663,19 +7663,59 @@ fn running_in_substrate(
 /// Blocking: save a person's change to one Substrate setting. A change to the
 /// deck's network is queued for the running agents too (Qodo 4896924950), so
 /// a site taken out of it is withdrawn from them and no earlier allow brings
-/// it back; an agent whose write fails says so on its card.
+/// it back; an agent whose write fails says so on its card. One that adds a
+/// site is checked against every running agent before it is saved, as a deck
+/// allow is (audit A18-3).
 fn edit_substrate_setting(
     registry: &AgentPtyRegistry,
     edit: &crate::substrate::settings::SubstrateSettingEdit,
 ) -> Result<(), String> {
-    registry.deck_network().edit(edit, |revision, network| {
-        #[cfg(unix)]
-        for (_, launch) in running_in_substrate(registry) {
-            launch.catch_up(revision, network);
-        }
-        #[cfg(not(unix))]
-        let _ = (revision, network);
-    })
+    registry.deck_network().edit(
+        edit,
+        |candidate| {
+            #[cfg(unix)]
+            if let Err(refused) = fits_every_agent(registry, candidate) {
+                return Err(format!(
+                    "{} was not saved, because these running agents' network could not take it: \
+                     {refused}",
+                    edit.key
+                ));
+            }
+            #[cfg(not(unix))]
+            let _ = candidate;
+            Ok(())
+        },
+        |revision, network| {
+            #[cfg(unix)]
+            for (_, launch) in running_in_substrate(registry) {
+                launch.catch_up(revision, network);
+            }
+            #[cfg(not(unix))]
+            let _ = (revision, network);
+        },
+    )
+}
+
+/// Whether every running agent's policy would still fit with the deck's
+/// network as `candidate` has it; `Err` names each agent whose would not, and
+/// why.
+#[cfg(unix)]
+fn fits_every_agent(
+    registry: &AgentPtyRegistry,
+    candidate: &crate::substrate::settings::NetworkSettings,
+) -> Result<(), String> {
+    let refused: Vec<String> = running_in_substrate(registry)
+        .into_iter()
+        .filter_map(|(agent, launch)| {
+            let why = launch.deck_fits(candidate).err()?;
+            Some(format!("{agent}: {why}"))
+        })
+        .collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
 }
 
 /// Unit tests' pause of a deck allow, once its settings are saved and before
@@ -7795,22 +7835,12 @@ async fn allow_on_deck(
             registry.deck_network().save_allow(
                 &host,
                 |candidate| {
-                    let refused: Vec<String> = running()
-                        .into_iter()
-                        .filter_map(|(agent, launch)| {
-                            let why = launch.deck_fits(candidate).err()?;
-                            Some(format!("{agent}: {why}"))
-                        })
-                        .collect();
-                    if refused.is_empty() {
-                        Ok(())
-                    } else {
-                        Err(format!(
+                    fits_every_agent(&registry, candidate).map_err(|refused| {
+                        format!(
                             "{host} was not added to the deck's network, because these running \
-                             agents' network could not take it: {}",
-                            refused.join("; ")
-                        ))
-                    }
+                             agents' network could not take it: {refused}"
+                        )
+                    })
                 },
                 |revision, network| {
                     if let Some((reached, release)) = pause {
@@ -15149,6 +15179,54 @@ mod tests {
         })
         .await;
         assert!(!ever_had("byhand.example.com"), "never granted again");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: a running agent's policy has room for two rules and its role takes one. A settings change that puts `d1.example.com` and `d2.example.com` in the deck's network is refused, as a deck allow is, naming the agent, and the settings stay as they were; one that adds `d1.example.com` alone is saved and reaches the agent. The settings are then edited by hand to name two sites that do not fit, and a settings change that takes one of them out is saved, though what is left is more than the agent has room for beside what it has: taking a site out is never refused. (Audit A18-3.)
+    #[spec("substrate/net/013")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_013_a_settings_edit_is_checked_as_a_deck_allow_is() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &["r1.example.com"], Some(2)));
+        let (registry, ids) = deck_allow_registry(
+            dir.path(),
+            vec![(
+                "net-013-checked",
+                launch(&recorder, &[], &["r1.example.com"]),
+            )],
+        );
+        let path = dir.path().join("substrate.toml");
+        let edit = |value: &str| crate::substrate::settings::SubstrateSettingEdit {
+            key: "network.allow".into(),
+            value: value.into(),
+        };
+        let saved = || {
+            let settings = crate::substrate::settings::load_from(&path).unwrap();
+            settings.network.allow.unwrap_or_default()
+        };
+        let refused = edit_substrate_setting(&registry, &edit("d1.example.com,d2.example.com"))
+            .expect_err("the running agent has no room for two");
+        assert!(refused.contains(&ids[0]), "{refused}");
+        assert_eq!(saved(), "", "nothing was saved");
+        assert!(registry.deck_network().in_flight().is_none());
+
+        edit_substrate_setting(&registry, &edit("d1.example.com")).unwrap();
+        eventually("the running agent gets the site", || {
+            recorder.in_force().deck == ["d1.example.com"]
+        })
+        .await;
+
+        let by_hand = "d1.example.com,d2.example.com,d3.example.com";
+        crate::substrate::settings::edit_at(&path, &edit(by_hand)).unwrap();
+        edit_substrate_setting(&registry, &edit("d2.example.com,d3.example.com"))
+            .expect("taking a site out is never refused");
+        eventually("the site taken out is withdrawn", || {
+            recorder.in_force().deck.is_empty()
+        })
+        .await;
+        assert_eq!(recorder.in_force().role, ["r1.example.com"]);
         registry.shutdown_all();
     }
 
