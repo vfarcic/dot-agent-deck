@@ -1953,6 +1953,18 @@ desktopScenario("substrate-run-in", async (page) => {
   await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
 });
 
+// PRD #2662 M5b — the same form on a project with uncommitted changes
+// (`project-note`, what the deck says of the directory): the line under Run in.
+desktopScenario("substrate-project-note", async (page) => {
+  const note = "Uncommitted changes stay on this machine (2 files)";
+  await projectInNewAgent(page, `&substrate=1&project-note=${encodeURIComponent(note)}`);
+  await expect(page.getByTestId("new-agent-project-note")).toHaveCount(0);
+  await page.getByTestId("new-agent-run-in-substrate").click();
+  await expect(page.getByTestId("new-agent-project-note")).toHaveText(note);
+  await page.getByTestId("new-agent-project-note").scrollIntoViewIfNeeded();
+  await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
+});
+
 // Start the dialog's agent with Run in: Substrate on a deck whose fixture
 // reports its link as `state` (`1` for connected), and wait for its pane.
 async function startInSubstrate(page: Page, state: string): Promise<void> {
@@ -2078,6 +2090,46 @@ async function blockedList(page: Page, query = ""): Promise<Locator> {
   await expect(dialog).toContainText("docs.rs 3 times, last 40s ago");
   return dialog;
 }
+
+// PRD #2662 M5b — the same team (`substrate-team=work`) after the coder's work
+// was saved and the reviewer's could not be.
+async function savedWorkTeam(page: Page): Promise<void> {
+  await overview(page, "docs", "&substrate-team=work");
+  await expect(page.locator(".overview-row")).toHaveCount(3);
+  await expect(page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-work-line")).toHaveText("Work saved 2m ago");
+}
+
+desktopScenario("substrate-work", async (page) => {
+  await savedWorkTeam(page);
+  await expect(page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-work-line")).toContainText("Work not saved:");
+});
+
+desktopScenario("substrate-work-cards", async (page) => {
+  await savedWorkTeam(page);
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  const card = page.locator("article[data-card-key]").filter({ hasText: "coder" });
+  await expect(card.getByTestId("agent-card-work-line")).toHaveText("Work saved 2m ago");
+});
+
+desktopScenario("substrate-work-pane", async (page) => {
+  await useDomTerminal(page);
+  await savedWorkTeam(page);
+  await page.getByRole("row", { name: "Open coder" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane.getByTestId("work-line-2")).toHaveText("Work saved 2m ago");
+  await expect(pane.locator(".xterm-rows")).toContainText("Implementing the checkout retry");
+});
+
+// Closing the reviewer, whose work did not come back: the close asks again.
+desktopScenario("substrate-close-unsaved", async (page) => {
+  await savedWorkTeam(page);
+  await page.locator(".overview-row").filter({ hasText: "reviewer" }).getByTestId("overview-stop-agent").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Close agent" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog.getByRole("button", { name: "Stop anyway" })).toBeVisible();
+  await expect(dialog).toContainText("stopping it now loses all of it");
+});
 
 // The entry point in the Table view: the coder's row names a blocked site.
 desktopScenario("substrate-blocked", async (page) => {

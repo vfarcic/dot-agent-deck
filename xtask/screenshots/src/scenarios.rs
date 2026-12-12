@@ -417,6 +417,36 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-project-note",
+        description: "The New agent form with Run in: Substrate on a project with uncommitted changes: the line saying they stay on this machine.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-work",
+        description: "An agent in Substrate after a turn: its card or row says when its work was saved.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-work-not-saved",
+        description: "The same agent once its checkout is broken: since when its work is not saved, and why.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "substrate-work-cards",
+        description: "The saved-work line on the desktop's Cards view.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-work-pane",
+        description: "The saved-work line in the agent's pane in the desktop app.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-close-unsaved",
+        description: "A close whose agent's work did not come back, asking again with Stop anyway.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "substrate-blocked",
         description: "The substrate-team coder after its network refused two sites: its card or row reads Blocked: docs.rs (+1 more) and Substrate · blocked.",
         clients: &[Client::Tui, Client::Desktop],

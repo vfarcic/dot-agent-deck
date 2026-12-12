@@ -370,6 +370,10 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-allow-deck-missed",
     "substrate-network-not-updated",
     "substrate-network-note",
+    "substrate-project-note",
+    "substrate-work",
+    "substrate-work-not-saved",
+    "substrate-close-unsaved",
 ];
 
 /// Every sandbox path in a rendered page, from its root to the end of its
@@ -4422,17 +4426,21 @@ const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
 /// test host, with the stand-in typed as its command and Run in: Substrate
 /// chosen; nothing started yet.
 fn substrate_form() -> TuiDeck {
+    substrate_form_with(SUBSTRATE_STAND_IN, |_| {})
+}
+
+/// [`substrate_form`] with `stand_in` as the agent, in a project `prepare`
+/// was given first.
+fn substrate_form_with(stand_in: &str, prepare: impl FnOnce(&std::path::Path)) -> TuiDeck {
     let deck = launch_fixture_with("docs-screenshots", |builder| {
         builder
             .with_launch_subdir(DOCS_PROJECT_DIR)
             .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
     });
     deck.wait_for_string("No active agents");
-    std::fs::write(
-        deck.workdir().join(DOCS_PROJECT_DIR).join("agent.sh"),
-        SUBSTRATE_STAND_IN,
-    )
-    .expect("write the stand-in");
+    let project = deck.workdir().join(DOCS_PROJECT_DIR);
+    std::fs::write(project.join("agent.sh"), stand_in).expect("write the stand-in");
+    prepare(&project);
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
@@ -4473,6 +4481,123 @@ fn docs_screenshot_substrate_run_in() {
         grid.contains("┌ New Agent")
             && grid.contains("sh agent.sh")
             && run_in_substrate_chosen(grid)
+    });
+}
+
+/// The saved-work scenes' agent: for each line typed to it, it works, commits
+/// a file and ends its turn; `break` breaks its checkout first.
+const SUBSTRATE_COMMITTER: &str = "stty -echo\n\
+                                   report() { \"$DOT_AGENT_DECK_EXE\" agent-event --type \"$1\"; }\n\
+                                   report finished\n\
+                                   printf 'Ready for a task.\\n'\n\
+                                   while IFS= read -r line; do\n\
+                                   report running\n\
+                                   if [ \"$line\" = break ]; then mv .git .git-moved\n\
+                                   else\n\
+                                   printf '> %s\\nEditing src/checkout.rs\\n' \"$line\"\n\
+                                   echo retry >> checkout-retry.txt; git add -A; git commit -qm 'Retry the checkout'\n\
+                                   printf 'Committed on main: Retry the checkout\\n'\n\
+                                   fi\n\
+                                   report finished\n\
+                                   done\n";
+
+/// Commit everything in the docs project, so its agent gets a checkout.
+fn substrate_commit_project(project: &std::path::Path) {
+    let run = |args: &[&str]| {
+        let out = common::fixture_git(project, project.parent().expect("the work directory"))
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    run(&["init", "-q", "-b", "main"]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "The checkout service"]);
+}
+
+/// Scenario: Open the New agent form on a committed project in which two
+/// files changed since, and choose Run in: Substrate. Capture the form saying
+/// under Run in that the uncommitted changes stay on this machine.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_project_note() {
+    html_dir();
+    let deck = substrate_form_with(SUBSTRATE_STAND_IN, |project| {
+        substrate_commit_project(project);
+        for file in ["notes.md", "retry-plan.md"] {
+            std::fs::write(project.join(file), "draft\n").expect("change the project");
+        }
+    });
+    capture(&deck, "substrate-project-note", |grid| {
+        run_in_substrate_chosen(grid)
+            && grid.contains("Uncommitted changes stay on this machine (2 files)")
+    });
+}
+
+/// The committing agent started in Substrate on the docs project, after one
+/// task, its card saying its work is saved.
+fn substrate_work_saved() -> TuiDeck {
+    let deck = substrate_form_with(SUBSTRATE_COMMITTER, substrate_commit_project);
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Ready for a task.");
+    deck.send_keys(b"Retry a failed checkout\r");
+    deck.wait_for_string("Committed on main: Retry the checkout");
+    deck.wait_for_string("Work saved");
+    deck
+}
+
+/// Scenario: Start an agent in Substrate on a project and give it a task,
+/// which it commits. Capture its card, Idle, saying when its work was saved.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_work() {
+    html_dir();
+    let deck = substrate_work_saved();
+    capture(&deck, "substrate-work", |grid| {
+        grid.contains("Work saved") && grid.contains("Committed on main: Retry the checkout")
+    });
+}
+
+/// The same agent once its checkout is broken, so its next turn's work could
+/// not be saved.
+fn substrate_work_not_saved() -> TuiDeck {
+    let deck = substrate_work_saved();
+    deck.send_keys(b"break\r");
+    deck.wait_for_string("Work not saved since");
+    deck
+}
+
+/// Scenario: Break the agent's checkout, so the work of its next turn cannot
+/// be saved. Capture its card saying since when, and why.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_work_not_saved() {
+    html_dir();
+    let deck = substrate_work_not_saved();
+    capture(&deck, "substrate-work-not-saved", |grid| {
+        grid.contains("Work not saved since")
+    });
+}
+
+/// Scenario: Leave that agent's pane with Ctrl+D, press Ctrl+W and choose
+/// Close. Capture the dialog that comes back: what closing loses, and Stop
+/// anyway beside Cancel.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_close_unsaved() {
+    html_dir();
+    let deck = substrate_work_not_saved();
+    if substrate_mode(&deck.snapshot_grid(), "TYPING") {
+        deck.send_keys(b"\x04");
+        deck.wait_until_grid("the dashboard has the keyboard", |grid| {
+            substrate_mode(grid, "COMMAND")
+        });
+    }
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"j\r");
+    capture(&deck, "substrate-close-unsaved", |grid| {
+        grid.contains("The agent's work since") && grid.contains("Stop anyway")
     });
 }
 
