@@ -128,6 +128,51 @@ describe("orchestration/on-demand/010: open instances in the orchestration view"
   });
 });
 
+describe("closing an on-demand instance asks the TUI's question (issue #929)", () => {
+  /** An orchestrator, an instance and a DECLARED role named like one, on the remote deck. */
+  function onDemandFleet(): DeckFleet {
+    const tabOf = (agent: AgentSession, onDemandInstance?: boolean): AgentSession => ({ ...agent, tab: { ...agent.tab, ...(onDemandInstance ? { onDemandInstance } : {}) } as AgentSession["tab"] });
+    return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
+      ...deck,
+      agents: [
+        tabOf(role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0)),
+        tabOf(role(FIXTURE_REMOTE_DAEMON_ID, "instance", "reviewer-2", 1), true),
+        tabOf(role(FIXTURE_REMOTE_DAEMON_ID, "declared", "tester-1", 2)),
+      ],
+    }));
+  }
+  const askToClose = (id: string, fleet = onDemandFleet()) => {
+    render(<AgentOverview runtime={runtime(vi.fn(), fleet)} onNavigate={vi.fn()} />);
+    fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, id)).getByTestId("overview-stop-agent"));
+    return confirmation()!;
+  };
+
+  /// Scenario: Press Close on reviewer-2, which the daemon lists as an on-demand instance. The dialog asks "Close this instance only?", names reviewer-2, says the rest of the orchestration keeps running, and does not say a role goes missing.
+  it("asks to close this instance only and says the rest keeps running", () => {
+    const dialog = askToClose("instance");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent(/^Close this instance only\?$/);
+    expect(dialog).toHaveTextContent("Close agent stops only reviewer-2; the rest of demo-project-orchestrator-1 keeps running.");
+    expect(dialog).not.toHaveTextContent("one role short");
+    expect(within(dialog).getByRole("button", { name: "Close agent" })).toHaveClass("leads");
+  });
+
+  /// Scenario: Press Close on tester-1, a declared role whose name only looks like an instance's. The dialog keeps the declared role's words: its own name in the title, and the orchestration left one role short.
+  it("still says one role short for a declared role named like an instance", () => {
+    const dialog = askToClose("declared");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent(/^Close tester-1\?$/);
+    expect(dialog).toHaveTextContent("Close agent stops only tester-1, leaving demo-project-orchestrator-1 one role short; its other roles keep running.");
+  });
+
+  /// Scenario: The deck reports no orchestration id, so only Close agent is offered. The instance's dialog still asks the instance question and says the rest keeps running.
+  it("says the same when the deck reports no orchestration id", () => {
+    const fleet = onDemandFleet().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => ({ ...agent, tab: { ...agent.tab, orchestrationId: undefined } as AgentSession["tab"] })) }));
+    const dialog = askToClose("instance", fleet);
+    expect(within(dialog).getByRole("heading")).toHaveTextContent(/^Close this instance only\?$/);
+    expect(dialog).toHaveTextContent("This closes only this instance; the rest of the orchestration keeps running.");
+    expect(dialog).not.toHaveTextContent("one role short");
+  });
+});
+
 describe("desktop/config-gen/002: generating configuration from an agent", () => {
   type GenerationResult = { outcome: "sent"; message: string; messageId: string } | { outcome: "unsupported" | "failed"; message: string };
   const title = "Generate .dot-agent-deck.toml";

@@ -1302,6 +1302,26 @@ fn open_instances(state: &AppState, identity: &OrchestrationIdentity) -> Vec<Ope
         .collect()
 }
 
+impl AppState {
+    /// Issue #929: the ids of the agents in `records` whose pane holds an open
+    /// on-demand instance, for the `ListAgents` reply.
+    pub fn on_demand_instance_agents(
+        &self,
+        records: &[crate::agent_pty::AgentRecord],
+    ) -> Vec<String> {
+        records
+            .iter()
+            .filter(|record| {
+                record
+                    .pane_id_env
+                    .as_deref()
+                    .is_some_and(|pane| self.on_demand_instances.of_pane(pane).is_some())
+            })
+            .map(|record| record.id.clone())
+            .collect()
+    }
+}
+
 /// `open` as `instance list` reports them. Audit A3: which panes hold an open
 /// task is read once, in one pass over the open tasks, not once per instance.
 fn instance_entries(

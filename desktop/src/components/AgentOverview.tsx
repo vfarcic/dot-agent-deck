@@ -1074,6 +1074,11 @@ export function orchestrationCloseOf(group: OverviewGroup, connection: Connectio
  * role closing only that agent leads. Every role of an orchestration shares
  * one worktree, so the agent's own worktree preview answers for both closes,
  * and the "Keep the worktree" box applies to whichever is pressed.
+ *
+ * Issue #929: an on-demand instance (`tab.onDemandInstance`, the daemon's
+ * answer rather than a guess from the name) leaves no role unfilled, so its
+ * dialog asks the TUI's question (`close_confirm_header`, CLAUDE.md rule 22)
+ * and says the rest keeps running.
  */
 export function stopAgentConfirmation(agent: OverviewAgent, connection: ConnectionView, runAction: DeckRuntimeState["runAction"], onStopped?: () => void, previewWorktreeClose?: DeckRuntimeState["previewWorktreeClose"], orchestration?: OverviewGroup): ConfirmState {
   const name = stopTargetName(agent);
@@ -1085,8 +1090,9 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
       // The runtime files the refusal under its global error; keep the agent's view.
     }
   };
+  const instance = agent.tab.kind === "orchestration" && agent.tab.onDemandInstance === true;
   const base = {
-    title: `Close ${name}?`,
+    title: instance ? "Close this instance only?" : `Close ${name}?`,
     label: "Close agent",
     busyLabel: "Stopping…",
     worktreePreview: worktreePreview({ previewWorktreeClose }, agent.daemonId, [agent]),
@@ -1097,7 +1103,9 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
   const interrupted = "Unsaved terminal work may be interrupted.";
   const group = orchestration?.agents.some((member) => agentKey(member) === agentKey(agent)) ? orchestration : undefined;
   if (!group) {
-    const roleWarning = agent.tab.kind === "orchestration"
+    const roleWarning = instance
+      ? " This closes only this instance; the rest of the orchestration keeps running."
+      : agent.tab.kind === "orchestration"
       ? " This closes only this role, leaving the orchestration one role short. Other roles keep running."
       : "";
     return { ...base, body: `This sends a stop request to ${name} on ${deckName(connection)}. ${interrupted}${roleWarning}` };
@@ -1108,6 +1116,8 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
   const orchestrator = agent.tab.kind === "orchestration" && agent.tab.isStartRole;
   const onlyThis = orchestrator
     ? `Close agent stops only ${name}, the orchestrator, leaving the other roles with nothing coordinating them.`
+    : instance
+    ? `Close agent stops only ${name}; the rest of ${whole.title} keeps running.`
     : `Close agent stops only ${name}, leaving ${whole.title} one role short; its other roles keep running.`;
   return {
     ...base,

@@ -1174,6 +1174,10 @@ pub struct AgentListing {
     /// ([`crate::ended_role::EndedRole::sanitized`]). Empty from a daemon that
     /// does not report them.
     pub ended_roles: Vec<crate::ended_role::EndedRole>,
+    /// Issue #929: the ids of the records that are on-demand instances
+    /// ([`crate::daemon_protocol::AttachResponse::on_demand_instance_agents`]).
+    /// Empty from a daemon that reports none.
+    pub on_demand_instance_agents: Vec<String>,
     /// PRD #1666 part 2 (G-fix4): the daemon process that answered, from the
     /// `Hello` on the listing's own connection — what a client binds an action
     /// on one of these records to ([`DaemonClient::bound_to`]). `None` from an
@@ -2356,6 +2360,7 @@ impl DaemonClient {
             .into_iter()
             .map(crate::ended_role::EndedRole::sanitized)
             .collect();
+        let on_demand_instance_agents = resp.on_demand_instance_agents.unwrap_or_default();
         if let Some(mut records) = resp.agent_records {
             for rec in &mut records {
                 sanitize_record_tab_membership(rec);
@@ -2364,6 +2369,7 @@ impl DaemonClient {
                 records,
                 schedule_revision,
                 ended_roles,
+                on_demand_instance_agents,
                 incarnation,
             });
         }
@@ -2406,6 +2412,7 @@ impl DaemonClient {
                 .collect(),
             schedule_revision,
             ended_roles,
+            on_demand_instance_agents,
             incarnation,
         })
     }

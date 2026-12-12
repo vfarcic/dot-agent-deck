@@ -55,7 +55,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `on-demand-instances` | TUI, desktop | TUI: the same tab after the orchestrator delegates two tasks to `reviewer`: the `reviewer-1` card Idle, and `reviewer-2` Working on a tool a hook event addressed to its pane gives it. Desktop: `on-demand=instances`, whose preview data lists reviewer-10 before reviewer-1 and reviewer-2, so the number order in the image is the Dashboard's. |
 | `on-demand-crashed` | desktop | `on-demand=crashed`: reviewer-2 is in the preview deck's list of exited roles, with its reason and last output, beside the live reviewer-1. |
 | `on-demand-stop-control` | desktop | The `on-demand=instances` scene with the pointer on the Close button of reviewer-2's row. |
-| `on-demand-stop-confirm` | desktop | That button pressed: the confirmation naming reviewer-2. |
+| `on-demand-stop-confirm` | desktop | That button pressed: the confirmation asks `Close this instance only?` and names reviewer-2. |
 | `on-demand-stopped` | desktop | Close agent pressed in it: reviewer-2's row is gone and its siblings stay. The preview deck drops the agent, as a live deck's list does; nothing is stopped. |
 | `on-demand-close-confirm` | TUI | `reviewer-1`'s card clicked and Ctrl+W pressed: the confirmation asks `Close this instance only?`. |
 | `on-demand-closed` | TUI | Close confirmed: `reviewer-1`'s card is gone, and the orchestrator and `reviewer-2` stay. |

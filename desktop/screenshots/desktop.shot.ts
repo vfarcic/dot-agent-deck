@@ -946,7 +946,8 @@ async function askToStopReviewer2(page: Page): Promise<Locator> {
 }
 
 desktopScenario("on-demand-stop-confirm", async (page) => {
-  await askToStopReviewer2(page);
+  const dialog = await askToStopReviewer2(page);
+  await expect(dialog.getByRole("heading")).toHaveText("Close this instance only?");
 });
 
 desktopScenario("on-demand-stopped", async (page) => {

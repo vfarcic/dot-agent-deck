@@ -1509,6 +1509,11 @@ pub enum DesktopTab {
         display_title: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         orchestration_id: Option<String>,
+        /// Issue #929: the daemon lists this agent as an on-demand instance,
+        /// which closes alone and leaves no role of the orchestration
+        /// unfilled. Set by the snapshot, from the reply's list of them.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        on_demand_instance: bool,
     },
 }
 
@@ -2644,6 +2649,7 @@ fn map_tab(tab: Option<&TabMembership>) -> DesktopTab {
             cwd: orchestration_cwd.clone(),
             display_title: display_title.clone(),
             orchestration_id: orchestration_id.clone(),
+            on_demand_instance: false,
         },
     }
 }

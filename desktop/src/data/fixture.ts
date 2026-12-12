@@ -835,7 +835,7 @@ function onDemandScene(): "open" | "instances" | "crashed" | undefined {
  * {@link onDemandEndedRoles} reports as exited.
  */
 function onDemandAgents(scene: "open" | "instances" | "crashed"): AgentSession[] {
-  const tab = (name: string, index: number) => orchestrationTab(ON_DEMAND_ID, ON_DEMAND_NAME, ON_DEMAND_TITLE, name, index, index === 0, DOCS_CWD);
+  const tab = (name: string, index: number): AgentTab => ({ ...orchestrationTab(ON_DEMAND_ID, ON_DEMAND_NAME, ON_DEMAND_TITLE, name, index, index === 0, DOCS_CWD), ...(index === 0 ? {} : { onDemandInstance: true }) }) as AgentTab;
   const orchestrator = crowdedAgent({ id: "1", displayName: "orchestrator", role: "Orchestrator", cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: scene === "open" ? 1 : 48, quietForMinutes: scene === "open" ? 0 : 1, ...(scene === "open" ? {} : { lastUserPrompt: "Review the checkout changes, one reviewer per area." }), tab: tab("orchestrator", 0) });
   if (scene === "open") return [orchestrator];
   const first = crowdedAgent({ id: "2", displayName: "reviewer-1", role: "Reviewer", cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: 31, quietForMinutes: 6, lastUserPrompt: "Review the checkout retry flow.", tab: tab("reviewer-1", 1) });

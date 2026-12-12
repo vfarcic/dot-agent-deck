@@ -52,7 +52,7 @@ Every instance works in the orchestration's directory. The deck tells the orches
 
 The orchestration shows what is running: its orchestrator and one card per open instance, named like `reviewer-2`, with the instance's status, such as **Idle** for one that reported and waits. A declared role with no open instance has no card. An instance the orchestrator closed disappears.
 
-- **In the desktop app**, the orchestration's group has a row for each instance. Press the stop control on the instance's row, then **Close agent**, to stop that instance alone; **Close** on the group header stops the whole orchestration. With voice on, say "stop reviewer two" to open the same confirmation for `reviewer-2`.
+- **In the desktop app**, the orchestration's group has a row for each instance. Press the stop control on the instance's row, then **Close agent**, to stop that instance alone. The confirmation reads `Close this instance only?`. **Close** on the group header stops the whole orchestration. With voice on, say "stop reviewer two" to open the same confirmation for `reviewer-2`.
 - **In the TUI**, the orchestration's tab has a card for each instance. To close one, click its card or pane, press `Ctrl+d` if you are typing, then `Ctrl+w`. The confirmation reads `Close this instance only?`; choose **Close**, and only that instance stops. `Ctrl+w` on the orchestrator's card or pane still closes the whole tab, with `Close this tab and all its agents?`.
 - **From a shell**, `dot-agent-deck close --pane <PANE_ID>` closes one instance, without the `strands-orchestration` refusal a declared role of a running orchestration gets ([Closing Agents](closing-agents.md)). `dot-agent-deck instance list --json`, run by the orchestrator, gives each instance's pane id.
 

@@ -21,8 +21,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::agent_view::AgentView;
 use crate::dto::{
     BootstrapOptions, ConnectionStatus, DesktopAgent, DesktopConnection, DesktopSnapshot,
-    HostMetricsReportDto, deck_path_text, deck_wire_id, disconnected_snapshot_because, map_agent,
-    observed_fleet, observed_fleet_decks, safe_message, selection_fields, unconfigured_fleet,
+    DesktopTab, HostMetricsReportDto, deck_path_text, deck_wire_id, disconnected_snapshot_because,
+    map_agent, observed_fleet, observed_fleet_decks, safe_message, selection_fields,
+    unconfigured_fleet,
 };
 use crate::endpoint_tunnels::{EndpointTunnels, TunnelLease};
 
@@ -1875,7 +1876,7 @@ pub(crate) async fn snapshot_with(
             let host = held_host_metrics(view);
             // The watcher's view is kept current by the stream, so it is read
             // now.
-            return connected_snapshot(
+            let snapshot = connected_snapshot(
                 connection,
                 records,
                 view.schedule_revision(),
@@ -1884,6 +1885,7 @@ pub(crate) async fn snapshot_with(
                 view.ended_roles().to_vec(),
                 crate::dto::next_snapshot_seq(),
             );
+            return mark_instances(snapshot, view.on_demand_instance_agents());
         }
         // PRD #1258 M4: the host sample rides the same refreshes the list does —
         // the first one, every reconcile tick and every refetch — and is asked
@@ -1902,7 +1904,7 @@ pub(crate) async fn snapshot_with(
                 view.install(listing, now);
                 view.install_host_metrics(host, now);
                 let host = held_host_metrics(view);
-                connected_snapshot(
+                let snapshot = connected_snapshot(
                     connection,
                     view.records(),
                     view.schedule_revision(),
@@ -1910,7 +1912,8 @@ pub(crate) async fn snapshot_with(
                     view.incarnation().cloned(),
                     view.ended_roles().to_vec(),
                     seq,
-                )
+                );
+                mark_instances(snapshot, view.on_demand_instance_agents())
             }
             Err(error) => {
                 // The fetch failed, so the view's demand stands: it was never
@@ -1930,15 +1933,18 @@ pub(crate) async fn snapshot_with(
         fetch_host_metrics(&daemon.client),
     );
     match listing {
-        Ok(listing) => connected_snapshot(
-            connection,
-            listing.records,
-            listing.schedule_revision,
-            host.map(|report| HostMetricsReportDto::from_report(&report, Duration::ZERO)),
-            listing.incarnation,
-            listing.ended_roles,
-            seq,
-        ),
+        Ok(listing) => {
+            let snapshot = connected_snapshot(
+                connection,
+                listing.records,
+                listing.schedule_revision,
+                host.map(|report| HostMetricsReportDto::from_report(&report, Duration::ZERO)),
+                listing.incarnation,
+                listing.ended_roles,
+                seq,
+            );
+            mark_instances(snapshot, &listing.on_demand_instance_agents)
+        }
         Err(error) => {
             // The held link just failed to carry a request. Whatever is at the
             // other end is not the daemon this handshake classified, so the
@@ -2074,6 +2080,20 @@ fn connected_snapshot(
         all_decks: crate::dto::all_decks_applied(),
         host_metrics,
     }
+}
+
+/// Issue #929: mark the rows the daemon lists as on-demand instances. It says
+/// which beside the records rather than on them, so this follows the mapping.
+fn mark_instances(mut snapshot: DesktopSnapshot, instances: &[String]) -> DesktopSnapshot {
+    for agent in &mut snapshot.agents {
+        if let DesktopTab::Orchestration {
+            on_demand_instance, ..
+        } = &mut agent.tab
+        {
+            *on_demand_instance = instances.contains(&agent.id);
+        }
+    }
+    snapshot
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -9207,6 +9227,85 @@ start = true
         );
         assert_eq!(ended[0].agent_id, failed);
         assert_eq!(ended[0].role_name, "worker-3");
+    }
+
+    /// Scenario (issue #929): a real daemon runs an on-demand orchestration whose config declares `worker` and a role named `reviewer-1`. Its orchestrator, the declared `reviewer-1` and the instance `worker-1` are started; the desktop's snapshot marks `worker-1` alone as an instance, so the close dialog can tell it from a declared role with a similar name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_snapshot_marks_an_on_demand_instance_and_not_a_declared_role_named_like_one() {
+        use dot_agent_deck::agent_pty::{DOT_AGENT_DECK_PANE_ID, TabMembership};
+        use dot_agent_deck::daemon_client::StartAgentOptions;
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("929-instance-mark");
+        let (settings, _) = all_decks_with_one_remote_row("unused-929.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        std::fs::write(
+            local.dir.join(".dot-agent-deck.toml"),
+            "[[orchestrations]]\nname = \"od\"\non_demand = true\n\n\
+             [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n\n\
+             [[orchestrations.roles]]\nname = \"worker\"\ncommand = \"cat\"\n\n\
+             [[orchestrations.roles]]\nname = \"reviewer-1\"\ncommand = \"cat\"\n",
+        )
+        .expect("write the project config");
+        let cwd = local.dir.to_string_lossy().into_owned();
+        let state = crate::terminal::DesktopState::default();
+        let client = DaemonClient::for_endpoint(&local.endpoint).expect("a local client");
+        for (role_name, role_index) in [("orchestrator", 0), ("worker-1", 1), ("reviewer-1", 2)] {
+            client
+                .start_agent(StartAgentOptions {
+                    command: Some("cat".into()),
+                    cwd: Some(cwd.clone()),
+                    display_name: Some(role_name.into()),
+                    rows: 24,
+                    cols: 80,
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), format!("pane-{role_name}"))],
+                    tab_membership: Some(TabMembership::Orchestration {
+                        name: "od".into(),
+                        role_index,
+                        role_name: role_name.into(),
+                        is_start_role: role_index == 0,
+                        orchestration_cwd: Some(cwd.clone()),
+                        display_title: None,
+                        orchestration_id: Some("929-instance-mark".into()),
+                    }),
+                    ..Default::default()
+                })
+                .await
+                .expect("start a role over the real protocol");
+        }
+        let snapshot = snapshot_of(&local.endpoint, &state.daemon).await;
+        local.shutdown();
+        let mut marks: Vec<_> = snapshot
+            .agents
+            .iter()
+            .map(|agent| match &agent.tab {
+                DesktopTab::Orchestration {
+                    role_name,
+                    on_demand_instance,
+                    ..
+                } => (role_name.as_str(), *on_demand_instance),
+                other => panic!("not an orchestration row: {other:?}"),
+            })
+            .collect();
+        marks.sort();
+        assert_eq!(
+            marks,
+            [
+                ("orchestrator", false),
+                ("reviewer-1", false),
+                ("worker-1", true)
+            ]
+        );
+        let worker = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.display_name.as_deref() == Some("worker-1"))
+            .expect("the instance's row");
+        assert_eq!(
+            serde_json::to_value(&worker.tab).unwrap()["onDemandInstance"],
+            true,
+            "the key the webview reads"
+        );
     }
 
     /// The project [`configured_orchestration_project`] writes, with
