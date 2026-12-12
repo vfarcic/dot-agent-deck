@@ -19292,14 +19292,19 @@ impl AgentPtyRegistry {
             crate::agent_link::remote_pty::SessionHold,
         )> = None;
         #[cfg(unix)]
+        let mut new_access: Option<(
+            Option<AgentType>,
+            crate::substrate::settings::SubstrateSettings,
+        )> = None;
+        #[cfg(unix)]
         if runs_in == Some(RunsIn::Substrate)
             && fresh_remote.is_none()
             && let Some((launch, session)) = checked
         {
             let revision = self.deck_network().revision();
             let path = self.deck_network().settings_path();
-            let deck = tokio::task::spawn_blocking(move || {
-                crate::substrate::settings::load_from(&path).map(|settings| settings.network)
+            let settings = tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path)
             })
             .await
             .map_err(|_| AgentPtyError::Spawn("reading the deck's network did not finish".into()))?
@@ -19308,9 +19313,31 @@ impl AgentPtyRegistry {
                     "the deck's network could not be read ({why}); the agent was not restarted"
                 ))
             })?;
+            let revision = self.deck_network().observe(revision, &settings.network);
+            // Qodo 4896924938: what the next generation signs in with, as a
+            // fresh start of its kind under these settings would: the policy
+            // is written with it now, and its environment is given the
+            // placeholders for it once the old generation is lifted out.
+            let kind = substrate_agent_type.clone().or_else(|| {
+                let inner = self.inner.lock();
+                let running = |a: &&RunningAgent| a.pane_id_env.as_deref() == Some(pane_id_env);
+                let found = inner.agents.values().find(running);
+                found.and_then(|a| a.spawn_agent_type.clone())
+            });
+            let access = launch.access().and_then(|current| {
+                let next = crate::substrate::credentials::Access::of(kind.as_ref(), &settings);
+                (next != current).then_some(next)
+            });
+            if access.is_some() {
+                new_access = Some((kind, settings.clone()));
+            }
             let in_flight = || self.deck_network().in_flight();
+            let deck = Some((revision, settings.network));
+            // What the agent signs in with is always named: after a put-back
+            // that failed, what is in force is not the running agent's own.
+            let access = access.or_else(|| launch.access());
             let change = launch
-                .begin_role_network(network.to_vec(), Some((revision, deck)), &in_flight)
+                .begin_role_network(network.to_vec(), deck, access, &in_flight)
                 .await
                 .map_err(|why| {
                     AgentPtyError::Spawn(format!(
@@ -19639,6 +19666,14 @@ impl AgentPtyRegistry {
         // PRD #2662 M3: where the replacement runs (see `runs_in` above).
         if leaving_substrate {
             crate::daemon_protocol::strip_substrate_env(&mut spawn_env);
+        }
+        // Qodo 4896924938: the placeholders of what the next generation signs
+        // in with, in place of the old one's.
+        #[cfg(unix)]
+        if let Some((kind, settings)) = &new_access {
+            use crate::substrate::credentials;
+            credentials::strip_placeholders(&mut spawn_env);
+            credentials::add_placeholders(&mut spawn_env, kind.as_ref(), settings);
         }
         #[cfg(unix)]
         let reused = remote
@@ -44264,6 +44299,68 @@ mod deck_network_tests {
             "{:?}",
             launch.network_note()
         );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: a role's agent runs in Substrate as Claude Code, with the deck's placeholder for the Anthropic key, and its command becomes `codex` (Qodo 4896924938). A restart refused after its write puts Claude Code's access back. The restart that goes ahead writes Codex's access, and the new agent's environment holds a placeholder for the OpenAI key and none for Anthropic's, while the role's own variable stays.
+    #[spec("substrate/creds/004")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creds_004_a_changed_agent_gets_its_own_credentials() {
+        use crate::substrate::credentials::{Access, Credential, add_placeholders, is_placeholder};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("substrate.toml");
+        std::fs::write(
+            &path,
+            "anthropic_key_secret = \"s/anthropic/api-key\"\nopenai_key_secret = \"s/openai/api-key\"\n",
+        )
+        .unwrap();
+        let settings = crate::substrate::settings::load_from(&path).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.deck_network().use_settings_path(path);
+        let claude = Access::of(Some(&AgentType::ClaudeCode), &settings);
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        *recorder.access.lock().unwrap() = Some(claude.clone());
+        let pane = "creds-004";
+        let mut env = crate::test_isolation::pin_unreachable_endpoints(vec![
+            (DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string()),
+            ("EDITOR".to_string(), "vim".to_string()),
+        ]);
+        add_placeholders(&mut env, Some(&AgentType::ClaudeCode), &settings);
+        registry
+            .spawn_agent(SpawnOptions {
+                command: Some("claude"),
+                env,
+                agent_type: Some(AgentType::ClaudeCode),
+                placement: Placement::Remote(Arc::new(launch(&recorder, &[], &[]))),
+                ..SpawnOptions::default()
+            })
+            .expect("published without reaching a host");
+        let as_codex = || {
+            registry.respawn_agent_for_pane_declared(
+                pane,
+                "codex",
+                None,
+                Some(RunsIn::Substrate),
+                &[],
+            )
+        };
+        let written = || recorder.access.lock().unwrap().clone().unwrap();
+
+        refuse_after_write(&registry, pane);
+        as_codex().await.expect_err("refused after its write");
+        assert_eq!(written(), claude, "the running agent's access is put back");
+
+        registry.inner.lock().cleanup_holds.remove(pane);
+        let id = as_codex().await.expect("the restart goes ahead");
+        assert_eq!(written().credentials, [Credential::OpenAiKey]);
+        let env = registry.inner.lock().agents[&id].spawn_env.clone();
+        let placeholders: Vec<&str> = env
+            .iter()
+            .filter(|(_, v)| is_placeholder(v))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(placeholders, ["CODEX_API_KEY"], "{env:?}");
+        assert!(env.contains(&("EDITOR".to_string(), "vim".to_string())));
         registry.shutdown_all();
     }
 

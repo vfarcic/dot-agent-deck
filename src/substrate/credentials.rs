@@ -179,6 +179,45 @@ pub fn granted(agent: Option<&AgentType>, settings: &SubstrateSettings) -> Vec<C
         .collect()
 }
 
+/// What one agent signs in with through the gateway: the credentials its
+/// kind reads, and the settings that say where each is and where it is sent.
+/// Its egress policy is written from this, and so are the placeholders in its
+/// environment, so the two change together (Qodo 4896924938).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Access {
+    pub credentials: Vec<Credential>,
+    anthropic_key_secret: Option<String>,
+    openai_key_secret: Option<String>,
+    git_token_secret: Option<String>,
+    git_hosts: Option<String>,
+}
+
+impl Access {
+    /// What `settings` give an `agent`.
+    pub fn of(agent: Option<&AgentType>, settings: &SubstrateSettings) -> Self {
+        Self::with(granted(agent, settings), settings)
+    }
+
+    /// `credentials`, as `settings` place them.
+    pub fn with(credentials: Vec<Credential>, settings: &SubstrateSettings) -> Self {
+        Self {
+            credentials,
+            anthropic_key_secret: settings.anthropic_key_secret.clone(),
+            openai_key_secret: settings.openai_key_secret.clone(),
+            git_token_secret: settings.git_token_secret.clone(),
+            git_hosts: settings.git_hosts.clone(),
+        }
+    }
+
+    /// Make `settings` name this access's Secrets and git hosts.
+    pub fn place_in(&self, settings: &mut SubstrateSettings) {
+        settings.anthropic_key_secret = self.anthropic_key_secret.clone();
+        settings.openai_key_secret = self.openai_key_secret.clone();
+        settings.git_token_secret = self.git_token_secret.clone();
+        settings.git_hosts = self.git_hosts.clone();
+    }
+}
+
 /// A fresh placeholder of `credential`'s kind. Not a secret.
 pub fn placeholder(credential: Credential) -> String {
     format!("{}{}", credential.placeholder_prefix(), random_suffix(16))

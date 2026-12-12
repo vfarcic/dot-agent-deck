@@ -15,6 +15,13 @@
 //! up once it is published ([`DeckNetwork::latest`]), and so is a running
 //! agent a deck change missed.
 //!
+//! A change to the deck's network made any other way is numbered too (Qodo
+//! 4896924950), so an older allow never grants again what the person took
+//! out since: a settings change goes through [`DeckNetwork::edit`], which
+//! queues it for the running agents as an allow does, and a file edited by
+//! hand is noticed when a start or a restart reads it
+//! ([`DeckNetwork::observe`]).
+//!
 //! Nothing here is held while an agent's policy is written: each agent's
 //! writer writes on its own, and a deck allow bounds its wait for their
 //! outcomes ([`DeckNetwork::reach_limit`]).
@@ -42,9 +49,10 @@ pub struct DeckNetwork {
     /// One deck allow's save at a time, from reading the settings to
     /// numbering the save.
     saves: Mutex<()>,
-    /// Bumped once per saved deck allow, after the save.
+    /// Bumped once per change to the deck's network, after it is saved.
     revision: AtomicU64,
-    /// The network settings the last deck allow saved, with its revision.
+    /// The deck's newest network settings, with their revision: what the last
+    /// allow or settings change saved, or what a start last read.
     latest: Mutex<Option<(u64, NetworkSettings)>>,
     /// Where the settings are read and written; the user's settings file
     /// unless a unit test pointed it elsewhere.
@@ -96,12 +104,62 @@ impl DeckNetwork {
         })?;
         let revision = {
             let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
-            let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-            *latest = Some((revision, settings.network.clone()));
-            revision
+            self.number(&mut latest, &settings.network)
         };
         let published = publish(revision, &settings.network);
         Ok((revision, settings, published))
+    }
+
+    /// Number `network` as the deck's newest, superseding what `latest` held.
+    fn number(
+        &self,
+        latest: &mut Option<(u64, NetworkSettings)>,
+        network: &NetworkSettings,
+    ) -> u64 {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        *latest = Some((revision, network.clone()));
+        revision
+    }
+
+    /// Blocking: apply a person's `edit` to the settings file. One to the
+    /// deck's network is numbered and handed to `publish` under the save's
+    /// lock, as a deck allow's is ([`Self::save_allow`]).
+    pub fn edit(
+        &self,
+        edit: &super::settings::SubstrateSettingEdit,
+        publish: impl FnOnce(u64, &NetworkSettings),
+    ) -> Result<(), String> {
+        let _save = self.saves.lock().unwrap_or_else(|e| e.into_inner());
+        let settings = super::settings::edit_at(&self.settings_path(), edit)?;
+        if edit.key.starts_with("network.") {
+            let revision = {
+                let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+                self.number(&mut latest, &settings.network)
+            };
+            publish(revision, &settings.network);
+        }
+        Ok(())
+    }
+
+    /// A start or a restart read `network` from the settings file, having
+    /// read the revision `read_at` before it. Settings other than the newest
+    /// known, with no save since, were edited in the file: they are numbered
+    /// as the newest, so the next catch-up brings the running agents these
+    /// rather than what an earlier allow saved. Answers the revision `network`
+    /// stands at.
+    pub fn observe(&self, read_at: u64, network: &NetworkSettings) -> u64 {
+        let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        if self.revision() != read_at {
+            return read_at;
+        }
+        match &*latest {
+            Some((_, known)) if known == network => read_at,
+            None => {
+                *latest = Some((read_at, network.clone()));
+                read_at
+            }
+            Some(_) => self.number(&mut latest, network),
+        }
     }
 
     /// The settings a deck allow is saving, checked against the running
@@ -128,14 +186,14 @@ impl DeckNetwork {
         *self.reach_limit.lock().unwrap_or_else(|e| e.into_inner()) = Some(limit);
     }
 
-    /// How many deck allows were saved. A placement reads it before it
+    /// How many changes to the deck's network were numbered. A placement reads it before it
     /// reads the settings, so a revision older than this one when its agent
     /// is published means it may have read them before the last save.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
     }
 
-    /// The settings the last deck allow saved, with their revision.
+    /// The deck's newest network settings, with their revision.
     pub fn latest(&self) -> Option<(u64, NetworkSettings)> {
         self.latest
             .lock()

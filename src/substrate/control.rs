@@ -13,6 +13,7 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
 use super::ateapi_v1 as api;
 use super::cluster::control_api_server_name;
+use crate::agent_link::transport::BoxFuture;
 
 /// How long one control API call may take.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -311,42 +312,21 @@ impl Control {
 
     /// PRD #2662 M5a: replace the actor `actor`'s egress policy with
     /// `policy`, creating it when the actor has none. Substrate applies a
-    /// change to the actor's DNS within seconds, without a restart.
+    /// change to the actor's DNS within seconds, without a restart. A write
+    /// whose reply was lost is settled before this answers
+    /// ([`write_policy`]).
     pub async fn update_actor_egress_policy(
         &mut self,
         atespace: &str,
         actor: &str,
-        mut policy: api::EgressPolicy,
-    ) -> Result<(), ControlError> {
-        let current = match self
-            .client
-            .get_actor_egress_policy(api::GetActorEgressPolicyRequest {
-                actor: Some(object_ref(atespace, actor)),
-                name: super::egress::EGRESS_POLICY.to_string(),
-            })
-            .await
-        {
-            Ok(found) => found.into_inner(),
-            Err(s) if s.code() == tonic::Code::NotFound => {
-                return self
-                    .create_actor_egress_policy(atespace, actor, policy)
-                    .await;
-            }
-            Err(s) => return Err(status_error(&s)),
+        policy: api::EgressPolicy,
+    ) -> Result<(), PolicyWriteError> {
+        let mut calls = ActorPolicy {
+            control: self,
+            atespace,
+            actor,
         };
-        // The update's preconditions: the current policy's UID and version.
-        if let (Some(meta), Some(found)) = (policy.metadata.as_mut(), current.metadata) {
-            meta.uid = found.uid;
-            meta.version = found.version;
-        }
-        self.client
-            .update_actor_egress_policy(api::UpdateActorEgressPolicyRequest {
-                actor: Some(object_ref(atespace, actor)),
-                egress_policy: Some(policy),
-            })
-            .await
-            .map(|_| ())
-            .map_err(|s| status_error(&s))
+        write_policy(&mut calls, policy).await
     }
 
     /// PRD #2662 M4: suspend the actor `actor`, returning once its snapshot
@@ -426,5 +406,287 @@ fn object_ref(atespace: &str, name: &str) -> api::ObjectRef {
     api::ObjectRef {
         atespace: atespace.to_string(),
         name: name.to_string(),
+    }
+}
+/// Why an egress policy write did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyWriteError {
+    /// Nothing was written.
+    Refused(ControlError),
+    /// The write was sent, its answer was lost, and it could not be settled:
+    /// the actor has the old policy or the new one (Qodo 4896924959).
+    Unconfirmed(ControlError),
+}
+
+/// The calls one policy write makes of the control API, or a test's
+/// stand-in for them.
+trait PolicyCalls: Send {
+    /// The actor's policy, `None` when it has none.
+    fn read(&mut self) -> BoxFuture<'_, Result<Option<api::EgressPolicy>, tonic::Status>>;
+
+    /// Write `policy` over the one whose UID and version it carries, or as
+    /// the actor's first (`create`).
+    fn write(
+        &mut self,
+        policy: api::EgressPolicy,
+        create: bool,
+    ) -> BoxFuture<'_, Result<(), tonic::Status>>;
+}
+
+struct ActorPolicy<'a> {
+    control: &'a mut Control,
+    atespace: &'a str,
+    actor: &'a str,
+}
+
+impl PolicyCalls for ActorPolicy<'_> {
+    fn read(&mut self) -> BoxFuture<'_, Result<Option<api::EgressPolicy>, tonic::Status>> {
+        Box::pin(async move {
+            let request = api::GetActorEgressPolicyRequest {
+                actor: Some(object_ref(self.atespace, self.actor)),
+                name: super::egress::EGRESS_POLICY.to_string(),
+            };
+            match self.control.client.get_actor_egress_policy(request).await {
+                Ok(found) => Ok(Some(found.into_inner())),
+                Err(s) if s.code() == tonic::Code::NotFound => Ok(None),
+                Err(s) => Err(s),
+            }
+        })
+    }
+
+    fn write(
+        &mut self,
+        policy: api::EgressPolicy,
+        create: bool,
+    ) -> BoxFuture<'_, Result<(), tonic::Status>> {
+        Box::pin(async move {
+            let actor = Some(object_ref(self.atespace, self.actor));
+            let client = &mut self.control.client;
+            if create {
+                let request = api::CreateActorEgressPolicyRequest {
+                    actor,
+                    egress_policy: Some(policy),
+                };
+                client.create_actor_egress_policy(request).await.map(|_| ())
+            } else {
+                let request = api::UpdateActorEgressPolicyRequest {
+                    actor,
+                    egress_policy: Some(policy),
+                };
+                client.update_actor_egress_policy(request).await.map(|_| ())
+            }
+        })
+    }
+}
+
+/// Whether a write that failed with `code` may still have been applied: the
+/// answer was lost, or the server does not know what came of it.
+fn may_have_been_applied(code: tonic::Code) -> bool {
+    use tonic::Code;
+    matches!(
+        code,
+        Code::Unavailable
+            | Code::DeadlineExceeded
+            | Code::Cancelled
+            | Code::Unknown
+            | Code::Internal
+    )
+}
+
+/// How long a write whose answer was lost is read back and written again
+/// before it is reported as unconfirmed.
+const SETTLE_LIMIT: Duration = Duration::from_secs(20);
+const SETTLE_PAUSE: Duration = Duration::from_millis(500);
+
+/// Write `policy`, all of it, over the actor's current one.
+///
+/// A write whose answer was lost may or may not have been applied, so the
+/// policy is read back: when it holds `policy`'s rules the write was applied,
+/// and otherwise `policy` is written again. Each write carries the version it
+/// read, so once a later one lands, the lost one can no longer be applied
+/// over it.
+async fn write_policy(
+    calls: &mut dyn PolicyCalls,
+    policy: api::EgressPolicy,
+) -> Result<(), PolicyWriteError> {
+    // `policy`, with the preconditions of writing it over `current`.
+    let over = |current: &Option<api::EgressPolicy>| {
+        let mut next = policy.clone();
+        if let (Some(meta), Some(found)) = (
+            next.metadata.as_mut(),
+            current.as_ref().and_then(|c| c.metadata.as_ref()),
+        ) {
+            meta.uid = found.uid.clone();
+            meta.version = found.version;
+        }
+        next
+    };
+    // The rules are an unordered set.
+    let rules = |policy: &api::EgressPolicy| {
+        let mut rules: Vec<String> = policy.rules.iter().map(|r| format!("{r:?}")).collect();
+        rules.sort();
+        rules
+    };
+    let current = calls
+        .read()
+        .await
+        .map_err(|s| PolicyWriteError::Refused(status_error(&s)))?;
+    let Err(lost) = calls.write(over(&current), current.is_none()).await else {
+        return Ok(());
+    };
+    if !may_have_been_applied(lost.code()) {
+        return Err(PolicyWriteError::Refused(status_error(&lost)));
+    }
+    let wanted = rules(&policy);
+    let settle = async {
+        loop {
+            if let Ok(current) = calls.read().await
+                && (current.as_ref().is_some_and(|found| rules(found) == wanted)
+                    || calls.write(over(&current), current.is_none()).await.is_ok())
+            {
+                return;
+            }
+            tokio::time::sleep(SETTLE_PAUSE).await;
+        }
+    };
+    tokio::time::timeout(SETTLE_LIMIT, settle)
+        .await
+        .map_err(|_| PolicyWriteError::Unconfirmed(status_error(&lost)))
+}
+
+#[cfg(test)]
+mod policy_write_tests {
+    use super::*;
+    use spec::spec;
+    use std::collections::VecDeque;
+
+    /// What a [`Cluster`] does with one write.
+    enum Reply {
+        Answer,
+        /// Fails with this code, having applied the write when `true`.
+        Fail(tonic::Code, bool),
+    }
+
+    /// A control API holding one actor's policy.
+    #[derive(Default)]
+    struct Cluster {
+        rules: Vec<String>,
+        version: i64,
+        writes: usize,
+        replies: VecDeque<Reply>,
+        /// Every call after the first lost write fails.
+        gone_after_loss: bool,
+        lost: bool,
+    }
+
+    fn policy(hosts: &[String], version: i64) -> api::EgressPolicy {
+        let settings = super::super::settings::SubstrateSettings {
+            network: super::super::settings::NetworkSettings {
+                defaults: Some("off".into()),
+                allow: None,
+            },
+            ..Default::default()
+        };
+        let mut made = super::super::egress::policy(
+            "a",
+            super::super::egress::Inputs {
+                settings: &settings,
+                credentials: &[],
+                role: hosts,
+                agent: &[],
+            },
+        )
+        .unwrap();
+        made.metadata.as_mut().unwrap().version = version as _;
+        made
+    }
+
+    impl PolicyCalls for Cluster {
+        fn read(&mut self) -> BoxFuture<'_, Result<Option<api::EgressPolicy>, tonic::Status>> {
+            let gone = self.lost && self.gone_after_loss;
+            let found = policy(&self.rules, self.version);
+            Box::pin(async move {
+                if gone {
+                    return Err(tonic::Status::unavailable("no answer"));
+                }
+                Ok(Some(found))
+            })
+        }
+
+        fn write(
+            &mut self,
+            policy: api::EgressPolicy,
+            _create: bool,
+        ) -> BoxFuture<'_, Result<(), tonic::Status>> {
+            self.writes += 1;
+            let reply = self.replies.pop_front().unwrap_or(Reply::Answer);
+            let version = policy.metadata.as_ref().unwrap().version as i64;
+            let outcome = if version != self.version {
+                Err(tonic::Status::aborted("another version"))
+            } else {
+                if !matches!(reply, Reply::Fail(_, false)) {
+                    self.version += 1;
+                    // The host the tests write, beside the default git host.
+                    self.rules = vec!["new.example.com".to_string()];
+                }
+                match reply {
+                    Reply::Answer => Ok(()),
+                    Reply::Fail(code, _) => {
+                        self.lost = true;
+                        Err(tonic::Status::new(code, "the connection broke"))
+                    }
+                }
+            };
+            Box::pin(async move { outcome })
+        }
+    }
+
+    /// Scenario: Substrate's control API loses the answer to an egress policy write (Qodo 4896924959). When it had applied the write, the deck reads the policy back and takes it as written, writing once. When it had not, the deck writes it again over the version it read. A write refused outright is refused with no second write, and one that cannot be settled because the API stopped answering is reported as unconfirmed, not as refused.
+    #[spec("substrate/net/012")]
+    #[tokio::test(start_paused = true)]
+    async fn net_012_a_lost_reply_is_settled_by_reading_back() {
+        use tonic::Code;
+        let wanted = || policy(&["new.example.com".to_string()], 0);
+        let cluster = |replies: Vec<Reply>, gone_after_loss| Cluster {
+            rules: vec!["old.example.com".into()],
+            version: 7,
+            replies: replies.into(),
+            gone_after_loss,
+            ..Cluster::default()
+        };
+
+        for code in [Code::Unavailable, Code::DeadlineExceeded, Code::Cancelled] {
+            let mut applied = cluster(vec![Reply::Fail(code, true)], false);
+            assert_eq!(
+                write_policy(&mut applied, wanted()).await,
+                Ok(()),
+                "{code:?}"
+            );
+            assert_eq!((applied.writes, applied.version), (1, 8), "{code:?}");
+
+            let mut dropped = cluster(vec![Reply::Fail(code, false)], false);
+            assert_eq!(
+                write_policy(&mut dropped, wanted()).await,
+                Ok(()),
+                "{code:?}"
+            );
+            assert_eq!((dropped.writes, dropped.version), (2, 8), "{code:?}");
+            assert_eq!(dropped.rules, ["new.example.com"]);
+        }
+
+        let mut denied = cluster(vec![Reply::Fail(Code::PermissionDenied, false)], false);
+        let refused = write_policy(&mut denied, wanted()).await;
+        assert!(
+            matches!(refused, Err(PolicyWriteError::Refused(_))),
+            "{refused:?}"
+        );
+        assert_eq!(denied.writes, 1);
+
+        let mut gone = cluster(vec![Reply::Fail(Code::Unavailable, true)], true);
+        let unknown = write_policy(&mut gone, wanted()).await;
+        assert!(
+            matches!(unknown, Err(PolicyWriteError::Unconfirmed(_))),
+            "{unknown:?}"
+        );
     }
 }

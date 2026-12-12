@@ -375,7 +375,7 @@ impl super::remote_pty::NetworkPolicy for DirectPolicy {
     fn apply(
         &self,
         change: super::remote_pty::PolicyChange,
-    ) -> super::transport::BoxFuture<'_, Result<Vec<String>, String>> {
+    ) -> super::transport::BoxFuture<'_, Result<Vec<String>, super::remote_pty::WriteError>> {
         Box::pin(async move {
             let list = self.list(&change)?;
             while self.dir.join(NET_HOLD_FILE).exists() {
@@ -389,7 +389,8 @@ impl super::remote_pty::NetworkPolicy for DirectPolicy {
                         tonic::Code::Unavailable,
                         why.trim()
                     )
-                ));
+                )
+                .into());
             }
             let next = self.candidate(&change);
             *self.network.lock().unwrap_or_else(|e| e.into_inner()) = next;

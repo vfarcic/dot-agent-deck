@@ -7561,6 +7561,9 @@ fn substrate_placement_blocking(
                         "the Substrate settings could not be read: {reason}. Nothing was started."
                     )
                 })?;
+        let deck_revision = registry
+            .deck_network()
+            .observe(deck_revision, &settings.network);
         if let Some(why) = crate::substrate::placement::settings_refusal(&settings) {
             return Err(why);
         }
@@ -7640,6 +7643,39 @@ async fn allow_substrate_host(
     scope: AllowScope,
 ) -> AttachResponse {
     allow_substrate_host_pausing(registry, id, host, scope, None).await
+}
+
+/// Every running agent in Substrate, by its id.
+#[cfg(unix)]
+fn running_in_substrate(
+    registry: &AgentPtyRegistry,
+) -> Vec<(String, Arc<crate::agent_link::remote_pty::RemoteLaunch>)> {
+    registry
+        .agent_ids()
+        .into_iter()
+        .filter_map(|agent| {
+            let launch = registry.remote_launch_of(&agent)?;
+            Some((agent, launch))
+        })
+        .collect()
+}
+
+/// Blocking: save a person's change to one Substrate setting. A change to the
+/// deck's network is queued for the running agents too (Qodo 4896924950), so
+/// a site taken out of it is withdrawn from them and no earlier allow brings
+/// it back; an agent whose write fails says so on its card.
+fn edit_substrate_setting(
+    registry: &AgentPtyRegistry,
+    edit: &crate::substrate::settings::SubstrateSettingEdit,
+) -> Result<(), String> {
+    registry.deck_network().edit(edit, |revision, network| {
+        #[cfg(unix)]
+        for (_, launch) in running_in_substrate(registry) {
+            launch.catch_up(revision, network);
+        }
+        #[cfg(not(unix))]
+        let _ = (revision, network);
+    })
 }
 
 /// Unit tests' pause of a deck allow, once its settings are saved and before
@@ -7751,21 +7787,11 @@ async fn allow_on_deck(
     host: String,
     pause: DeckAllowPause,
 ) -> AttachResponse {
-    type Launch = Arc<crate::agent_link::remote_pty::RemoteLaunch>;
     let saved = {
         let registry = Arc::clone(registry);
         let host = host.clone();
         tokio::task::spawn_blocking(move || {
-            let running = || -> Vec<(String, Launch)> {
-                registry
-                    .agent_ids()
-                    .into_iter()
-                    .filter_map(|agent| {
-                        let launch = registry.remote_launch_of(&agent)?;
-                        Some((agent, launch))
-                    })
-                    .collect()
-            };
+            let running = || running_in_substrate(&registry);
             registry.deck_network().save_allow(
                 &host,
                 |candidate| {
@@ -11105,10 +11131,9 @@ async fn handle_connection(
                 crate::substrate::test_hooks::set_barrier().await;
                 let deck = registry.inbox().deck().to_string();
                 let edit = crate::substrate::settings::SubstrateSettingEdit { key, value };
+                let saving = Arc::clone(&registry);
                 let result = tokio::task::spawn_blocking(move || {
-                    let path = crate::substrate::settings::settings_path();
-                    crate::substrate::settings::edit_at(&path, &edit)
-                        .map(|_| substrate_settings_view(&deck))
+                    edit_substrate_setting(&saving, &edit).map(|()| substrate_settings_view(&deck))
                 })
                 .await;
                 match result {
@@ -15042,6 +15067,88 @@ mod tests {
                 .allow_list()
                 .contains(&"x.example.com".to_string())
         );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: a deck allow of `gone.example.com` is saved but refused for a running agent, and the person then takes the site out of the deck's network in the settings (Qodo 4896924950). The running agent gets the network without it, another agent starts, and the running agent never gets the site. A site in force on the deck is withdrawn from the running agent by the same settings change. Then a deck allow is refused again and the site is taken out by editing the file by hand: the next agent's start brings the running agent the file as it stands, not what the allow saved.
+    #[spec("substrate/net/013")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn net_013_a_settings_edit_or_a_hand_edit_supersedes_an_older_allow() {
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        let (registry, ids) = deck_allow_registry(
+            dir.path(),
+            vec![("net-013-running", launch(&recorder, &[], &[]))],
+        );
+        let path = dir.path().join("substrate.toml");
+        let edit = |value: &str| crate::substrate::settings::SubstrateSettingEdit {
+            key: "network.allow".into(),
+            value: value.into(),
+        };
+        let start = |pane: &str| {
+            // As a placement does: the revision, then the settings.
+            let read_at = registry.deck_network().revision();
+            let settings = crate::substrate::settings::load_from(&path).unwrap();
+            let at = registry.deck_network().observe(read_at, &settings.network);
+            let other = Arc::new(Recorder::new(&[], &[], None));
+            publish_remote(
+                &registry,
+                pane,
+                launch(&other, &[], &[]).with_deck_revision(at),
+            );
+        };
+        let ever_had = |host: &str| {
+            let writes = recorder.writes.lock().unwrap();
+            writes.iter().any(|write| {
+                let deck = write.deck.as_ref().and_then(|deck| deck.allow.as_deref());
+                deck.is_some_and(|hosts| hosts.contains(host))
+            })
+        };
+        let note = || registry.remote_launch_of(&ids[0]).unwrap().network_note();
+
+        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        let failed =
+            allow_substrate_host(&registry, None, "gone.example.com".into(), AllowScope::Deck)
+                .await;
+        assert!(!failed.ok, "the running agent was not updated");
+        assert!(note().is_some());
+        edit_substrate_setting(&registry, &edit("")).unwrap();
+        start("net-013-after-edit");
+        eventually("the running agent has the settings as they stand", || {
+            note().is_none()
+        })
+        .await;
+        assert!(!ever_had("gone.example.com"), "never granted again");
+
+        let allowed =
+            allow_substrate_host(&registry, None, "kept.example.com".into(), AllowScope::Deck)
+                .await;
+        assert!(allowed.ok, "{:?}", allowed.error);
+        assert_eq!(recorder.in_force().deck, ["kept.example.com"]);
+        edit_substrate_setting(&registry, &edit("")).unwrap();
+        eventually("a site taken out of the settings is withdrawn", || {
+            recorder.in_force().deck.is_empty()
+        })
+        .await;
+
+        recorder.then(Step::Refuse("the control API is unavailable".into()));
+        let failed = allow_substrate_host(
+            &registry,
+            None,
+            "byhand.example.com".into(),
+            AllowScope::Deck,
+        )
+        .await;
+        assert!(!failed.ok);
+        crate::substrate::settings::edit_at(&path, &edit("docs.example.com")).unwrap();
+        start("net-013-after-hand-edit");
+        eventually("the file as it stands reaches the running agent", || {
+            recorder.in_force().deck == ["docs.example.com"] && note().is_none()
+        })
+        .await;
+        assert!(!ever_had("byhand.example.com"), "never granted again");
         registry.shutdown_all();
     }
 

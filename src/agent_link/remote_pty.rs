@@ -78,7 +78,7 @@ mod procs;
 pub use conns::AgentAttachService;
 #[cfg(test)]
 pub(crate) use net::test_policy;
-pub use net::{NetState, NetworkPolicy, Pending, PolicyChange, RoleChange};
+pub use net::{NetState, NetworkPolicy, Pending, PolicyChange, RoleChange, WriteError};
 
 /// How long a `SIGKILL` waits for the host's `exited` before the
 /// generation is ended without it.
@@ -460,13 +460,23 @@ impl RemoteLaunch {
     /// Answers why it could not be, in which case the old policy stays and
     /// the restart is to be refused; otherwise the change, which a restart
     /// refused afterwards undoes ([`RoleChange::undo`]).
+    /// `access` is what the next generation signs in with, when it is another
+    /// kind of agent or the deck's credential settings changed (Qodo
+    /// 4896924938); `None` keeps what the policy has.
     pub async fn begin_role_network(
         &self,
         role: Vec<String>,
         deck: Option<(u64, crate::substrate::settings::NetworkSettings)>,
+        access: Option<crate::substrate::credentials::Access>,
         in_flight: net::InFlight<'_>,
     ) -> Result<RoleChange, String> {
-        self.net.begin_role(role, deck, in_flight).await
+        self.net.begin_restart(role, deck, access, in_flight).await
+    }
+
+    /// What the running agent was started to sign in with through the
+    /// gateway; `None` when its policy's writer keeps none.
+    pub fn access(&self) -> Option<crate::substrate::credentials::Access> {
+        self.net.access()
     }
 
     /// PRD #2662 M4: this host can sleep, by `sleeper`. Set before

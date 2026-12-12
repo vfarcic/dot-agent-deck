@@ -702,6 +702,9 @@ pub struct SubstrateTransport {
     /// PRD #2662 M5a (audit A10-2): the role's `network` the policy in
     /// force was written from: the start's, then a restart's.
     role: Mutex<Vec<String>>,
+    /// What the agent signs in with under the policy in force (Qodo
+    /// 4896924938): the start's, then a restart's.
+    access: Mutex<super::credentials::Access>,
 }
 
 struct Ready {
@@ -739,6 +742,10 @@ impl SubstrateTransport {
             delete_limit: DELETE_LIMIT,
             network: Mutex::new(plan.settings.network.clone()),
             role: Mutex::new(plan.role_network.clone()),
+            access: Mutex::new(super::credentials::Access::with(
+                plan.credentials.clone(),
+                &plan.settings,
+            )),
             plan,
         })
     }
@@ -875,11 +882,27 @@ impl SubstrateTransport {
             .role
             .clone()
             .unwrap_or_else(|| self.role.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let access = self.access_of(change);
+        access.place_in(&mut settings);
         Plan {
             settings,
             role_network,
+            credentials: access.credentials,
             ..self.plan.clone()
         }
+    }
+
+    /// What the agent signs in with once `change` is written.
+    fn access_of(
+        &self,
+        change: &crate::agent_link::remote_pty::PolicyChange,
+    ) -> super::credentials::Access {
+        change.access.clone().unwrap_or_else(|| {
+            self.access
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        })
     }
 }
 
@@ -893,7 +916,9 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
     fn apply(
         &self,
         change: crate::agent_link::remote_pty::PolicyChange,
-    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<String>, crate::agent_link::remote_pty::WriteError>> {
+        use crate::agent_link::remote_pty::WriteError;
+        use crate::substrate::control::PolicyWriteError;
         Box::pin(async move {
             let plan = self.candidate(&change);
             let policy = plan.egress(&self.atespace, &change.agent)?;
@@ -904,7 +929,15 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
             control
                 .update_actor_egress_policy(&ready.conn.resolved.atespace, &self.actor, policy)
                 .await
-                .map_err(|e| format!("the agent's network was not updated: {e}"))?;
+                .map_err(|e| match e {
+                    PolicyWriteError::Refused(why) => {
+                        WriteError::Refused(format!("the agent's network was not updated: {why}"))
+                    }
+                    PolicyWriteError::Unconfirmed(why) => WriteError::Unconfirmed(format!(
+                        "the cluster did not confirm the change to the agent's network: {why}"
+                    )),
+                })?;
+            *self.access.lock().unwrap_or_else(|e| e.into_inner()) = self.access_of(&change);
             *self.network.lock().unwrap_or_else(|e| e.into_inner()) = plan.settings.network.clone();
             *self.role.lock().unwrap_or_else(|e| e.into_inner()) = plan.role_network.clone();
             Ok(plan.allow_list(&change.agent))
@@ -914,6 +947,15 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
     fn deck_in_force(&self) -> Option<crate::substrate::settings::NetworkSettings> {
         Some(
             self.network
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )
+    }
+
+    fn access_in_force(&self) -> Option<super::credentials::Access> {
+        Some(
+            self.access
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
@@ -1756,10 +1798,11 @@ mod tests {
             agent: vec!["pypi.org".into()],
             deck: None,
             role: None,
+            access: None,
         };
         let why = transport.check(&one_more).unwrap_err();
         assert!(why.contains("257"), "{why}");
-        let why = transport.apply(one_more).await.unwrap_err();
+        let why = transport.apply(one_more).await.unwrap_err().to_string();
         assert!(why.contains("257 hosts"), "{why}");
         let mut deck = full_network();
         deck.allow = Some(format!("{},pypi.org", deck.allow.unwrap()));
@@ -1768,9 +1811,11 @@ mod tests {
                 agent: Vec::new(),
                 deck: Some(deck),
                 role: Some(vec!["docs.example.com".into()]),
+                access: None,
             })
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(why.contains("258 hosts"), "{why}");
         assert_eq!(*transport.network.lock().unwrap(), full_network());
         assert!(transport.role.lock().unwrap().is_empty());
@@ -1780,6 +1825,7 @@ mod tests {
                     agent: Vec::new(),
                     deck: None,
                     role: Some(Vec::new()),
+                    access: None,
                 })
                 .is_ok(),
             "the policy as it stands fits"
@@ -1811,9 +1857,11 @@ mod tests {
                 agent: vec!["pypi.org".into()],
                 deck: None,
                 role: None,
+                access: None,
             })
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(why.contains("not made yet"), "{why}");
         assert!(
             transport.ready.get().is_none(),
@@ -1851,11 +1899,59 @@ mod tests {
                     defaults: None,
                 }),
                 role: Some(vec!["role.example.com".into()]),
+                access: None,
             })
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(!why.is_empty());
         assert_eq!(*transport.network.lock().unwrap(), before);
         assert!(transport.role.lock().unwrap().is_empty());
+    }
+
+    /// Scenario: an agent started as Claude Code restarts on its actor as Codex (Qodo 4896924938). The policy the deck writes for it sends OpenAI's key where Codex signs in and no longer sends Anthropic's anywhere, and a write that names no change of sign-in keeps that.
+    #[spec::spec("substrate/creds/004")]
+    #[test]
+    fn creds_004_a_changed_agents_policy_swaps_the_injected_keys() {
+        use super::super::credentials::Access;
+        use crate::agent_link::remote_pty::PolicyChange;
+        use crate::event::AgentType;
+        let settings = SubstrateSettings {
+            image: Some(IMAGE.into()),
+            anthropic_key_secret: Some("s/anthropic/api-key".into()),
+            openai_key_secret: Some("s/openai/api-key".into()),
+            ..SubstrateSettings::default()
+        };
+        let claude = Access::of(Some(&AgentType::ClaudeCode), &settings);
+        let transport = SubstrateTransport::new(Plan {
+            credentials: claude.credentials.clone(),
+            settings: settings.clone(),
+            deck_id: "deck".into(),
+            env: CheckEnv {
+                home: None,
+                kubeconfig_env: None,
+            },
+            pane: "1".into(),
+            role_network: Vec::new(),
+        })
+        .unwrap();
+        let rules = |change: &PolicyChange| {
+            let policy = transport.candidate(change).egress("a", &[]).unwrap();
+            format!("{:?}", policy.rules)
+        };
+        let before = rules(&PolicyChange::default());
+        assert!(before.contains("s/anthropic/api-key") && !before.contains("s/openai/api-key"));
+        let codex = Access::of(Some(&AgentType::Codex), &settings);
+        let change = PolicyChange {
+            access: Some(codex.clone()),
+            ..PolicyChange::default()
+        };
+        let after = rules(&change);
+        assert!(
+            after.contains("s/openai/api-key") && !after.contains("s/anthropic/api-key"),
+            "{after}"
+        );
+        *transport.access.lock().unwrap() = transport.access_of(&change);
+        assert_eq!(rules(&PolicyChange::default()), after);
     }
 }

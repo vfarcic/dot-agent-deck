@@ -1194,7 +1194,7 @@ async fn net_002_a_list_from_before_a_restart_never_replaces_the_restarts() {
 
     let hold = launch.hold().expect("a live session can be held");
     launch
-        .begin_role_network(vec!["new.example.com".into()], None, &|| None)
+        .begin_role_network(vec!["new.example.com".into()], None, None, &|| None)
         .await
         .expect("the restart's network is written")
         .keep();
