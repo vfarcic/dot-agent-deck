@@ -4,8 +4,15 @@
 //! An agent in Substrate starts in a home of its own (`/deck/home` on the
 //! actor's durable volume), where nothing has been set up: no deck hooks,
 //! and for Claude Code no record of its first-run screens. [`seed`] writes
-//! what a deck agent on this machine already has, for Claude Code only
-//! (other agents arrive in a later milestone; for them it writes nothing):
+//! what a deck agent on this machine already has, for Claude Code and Codex
+//! (other agents arrive in a later milestone; for them it writes nothing).
+//!
+//! For Codex, a sign-in holding the placeholder key in its environment
+//! ([`codex_auth`]): interactive Codex reads its key from
+//! `~/.codex/auth.json`, not from `CODEX_API_KEY`, which only `codex exec`
+//! takes (measured with Codex 0.177.1, Qodo 4896924932).
+//!
+//! For Claude Code:
 //!
 //! - the deck's hooks in `~/.claude/settings.json`, naming the host's deck
 //!   binary, so the agent's status reaches the daemon;
@@ -91,6 +98,27 @@ pub fn claude_json(mut cfg: Value, cwd: &str, api_key: Option<&str>) -> Value {
     cfg
 }
 
+/// `~/.codex/auth.json` signing Codex in with `key`, as `codex login
+/// --with-api-key` writes it, when the file there (`current`) is absent or
+/// holds a placeholder the deck wrote before; `None` leaves the file as it
+/// is, a login made in the sandbox included. Only a placeholder is written,
+/// never a key. Pure.
+pub fn codex_auth(current: Option<&[u8]>, key: &str) -> Option<Value> {
+    use crate::substrate::credentials::is_placeholder;
+    if !is_placeholder(key) {
+        return None;
+    }
+    let want = json!({ "auth_mode": "apikey", "OPENAI_API_KEY": key });
+    match current {
+        None => Some(want),
+        Some(bytes) => {
+            let held: Value = serde_json::from_slice(bytes).ok()?;
+            (held != want && held["OPENAI_API_KEY"].as_str().is_some_and(is_placeholder))
+                .then_some(want)
+        }
+    }
+}
+
 /// What [`seed`] needs, handed to the seeding child as JSON on its stdin
 /// (`dot-agent-deck agent-host-seed`) when the host runs as root.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -101,10 +129,14 @@ pub struct SeedRequest {
     /// The `ANTHROPIC_API_KEY` the agent starts with: in Substrate a
     /// placeholder the egress gateway replaces.
     pub api_key: Option<String>,
+    /// For Codex, the placeholder `CODEX_API_KEY` it starts with: its home
+    /// is signed in with it, and nothing of Claude Code's is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_key: Option<String>,
 }
 
-/// Make `home` ready for the agent `spec` starts in `cwd`. Only Claude Code
-/// needs anything.
+/// Make `home` ready for the agent `spec` starts in `cwd`. Only Claude Code,
+/// and Codex started with a placeholder key, need anything.
 ///
 /// The home belongs to the agent, which may have planted anything in it
 /// since its last start. When the host runs as root with an agent `uid`, the
@@ -122,19 +154,28 @@ pub fn seed(
     uid: Option<u32>,
     spec: &StartSpec,
 ) -> Result<(), String> {
-    if agent_type(spec) != Some(AgentType::ClaudeCode) {
-        return Ok(());
-    }
+    let env = |name: &str| {
+        let found = spec.env.iter().rev().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.clone())
+    };
+    let codex_key = match agent_type(spec) {
+        Some(AgentType::ClaudeCode) => None,
+        Some(AgentType::Codex) => {
+            let key = env("CODEX_API_KEY")
+                .filter(|key| crate::substrate::credentials::is_placeholder(key));
+            if key.is_none() {
+                return Ok(());
+            }
+            key
+        }
+        _ => return Ok(()),
+    };
     let request = SeedRequest {
         home: home.to_path_buf(),
         cwd: cwd.to_string(),
         exe: exe.to_path_buf(),
-        api_key: spec
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "ANTHROPIC_API_KEY")
-            .map(|(_, v)| v.clone()),
+        api_key: env("ANTHROPIC_API_KEY").filter(|_| codex_key.is_none()),
+        codex_key,
     };
     // SAFETY: `geteuid(2)` has no preconditions.
     match uid {
@@ -476,6 +517,18 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
     let home = request.home.as_path();
     refuse_symlink(home)?;
+    if let Some(key) = &request.codex_key {
+        let dir = home.join(".codex");
+        refuse_symlink(&dir)?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        refuse_symlink(&dir)?;
+        let path = dir.join("auth.json");
+        if let Some(auth) = codex_auth(read_regular(&path)?.as_deref(), key) {
+            let bytes = serde_json::to_vec_pretty(&auth).map_err(|e| e.to_string())?;
+            replace_file(&path, &bytes)?;
+        }
+        return Ok(());
+    }
     let settings_dir = home.join(".claude");
     let settings = settings_dir.join("settings.json");
     refuse_symlink(&settings_dir)?;
@@ -637,6 +690,7 @@ mod tests {
             cwd: "/w".into(),
             exe: "/x".into(),
             api_key: None,
+            codex_key: None,
         };
         let back: SeedRequest =
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
@@ -737,6 +791,7 @@ mod tests {
             cwd: "/w".into(),
             exe: "/x".into(),
             api_key: None,
+            codex_key: None,
         }
     }
 
@@ -852,5 +907,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+
+    fn codex_spec(key: &str) -> StartSpec {
+        let mut spec = spec(None, Some("codex"));
+        spec.env.push(("CODEX_API_KEY".into(), key.into()));
+        spec
+    }
+
+    /// Scenario: Codex is started in a fresh sandbox with the deck's placeholder in `CODEX_API_KEY`, which interactive Codex does not sign in from (Qodo 4896924932). Its home gets a `~/.codex/auth.json` that signs it in with that placeholder; a restart with a new placeholder replaces it; a login the agent's user made there is left alone; and a value that is not the deck's placeholder is never written to a file.
+    #[spec::spec("substrate/creds/001")]
+    #[test]
+    fn creds_001_codex_is_signed_in_with_the_placeholder() {
+        let home = tempfile::tempdir().unwrap();
+        let exe = Path::new("/usr/local/bin/dot-agent-deck");
+        let auth = home.path().join(".codex/auth.json");
+        let read = || -> Value { serde_json::from_slice(&std::fs::read(&auth).unwrap()).unwrap() };
+        let start = |key: &str| seed(home.path(), "/deck/work", exe, None, &codex_spec(key));
+
+        start("sk-dad-placeholder-1").unwrap();
+        assert_eq!(
+            read(),
+            json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-dad-placeholder-1"})
+        );
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&auth).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        start("sk-dad-placeholder-2").unwrap();
+        assert_eq!(read()["OPENAI_API_KEY"], "sk-dad-placeholder-2");
+
+        let own = json!({"tokens": {"access_token": "the user's"}, "OPENAI_API_KEY": null});
+        std::fs::write(&auth, own.to_string()).unwrap();
+        start("sk-dad-placeholder-3").unwrap();
+        assert_eq!(read(), own, "a login made in the sandbox stays");
+
+        std::fs::remove_file(&auth).unwrap();
+        start("sk-a-real-looking-key").unwrap();
+        assert!(!auth.exists(), "only a placeholder is ever written");
     }
 }
