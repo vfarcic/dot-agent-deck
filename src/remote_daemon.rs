@@ -51,8 +51,9 @@ pub const REMOTE_PROBE_DEADLINE: Duration = PLUMBING_START_ALLOWANCE;
 /// start allowance plus the whole restart round trip the remote client itself
 /// allows ([`crate::daemon_client::RESTART_REQUEST_TIMEOUT`]), which covers
 /// everything the daemon may do before it answers — checking the installed
-/// build ([`crate::daemon_restart::RESTART_VERIFY_TIMEOUT`]) and waiting for
-/// respawns to settle ([`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`]) — plus a
+/// build ([`crate::daemon_restart::RESTART_VERIFY_TIMEOUT`]), waiting for
+/// respawns to settle ([`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`]) and saving
+/// its agents' work ([`crate::daemon_restart::FINAL_SAVE_LIMIT`]) — plus a
 /// margin. The drain happens after the daemon has answered, so it costs this
 /// command nothing.
 pub const REMOTE_RESTART_DEADLINE: Duration =
@@ -68,7 +69,8 @@ pub const REMOTE_RESTART_STDIN_EXTRA: Duration = crate::daemon_restart::CONFIRM_
 /// The daemon's worst case before it answers a restart request.
 const DAEMON_RESTART_WORST_CASE_MS: u128 = crate::daemon_restart::RESTART_VERIFY_TIMEOUT
     .as_millis()
-    + crate::agent_pty::RESPAWN_SETTLE_TIMEOUT.as_millis();
+    + crate::agent_pty::RESPAWN_SETTLE_TIMEOUT.as_millis()
+    + crate::daemon_restart::FINAL_SAVE_LIMIT.as_millis();
 
 // Both bounds must outlast the daemon's worst case before it answers, or the
 // laptop gives up on a restart the daemon is about to accept (PRD #1487 review).
@@ -726,6 +728,7 @@ mod tests {
                 pane_id: None,
                 cwd: None,
                 comes_back: None,
+                lost_work: None,
             }],
             roles: vec![],
         };
@@ -816,6 +819,7 @@ mod tests {
                 pane_id: None,
                 cwd: None,
                 comes_back: None,
+                lost_work: None,
             }],
             roles: vec![],
         };
@@ -869,6 +873,7 @@ mod tests {
                 pane_id: None,
                 cwd: None,
                 comes_back: None,
+                lost_work: None,
             }],
             roles: vec![],
         };

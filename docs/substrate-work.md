@@ -23,7 +23,7 @@ If the checkout fails, the agent does not start, and its pane shows git's reason
 
 ### The size limit
 
-The commits sent with a start, and the uncommitted changes that come back, can each take up to 256 MiB. Past that, the start is refused, or the card says the work is not saved. Push your commits, or raise the limit with the `checkout.max_bundle` setting:
+The commits sent with a start, and the work that comes back in one save, can each take up to 256 MiB. A start past that is refused. When the agent's uncommitted changes do not fit, its commits are saved without them, and the card says so; when its commits alone do not fit, the card says the work is not saved. Push the commits, or raise the limit with the `checkout.max_bundle` setting:
 
 ```bash
 dot-agent-deck substrate set checkout.max_bundle 512Mi
@@ -63,7 +63,7 @@ The agent can also push and open a pull request itself from its sandbox, when th
 
 ### Deleting saved work
 
-The deck never deletes saved work, also not when the agent is gone. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
+The deck keeps saved work when the agent stops, crashes or is closed. Only `wip` goes away by itself, once the agent has committed or dropped those changes. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
 
 ```bash
 git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pane>/ | git update-ref --stdin
@@ -71,11 +71,11 @@ git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pan
 
 ## Closing an agent whose work is not saved
 
-Closing an agent, or its whole orchestration, saves its work first, which can take up to 30 seconds. If that fails, the close asks again: it says since when the work is not saved and why, and offers **Stop anyway** and **Cancel**. **Stop anyway** deletes the sandbox with the work that is not saved. `dot-agent-deck close` refuses instead, with `unsaved-work`, and `--force` closes it all the same.
+Closing an agent, or its whole orchestration, saves its work first, which can take up to 30 seconds. If that fails, the close asks again: it says since when the work is not saved and why, and offers **Stop anyway** and **Cancel**. **Stop anyway** deletes the sandbox with the work that is not saved. Closing an agent from its card in the desktop app, or several at once, asks in the same way. `dot-agent-deck close` refuses instead, with `unsaved-work`, and `--force` closes it all the same.
 
 ## What survives a crash
 
 - **The agent's sandbox is lost** (it crashed, or the cluster removed it): everything up to the last save is in your repository. The last line of the pane says up to when, and under which name.
-- **The deck's daemon stops or restarts:** its agents in Substrate stop and their sandboxes are deleted, without a last save. What an agent did since the time on its card is lost, so run `dot-agent-deck pane work <pane> --fetch` first.
+- **The deck's daemon stops or restarts:** its agents in Substrate stop and their sandboxes are deleted. `dot-agent-deck remote upgrade`, and **Upgrade** and **Replace daemon** in the desktop app, save the agents' work first, which can take up to 8 seconds, and then name each agent whose last work was lost. `dot-agent-deck daemon stop --force` and `daemon restart --force`, and the restart the TUI offers when its version differs from the daemon's, do not save: run `dot-agent-deck pane work <pane> --fetch` for each agent first, or what it did since the time on its card is lost.
 
 To go on from saved work, merge or check out the saved name, then start a new agent in the same directory.

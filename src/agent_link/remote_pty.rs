@@ -718,7 +718,9 @@ impl RemoteLaunch {
 
     /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
     pub fn view(&self) -> crate::agent_pty::PlacementView {
-        let work = self.work().unwrap_or_default();
+        let work = self.work();
+        let on_project = work.is_some();
+        let work = work.unwrap_or_default();
         crate::agent_pty::PlacementView {
             runs_in: crate::daemon_protocol::RunsIn::Substrate,
             atespace: self.actor.as_ref().map(|(a, _)| a.clone()),
@@ -729,6 +731,7 @@ impl RemoteLaunch {
             network_note: self.network_note(),
             work_saved_at: work.saved_at,
             work_error: work.error,
+            on_project,
         }
     }
 

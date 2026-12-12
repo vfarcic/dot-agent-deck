@@ -3667,6 +3667,7 @@ mod tests {
     }
 
     /// Scenario: the app waits for a card's close, and a batch of closes, at least as long as the deck may take to bring the agents' work back. Any other press keeps its own wait.
+    #[cfg(unix)]
     #[test]
     fn work_003_a_cards_close_waits_for_the_agents_work() {
         use dot_agent_deck::agent_cards::CardBatchMode;

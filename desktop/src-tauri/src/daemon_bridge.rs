@@ -6767,6 +6767,17 @@ mod tests {
         let pending = crate::wire_stop_message(Ok(WireStopOutcome::AcceptedNotConfirmed)).unwrap();
         assert!(!pending.contains("stopped"), "{pending}");
         assert!(pending.contains("still shutting down"), "{pending}");
+        // PRD #2662 M5b: each agent whose work the stop lost is named.
+        let lost = vec!["coder: its work since 14:02 was lost (it is late)".to_string()];
+        for (confirmed, how) in [(true, "Daemon stopped gracefully."), (false, &*pending)] {
+            let lost = lost.clone();
+            assert_eq!(
+                crate::wire_stop_message(Ok(WireStopOutcome::LostWork { confirmed, lost })),
+                Ok(format!(
+                    "{how} coder: its work since 14:02 was lost (it is late)."
+                ))
+            );
+        }
         let refusal = |reason, agent_ids: Vec<&str>| {
             StopError::Refused(Box::new(StopDaemonRefusal {
                 reason,

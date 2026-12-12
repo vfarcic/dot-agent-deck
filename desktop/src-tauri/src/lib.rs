@@ -515,7 +515,7 @@ impl StopHow {
                 // It ended while the person was asked, such as a role of an
                 // orchestration whose other role held the close up.
                 Err(error)
-                    if dot_agent_deck::embedded_pane::is_agent_not_found(&error, agent_id) =>
+                    if dot_agent_deck::daemon_client::is_agent_not_found(&error, agent_id) =>
                 {
                     Ok(())
                 }
@@ -6948,6 +6948,14 @@ pub(crate) async fn stop_daemon_action(
     Ok((scope, message))
 }
 
+/// PRD #2662 M5b: `message`, and a sentence for each agent whose work the stop
+/// lost.
+fn with_lost_work(message: String, lost: &[String]) -> String {
+    dot_agent_deck::daemon_stop::lost_work_lines(lost)
+        .into_iter()
+        .fold(message, |said, lost| format!("{said} {lost}."))
+}
+
 /// The pid stop's outcome in the words the desktop shows.
 fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, String> {
     match outcome {
@@ -6956,6 +6964,12 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
         // Returned only to an agent in a Substrate actor, never to this app.
         Ok(StopOutcome::Requested) => Ok("The daemon accepted the stop.".into()),
+        Ok(StopOutcome::LostWork { pid, lost }) => {
+            let how = pid.map_or(Ok(StopOutcome::Requested), |pid| {
+                Ok(StopOutcome::Stopped { pid })
+            });
+            Ok(with_lost_work(pid_stop_message(how)?, &lost))
+        }
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }
@@ -6976,6 +6990,14 @@ pub(crate) fn wire_stop_message(
             "The daemon accepted the stop and is still shutting down; its agents are being closed."
                 .into(),
         ),
+        Ok(WireStopOutcome::LostWork { confirmed, lost }) => {
+            let how = if confirmed {
+                WireStopOutcome::Stopped
+            } else {
+                WireStopOutcome::AcceptedNotConfirmed
+            };
+            Ok(with_lost_work(wire_stop_message(Ok(how))?, &lost))
+        }
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }

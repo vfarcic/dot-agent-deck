@@ -1087,6 +1087,10 @@ pub struct DesktopAgent {
     /// PRD #2662 M5b: why its latest work is not saved; absent when it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_error: Option<String>,
+    /// PRD #2662 M5b: it works on a project in Substrate, so its work can be
+    /// asked for, also before any came back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub on_project: bool,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -2935,6 +2939,7 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .and_then(|p| p.network_note.clone()),
         work_saved_at: record.placement.as_ref().and_then(|p| p.work_saved_at),
         work_error: record.placement.as_ref().and_then(|p| p.work_error.clone()),
+        on_project: record.placement.as_ref().is_some_and(|p| p.on_project),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).

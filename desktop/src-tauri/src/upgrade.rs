@@ -285,6 +285,9 @@ pub(crate) struct StopAgentDto {
     /// installed build) forecast it; absent when nothing said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comes_back: Option<dot_agent_deck::interrupted_work::ComesBack>,
+    /// PRD #2662 M5b: what the restart lost of this agent's work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_work: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -304,6 +307,7 @@ impl From<&RestartAgent> for StopAgentDto {
             pane_id: agent.pane_id.as_deref().map(safe_message),
             cwd: agent.cwd.as_deref().map(safe_message),
             comes_back: agent.comes_back,
+            lost_work: agent.lost_work.as_deref().map(safe_message),
         }
     }
 }
@@ -630,6 +634,7 @@ mod tests {
                 pane_id: Some("3".into()),
                 cwd: Some("/work/app".into()),
                 comes_back: None,
+                lost_work: None,
             }],
             roles: vec![OrchestrationRoleRecord {
                 pane_id: "3".into(),

@@ -440,6 +440,40 @@ pub enum CloseAgentsError {
     Client(ClientError),
 }
 
+/// PRD #241 M2: is this `stop-agent` failure the daemon telling us that
+/// **this exact agent id** is already gone?
+///
+/// The daemon's only agent-scoped not-found condition is
+/// [`AgentPtyError::NotFound`](crate::agent_pty::AgentPtyError), whose `Display`
+/// is `"Agent {id} not found"`. `handle_request`'s `StopAgent` arm passes that
+/// string through verbatim into `AttachResponse::err`, and `stop_agent` wraps it
+/// verbatim into `ClientError::Server` — so the whole message, for the id we
+/// actually sent, is what this predicate matches.
+///
+/// It is deliberately an EXACT match on that rendering rather than a
+/// `contains("not found")` substring test (PRD #241 review F3a). The loose form
+/// also swallowed unrelated server errors — `"Pane 3 not found"`,
+/// `"session not found"`, a wrapped `"file not found"` from anything the stop
+/// path might grow — and classifying one of those as "already stopped" silently
+/// discards a **live** pane. Binding the match to the requested id also means a
+/// not-found reported for some *other* agent can never authorize dropping this
+/// one.
+///
+/// Kept as the ONE place the string is sniffed. A typed protocol error would be
+/// better still, but it does not remove the string match: a newer TUI must keep
+/// understanding an older daemon's message, so the sniff would survive as the
+/// compatibility path while the typed variant moved the wire shape and forced a
+/// `PROTOCOL_VERSION` bump this PRD deliberately does not take. Narrowing the
+/// predicate buys the safety; the wire change would only add surface.
+pub fn is_agent_not_found(err: &ClientError, agent_id: &str) -> bool {
+    match err {
+        ClientError::Server(msg) => msg
+            .trim()
+            .eq_ignore_ascii_case(&format!("Agent {agent_id} not found")),
+        _ => false,
+    }
+}
+
 /// PRD #1487: what [`DaemonClient::restart_daemon`] asks for. Mirrors the
 /// fields of [`crate::daemon_protocol::AttachRequest::RestartDaemon`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -455,12 +489,14 @@ pub struct RestartDaemonRequest {
 /// PRD #1487: the bound on one `restart-daemon` round trip. Before it answers,
 /// the daemon may spend up to [`crate::daemon_restart::RESTART_VERIFY_TIMEOUT`]
 /// checking the installed build and then up to
-/// [`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`] waiting for respawns to settle,
+/// [`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`] waiting for respawns to settle
+/// and [`crate::daemon_restart::FINAL_SAVE_LIMIT`] saving its agents' work,
 /// so this is that sum plus [`RESTART_REPLY_MARGIN`] for the round trip itself
 /// — a reply sent in the daemon's worst case still arrives inside it.
 pub const RESTART_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
     crate::daemon_restart::RESTART_VERIFY_TIMEOUT.as_secs()
         + crate::agent_pty::RESPAWN_SETTLE_TIMEOUT.as_secs()
+        + crate::daemon_restart::FINAL_SAVE_LIMIT.as_secs()
         + RESTART_REPLY_MARGIN.as_secs(),
 );
 
@@ -474,6 +510,7 @@ const _: () = assert!(
     RESTART_REQUEST_TIMEOUT.as_millis()
         > crate::daemon_restart::RESTART_VERIFY_TIMEOUT.as_millis()
             + crate::agent_pty::RESPAWN_SETTLE_TIMEOUT.as_millis()
+            + crate::daemon_restart::FINAL_SAVE_LIMIT.as_millis()
 );
 
 /// Where a daemon lives, from a client's point of view (PRD #741 M2).

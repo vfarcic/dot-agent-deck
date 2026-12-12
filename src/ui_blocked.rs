@@ -391,6 +391,7 @@ mod tests {
             network_note: None,
             work_saved_at: None,
             work_error: None,
+            on_project: false,
         }
     }
 

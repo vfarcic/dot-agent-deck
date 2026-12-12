@@ -730,6 +730,7 @@ pub mod test_support {
             network_note: None,
             work_saved_at: None,
             work_error: None,
+            on_project: false,
             id: id.to_string(),
             pane_id: None,
             display_name: display_name.map(str::to_string),

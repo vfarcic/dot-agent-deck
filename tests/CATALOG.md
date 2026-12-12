@@ -22032,17 +22032,31 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux; the L2 test on linux.
 
 ##### substrate/work/003 — A close that would lose an agent's work asks first.
-- **Layer:** L2 PTY (`tests/e2e_substrate_work.rs`), the TUI on the direct host stand-in.
+- **Layer:** fast unit (`src/ui_unsaved_tests.rs`, `src/agent_cards.rs`, `desktop/src-tauri/src/terminal.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), Vitest (`desktop/src/components/SubstrateWork.test.tsx`, `AgentCardsReview.test.tsx`, `AgentCardsBatch.test.tsx`), and L2 PTY (`tests/e2e_substrate_work.rs`), the TUI on the direct host stand-in.
 - **Agent:** none; a shell script.
-- **Asserts:** the card reads `Work saved …` after a turn and `Work not saved since …` once its checkout broke; `dot-agent-deck close` without `--force` refuses with `unsaved-work` and stops nothing; Ctrl+W and Close bring the dialog back with what the close loses and `Stop anyway`; Cancel keeps the agent; `Stop anyway` stops it, and the work saved before is still in the repository.
-- **Does not assert:** the desktop's close, which `desktop/src/components/SubstrateWork.test.tsx` and `desktop/src-tauri/src/terminal.rs` cover.
-- **Platform coverage:** linux.
+- **Asserts:** the card reads `Work saved …` after a turn and `Work not saved since …` once its checkout broke; `dot-agent-deck close` without `--force` refuses with `unsaved-work` and stops nothing; Ctrl+W and Close bring the dialog back with what the close loses and `Stop anyway`; Cancel keeps the agent; `Stop anyway` stops it, and the work saved before is still in the repository. A stop right after a save does not save again; one the deck refuses since the agent went on working asks the same question again, for one agent and for a tab of them, in both clients. A card's close, single or in a batch, answers a code of its own with what it loses, and `Stop anyway` there stops only the agents it was refused for; the app waits for a card's close as long as a save may take.
+- **Does not assert:** a save that takes the whole 30 seconds.
+- **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
 ##### substrate/work/004 — The New agent form says what an agent in Substrate does not get of its project.
 - **Layer:** fast unit (`src/substrate/work.rs`), L1 TUI render (`src/ui.rs`), Vitest (`desktop/src/components/NewAgentDialog.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
 - **Agent:** none; a shell and a local git repository.
 - **Asserts:** the note for a folder with no repository or no commit, a clean repository, one uncommitted file and several, counted over the whole repository from a subfolder; the form shows it only while Substrate is chosen, uncut; an agent started from the form has the committed file and not the uncommitted one.
 - **Does not assert:** a repository whose files take longer than the limit to count.
+- **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+##### substrate/work/005 — Stopping the daemon over its socket saves its agents' work first.
+- **Layer:** L2 on the direct host stand-in (`tests/e2e_substrate_work.rs`), with the desktop's words in `desktop/src-tauri/src/daemon_bridge.rs`.
+- **Agent:** none; shell scripts and local git repositories.
+- **Asserts:** a forced `StopDaemon` brings the uncommitted file of an agent in the middle of a turn into its repository before the daemon stops, and its answer names the one agent whose work could not come back, and no other.
+- **Does not assert:** `dot-agent-deck daemon stop --force` from a person's shell, which stops the daemon by a signal and saves nothing, or a save that takes the whole 8 seconds.
+- **Platform coverage:** linux.
+
+##### substrate/work/006 — Restarting the daemon saves its agents' work first.
+- **Layer:** fast unit (`src/daemon_upgrade.rs`), Vitest (`desktop/src/lib/upgrade.test.ts`), and L2 on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+- **Agent:** none; shell scripts and local git repositories.
+- **Asserts:** a confirmed `RestartDaemon` brings the uncommitted file of an agent in the middle of a turn into its repository before it is accepted, and of the agents it stops only the one whose work could not come back is said to lose work; the CLI's and the desktop's upgrade summaries show that, with control characters removed.
+- **Does not assert:** a successor daemon starting (`daemon/upgrade`), or a save that takes the whole 8 seconds.
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
 
 #### substrate/live

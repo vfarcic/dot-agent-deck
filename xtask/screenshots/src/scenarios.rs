@@ -447,6 +447,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-close-unsaved-cards",
+        description: "The same question after closing several agents at once from the desktop's Cards view.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "substrate-blocked",
         description: "The substrate-team coder after its network refused two sites: its card or row reads Blocked: docs.rs (+1 more) and Substrate · blocked.",
         clients: &[Client::Tui, Client::Desktop],

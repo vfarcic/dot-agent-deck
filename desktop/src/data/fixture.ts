@@ -890,10 +890,10 @@ function substrateTeamBlocked(scene: SubstrateTeamScene, role: string): Pick<Age
 }
 
 /** PRD #2662 M5b — the `work` scene: the coder's work was saved after its last turn, and the reviewer's checkout is broken. */
-function substrateTeamWork(scene: SubstrateTeamScene, role: string): Pick<AgentSession, "workSavedAt" | "workError"> {
+function substrateTeamWork(scene: SubstrateTeamScene, role: string): Pick<AgentSession, "workSavedAt" | "workError" | "onProject"> {
   if (scene !== "work") return {};
-  if (role === "coder") return { workSavedAt: Math.floor(Date.now() / 1000) - 150 };
-  if (role === "reviewer") return { workError: "the agent's folder is no longer a git repository" };
+  if (role === "coder") return { onProject: true, workSavedAt: Math.floor(Date.now() / 1000) - 150 };
+  if (role === "reviewer") return { onProject: true, workError: "the agent's folder is no longer a git repository" };
   return {};
 }
 
@@ -951,7 +951,8 @@ export function substrateTeamCards(scene: SubstrateTeamScene): AgentCardsSnapsho
       ...(started && !idle ? { fields: [{ name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: `${seat.tool} ${seat.detail}` }] } : {}),
     });
   });
-  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true };
+  /* PRD #2662 M5b — the work scene's daemon does batches, so its cards can be closed together. */
+  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true, ...(scene === "work" ? { batch: true } : {}) };
 }
 
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */

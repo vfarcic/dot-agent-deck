@@ -1674,6 +1674,8 @@ export interface AgentSession {
   networkNote?: string;
   /** HONEST. PRD #2662 M5b — when the newest of this agent's work in its deck's repository was asked for, in Unix seconds; absent until there is any. */
   workSavedAt?: number;
+  /** PRD #2662 M5b — it works on a project in Substrate, so its work can be asked for, also before any came back. */
+  onProject?: boolean;
   /** HONEST. PRD #2662 M5b — why its latest work is not saved, in its deck's words; absent when it is. */
   workError?: string;
   /**

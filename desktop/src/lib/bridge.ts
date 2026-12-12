@@ -492,6 +492,7 @@ export interface DesktopAgentDto {
   networkNote?: string | null;
   /** PRD #2662 M5b — when the agent's work was last saved (Unix seconds), and why its latest is not. */
   workSavedAt?: number | null;
+  onProject?: boolean | null;
   workError?: string | null;
   /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
@@ -3492,6 +3493,7 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
     // PRD #2662 M5b — the agent's saved work.
     ...workFromDto(agent.workSavedAt, agent.workError),
+    ...(agent.onProject === true ? { onProject: true } : {}),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,
@@ -4133,6 +4135,10 @@ class FixtureDeckBridge implements DeckBridge {
       if (options.mode === "execute") {
         const refused = card && new URLSearchParams(window.location.search).get("cards") === "batch" ? docsBatchExecuteFailure(card.agent_id) : undefined;
         if (refused) return { ...base, outcome: "failed", ...refused };
+        if (card && actionId.startsWith("close")) {
+          const unsaved = this.closeLosesWork(deckId, card.agent_id);
+          return unsaved ? { ...base, outcome: "failed", ...unsaved } : { ...base, outcome: "closed" };
+        }
         return card ? { ...base, outcome: "delivered", message_id: `m-fixture-batch-${target.agent_id}`, state: "queued" } : { ...base, outcome: "failed", code: "unknown_entry", message: "there is no such card" };
       }
       const action = card?.actions.find((candidate) => candidate.id === actionId);
@@ -4143,15 +4149,24 @@ class FixtureDeckBridge implements DeckBridge {
     });
     return { request_id: options.requestId, entries };
   }
+  /** PRD #2662 M5b — why the deck would refuse to close an agent from its card: its work did not come back. */
+  private closeLosesWork(deckId: string, agentId: string): { code: string; message: string } | undefined {
+    const why = this.fleet.flatMap((deck) => deck.agents).find((agent) => agent.daemonId === deckId && agent.id === agentId)?.workError;
+    return why ? { code: "unsaved_work", message: `none of the agent's work is saved (${why}), and stopping it now loses all of it` } : undefined;
+  }
   /**
    * The preview answers a card action as a daemon that queued it would;
    * nothing changes in the fixture's state. With `?press=no-answer` (issue
    * #2490) it answers as the desktop does for a deck that never answered.
+   * A close of an agent whose work did not come back is refused as the deck
+   * refuses it (PRD #2662 M5b).
    */
-  async invokeCardAction(_target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
+  async invokeCardAction(target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
     if (new URLSearchParams(window.location.search).get("press") === "no-answer") {
       return { request_id: options.requestId ?? newCardRequestId(), outcome: "unknown", code: "no_answer", message: "the deck did not answer within 25s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again" };
     }
+    const unsaved = actionId.startsWith("close") ? this.closeLosesWork(target.deckId, target.agentId) : undefined;
+    if (unsaved) return { request_id: options.requestId ?? newCardRequestId(), outcome: "refused", ...unsaved };
     if (actionId === "close" || actionId === "close-keep-worktree") return { request_id: options.requestId ?? newCardRequestId(), outcome: "refused", code: "client_side_action", message: "the preview closes no agent" };
     return { request_id: options.requestId ?? newCardRequestId(), outcome: "sent", message_id: "m-fixture-card" };
   }

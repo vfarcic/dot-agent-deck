@@ -443,6 +443,19 @@ impl WorkState {
         }
     }
 
+    /// [`Self::lost`] of an agent that is stopped whatever it loses.
+    fn lost_for_good(&self, why: &str) -> String {
+        let inner = self.lock();
+        match inner.saved_at {
+            Some(at) if inner.commits_only => format!(
+                "its uncommitted changes were lost ({why}); its commits up to {} are saved",
+                clock(at)
+            ),
+            Some(at) => format!("its work since {} was lost ({why})", clock(at)),
+            None => format!("all of its work was lost ({why})"),
+        }
+    }
+
     /// What outlives the agent, for the last line of its pane when its
     /// sandbox is gone; `None` when it never started.
     pub(super) fn left(&self) -> Option<String> {
@@ -546,6 +559,19 @@ impl RemoteLaunch {
     pub async fn unsaved_work(&self) -> Option<String> {
         let why = self.save_work_to_stop(STOP_LIMIT).await.err()?;
         self.lost(&why)
+    }
+
+    /// The last save before the deck itself stops: what is lost, once the
+    /// work had `limit` to come back; `None` when that is nothing. An agent
+    /// that did nothing since its work was last kept is not asked again.
+    pub async fn lost_with_the_deck(&self, limit: Duration) -> Option<String> {
+        let work = self.work.as_ref()?;
+        if work.all_kept(self.live_session()?.core.activity_mark()) {
+            return None;
+        }
+        let why = self.save_work_to_stop(limit).await.err()?;
+        let gone = work.lock().closed || self.live_session().is_none();
+        (!gone).then(|| work.lost_for_good(&why))
     }
 
     /// What stopping the agent loses when its work could not be brought back

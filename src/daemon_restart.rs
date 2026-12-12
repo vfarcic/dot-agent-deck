@@ -38,6 +38,11 @@ use crate::state::OrchestrationRoleRecord;
 /// nothing but a retry.
 pub const RESTART_VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// PRD #2662 M5b: how long a stop or a restart of the daemon waits, before it
+/// answers that it accepts, for the work of the agents in Substrate to come
+/// back ([`crate::daemon_protocol::save_work_before_exit`]).
+pub const FINAL_SAVE_LIMIT: Duration = Duration::from_secs(8);
+
 /// The most of `<target> --version`'s stdout the daemon keeps. One short line
 /// is the honest answer; this bounds a binary that never stops printing.
 const VERSION_OUTPUT_CAP: usize = 8 * 1024;
@@ -534,6 +539,7 @@ pub fn stop_set(roles: &[OrchestrationRoleRecord], agents: &[AgentRecord]) -> Re
                 pane_id: r.pane_id_env.clone(),
                 cwd: r.cwd.clone(),
                 comes_back: None,
+                lost_work: None,
             })
             .collect(),
         roles: roles.to_vec(),
@@ -1142,6 +1148,7 @@ pub(crate) fn stop_set_over_the_argument_limit() -> RestartStopSet {
             pane_id: Some(format!("pane-{i}")),
             cwd: Some(format!("/home/someone/work/repository-{i}/worktree")),
             comes_back: None,
+            lost_work: None,
         })
         .collect();
     let set = RestartStopSet {
@@ -1166,6 +1173,7 @@ mod tests {
             pane_id: Some(format!("p-{id}")),
             cwd: Some("/w".into()),
             comes_back: None,
+            lost_work: None,
         }
     }
 

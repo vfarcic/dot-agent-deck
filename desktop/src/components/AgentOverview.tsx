@@ -1747,7 +1747,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (!fetch) return WORK_NONE;
     const placed = runtime.fleet.flatMap((deck) => deck.agents.filter((one) => one.placement));
     const named = placed.filter((one) => one.id === target?.agentId && (!target?.deckId || one.daemonId === target.deckId) && sameProcess(one.incarnation, target?.incarnation));
-    const seen = target?.agentId ? named : placed.filter((one) => (one.workSavedAt !== undefined || one.workError) && onScreen.current.has(deckAgentKey(one.daemonId, one.id)));
+    const seen = target?.agentId ? named : placed.filter((one) => one.onProject && onScreen.current.has(deckAgentKey(one.daemonId, one.id)));
     if (seen.length !== 1) return seen.length === 0 ? WORK_NONE : WORK_SEVERAL;
     const [picked] = seen;
     const incarnation = target?.incarnation ?? picked.incarnation;

@@ -508,8 +508,8 @@ export function AgentCard({ card, controls, results, place, ended, placement, bl
             </span>
           )
           : <span className="agent-card-blocked agent-card-blocked-line" data-testid="agent-card-blocked-line" title={displayTitle(blocked.line)}>{displayText(blocked.line, DISPLAY_LIMITS.name)}</span>)}
-        {/* PRD #2662 M5b — the TUI card's saved-work line; a blocked host, which holds the agent up, takes its place. */}
-        {work && !blocked && <span className={`agent-card-work-line${work.failed ? " failed" : ""}`} data-testid="agent-card-work-line" title={displayTitle(work.text)}>{displayText(work.text, DISPLAY_LIMITS.name)}</span>}
+        {/* PRD #2662 M5b — the TUI card's saved-work line; a blocked host, which holds the agent up, takes the place of one that says all is well. */}
+        {work && (!blocked || work.failed) && <span className={`agent-card-work-line${work.failed ? " failed" : ""}`} data-testid="agent-card-work-line" title={displayTitle(work.text)}>{displayText(work.text, DISPLAY_LIMITS.name)}</span>}
         {icons.length > 0 && (
           <span className="agent-card-control agent-card-foot-actions" onClick={(event) => event.stopPropagation()}>
             <CardActionIconRow card={card} actions={icons} controls={controls} label={`${name}'s actions`}>

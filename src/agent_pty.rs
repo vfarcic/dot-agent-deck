@@ -5221,6 +5221,10 @@ pub struct PlacementView {
     /// one succeeds. Additive, as `blocked` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_error: Option<String>,
+    /// PRD #2662 M5b: the agent works on a project, so it has work to bring
+    /// back, also before any came. Additive, as `blocked` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_project: bool,
 }
 
 /// PRD #2662 M5a (audit A12-1, A12-2): the card's words while the deck
@@ -5310,6 +5314,7 @@ impl PlacementView {
             network_note: None,
             work_saved_at: None,
             work_error: None,
+            on_project: false,
         }
     }
 
@@ -22224,7 +22229,9 @@ impl AgentPtyRegistry {
             let blocked = launch.as_ref().and_then(|launch| launch.blocked());
             let network_note = launch.as_ref().and_then(|launch| launch.network_note());
             // PRD #2662 M5b: and what came back of its work.
-            let work = launch.and_then(|launch| launch.work()).unwrap_or_default();
+            let work = launch.and_then(|launch| launch.work());
+            let on_project = work.is_some();
+            let work = work.unwrap_or_default();
             let _ = tx.send(crate::event::BroadcastMsg::Placement(PlacementNotice {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
@@ -22235,6 +22242,7 @@ impl AgentPtyRegistry {
                     network_note,
                     work_saved_at: work.saved_at,
                     work_error: work.error,
+                    on_project,
                     ..base.clone()
                 },
             }));
@@ -43870,6 +43878,7 @@ mod sleep_view_tests {
     fn work_002_the_cards_line_says_what_became_of_the_work() {
         let now = 1_000_000;
         let placement = |work_saved_at, work_error: Option<&str>| PlacementView {
+            on_project: work_error.is_some(),
             work_saved_at,
             work_error: work_error.map(str::to_string),
             ..PlacementView::starting_in_substrate()
@@ -43902,7 +43911,9 @@ mod sleep_view_tests {
         );
         serde_json::from_value::<OlderPlacementView>(encoded).unwrap();
         let unset = serde_json::to_value(placement(None, None)).unwrap();
-        assert!(unset.get("work_saved_at").is_none() && unset.get("work_error").is_none());
+        for field in ["work_saved_at", "work_error", "on_project"] {
+            assert!(unset.get(field).is_none(), "{unset}");
+        }
     }
 
     /// Scenario: Encode a Substrate placement for each of the three sleep states, read it back as this build and as a client predating them, and render its badge and its ended-role mark. The new states travel as `asleep`, `waking` and `wake-failed`, an older client reads them as an unknown state and a plain `Substrate` badge, the badge says `asleep`, `waking` or `wake failed`, a wake error rides along only when there is one, and an ended role keeps no sleep word.

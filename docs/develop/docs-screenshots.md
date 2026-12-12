@@ -82,6 +82,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `substrate-work-not-saved` | TUI | The same agent once its checkout is broken: `Work not saved since …` and why. The desktop's `substrate-work` shows both lines in one frame. |
 | `substrate-work-cards`, `substrate-work-pane` | desktop | The coder's line on the Cards view and in its open pane. |
 | `substrate-close-unsaved` | TUI, desktop | A close whose agent's work did not come back, asking again with what it loses and **Stop anyway**. |
+| `substrate-close-unsaved-cards` | desktop | The same question after closing the coder and the reviewer at once from the Cards view: one closed, the other's work not saved. |
 | `substrate-blocked-help` | TUI | The `?` help naming `b` for the Blocked hosts list, which the card itself does not. TUI-only: the desktop's line is a button. |
 | `substrate-blocked-cards` | desktop | The same coder on the Cards view, its tree opened, with the Blocked line at the foot of its card. |
 | `substrate-blocked-pane` | desktop | The same coder's open pane, whose tile carries the Blocked line for reading only. |

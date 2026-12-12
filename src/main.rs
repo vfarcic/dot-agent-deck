@@ -5615,6 +5615,16 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
             println!("the deck accepted the stop");
             ExitCode::SUCCESS
         }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::LostWork { pid, lost }) => {
+            match pid {
+                Some(pid) => println!("daemon stopped (pid {pid})"),
+                None => println!("the deck accepted the stop"),
+            }
+            for line in dot_agent_deck::daemon_stop::lost_work_lines(&lost) {
+                eprintln!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {
             eprint!(
                 "{}",
@@ -5667,6 +5677,18 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
         }
         Ok(dot_agent_deck::daemon_stop::StopOutcome::Requested) => {
             println!("the deck accepted the stop");
+            ExitCode::SUCCESS
+        }
+        Ok(dot_agent_deck::daemon_stop::StopOutcome::LostWork { pid, lost }) => {
+            match pid {
+                Some(pid) => println!(
+                    "daemon stopped (pid {pid}); next invocation will spawn a fresh daemon"
+                ),
+                None => println!("the deck accepted the stop"),
+            }
+            for line in dot_agent_deck::daemon_stop::lost_work_lines(&lost) {
+                eprintln!("{line}");
+            }
             ExitCode::SUCCESS
         }
         Err(dot_agent_deck::daemon_stop::StopError::LiveOrchestrations { roles }) => {

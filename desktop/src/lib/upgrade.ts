@@ -27,6 +27,8 @@ interface UpgradeStopAgent {
   cwd?: string;
   /** PRD #1790 — what the restart does to this agent; absent when nothing said. */
   comesBack?: { kind: ComesBackKind; reason?: string };
+  /** PRD #2662 M5b — what the restart lost of this agent's work; absent when nothing. */
+  lostWork?: string;
 }
 
 /** One orchestration role a restart would stop (or stopped). */
@@ -178,7 +180,8 @@ export function stopSetLines(set: UpgradeStopSet): string[] {
     const place = [agent.paneId ? `pane ${agent.paneId}` : undefined, agent.cwd ? `in ${agent.cwd}` : undefined].filter(Boolean);
     const line = place.length ? `Agent ${agent.label} (${place.join(", ")})` : `Agent ${agent.label}`;
     /* PRD #1790 — what the restart does to it, in the TUI's words. */
-    return forecastLine(line, agent.comesBack);
+    const forecast = forecastLine(line, agent.comesBack);
+    return agent.lostWork ? `${forecast}; ${agent.lostWork}` : forecast;
   });
   const roles = set.roles.map((role) => `Role ${role.role} of ${role.orchestration}, pane ${role.paneId}${role.isOrchestrator ? " (the orchestrator)" : ""}`);
   return [...agents, ...roles];

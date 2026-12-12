@@ -4550,6 +4550,11 @@ pub struct RestartAgent {
     /// Additive and optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comes_back: Option<crate::interrupted_work::ComesBack>,
+    /// PRD #2662 M5b, in [`RestartDaemonReply::Accepted`]: what the restart
+    /// loses of this agent's work, since it did not come back in time
+    /// ([`save_work_before_exit`]). Display only. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_work: Option<String>,
 }
 
 impl RestartStopSet {
@@ -5657,6 +5662,11 @@ pub struct AttachResponse {
     /// Additive and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_work: Option<AgentWork>,
+    /// PRD #2662 M5b, on an accepted [`AttachRequest::StopDaemon`]: each
+    /// agent whose work did not come back in time ([`save_work_before_exit`]),
+    /// as `<its name>: <what is lost>`. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_work: Option<Vec<String>>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -8465,6 +8475,13 @@ async fn handle_restart_daemon(
         return answer_without_accepting(stream, restart, guard, Some(admission), &resp).await;
     }
 
+    // PRD #2662 M5b: what the agents in Substrate did goes to their projects
+    // before their sandboxes go.
+    let mut lost = save_work_before_exit(registry).await;
+    for agent in &mut at_stake.agents {
+        agent.lost_work = lost.remove(&agent.id);
+    }
+
     #[cfg(test)]
     restart
         .checkpoint(crate::daemon_restart::RestartPause::BeforeAccepting)
@@ -8686,6 +8703,39 @@ pub(crate) async fn unsaved_work_of(registry: &AgentPtyRegistry, id: &str) -> Op
     {
         let _ = (registry, id);
         None
+    }
+}
+
+/// PRD #2662 M5b: the last save before the daemon stops or restarts, of every
+/// agent in Substrate at once and at most [`FINAL_SAVE_LIMIT`]: what is lost of
+/// the ones whose work did not come back, by agent id. It holds no stop up.
+///
+/// [`FINAL_SAVE_LIMIT`]: crate::daemon_restart::FINAL_SAVE_LIMIT
+pub(crate) async fn save_work_before_exit(
+    registry: &AgentPtyRegistry,
+) -> std::collections::HashMap<String, String> {
+    #[cfg(unix)]
+    {
+        let mut saving = tokio::task::JoinSet::new();
+        for record in registry.agent_records() {
+            if let Some(launch) = registry.remote_launch_of(&record.id) {
+                saving.spawn(async move {
+                    let limit = crate::daemon_restart::FINAL_SAVE_LIMIT;
+                    Some((record.id, launch.lost_with_the_deck(limit).await?))
+                });
+            }
+        }
+        let lost: std::collections::HashMap<_, _> =
+            saving.join_all().await.into_iter().flatten().collect();
+        for (agent_id, lost) in &lost {
+            warn!(agent_id, lost, "the daemon stops without this agent's work");
+        }
+        lost
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = registry;
+        Default::default()
     }
 }
 
@@ -9674,6 +9724,26 @@ async fn handle_connection(
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
+            // PRD #2662 M5b: what the agents in Substrate did goes to their
+            // projects before their sandboxes go. Before the stop is claimed,
+            // so a restart that commits meanwhile still wins.
+            let lost = save_work_before_exit(&registry).await;
+            let mut accepted = AttachResponse::ok();
+            if !lost.is_empty() {
+                let mut named: Vec<String> = registry
+                    .agent_records()
+                    .into_iter()
+                    .filter_map(|agent| {
+                        let lost = lost.get(&agent.id)?;
+                        Some(format!(
+                            "{}: {lost}",
+                            agent.display_name.unwrap_or(agent.id)
+                        ))
+                    })
+                    .collect();
+                named.sort();
+                accepted.lost_work = Some(named);
+            }
             info!(
                 force,
                 agent_count = agent_ids.len(),
@@ -9713,7 +9783,7 @@ async fn handle_connection(
             };
             // A failed write returns here and drops `claim` and `admission`,
             // withdrawing both.
-            write_resp(&mut stream, &AttachResponse::ok()).await?;
+            write_resp(&mut stream, &accepted).await?;
             claim.confirm("stop-daemon");
             if let Some(admission) = admission {
                 admission.keep();

@@ -2131,6 +2131,20 @@ desktopScenario("substrate-close-unsaved", async (page) => {
   await expect(dialog).toContainText("stopping it now loses all of it");
 });
 
+// The same from the Cards view, closing the two workers at once: the coder is
+// closed, and the results ask about the reviewer.
+desktopScenario("substrate-close-unsaved-cards", async (page) => {
+  await savedWorkTeam(page);
+  await page.getByTestId("overview-mode-cards").click();
+  await page.getByRole("button", { name: "Open orchestrator's tree" }).click();
+  for (const role of ["coder", "reviewer"]) await page.getByRole("checkbox", { name: `Select ${role}` }).click();
+  await page.getByTestId("agent-cards-selection-bar").getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByTestId("agent-cards-batch-confirm").getByRole("button", { name: "Send", exact: true }).click();
+  const results = page.getByTestId("agent-cards-batch-results");
+  await expect(results.getByRole("button", { name: "Stop anyway" })).toBeVisible();
+  await expect(results).toContainText("stopping it now loses all of it");
+});
+
 // The entry point in the Table view: the coder's row names a blocked site.
 desktopScenario("substrate-blocked", async (page) => {
   await blockedTeam(page);

@@ -22,7 +22,7 @@ const agentOf = (id: string, over: Partial<AgentSession> = {}): AgentSession => 
   incarnation: "process-a",
   ...over,
 });
-const inSubstrate = (id: string, over: Partial<AgentSession> = {}) => agentOf(id, { placement: "Substrate", workSavedAt: now - 150, ...over });
+const inSubstrate = (id: string, over: Partial<AgentSession> = {}) => agentOf(id, { placement: "Substrate", onProject: true, workSavedAt: now - 150, ...over });
 
 async function shown(agents: AgentSession[], runAction: DeckRuntimeState["runAction"] = vi.fn(async () => ({ ok: true }))) {
   const snapshot = createFixtureSnapshot("connected");
@@ -89,7 +89,7 @@ describe("the work of an agent in Substrate", () => {
     expect(runAction).toHaveBeenCalledWith({ type: "stop_agent", deckId: "deck-a", agentId: "3", incarnation: "process-a" });
   });
 
-  /** Scenario: say "save the agent's work" with one agent on screen that works on a project in Substrate, beside a local one: its work is fetched from the process that listed it. With none, or with two, nothing is fetched and the app says why; naming one of the two fetches that one, and a save the deck refuses is said. */
+  /** Scenario: say "save the agent's work" with one agent on screen that works on a project in Substrate, beside a local one: its work is fetched from the process that listed it. The same works before its first save, beside an agent in Substrate that has no project. With none, or with two, nothing is fetched and the app says why; naming one of the two fetches that one, and a save the deck refuses is said. */
   it("substrate/work/002: voice saves the work of the one agent it can mean", async () => {
     const say = async (view: Awaited<ReturnType<typeof shown>>, agentId?: string) => {
       const reportRefused = vi.fn();
@@ -100,6 +100,10 @@ describe("the work of an agent in Substrate", () => {
     const one = await shown([inSubstrate("1"), agentOf("3")]);
     expect(await say(one)).not.toHaveBeenCalled();
     expect(one.fetchAgentWork).toHaveBeenCalledWith({ deckId: "deck-a", agentId: "1", incarnation: "process-a" });
+    cleanup();
+    const first = await shown([inSubstrate("1", { workSavedAt: undefined }), inSubstrate("2", { onProject: undefined, workSavedAt: undefined })]);
+    expect(await say(first)).not.toHaveBeenCalled();
+    expect(first.fetchAgentWork).toHaveBeenCalledWith({ deckId: "deck-a", agentId: "1", incarnation: "process-a" });
     cleanup();
     const none = await shown([agentOf("3")]);
     expect(await say(none)).toHaveBeenCalledWith(WORK_NONE);

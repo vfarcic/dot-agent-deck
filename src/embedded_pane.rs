@@ -3007,7 +3007,7 @@ impl EmbeddedPaneController {
                 Ok(())
             }
             // Already gone between the list and the stop — the close is done.
-            Ok(Err(e)) if is_agent_not_found(&e, &agent_id) => {
+            Ok(Err(e)) if crate::daemon_client::is_agent_not_found(&e, &agent_id) => {
                 self.forget_card(pane_id);
                 Ok(())
             }
@@ -3557,40 +3557,6 @@ fn stop_timeout(how: CloseHow) -> Duration {
     }
 }
 
-/// PRD #241 M2: is this `stop-agent` failure the daemon telling us that
-/// **this exact agent id** is already gone?
-///
-/// The daemon's only agent-scoped not-found condition is
-/// [`AgentPtyError::NotFound`](crate::agent_pty::AgentPtyError), whose `Display`
-/// is `"Agent {id} not found"`. `handle_request`'s `StopAgent` arm passes that
-/// string through verbatim into `AttachResponse::err`, and `stop_agent` wraps it
-/// verbatim into `ClientError::Server` — so the whole message, for the id we
-/// actually sent, is what this predicate matches.
-///
-/// It is deliberately an EXACT match on that rendering rather than a
-/// `contains("not found")` substring test (PRD #241 review F3a). The loose form
-/// also swallowed unrelated server errors — `"Pane 3 not found"`,
-/// `"session not found"`, a wrapped `"file not found"` from anything the stop
-/// path might grow — and classifying one of those as "already stopped" silently
-/// discards a **live** pane. Binding the match to the requested id also means a
-/// not-found reported for some *other* agent can never authorize dropping this
-/// one.
-///
-/// Kept as the ONE place the string is sniffed. A typed protocol error would be
-/// better still, but it does not remove the string match: a newer TUI must keep
-/// understanding an older daemon's message, so the sniff would survive as the
-/// compatibility path while the typed variant moved the wire shape and forced a
-/// `PROTOCOL_VERSION` bump this PRD deliberately does not take. Narrowing the
-/// predicate buys the safety; the wire change would only add surface.
-pub fn is_agent_not_found(err: &crate::daemon_client::ClientError, agent_id: &str) -> bool {
-    match err {
-        crate::daemon_client::ClientError::Server(msg) => msg
-            .trim()
-            .eq_ignore_ascii_case(&format!("Agent {agent_id} not found")),
-        _ => false,
-    }
-}
-
 /// PRD #241 F3b: the per-pane I/O task is streaming from a live attach session.
 const IO_ATTACHED: u8 = 0;
 /// PRD #241 F3b: the attach session ended and the task is inside
@@ -3747,7 +3713,7 @@ enum StopOutcome {
 enum StopClass {
     /// The daemon acknowledged the stop.
     Stopped,
-    /// The daemon reports THIS id does not exist (see [`is_agent_not_found`]).
+    /// The daemon reports THIS id does not exist (see [`crate::daemon_client::is_agent_not_found`]).
     NotFound,
     /// Any other server/transport error.
     Failed(String),
@@ -3819,7 +3785,7 @@ async fn stop_for_close(client: &DaemonClient, id: &str, how: CloseHow) -> Resul
 }
 
 /// PRD #241 F3: classify one bounded `stop_agent` attempt against the id it was
-/// sent for. The id matters — [`is_agent_not_found`] only accepts the daemon's
+/// sent for. The id matters — [`crate::daemon_client::is_agent_not_found`] only accepts the daemon's
 /// agent-scoped not-found for exactly this agent.
 fn classify_stop(
     result: Result<Result<(), crate::daemon_client::ClientError>, tokio::time::error::Elapsed>,
@@ -3827,7 +3793,7 @@ fn classify_stop(
 ) -> StopClass {
     match result {
         Ok(Ok(())) => StopClass::Stopped,
-        Ok(Err(e)) if is_agent_not_found(&e, agent_id) => StopClass::NotFound,
+        Ok(Err(e)) if crate::daemon_client::is_agent_not_found(&e, agent_id) => StopClass::NotFound,
         Ok(Err(ClientError::DaemonRestarted)) => StopClass::Restarted,
         Ok(Err(ClientError::ProtocolMismatch { daemon, local })) => {
             StopClass::OtherProtocol { daemon, local }

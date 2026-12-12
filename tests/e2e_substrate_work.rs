@@ -12,7 +12,11 @@ dot_agent_deck_test_harness::link!();
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
+use dot_agent_deck::daemon_client::{
+    DaemonClient, GatedQuery, RestartDaemonRequest, StartAgentOptions,
+};
+use dot_agent_deck::daemon_protocol::{RestartDaemonReply, RestartSuccessor};
+use dot_agent_deck::daemon_stop::WireStopOutcome;
 use dot_agent_deck::event::AgentType;
 use spec::spec;
 
@@ -383,4 +387,109 @@ fn work_004_the_new_agent_form_says_what_stays_behind() {
     };
     assert!(common::wait_until(LIMIT, || checkout().is_some()));
     assert!(!checkout().unwrap().join("draft-2662.txt").exists());
+}
+
+/// Two shell agents in Substrate, each on a repository of its own and in the
+/// middle of a turn: `work-kept` has an uncommitted file nobody saved yet, and
+/// the checkout of `work-lost` is broken, so its work cannot come back. The
+/// two repositories.
+fn two_agents_mid_turn(rt: &tokio::runtime::Runtime, deck: &common::TuiDeck) -> (PathBuf, PathBuf) {
+    let [fine, broken] = [("work-kept", "draft"), ("work-lost", "broken")].map(|(pane, name)| {
+        let project = project(deck, name);
+        let agent = start(rt, deck, pane, &project, WORKER).expect("starts");
+        let host = host_dir(deck, pane);
+        assert!(common::wait_for_path(
+            &host.join("work").join(name).join("readme.txt"),
+            LIMIT
+        ));
+        let line = match name {
+            "draft" => "echo draft > draft.txt",
+            _ => "mv .git .git-broken",
+        };
+        let line = format!("{line}; touch \"$HOME/mid-turn\"; sleep 600");
+        type_line(rt, deck, &agent, &line);
+        assert!(common::wait_for_path(&host.join("home/mid-turn"), LIMIT));
+        project
+    });
+    assert!(
+        kept(&fine, "work-kept")
+            .iter()
+            .all(|(name, _)| !name.starts_with("wip")),
+        "its file is not saved yet"
+    );
+    (fine, broken)
+}
+
+/// The uncommitted file of `work-kept` is in its repository.
+fn assert_the_draft_is_kept(project: &Path) {
+    let refs = kept(project, "work-kept");
+    let wip = refs.iter().find(|(name, _)| name.starts_with("wip"));
+    let (_, commit) = wip.unwrap_or_else(|| panic!("saved before the stop: {refs:?}"));
+    assert_eq!(
+        git(project, &["show", &format!("{commit}:draft.txt")]),
+        "draft"
+    );
+}
+
+/// Scenario: Two agents in Substrate (the direct host stand-in) are in the middle of a turn, one with a file nobody saved yet and one whose checkout is broken. Stop the daemon over its socket with force, as the desktop app's forced Stop does. The daemon stops, the first agent's file is in its repository, and the answer names the second one, and only it, with the work that was lost.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_stopping_the_daemon_saves_its_agents_work_first() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let rt = runtime();
+    let (fine, _) = two_agents_mid_turn(&rt, &deck);
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    let stopped = rt.block_on(client.stop_daemon(true)).unwrap();
+    let WireStopOutcome::LostWork { lost, .. } = &stopped else {
+        panic!("{stopped:?}");
+    };
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].contains("was lost"), "{lost:?}");
+    assert_the_draft_is_kept(&fine);
+}
+
+/// Scenario: Two agents in Substrate (the direct host stand-in) are in the middle of a turn, one with a file nobody saved yet and one whose checkout is broken. Ask the daemon to restart, and confirm the agents it names. It accepts, the first agent's file is in its repository, and of the agents it stops only the second is said to lose work.
+#[spec("substrate/work/006")]
+#[test]
+fn work_006_restarting_the_daemon_saves_its_agents_work_first() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "all")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let rt = runtime();
+    let (fine, _) = two_agents_mid_turn(&rt, &deck);
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    let restart = |confirm| {
+        let request = RestartDaemonRequest {
+            confirm,
+            expected_version: None,
+            successor: RestartSuccessor::ClientSpawns,
+        };
+        match rt.block_on(client.restart_daemon(request)).unwrap() {
+            GatedQuery::Answered(reply) => reply,
+            other => panic!("{other:?}"),
+        }
+    };
+    let asked = restart(None);
+    let RestartDaemonReply::NeedsConfirmation { at_stake, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    assert!(at_stake.agents.iter().all(|a| a.lost_work.is_none()));
+    let accepted = restart(Some(at_stake));
+    let RestartDaemonReply::Accepted { stopping, .. } = &accepted else {
+        panic!("{accepted:?}");
+    };
+    let losing: Vec<_> = stopping
+        .agents
+        .iter()
+        .filter(|agent| agent.lost_work.is_some())
+        .map(|agent| agent.pane_id.as_deref())
+        .collect();
+    assert_eq!(losing, [Some("work-lost")], "{accepted:?}");
+    assert_the_draft_is_kept(&fine);
 }

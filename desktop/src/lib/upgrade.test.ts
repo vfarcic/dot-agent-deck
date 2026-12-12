@@ -156,6 +156,14 @@ describe("outcomeView (CLAUDE.md rule 21)", () => {
     expect(outcomeView(outcomes[2][1], "this machine", "replace").body.join(" ")).toContain("Press Replace daemon again");
   });
 
+  /** Scenario: a restart stopped two agents, and the last work of one, in Substrate, did not come back. Its line says what was lost; the other's says nothing of it. */
+  it("substrate/work/006: a restart that lost an agent's work says whose and what", () => {
+    const agents = [{ id: "1", label: "coder", lostWork: "its work since 14:02 was lost (it is late)" }, { id: "2", label: "reviewer" }];
+    const view = outcomeView({ outcome: "restarted", fromVersion: "0.44.0", toVersion: "0.45.0", stopped: { agents, roles: [] } }, "build-box", "upgrade");
+    expect(view.list?.[0]).toMatch(/^Agent coder.*; its work since 14:02 was lost \(it is late\)$/);
+    expect(view.list?.[1]).not.toContain("lost");
+  });
+
   it("words the local Upgrade as a restart on this machine that installs nothing", () => {
     const restarted = outcomeView(outcomes[0][1], "Local daemon", "local-upgrade");
     expect(restarted.title).toBe("Daemon upgraded");
