@@ -513,6 +513,78 @@ pub fn within<T>(bound: &Bound, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Audit A22-6, A23-4: how many returns are read into the deck's
+/// repositories at once, daemon-wide ([`IMPORTS`]).
+pub const IMPORTS_AT_ONCE: usize = 2;
+
+/// The slots of [`IMPORTS`].
+pub static IMPORTS: Slots = Slots::new(IMPORTS_AT_ONCE);
+
+/// At most `most` holders at once ([`Slots::take`]).
+pub struct Slots {
+    taken: std::sync::Mutex<usize>,
+    freed: std::sync::Condvar,
+    most: usize,
+}
+
+/// One of [`Slots`], given back when dropped.
+pub struct Slot<'a>(&'a Slots);
+
+impl Slots {
+    pub const fn new(most: usize) -> Self {
+        Self {
+            taken: std::sync::Mutex::new(0),
+            freed: std::sync::Condvar::new(),
+            most,
+        }
+    }
+
+    /// A slot, once one is free. Under a [`Bound`] ([`within`]) the wait
+    /// ends when the owner goes away or the deadline passes, as a git
+    /// command does; it holds no lock while it waits.
+    pub fn take(&self) -> Result<Slot<'_>, String> {
+        use std::sync::atomic::Ordering;
+        let bound = BOUND.with(|b| b.borrow().clone());
+        let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if bound
+                .as_ref()
+                .is_some_and(|b| b.stop.load(Ordering::SeqCst))
+            {
+                return Err(STOPPED.into());
+            }
+            if *taken < self.most {
+                *taken += 1;
+                return Ok(Slot(self));
+            }
+            let left = bound
+                .as_ref()
+                .map(|b| b.until.saturating_duration_since(std::time::Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Err(
+                    "other agents' work was being read back for all the time this \
+                            return had"
+                        .into(),
+                );
+            }
+            let tick = left.map_or(STOP_TICK, |left| left.min(STOP_TICK));
+            taken = self
+                .freed
+                .wait_timeout(taken, tick)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut taken = self.0.taken.lock().unwrap_or_else(|e| e.into_inner());
+        *taken = taken.saturating_sub(1);
+        self.0.freed.notify_one();
+    }
+}
+
 /// How one git command ended.
 pub(super) enum Ran {
     Done {
@@ -1166,5 +1238,65 @@ mod tests {
         let why = ran.err().expect("it ran out of time");
         assert!(why.contains("took longer"), "{why}");
         assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    }
+
+    /// Scenario: Two returns are being read into the deck's repositories, the most at once. A third waits for a slot: it gives up when its pane closes, or when its time runs out, each saying why, and gets one as soon as another return ends.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_returns_read_in_at_once_are_limited_and_a_waiting_one_ends_with_its_pane() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let slots = Slots::new(2);
+        let first = slots.take().unwrap();
+        let _second = slots.take().unwrap();
+        let soon = |stop: &Arc<AtomicBool>, secs| Bound {
+            stop: Arc::clone(stop),
+            until: Instant::now() + Duration::from_secs(secs),
+        };
+
+        let asked = Instant::now();
+        let late = within(&soon(&Arc::default(), 1), || slots.take().map(drop)).unwrap_err();
+        assert!(late.contains("all the time this return had"), "{late}");
+        assert!(
+            asked.elapsed() >= Duration::from_millis(900),
+            "{:?}",
+            asked.elapsed()
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let asked = Instant::now();
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::SeqCst);
+            });
+            within(&soon(&stop, 60), || slots.take().map(drop)).unwrap_err()
+        });
+        assert_eq!(stopped, STOPPED);
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
+
+        let asked = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(first);
+            });
+            within(&soon(&Arc::default(), 60), || slots.take()).expect("a slot once one ends");
+        });
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
     }
 }

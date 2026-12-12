@@ -82,6 +82,21 @@ const PIECES: usize = 8;
 /// agent that is awake.
 const JUST_KEPT: Duration = Duration::from_secs(10);
 
+/// How recently the return a sleep asked for must have begun for a sleep
+/// decided afterwards to take it ([`WorkState::before_sleep`]): twice the
+/// sleep monitor's time between looks, so the look after the one that asked
+/// finds it fresh.
+const BEFORE_SLEEP_FRESH: Duration = Duration::from_secs(30);
+
+const _: () = assert!(
+    BEFORE_SLEEP_FRESH.as_secs() >= 2 * crate::substrate::sleep_monitor::SLEEP_TICK.as_secs()
+);
+
+/// Review R24-3: the longest one return may take to arrive, from asking the
+/// host to the end of its bundle. git's own time to read it into the
+/// repository ([`saved_work::IMPORT_LIMIT`]) starts once it has arrived.
+const RECEIVE_LIMIT: Duration = Duration::from_secs(15 * 60);
+
 /// The longest first line of an answer.
 const MAX_LINE: usize = 1 << 20;
 
@@ -105,6 +120,9 @@ pub(super) struct WorkState {
     asked: Notify,
     /// How many asks are answered; closed once nobody answers any more.
     answered: watch::Sender<u64>,
+    /// How long a return may take to arrive, and then to be read into the
+    /// repository: [`RECEIVE_LIMIT`] and [`saved_work::IMPORT_LIMIT`].
+    limits: (Duration, Duration),
 }
 
 #[derive(Default)]
@@ -134,13 +152,34 @@ struct Inner {
     saved_mark: u64,
     kept_at: Option<Instant>,
     /// The link's activity count when the newest return that ended began,
-    /// whatever it came to: a sleep decided at that count needs no other.
+    /// and when it began, whatever it came to.
     tried_mark: Option<u64>,
+    tried_at: Option<Instant>,
+    /// The return asked for the sleep the link decides next
+    /// ([`WorkState::before_sleep`]).
+    sleep_ticket: Option<u64>,
     /// The newest return failed, after the one that kept `saved_at`.
     failed_since: bool,
     /// Why the latest return failed, or did not bring everything; `None` once
     /// one does.
     error: Option<String>,
+}
+
+/// Whether a sleep may be taken, as far as the agent's work goes
+/// ([`WorkState::before_sleep`]).
+pub(super) enum BeforeSleep {
+    /// A return asked for the sleep runs: not yet.
+    Saving,
+    /// It may, and whether that return kept all of the agent's work.
+    Ready { kept: bool },
+}
+
+/// Why a save did not keep everything, and whether the return it asked for
+/// ended (audit A24-3): one that did not shows nothing of the commits made
+/// since the last save of everything.
+pub(super) struct Unsaved {
+    why: String,
+    answered: bool,
 }
 
 /// What a return that did not fail kept.
@@ -274,6 +313,16 @@ pub struct WorkView {
     pub repo: std::path::PathBuf,
 }
 
+/// `limit` as a person reads it: whole minutes from two on, else seconds.
+fn spoken(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    if secs >= 120 && secs.is_multiple_of(60) {
+        format!("{} minutes", secs / 60)
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
 /// What a wait that ran out says.
 fn late(limit: Duration) -> String {
     format!("it did not come back within {} seconds", limit.as_secs())
@@ -297,7 +346,15 @@ impl WorkState {
             arriving: Mutex::default(),
             asked: Notify::new(),
             answered: watch::channel(0).0,
+            limits: (RECEIVE_LIMIT, saved_work::IMPORT_LIMIT),
         }
+    }
+
+    /// [`Self::new`], with a return's time to arrive and to be read in.
+    #[cfg(test)]
+    pub(super) fn with_limits(mut self, receive: Duration, import: Duration) -> Self {
+        self.limits = (receive, import);
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -363,20 +420,51 @@ impl WorkState {
         inner.error.is_none() && inner.saved_at.is_some() && inner.saved_mark == mark
     }
 
-    /// Whether the agent should be asked for its work before it is put to
-    /// sleep at activity count `mark`: it started, and no return that began
-    /// at that count ended. Its work is then known kept or not while it
-    /// sleeps, which cannot change it ([`Core::admit_save`]).
-    pub(super) fn save_before_sleep(&self, mark: u64) -> bool {
-        let inner = self.lock();
-        inner.started && !inner.closed && inner.tried_mark != Some(mark)
+    /// Whether a sleep decided at activity count `mark` may be taken
+    /// (audit A24-1, review R24-1). Each sleep asks for a return of its own,
+    /// which begins after it is decided, and is refused while that runs;
+    /// the next sleep decided at the same count takes it, when it began
+    /// less than [`BEFORE_SLEEP_FRESH`] ago. A return asked for anything else
+    /// does not count, however recent: a program the agent runs can write
+    /// files after it without the count moving. An agent that never started
+    /// has nothing to save.
+    pub(super) fn before_sleep(&self, mark: u64) -> BeforeSleep {
+        {
+            let mut inner = self.lock();
+            if !inner.started || inner.closed {
+                return BeforeSleep::Ready { kept: false };
+            }
+            if let Some(ticket) = inner.sleep_ticket {
+                if inner.done < ticket {
+                    return BeforeSleep::Saving;
+                }
+                let fresh = inner.tried_mark == Some(mark)
+                    && inner
+                        .tried_at
+                        .is_some_and(|at| at.elapsed() < BEFORE_SLEEP_FRESH);
+                if fresh {
+                    inner.sleep_ticket = None;
+                    let kept = inner.error.is_none()
+                        && inner.saved_at.is_some()
+                        && inner.saved_mark == mark;
+                    return BeforeSleep::Ready { kept };
+                }
+            }
+            if inner.asked <= inner.taken {
+                inner.asked = inner.taken + 1;
+            }
+            inner.sleep_ticket = Some(inner.asked);
+        }
+        self.asked.notify_one();
+        BeforeSleep::Saving
     }
 
-    /// What one return may take, and until when, for this pane.
-    fn bound(&self) -> crate::substrate::work::Bound {
+    /// What a return's step may take, `limit`, and until when, for this
+    /// pane: it stops when the pane closes.
+    fn bound(&self, limit: Duration) -> crate::substrate::work::Bound {
         crate::substrate::work::Bound {
             stop: Arc::clone(&self.stop),
-            until: std::time::Instant::now() + saved_work::IMPORT_LIMIT,
+            until: std::time::Instant::now() + limit,
         }
     }
 
@@ -390,9 +478,16 @@ impl WorkState {
         lately && self.all_kept(mark)
     }
 
-    /// What the return numbered `ticket`, asked for at `at` and activity
-    /// count `mark`, came to.
-    fn finished(&self, ticket: u64, at: u64, mark: u64, kept: Result<Kept, String>) {
+    /// What the return numbered `ticket`, asked for at `at` (`began` on this
+    /// machine's clock) and activity count `mark`, came to.
+    fn finished(
+        &self,
+        ticket: u64,
+        at: u64,
+        began: Instant,
+        mark: u64,
+        kept: Result<Kept, String>,
+    ) {
         {
             let mut inner = self.lock();
             match kept {
@@ -413,6 +508,7 @@ impl WorkState {
                 }
             }
             inner.tried_mark = Some(mark);
+            inner.tried_at = Some(began);
             inner.done = ticket;
         }
         *self.lock_arriving() = None;
@@ -458,14 +554,14 @@ impl WorkState {
     }
 
     /// What stopping the agent loses when its work could not be brought back
-    /// because of `why`.
-    pub(super) fn lost(&self, why: &str) -> String {
+    /// because of `why`; `answered`: the return the save asked for ended.
+    pub(super) fn lost(&self, why: &str, answered: bool) -> String {
         let inner = self.lock();
         match inner.saved_at {
-            // Review R23-1: what a later failed return did not bring is the
-            // commits since as well.
-            Some(at) if inner.commits_only && inner.failed_since => format!(
-                "the agent's commits up to {} are saved, without its uncommitted changes; its \
+            // Review R23-1, audit A24-3: a later return that failed, or that
+            // did not end in time, shows nothing of the commits since.
+            Some(at) if inner.commits_only && (inner.failed_since || !answered) => format!(
+                "the agent's commits up to {} are saved, without its uncommitted changes; any \
                  commits since then and its uncommitted changes are not ({why}): stopping it now \
                  loses them",
                 clock(at)
@@ -487,11 +583,11 @@ impl WorkState {
     }
 
     /// [`Self::lost`] of an agent that is stopped whatever it loses.
-    pub(super) fn lost_for_good(&self, why: &str) -> String {
+    pub(super) fn lost_for_good(&self, why: &str, answered: bool) -> String {
         let inner = self.lock();
         match inner.saved_at {
-            Some(at) if inner.commits_only && inner.failed_since => format!(
-                "its commits since {at} and its uncommitted changes were lost ({why}); its commits \
+            Some(at) if inner.commits_only && (inner.failed_since || !answered) => format!(
+                "any commits since {at} and its uncommitted changes were lost ({why}); its commits \
                  up to {at} are saved",
                 at = clock(at)
             ),
@@ -552,17 +648,38 @@ impl RemoteLaunch {
     /// sleeping agent is woken for it, unless its work was all kept when it
     /// went to sleep, which nothing can change while it sleeps.
     pub async fn save_work(&self, limit: Duration) -> Result<(), String> {
-        self.save(limit, false).await
+        self.save(limit, false).await.map_err(|unsaved| unsaved.why)
+    }
+
+    /// [`Self::save_work`], and when the work was not all kept, why and
+    /// what stopping the agent now would lose (`None` when its sandbox is
+    /// gone already).
+    pub async fn save_work_or_say_lost(
+        &self,
+        limit: Duration,
+    ) -> Result<(), (String, Option<String>)> {
+        let unsaved = self.save(limit, false).await.err();
+        match unsaved {
+            None => Ok(()),
+            Some(Unsaved { why, answered }) => {
+                let lost = self.lost(&why, answered);
+                Err((why, lost))
+            }
+        }
     }
 
     /// [`Self::save_work`] before the agent is stopped: a return that ended
     /// just now, with nothing done since, is the one the stop needs
     /// ([`JUST_KEPT`]).
     pub async fn save_work_to_stop(&self, limit: Duration) -> Result<(), String> {
-        self.save(limit, true).await
+        self.save(limit, true).await.map_err(|unsaved| unsaved.why)
     }
 
-    async fn save(&self, limit: Duration, to_stop: bool) -> Result<(), String> {
+    async fn save(&self, limit: Duration, to_stop: bool) -> Result<(), Unsaved> {
+        let gone = || Unsaved {
+            why: "the agent's sandbox is gone".into(),
+            answered: false,
+        };
         let Some(work) = &self.work else {
             return Ok(());
         };
@@ -570,7 +687,7 @@ impl RemoteLaunch {
             return Ok(());
         }
         let Some(session) = self.live_session() else {
-            return Err("the agent's sandbox is gone".into());
+            return Err(gone());
         };
         let core = Arc::clone(&session.core);
         // Not for a wake, which may be what keeps the session.
@@ -582,10 +699,15 @@ impl RemoteLaunch {
             let mut woken = false;
             loop {
                 if work.lock().closed {
-                    return Err("the agent's sandbox is gone".into());
+                    return Err(gone());
                 }
                 match core.admit_save(work) {
-                    Admitted::Asked(ticket) => return work.answer(ticket).await,
+                    Admitted::Asked(ticket) => {
+                        return work.answer(ticket).await.map_err(|why| Unsaved {
+                            answered: work.lock().done >= ticket,
+                            why,
+                        });
+                    }
                     Admitted::Kept => return Ok(()),
                     // Audit A23-3: falling asleep counts, so the wake comes
                     // once the suspend is done.
@@ -600,7 +722,12 @@ impl RemoteLaunch {
         };
         tokio::time::timeout(limit, saved)
             .await
-            .unwrap_or_else(|_| Err(late(limit)))
+            .unwrap_or_else(|_| {
+                Err(Unsaved {
+                    why: late(limit),
+                    answered: false,
+                })
+            })
     }
 }
 
@@ -609,8 +736,8 @@ impl RemoteLaunch {
     /// [`STOP_LIMIT`] to come back; `None` when that is nothing: it came
     /// back, the agent has no project, or its sandbox is gone already.
     pub async fn unsaved_work(&self) -> Option<String> {
-        let why = self.save_work_to_stop(STOP_LIMIT).await.err()?;
-        self.lost(&why)
+        let Unsaved { why, answered } = self.save(STOP_LIMIT, true).await.err()?;
+        self.lost(&why, answered)
     }
 
     /// The last save before the deck itself stops: what is lost, once the
@@ -622,19 +749,19 @@ impl RemoteLaunch {
     pub async fn lost_with_the_deck(&self, limit: Duration) -> Option<String> {
         let work = self.work.as_ref()?;
         self.live_session()?;
-        let why = self.save_work(limit).await.err()?;
+        let Unsaved { why, answered } = self.save(limit, false).await.err()?;
         let gone = work.lock().closed || self.live_session().is_none();
-        (!gone).then(|| work.lost_for_good(&why))
+        (!gone).then(|| work.lost_for_good(&why, answered))
     }
 
     /// What stopping the agent loses when its work could not be brought back
     /// because of `why`; `None` when its sandbox is gone already.
-    pub fn lost(&self, why: &str) -> Option<String> {
+    fn lost(&self, why: &str, answered: bool) -> Option<String> {
         let work = self.work.as_ref()?;
         if work.lock().closed || self.live_session().is_none() {
             return None;
         }
-        Some(work.lost(why))
+        Some(work.lost(why, answered))
     }
 }
 
@@ -642,11 +769,11 @@ impl RemoteLaunch {
 pub(super) enum Admitted {
     /// It was asked: the number to wait for.
     Asked(u64),
-    /// The agent sleeps with all of its work kept.
+    /// The agent is surely asleep with all of its work kept.
     Kept,
     /// The agent sleeps, or is falling asleep, without it: wake it.
     Asleep,
-    /// The link is not up: wait for it.
+    /// The link is not up, or a wake or a suspend is under way: wait.
     Away,
 }
 
@@ -654,18 +781,33 @@ impl Core {
     /// Audit A23-3: ask for the agent's work if its host is awake and
     /// connected, decided under the sleep lock a suspend is decided under,
     /// so a suspend either began first (and the agent is woken) or sees the
-    /// return in flight (and does not begin).
+    /// return in flight (and does not begin). Review R24-2, audit A24-2: the
+    /// return before a sleep vouches for the work only while the host is
+    /// surely suspended, with no wake asked.
     pub(super) fn admit_save(&self, work: &WorkState) -> Admitted {
+        use super::SleepPhase;
         let sleep = self.lock_sleep();
+        let kept = sleep.work_kept && !sleep.wake_asked;
         match sleep.phase {
-            super::SleepPhase::Awake if self.link_state() == LinkState::Connected => {
+            SleepPhase::Awake if self.link_state() == LinkState::Connected => {
                 Admitted::Asked(work.ask())
             }
-            super::SleepPhase::Awake => Admitted::Away,
+            SleepPhase::Awake => Admitted::Away,
             // The pump is ending for the sleep: a wake cancels it.
-            super::SleepPhase::Asked => Admitted::Asleep,
-            _ if sleep.work_kept => Admitted::Kept,
-            _ => Admitted::Asleep,
+            SleepPhase::Asked => Admitted::Asleep,
+            // A suspend whose outcome is unknown may have left it running.
+            SleepPhase::Asleep | SleepPhase::WakeFailed(_)
+                if kept && sleep.reconcile_at.is_none() =>
+            {
+                Admitted::Kept
+            }
+            // It runs again before the wake ends: asked once it is connected.
+            SleepPhase::Waking => Admitted::Away,
+            // Kept once the suspend is done, woken if it fails.
+            SleepPhase::Suspending if kept => Admitted::Away,
+            SleepPhase::Suspending | SleepPhase::Asleep | SleepPhase::WakeFailed(_) => {
+                Admitted::Asleep
+            }
         }
     }
 
@@ -706,12 +848,12 @@ impl Core {
                 inner.taken = inner.asked;
                 inner.taken
             };
-            let (at, mark) = (unix_now(), self.activity_mark());
+            let (at, began, mark) = (unix_now(), Instant::now(), self.activity_mark());
             let kept = self.bring_back(&work).await;
             if let Err(why) | Ok(Kept::CommitsOnly(why)) = &kept {
                 tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent's work did not come back");
             }
-            work.finished(ticket, at, mark, kept);
+            work.finished(ticket, at, began, mark, kept);
             self.poke_watcher();
         }
     }
@@ -727,30 +869,29 @@ impl Core {
             (inner.pane.clone(), inner.prefix.clone())
         };
         let seed = work.plan.spec.commit.clone();
-        let bound = work.bound();
-        let reading = bound.clone();
-        let (prefix, have, max) = off_the_executor(move || {
-            crate::substrate::work::within(&reading, || {
-                let prefix = match had {
-                    Some(prefix) => prefix,
-                    None => saved_work::prefix_for(&repo, &pane)?,
-                };
-                let mut have: Vec<String> = saved_work::list(&repo, &prefix)?
-                    .into_iter()
-                    .map(|saved| saved.commit)
-                    .collect();
-                have.push(seed);
-                have.sort();
-                have.dedup();
-                let settings = crate::substrate::settings::load_from(
-                    &crate::substrate::settings::settings_path(),
-                )
-                .unwrap_or_default();
-                Ok((prefix, have, settings.max_bundle()))
-            })
+        // Review R24-3, audit A24-4: what the return needs before it asks,
+        // and the answer, have a time of their own; git's time to read it in
+        // starts once it has arrived. Both end when the pane closes.
+        let (receive_limit, import_limit) = work.limits;
+        let receiving = work.bound(receive_limit);
+        let until = receiving.until;
+        let (prefix, mut have, scratch) =
+            off_the_executor(move || saved_work::prepare(&repo, &pane, had, &receiving)).await?;
+        have.push(seed);
+        have.sort();
+        have.dedup();
+        let max = off_the_executor(|| {
+            Ok(
+                crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
+                    .unwrap_or_default()
+                    .max_bundle(),
+            )
         })
         .await?;
-        let (returned, bundle) = self.receive(work, have.clone(), max).await?;
+        let (returned, bundle) = self
+            .receive(work, have.clone(), max, scratch, until)
+            .await?;
+        let bound = work.bound(import_limit);
         if let Some(why) = returned.error {
             return Err(why);
         }
@@ -785,12 +926,14 @@ impl Core {
         })
     }
 
-    /// Ask the host and take its answer.
+    /// Ask the host and take its answer into `bundle`, by `until`.
     async fn receive(
         self: &Arc<Self>,
         work: &Arc<WorkState>,
         have: Vec<String>,
         max: u64,
+        mut bundle: tempfile::NamedTempFile,
+        until: Instant,
     ) -> Result<(Returned, tempfile::NamedTempFile), String> {
         /// The answer nobody waits for any more is forgotten, and the host
         /// told, however the wait for it ends.
@@ -803,8 +946,6 @@ impl Core {
                 }
             }
         }
-        let repo = work.plan.repo.clone();
-        let mut bundle = off_the_executor(move || saved_work::scratch_file(&repo)).await?;
         let (to, mut pieces) = mpsc::channel(PIECES);
         *work.lock_arriving() = Some(Answer {
             req: 0,
@@ -860,6 +1001,12 @@ impl Core {
                 },
                 () = tokio::time::sleep(LIMIT_TICK) => {
                     let now = Instant::now();
+                    if now >= until {
+                        return Err(format!(
+                            "the agent's sandbox did not send it within {}",
+                            spoken(work.limits.0)
+                        ));
+                    }
                     let Some((open, began)) = work
                         .lock_arriving()
                         .as_ref()

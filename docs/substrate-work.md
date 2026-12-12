@@ -23,7 +23,7 @@ If the checkout fails, the agent does not start, and its pane shows git's reason
 
 ### The size limit
 
-The commits sent with a start, and the work that comes back in one save, can each take up to 256 MiB. A start past that is refused. When the agent's uncommitted changes do not fit, its commits are saved without them, and the card says so; when its commits alone do not fit, the card says the work is not saved. A save of more than a million git objects is refused as well, and so is one that git takes more than five minutes to read into your repository; the card says which. Push the commits, or raise the size limit with the `checkout.max_bundle` setting:
+The commits sent with a start, and the work that comes back in one save, can each take up to 256 MiB. A start past that is refused. When the agent's uncommitted changes do not fit, its commits are saved without them, and the card says so; when its commits alone do not fit, the card says the work is not saved. A save of more than a million git objects is refused as well, and so is one that does not arrive from the sandbox within 15 minutes, or that git takes more than five minutes to read into your repository once it has arrived; the card says which. Push the commits, or raise the size limit with the `checkout.max_bundle` setting:
 
 ```bash
 dot-agent-deck substrate set checkout.max_bundle 512Mi
@@ -32,6 +32,8 @@ dot-agent-deck substrate set checkout.max_bundle 512Mi
 ## Where the agent's work goes
 
 The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, before the agent goes to sleep, and when the agent exits or you stop it. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
+
+The save before a sleep has what the agent wrote up to about half a minute before it went to sleep. A file that a program the agent runs writes after that, without printing anything, is saved once the agent wakes, and is lost if the agent is stopped while it sleeps.
 
 Your branches, your files and your index do not change. The work is kept under names of its own:
 
@@ -63,7 +65,9 @@ The agent can also push and open a pull request itself from its sandbox, when th
 
 ### Deleting saved work
 
-The deck keeps saved work when the agent stops, crashes or is closed. It removes two names by itself: `wip`, once the agent has committed or dropped those changes, and `replaced/<commit>`. That one holds the last commit of a branch whose name the agent gave to another branch, such as `a` once it has `a/b`, which git cannot keep beside it; it goes once a saved branch includes that commit. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
+The deck keeps saved work when the agent stops, crashes or is closed. It removes two names by itself: `wip`, once the agent has committed or dropped those changes, and `replaced/<commit>`. That one holds the last commit of a branch whose name the agent gave to another branch, such as `a` once it has `a/b`, which git cannot keep beside it. The deck removes it in the same save when one of the branches that save brings back includes that commit; otherwise it stays until you delete it. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before.
+
+Each save has the limits above, but nothing limits how much your repository grows over many saves, and a save that fails can leave objects behind that no name holds. Delete the saved work you no longer need, as below, and `git gc` then removes what no name holds any more, once it is older than two weeks (`git gc --prune=now` removes it at once). A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
 
 ```bash
 git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pane>/ | git update-ref --stdin

@@ -1050,10 +1050,13 @@ struct SleepState {
     asked_epoch: Option<u64>,
     /// A wake arrived while the host was falling asleep or asleep.
     wake_asked: bool,
-    /// PRD #2662 M5b (audit A23-1, review R23-3): the agent's work was all
-    /// kept when its suspend began, at the activity count the sleep was
-    /// decided at. Nothing changes it while the agent sleeps, so a save
-    /// meanwhile needs no wake ([`work::Admitted::Kept`]).
+    /// PRD #2662 M5b (audit A23-1, A24-1, review R23-3, R24-1): the return
+    /// asked for this sleep kept all of the agent's work, at the activity
+    /// count the sleep was decided at ([`work::WorkState::before_sleep`]).
+    /// A suspended host does not change its checkout, so a save while the
+    /// agent is surely asleep needs no wake ([`work::Admitted::Kept`]). A
+    /// wake, a suspend whose outcome is unknown and a failed suspend clear it
+    /// (review R24-2).
     work_kept: bool,
     /// Before this, a [`WakeTrigger::Delivery`] does not retry a failed wake.
     retry_at: Option<std::time::Instant>,
@@ -1649,19 +1652,19 @@ impl Core {
             if self.activity_mark() != mark {
                 return false;
             }
-            // PRD #2662 M5b (review R23-3): the agent's work is asked for
-            // first, so whether it is all kept is known while it sleeps; the
-            // sleep is decided again once that return ended.
-            if let Some(work) = &self.work
-                && work.save_before_sleep(mark)
-            {
-                drop(sleep);
-                work.ask();
-                return false;
-            }
+            // PRD #2662 M5b (review R23-3, R24-1, audit A24-1): the agent's
+            // work is asked for first, by this sleep, so whether it is all
+            // kept is known while it sleeps; the sleep is decided again once
+            // that return ended.
+            let kept = match self.work.as_ref().map(|work| work.before_sleep(mark)) {
+                Some(work::BeforeSleep::Saving) => return false,
+                Some(work::BeforeSleep::Ready { kept }) => kept,
+                None => false,
+            };
             sleep.phase = SleepPhase::Asked;
             sleep.asked_epoch = Some(mark);
             sleep.wake_asked = false;
+            sleep.work_kept = kept;
         }
         self.sleep_asked.notify_one();
         true
@@ -1701,6 +1704,7 @@ impl Core {
             SleepPhase::Asked => {
                 sleep.phase = SleepPhase::Awake;
                 sleep.asked_epoch = None;
+                sleep.work_kept = false;
             }
             SleepPhase::Suspending => {
                 // Qodo finding 4884343857: told, so the question that follows
@@ -1827,10 +1831,13 @@ impl Core {
             match self.sleeper.clone() {
                 Some(sleeper) if quiet && sleep.phase == SleepPhase::Asked => {
                     sleep.phase = SleepPhase::Suspending;
-                    sleep.work_kept = self
-                        .work
-                        .as_ref()
-                        .is_some_and(|work| work.all_kept(self.activity_mark()));
+                    // The return this sleep asked for, and no later one that
+                    // failed.
+                    sleep.work_kept = sleep.work_kept
+                        && self
+                            .work
+                            .as_ref()
+                            .is_some_and(|work| work.all_kept(self.activity_mark()));
                     sleeper
                 }
                 _ => {
@@ -1839,6 +1846,7 @@ impl Core {
                     sleep.phase = SleepPhase::Awake;
                     sleep.asked_epoch = None;
                     sleep.wake_asked = false;
+                    sleep.work_kept = false;
                     sleep.delivery_pending = false;
                     return Slept::Awake;
                 }
@@ -1878,11 +1886,14 @@ impl Core {
                     let mut sleep = self.lock_sleep();
                     sleep.reconcile_at = Some(std::time::Instant::now() + sleep.reconcile_wait);
                     sleep.reconcile_wait = (sleep.reconcile_wait * 2).min(RECONCILE_RETRY_MAX);
+                    // Review R24-2: it may still be running, and writing.
+                    sleep.work_kept = false;
                 }
                 AfterFailedSuspend::Awake => {
                     tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent host could not be put to sleep; it stays awake");
                     let mut sleep = self.lock_sleep();
                     sleep.phase = SleepPhase::Awake;
+                    sleep.work_kept = false;
                     sleep.asked_epoch = None;
                     sleep.wake_asked = false;
                     sleep.delivery_pending = false;
@@ -1908,6 +1919,9 @@ impl Core {
                     if sleep.wake_asked {
                         sleep.wake_asked = false;
                         sleep.phase = SleepPhase::Waking;
+                        // Review R24-2: the host runs again before the resume
+                        // returns.
+                        sleep.work_kept = false;
                         break;
                     }
                     // Qodo finding 2: mail that asked for a wake which

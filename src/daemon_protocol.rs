@@ -8739,6 +8739,23 @@ pub(crate) async fn save_work_before_exit(
     }
 }
 
+/// PRD #2662 M5b (review R23-5, R24-5): `save`, the agents' last save before
+/// a stop, unless `restart` already committed, which refuses the stop anyway:
+/// then `None`, and nothing is saved.
+async fn save_unless_restarting<F, Fut>(
+    restart: &crate::daemon_restart::RestartControl,
+    save: F,
+) -> Option<std::collections::HashMap<String, String>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = std::collections::HashMap<String, String>>,
+{
+    if restart.restart_committed() {
+        return None;
+    }
+    Some(save().await)
+}
+
 /// PRD #2662 M5b: [`AttachRequest::FetchAgentWork`]'s handling.
 async fn fetch_agent_work(registry: &AgentPtyRegistry, id: &str, fetch: bool) -> AttachResponse {
     #[cfg(unix)]
@@ -8753,12 +8770,14 @@ async fn fetch_agent_work(registry: &AgentPtyRegistry, id: &str, fetch: bool) ->
         }
         // A return that is late goes on, and its error says it is late.
         let limit = crate::agent_link::remote_pty::STOP_LIMIT;
-        let failed = if fetch {
-            launch.save_work(limit).await.err()
+        let (failed, lost) = if fetch {
+            match launch.save_work_or_say_lost(limit).await {
+                Ok(()) => (None, None),
+                Err((why, lost)) => (Some(why), lost),
+            }
         } else {
-            None
+            (None, None)
         };
-        let lost = failed.as_deref().and_then(|why| launch.lost(why));
         let work = launch.work().unwrap_or_default();
         AttachResponse {
             agent_work: Some(AgentWork {
@@ -9724,10 +9743,12 @@ async fn handle_connection(
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
-            // PRD #2662 M5b (review R23-5): a restart already committed
-            // refuses this stop below anyway; refused first, so the agents'
-            // last save is not spent on it.
-            if restart.restart_committed() {
+            // PRD #2662 M5b: what the agents in Substrate did goes to their
+            // projects before their sandboxes go. Before the stop is claimed,
+            // so a restart that commits meanwhile still wins.
+            let Some(lost) =
+                save_unless_restarting(&restart, || save_work_before_exit(&registry)).await
+            else {
                 warn!("StopDaemon refused: the daemon already committed to a restart");
                 let resp = AttachResponse::err(
                     crate::daemon_restart::STOP_REFUSED_RESTART_COMMITTED.to_string(),
@@ -9735,11 +9756,7 @@ async fn handle_connection(
                 drop(admission);
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
-            }
-            // PRD #2662 M5b: what the agents in Substrate did goes to their
-            // projects before their sandboxes go. Before the stop is claimed,
-            // so a restart that commits meanwhile still wins.
-            let lost = save_work_before_exit(&registry).await;
+            };
             let mut accepted = AttachResponse::ok();
             if !lost.is_empty() {
                 let mut named: Vec<String> = registry
@@ -22065,6 +22082,38 @@ mod tests {
         stall.extend_from_slice(&1024u32.to_be_bytes());
         stall.extend_from_slice(b"{\"op\":");
         a_stalled_follow_on_releases_its_slot(&stall).await;
+    }
+
+    /// Scenario: The daemon is asked to stop after it already committed to a restart. It refuses without spending its agents' last save on a stop it would refuse anyway; asked before any restart commits, it saves first.
+    #[tokio::test]
+    async fn stop_daemon_refuses_a_committed_restart_before_it_saves_the_agents_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let control = crate::daemon_restart::RestartControl::default();
+        let saves = AtomicUsize::new(0);
+        let save = || async {
+            saves.fetch_add(1, Ordering::SeqCst);
+            std::collections::HashMap::new()
+        };
+        assert!(
+            super::save_unless_restarting(&control, save)
+                .await
+                .is_some()
+        );
+        assert_eq!(saves.load(Ordering::SeqCst), 1, "a stop saves first");
+
+        assert!(control.mark_accepted(Some(std::path::PathBuf::from("/x/dot-agent-deck"))));
+        let _ = control.take_successor_plan();
+        assert!(control.restart_committed());
+        assert!(
+            super::save_unless_restarting(&control, save)
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            saves.load(Ordering::SeqCst),
+            1,
+            "no save for a refused stop"
+        );
     }
 }
 

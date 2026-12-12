@@ -103,6 +103,31 @@ pub fn list(repo: &Path, prefix: &str) -> Result<Vec<SavedRef>, String> {
         .collect())
 }
 
+/// What a return needs before it asks the agent's host (audit A24-4): where
+/// the agent's work is kept (`had`, or a name of its own for `pane`), the
+/// commits kept there, and a file for the answer ([`scratch_file`]). Every
+/// git command of it runs under `bound`, so it ends with the pane and by the
+/// bound's deadline.
+pub fn prepare(
+    repo: &Path,
+    pane: &str,
+    had: Option<String>,
+    bound: &super::work::Bound,
+) -> Result<(String, Vec<String>, tempfile::NamedTempFile), String> {
+    super::work::within(bound, || {
+        let prefix = match had {
+            Some(prefix) => prefix,
+            None => prefix_for(repo, pane)?,
+        };
+        let have = list(repo, &prefix)?
+            .into_iter()
+            .map(|saved| saved.commit)
+            .collect();
+        let scratch = scratch_file(repo)?;
+        Ok((prefix, have, scratch))
+    })
+}
+
 /// What a file of [`scratch_file`] is named.
 const SCRATCH: &str = "dot-agent-deck-return-";
 
@@ -257,8 +282,22 @@ fn is_commit(value: &str) -> bool {
 pub const MAX_OBJECTS: u32 = 1_000_000;
 
 /// The longest one return may take to be read into the repository, all of
-/// its git commands together.
+/// its git commands together, from when it has arrived (review R24-3).
 pub const IMPORT_LIMIT: Duration = Duration::from_secs(300);
+
+/// Audit A22-6, A23-4: what git may keep in memory while it reads a return
+/// in, set on each of those commands. One thread resolves the deltas, with a
+/// 16 MiB cache of their bases, and a blob over 32 MiB that is not a delta is
+/// streamed rather than read whole. Measured in `docs/develop/agent-link.md`;
+/// a single delta that expands into a large object is not bounded by these.
+pub const IMPORT_MEMORY: [&str; 6] = [
+    "-c",
+    "pack.threads=1",
+    "-c",
+    "core.deltaBaseCacheLimit=16m",
+    "-c",
+    "core.bigFileThreshold=32m",
+];
 
 /// What one return may bring into the repository.
 #[derive(Debug, Clone, Copy)]
@@ -279,6 +318,9 @@ pub fn keep_within(
     have: &[String],
     limits: Limits,
 ) -> Result<Vec<SavedRef>, String> {
+    // Audit A22-6, A23-4: a few at once, daemon-wide; the wait ends with the
+    // pane and by the deadline of the bound this runs under.
+    let _slot = super::work::IMPORTS.take()?;
     keep_in(repo, prefix, returned, bundle, have, limits)
 }
 
@@ -380,7 +422,8 @@ fn take(
     // Reads nothing new from the bundle: it answers whether all its commits
     // build on is here. Hooks are off, as in every git command of the deck's
     // (`crate::git_env`), and each name is one `keep` checked.
-    let mut args = vec![
+    let mut args = IMPORT_MEMORY.to_vec();
+    args.extend([
         "-c",
         "fetch.fsckObjects=true",
         "-c",
@@ -395,7 +438,7 @@ fn take(
         "--no-recurse-submodules",
         "--no-auto-maintenance",
         &path,
-    ];
+    ]);
     args.extend(held.iter().map(String::as_str));
     done(repo, &args, std::process::Stdio::null(), FETCH_LIMIT)?;
     Ok(held)
@@ -439,13 +482,14 @@ fn check_objects(repo: &Path, bundle: &Path, limits: Limits) -> Result<(), Strin
     }
     file.seek(std::io::SeekFrom::Start(pack)).map_err(failed)?;
     let most = format!("--max-input-size={}", limits.bytes);
-    let mut args = vec![
+    let mut args = IMPORT_MEMORY.to_vec();
+    args.extend([
         "index-pack",
         "--stdin",
         "--fix-thin",
         // Old commits of real projects have these, and they harm nothing.
         "--strict=zeroPaddedFilemode=ignore,badTimezone=ignore,missingSpaceBeforeDate=ignore",
-    ];
+    ]);
     if limits.bytes < u64::MAX {
         args.push(&most);
     }
@@ -677,5 +721,61 @@ mod tests {
         refs.update(&format!("{prefix}HEAD"), commit).unwrap();
         refs.update(&format!("{prefix}feature/x"), commit).unwrap();
         assert!(!refs.commands.is_empty());
+    }
+
+    /// Scenario: The deck prepares to ask an agent's host for its work: it reads where the work is kept and makes a file for the answer in the repository's git folder. With the agent's pane already closed, or its time already over, nothing of it runs: it says why, and leaves no file behind.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_preparing_a_return_ends_with_its_pane_and_its_time() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let repo = root.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::fixture_git(&repo, &root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "a"]);
+        let open = super::super::work::Bound {
+            stop: Arc::default(),
+            until: Instant::now() + Duration::from_secs(60),
+        };
+        let (prefix, have, file) = prepare(&repo, "pane", None, &open).unwrap();
+        assert_eq!(
+            (prefix.as_str(), have.len()),
+            ("refs/dot-agent-deck/substrate/pane/", 0)
+        );
+        drop(file);
+        let scratch_files = || {
+            std::fs::read_dir(repo.join(".git"))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(SCRATCH))
+                .count()
+        };
+        assert_eq!(scratch_files(), 0);
+
+        let closed = super::super::work::Bound {
+            stop: Arc::new(AtomicBool::new(true)),
+            until: Instant::now() + Duration::from_secs(60),
+        };
+        let why = prepare(&repo, "pane", Some(prefix.clone()), &closed).unwrap_err();
+        assert_eq!(why, super::super::work::STOPPED);
+        let over = super::super::work::Bound {
+            stop: Arc::default(),
+            until: Instant::now(),
+        };
+        let why = prepare(&repo, "pane", Some(prefix), &over).unwrap_err();
+        assert!(why.contains("took longer than it had"), "{why}");
+        assert_eq!(scratch_files(), 0);
     }
 }

@@ -4070,6 +4070,27 @@ const SOON: Duration = Duration::from_secs(15);
 impl ProjectLink {
     /// `bundle`: what the start has for the host to ask for.
     fn new(bundle: Option<std::fs::File>) -> Self {
+        Self::with_sleeper(bundle, None)
+    }
+
+    /// [`Self::new`], with a host put to sleep and woken by `sleeper`.
+    fn with_sleeper(
+        bundle: Option<std::fs::File>,
+        sleeper: Option<Arc<dyn crate::agent_link::transport::Sleeper>>,
+    ) -> Self {
+        Self::open(bundle, sleeper, None)
+    }
+
+    /// [`Self::new`], with a return's time to arrive and to be read in.
+    fn with_limits(receive: Duration, import: Duration) -> Self {
+        Self::open(None, None, Some((receive, import)))
+    }
+
+    fn open(
+        bundle: Option<std::fs::File>,
+        sleeper: Option<Arc<dyn crate::agent_link::transport::Sleeper>>,
+        limits: Option<(Duration, Duration)>,
+    ) -> Self {
         use crate::agent_link::session;
         let scratch = crate::test_temp::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
@@ -4098,9 +4119,14 @@ impl ProjectLink {
             Arc::new(std::sync::Mutex::new(None)),
             None,
             false,
-            None,
+            sleeper,
             Arc::new(super::NetState::default()),
-            Some(Arc::new(super::work::WorkState::new(plan))),
+            Some(Arc::new(match limits {
+                Some((receive, import)) => {
+                    super::work::WorkState::new(plan).with_limits(receive, import)
+                }
+                None => super::work::WorkState::new(plan),
+            })),
         )
         .expect("the session opens");
         drop(
@@ -4208,6 +4234,29 @@ impl ProjectLink {
             let _ = tx.send(work.answer(work.ask()).await);
         });
         rx
+    }
+
+    /// A launch of this session, as the registry holds one, for what
+    /// clients call.
+    fn launch(&self) -> RemoteLaunch {
+        let mut launch = RemoteLaunch::new(Arc::new(NeverAnswers), false, None, Box::new(|| {}));
+        *launch.session.lock().unwrap() = Arc::downgrade(&self.session);
+        launch.work = self.session.core.work.clone();
+        launch
+    }
+
+    /// The agent's work is asked for and comes back, all of it.
+    fn saved(&self, answer: &impl Fn(u32) -> Vec<u8>, conn: u32) {
+        use crate::agent_link::frame::Sequenced;
+        let saved = self.save();
+        let req = self.asked().req;
+        self.says(bundle_out(conn));
+        self.says(Sequenced::ConnData {
+            conn,
+            bytes: answer(req),
+        });
+        self.says(Sequenced::ConnEof { conn });
+        assert_eq!(saved.recv_timeout(SOON), Ok(Ok(())));
     }
 
     /// The agent's `b.txt`, where its work is kept.
@@ -4448,7 +4497,7 @@ fn work_002_commits_saved_without_the_uncommitted_changes_are_said_to_be_saved()
     let view = work.view();
     assert!(view.saved_at.is_some(), "the commits were saved: {view:?}");
     assert_eq!(view.error.as_deref(), Some(why.as_str()));
-    let lost = work.lost(&why);
+    let lost = work.lost(&why, true);
     assert!(
         lost.contains("commits up to") && !lost.contains("none of"),
         "{lost}"
@@ -4523,14 +4572,226 @@ fn work_002_a_failed_save_after_one_of_the_commits_alone_says_later_commits_are_
     link.says(Sequenced::ConnEof { conn: 8 });
     let why = saved.recv_timeout(SOON).unwrap().unwrap_err();
     assert!(why.contains("the sandbox broke"), "{why}");
-    let lost = work.lost(&why);
+    let lost = work.lost(&why, true);
     assert!(
         lost.contains("commits up to") && lost.contains("commits since"),
         "{lost}"
     );
-    let gone = work.lost_for_good(&why);
+    let gone = work.lost_for_good(&why, true);
     assert!(
         gone.contains("commits up to") && gone.contains("commits since"),
         "{gone}"
     );
+}
+
+/// Wait until `done`, at most [`SOON`]; `what` says what never came.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let by = Instant::now() + SOON;
+    while !done() {
+        assert!(Instant::now() < by, "{what} never came");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Scenario: An agent's work was all saved when it went to sleep. A save asked while the agent wakes, while its suspend still runs, after a suspend whose outcome is unknown, or with a wake already asked does not take that save for the agent's work; one asked while the agent is surely asleep, or could not be woken, with no wake asked, does.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_save_takes_the_save_before_a_sleep_only_while_the_agent_is_surely_asleep() {
+    use super::SleepPhase;
+    use super::work::Admitted;
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    link.saved(&answer, 7);
+    let core = Arc::clone(&link.session.core);
+    let work = Arc::clone(core.work.as_ref().unwrap());
+    let cases = [
+        ("waking", SleepPhase::Waking, false, false, false),
+        ("suspending", SleepPhase::Suspending, false, false, false),
+        ("unknown", SleepPhase::Asleep, true, false, false),
+        ("a wake asked", SleepPhase::Asleep, false, true, false),
+        ("asleep", SleepPhase::Asleep, false, false, true),
+        (
+            "wake failed",
+            SleepPhase::WakeFailed("no".into()),
+            false,
+            false,
+            true,
+        ),
+    ];
+    for (what, phase, unknown, wake_asked, kept) in cases {
+        {
+            let mut sleep = core.lock_sleep();
+            sleep.phase = phase;
+            sleep.work_kept = true;
+            sleep.reconcile_at = unknown.then(Instant::now);
+            sleep.wake_asked = wake_asked;
+        }
+        let admitted = core.admit_save(&work);
+        assert_eq!(matches!(admitted, Admitted::Kept), kept, "{what}");
+    }
+    *core.lock_sleep() = super::SleepState::default();
+}
+
+/// Put `link`'s agent to sleep with its work all saved, through `sleeper`,
+/// as a sleep the deck decided: the sleep's task, which runs until it ends.
+fn asleep_with_its_work_saved(link: &ProjectLink) -> tokio::task::JoinHandle<()> {
+    let core = Arc::clone(&link.session.core);
+    {
+        let mut sleep = core.lock_sleep();
+        sleep.phase = super::SleepPhase::Asked;
+        sleep.asked_epoch = Some(core.activity_mark());
+        sleep.work_kept = true;
+    }
+    let (queue, frames) = crate::agent_link::session::deliver_queue();
+    let inlet = super::Inlet::new(frames);
+    link.runtime.spawn(async move {
+        let _queue = queue;
+        let _ = core.sleep_and_wake(&inlet).await;
+    })
+}
+
+/// Scenario: An agent whose work was all saved goes to sleep and is then woken; the wake is held, and then fails. A save asked while it wakes does not take the save from before the sleep for its work, and one asked after the wake failed wakes it again for its work.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_wake_ends_what_the_save_before_the_sleep_vouched_for() {
+    use super::SleepPhase;
+    use super::work::Admitted;
+    let sleeper = FakeSleeper::new();
+    let link = ProjectLink::with_sleeper(None, Some(Arc::clone(&sleeper) as _));
+    let answer = link.answer();
+    link.saved(&answer, 7);
+    let core = Arc::clone(&link.session.core);
+    let work = Arc::clone(core.work.as_ref().unwrap());
+    let sleeping = asleep_with_its_work_saved(&link);
+    until("the sleep", || {
+        core.lock_sleep().phase == SleepPhase::Asleep
+    });
+    assert!(matches!(core.admit_save(&work), Admitted::Kept), "asleep");
+
+    sleeper.hold_resumes();
+    *sleeper.fail_resume.lock().unwrap() = Some("the actor is gone".into());
+    core.wake(super::WakeTrigger::Person);
+    until("the resume", || sleeper.calls().contains(&"resume"));
+    assert!(
+        !matches!(core.admit_save(&work), Admitted::Kept),
+        "while it wakes"
+    );
+    sleeper.release_resumes();
+    until("the failed wake", || {
+        matches!(core.lock_sleep().phase, SleepPhase::WakeFailed(_))
+    });
+    assert!(
+        matches!(core.admit_save(&work), Admitted::Asleep),
+        "after the wake failed"
+    );
+    sleeping.abort();
+}
+
+/// Scenario: An agent whose work was all saved is put to sleep; the suspend fails and the state of its host cannot be read, so the host may still be running. A save asked then does not take the save from before the sleep for its work: the agent is woken for it.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_suspend_of_unknown_outcome_ends_what_the_save_before_it_vouched_for() {
+    use super::work::Admitted;
+    let sleeper = FakeSleeper::new();
+    *sleeper.fail_suspend.lock().unwrap() = Some("the answer was lost".into());
+    sleeper.answer_after_failed_suspend(crate::agent_link::transport::AfterFailedSuspend::Unknown);
+    let link = ProjectLink::with_sleeper(None, Some(Arc::clone(&sleeper) as _));
+    let answer = link.answer();
+    link.saved(&answer, 7);
+    let core = Arc::clone(&link.session.core);
+    let work = Arc::clone(core.work.as_ref().unwrap());
+    let sleeping = asleep_with_its_work_saved(&link);
+    until("the unknown suspend", || {
+        let sleep = core.lock_sleep();
+        sleep.phase == super::SleepPhase::Asleep && sleep.reconcile_at.is_some()
+    });
+    assert!(matches!(core.admit_save(&work), Admitted::Asleep));
+    sleeping.abort();
+}
+
+/// The agent's commits come back without its uncommitted changes, which
+/// are over the limit.
+fn saved_commits_alone(link: &ProjectLink, answer: &impl Fn(u32) -> Vec<u8>) {
+    use crate::agent_link::frame::{Returned, Sequenced};
+    let saved = link.save();
+    let whole = answer(link.asked().req);
+    let end = whole.iter().position(|b| *b == b'\n').unwrap();
+    let mut returned: Returned = serde_json::from_slice(&whole[..end]).unwrap();
+    returned.uncommitted_too_large = true;
+    let mut bytes = serde_json::to_vec(&returned).unwrap();
+    bytes.extend(&whole[end..]);
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData { conn: 7, bytes });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    assert!(saved.recv_timeout(SOON).unwrap().is_err(), "commits alone");
+}
+
+/// Scenario: A save brings an agent's commits without its uncommitted changes, which are over the limit. The deck's last save before it stops then runs out of time, because the host never answers. What the deck says was lost names the commits made since the earlier save as well as the uncommitted changes.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_a_last_save_that_runs_out_of_time_after_one_of_the_commits_alone_says_later_commits_are_lost_too()
+ {
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    saved_commits_alone(&link, &answer);
+    let launch = link.launch();
+    let lost = link
+        .runtime
+        .block_on(launch.lost_with_the_deck(Duration::from_secs(1)))
+        .expect("something is lost");
+    assert!(
+        lost.contains("commits up to") && lost.contains("commits since"),
+        "{lost}"
+    );
+}
+
+/// Scenario: A save brings an agent's commits without its uncommitted changes, which are over the limit. A fetch of its work then runs out of time, because the host never answers. What the fetch says a stop would lose names the commits made since the earlier save as well as the uncommitted changes.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_a_fetch_that_runs_out_of_time_after_one_of_the_commits_alone_says_later_commits_would_be_lost()
+ {
+    let link = ProjectLink::new(None);
+    let answer = link.answer();
+    saved_commits_alone(&link, &answer);
+    let launch = link.launch();
+    let (why, lost) = link
+        .runtime
+        .block_on(launch.save_work_or_say_lost(Duration::from_secs(1)))
+        .unwrap_err();
+    assert!(why.contains("within 1 seconds"), "{why}");
+    let lost = lost.expect("something would be lost");
+    assert!(
+        lost.contains("commits up to") && lost.contains("commits since"),
+        "{lost}"
+    );
+}
+
+/// Scenario: An agent's work takes longer to arrive from its sandbox than git is given to read it into the repository. It is kept all the same, since git's time starts once the work has arrived. Work that does not arrive within its own time is given up, and the deck says so.
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_git_gets_its_time_once_the_work_has_arrived() {
+    use crate::agent_link::frame::Sequenced;
+    // Inside the test build's first attach limit (4 s), which ends a
+    // session this harness never attaches.
+    let link = ProjectLink::with_limits(Duration::from_secs(60), Duration::from_secs(2));
+    let answer = link.answer();
+    let saved = link.save();
+    let req = link.asked().req;
+    link.says(bundle_out(7));
+    std::thread::sleep(Duration::from_millis(2500));
+    link.says(Sequenced::ConnData {
+        conn: 7,
+        bytes: answer(req),
+    });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    assert_eq!(saved.recv_timeout(SOON), Ok(Ok(())));
+    assert_eq!(link.kept(), "b.txt");
+
+    let link = ProjectLink::with_limits(Duration::from_secs(1), Duration::from_secs(60));
+    let _answer = link.answer();
+    let saved = link.save();
+    link.asked();
+    link.says(bundle_out(7));
+    let why = saved.recv_timeout(SOON).unwrap().unwrap_err();
+    assert!(why.contains("did not send it within 1 seconds"), "{why}");
 }

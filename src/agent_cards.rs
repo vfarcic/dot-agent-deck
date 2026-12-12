@@ -4253,7 +4253,8 @@ fn batch_requests(
         .collect()
 }
 
-/// Issue #2399: execute a confirmed batch, one entry after another, each as
+/// Issue #2399: execute a confirmed batch, its entries in order (closes, which
+/// wait for the agent's work, side by side), each as
 /// the single press `invoke_one` performs — the same checks (instance,
 /// card, definition token, admission caps), the same delivery and the same
 /// record on its own card. The user's confirmation of the batch is each

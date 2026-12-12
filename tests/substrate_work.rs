@@ -601,6 +601,76 @@ fn work_005_an_agent_whose_work_was_saved_before_it_slept_is_not_woken_to_save_i
     pty.child.kill().unwrap();
 }
 
+/// An agent's work is saved; then a program it runs writes `quiet.txt`
+/// without printing anything, so the link sees nothing happen, and the agent
+/// is put to sleep. `check` stops or saves it the way a client does; the
+/// quiet file is in the person's repository afterwards.
+fn quiet_write_then_sleep(check: impl FnOnce(&RemoteLaunch, &tokio::runtime::Runtime)) {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let sleeper = HeldSleeper::new();
+    let launch = host
+        .launch(planned(&repo))
+        .with_sleeper(Arc::clone(&sleeper) as _);
+    let go = host.root.join("go");
+    let mut pty = launch
+        .start(start(&format!(
+            "echo one > one.txt; {COMMIT}; (while [ ! -e {go} ]; do sleep 0.1; done; echo quiet > quiet.txt; touch {go}-done) </dev/null >/dev/null 2>&1 & echo ready-$((40+2)); exec sleep 600",
+            go = go.display()
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut *pty.reader, &mut seen, "ready-42");
+    let rt = runtime();
+    rt.block_on(launch.save_work(Duration::from_secs(60)))
+        .unwrap();
+    assert!(!has_ref(&repo, WIP), "nothing uncommitted yet");
+    std::fs::write(&go, "").unwrap();
+    wait_for(&host.root.join("go-done"));
+
+    put_to_sleep(&launch);
+    let by = Instant::now() + Duration::from_secs(20);
+    while launch.link_state() != dot_agent_deck::agent_link::remote_pty::LinkState::Asleep {
+        assert!(Instant::now() < by, "{:?}", launch.link_state());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    check(&launch, &rt);
+    assert!(has_ref(&repo, WIP), "the quiet file was not saved");
+    assert_eq!(show(&repo, WIP, "quiet.txt"), "quiet");
+    pty.child.kill().unwrap();
+}
+
+/// Scenario: An agent's work is saved, a program it runs then writes a file without printing anything, and the agent is put to sleep with nothing else happening. The deck's last save before it stops says nothing is lost, and the quiet file is in the person's repository.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_file_written_quietly_before_the_agent_slept_is_kept_by_the_last_save() {
+    quiet_write_then_sleep(|launch, rt| {
+        let lost = rt.block_on(launch.lost_with_the_deck(Duration::from_secs(8)));
+        assert_eq!(lost, None);
+    });
+}
+
+/// Scenario: An agent's work is saved, a program it runs then writes a file without printing anything, and the agent is put to sleep with nothing else happening. Stopping the agent finds nothing unsaved, and the quiet file is in the person's repository.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_file_written_quietly_before_the_agent_slept_is_kept_when_it_is_stopped() {
+    quiet_write_then_sleep(|launch, rt| {
+        assert_eq!(rt.block_on(launch.unsaved_work()), None);
+    });
+}
+
+/// Scenario: An agent's work is saved, a program it runs then writes a file without printing anything, and the agent is put to sleep with nothing else happening. Fetching the agent's work, as `pane work --fetch` does, succeeds, and the quiet file is in the person's repository.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_file_written_quietly_before_the_agent_slept_comes_back_with_a_fetch() {
+    quiet_write_then_sleep(|launch, rt| {
+        assert_eq!(
+            rt.block_on(launch.save_work(Duration::from_secs(30))),
+            Ok(())
+        );
+    });
+}
+
 /// Scenario: An agent whose last save failed is being put to sleep, and a save is asked while the suspend is still running. The save wakes the agent once the suspend is done and brings its work back, instead of waiting on a sandbox nobody will wake.
 #[spec("substrate/work/005")]
 #[test]
