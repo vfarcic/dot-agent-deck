@@ -2071,7 +2071,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (views === undefined || deckId === undefined) return undefined;
     const unownedPanes = new Set(views.unownedAgents);
     const unowned = (filtering ? deck.matchingAgents : deck.agents).filter((agent) => agent.paneId !== undefined && unownedPanes.has(agent.paneId));
-    const rows = unowned.length > 0 ? groupAgents(unowned).map((group) => <OverviewGroupCard key={group.key} group={group} now={now} columns={columns} />) : null;
+    const rows = unowned.length > 0
+      ? <OverviewTableTrack columns={columns}>{groupAgents(unowned).map((group) => <OverviewGroupCard key={group.key} group={group} now={now} columns={columns} />)}</OverviewTableTrack>
+      : null;
     return <FleetDeckBody views={views} unowned={rows} controls={fleetView.controlsFor(deckId)} values={fleetView.valuesFor(deckId)} setValue={fleetView.setValueFor(deckId)} />;
   };
   const openCardReference = useContext(OpenCardReference);
@@ -3378,35 +3380,11 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
   }
 
   return (
-    /*
-      ONE scroll region for the legend and every group card together, and that
-      is a correctness property rather than a layout preference (PRD #745 M12).
-      All the cards share one `grid-template-columns`, which is what makes the
-      whole fleet read as a single table across card boundaries; scrolling them
-      individually would let two cards sit at different horizontal offsets and
-      the columns would stop lining up — visibly, and only once the chosen set
-      is wide enough to overflow, which is exactly when a reader is relying on
-      the alignment. The template is published once here as a custom property
-      and inherited by the legend and every row inside.
-    */
-    <div className="overview-table-region" data-testid="overview-table-region">
-      <div className="overview-table-track" style={{ "--overview-grid": gridTemplateFor(columns) } as CSSProperties}>
-        {/*
-          Decoration, not structure: one legend for the whole fleet so the group
-          cards read as one table. The header association a screen reader needs
-          comes from each group's own `<thead>`, which is visually hidden rather
-          than repeated four times down the page.
-        */}
-        <div className="overview-legend" aria-hidden="true">
-          {columns.map((column) => <span key={column}>{OVERVIEW_COLUMNS[column].legend}</span>)}
-        </div>
-        <div className="overview-groups">
-          {sections.map(({ group, matching }) => (matching
-            ? <OverviewGroupCard key={group.key} group={group} now={now} columns={columns} />
-            : <p key={group.key} className="overview-filter-empty" data-testid={`overview-group-empty-${group.key}`}>{displayIdentity(group.title, DISPLAY_LIMITS.name, unnamedGroupLabel(group))}: no matching agents</p>))}
-        </div>
-      </div>
-    </div>
+    <OverviewTableTrack columns={columns}>
+      {sections.map(({ group, matching }) => (matching
+        ? <OverviewGroupCard key={group.key} group={group} now={now} columns={columns} />
+        : <p key={group.key} className="overview-filter-empty" data-testid={`overview-group-empty-${group.key}`}>{displayIdentity(group.title, DISPLAY_LIMITS.name, unnamedGroupLabel(group))}: no matching agents</p>))}
+    </OverviewTableTrack>
   );
 }
 
@@ -3671,6 +3649,43 @@ function readColumnsStorage(): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The Table view's wrapper around a deck's group cards: the scroll region, the
+ * track that publishes the column template, and the one legend. The Fleet
+ * view's "Agents with no dispatcher" draws its rows through this same wrapper,
+ * so they are the Table view's rows rather than a second way of drawing them
+ * (issue #2782).
+ */
+function OverviewTableTrack({ columns, children }: { columns: OverviewColumnId[]; children: ReactNode }) {
+  return (
+    /*
+      ONE scroll region for the legend and every group card together, and that
+      is a correctness property rather than a layout preference (PRD #745 M12).
+      All the cards share one `grid-template-columns`, which is what makes the
+      whole fleet read as a single table across card boundaries; scrolling them
+      individually would let two cards sit at different horizontal offsets and
+      the columns would stop lining up — visibly, and only once the chosen set
+      is wide enough to overflow, which is exactly when a reader is relying on
+      the alignment. The template is published once here as a custom property
+      and inherited by the legend and every row inside.
+    */
+    <div className="overview-table-region" data-testid="overview-table-region">
+      <div className="overview-table-track" style={{ "--overview-grid": gridTemplateFor(columns) } as CSSProperties}>
+        {/*
+          Decoration, not structure: one legend for the whole fleet so the group
+          cards read as one table. The header association a screen reader needs
+          comes from each group's own `<thead>`, which is visually hidden rather
+          than repeated four times down the page.
+        */}
+        <div className="overview-legend" aria-hidden="true">
+          {columns.map((column) => <span key={column}>{OVERVIEW_COLUMNS[column].legend}</span>)}
+        </div>
+        <div className="overview-groups">{children}</div>
+      </div>
+    </div>
+  );
 }
 
 function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now: number; columns: OverviewColumnId[] }) {

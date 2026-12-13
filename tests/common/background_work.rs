@@ -238,6 +238,20 @@ finally:
         }
     }
 
+    /// Issue #2779: wait until the parent stand-in has started `name`'s
+    /// detached session (it writes the pid file right after the spawn).
+    pub fn wait_started(&self, name: &str) {
+        let path = self.deck.workdir().join(format!("{name}.pid"));
+        let deadline = Instant::now() + common::load_scaled(Duration::from_secs(10));
+        while !path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in never started {name}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn wait_commands(&self, count: u64) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -308,6 +322,15 @@ impl Fixture {
     /// at fixed times in `status/waiting/015`.
     pub fn wait_past_the_sampling_grace(&self) {
         std::thread::sleep(PAST_THE_TURN);
+    }
+
+    /// Issue #2779: let the shell-activity monitor sample the pane a few
+    /// times while it has no conversation. No event marks such a sample (the
+    /// monitor broadcasts nothing for a pane with no conversation), so this is
+    /// a load-scaled lower bound; a test relying on it checks the outcome it
+    /// needs (`status/waiting/029` checks the session's first-seen age).
+    pub fn wait_for_samples_without_a_conversation(&self) {
+        std::thread::sleep(common::load_scaled(Duration::from_secs(2)));
     }
 
     /// Issue #1757: wait until the daemon has sampled a command the live turn
