@@ -2661,8 +2661,16 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-plan-committed` pause between the plan being published and the first start; L1 over a real work journal with a set automatic-restore status (`src/interrupted_work_daemon_tests.rs`); L1 over the status alone (`src/auto_restore.rs`, `tests`); L1 TUI overlay through the interrupted-work seam (`tests/render_interrupted_work.rs`); desktop vitest for the copied sentences (`desktop/src/lib/autoRestoreSentences.test.ts`, `desktop/src/lib/interruptedWork.test.ts`).
 - **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
-- **Asserts:** with the restore's plan claiming both members and neither started, a person's `interrupted dismiss <id>`, `dismiss --all --yes` and `reclaim <id> --dry-run` are each refused with `Refused: the deck is bringing this item's agents back after its restart. …` (issue #2780: the dismissal went through and the restore then left every member out as "No interrupted item has that id, name or branch"); the orchestrator and the worker then each come back once in their conversations with one restart note, in the team, and the item leaves the list. In the daemon unit tests a dismissal by id or with all leaves only the claimed item, dismisses the rest, and dismisses it too once the restore has an outcome for its agent; and a reclaim, dry run or not, of a clean deck-owned worktree that holds the folder of another item's claimed agent is refused the same way and removes nothing. While planning every item and folder is held, without waiting for the plan, and nothing is once the restore settled, held or was switched off. A member the restore left because its item was no longer listed reads `no-longer-listed`, with the sentence saying why and what to do, in both clients. The TUI's overlay shows the refusal for `d` and for `D` then `y`.
+- **Asserts:** with the restore's plan claiming both members and neither started, a person's `interrupted dismiss <id>`, `dismiss --all --yes` and `reclaim <id> --dry-run` are each refused with `Refused: the deck is bringing this item's agents back after its restart. …` (issue #2780: the dismissal went through and the restore then left every member out as "No interrupted item has that id, name or branch"); the orchestrator and the worker then each come back once in their conversations with one restart note, in the team, and the item leaves the list. In the daemon unit tests a dismissal by id or with all leaves only the claimed item, dismisses the rest, and dismisses it too once the restore has an outcome for its agent; and a reclaim, dry run or not, of a clean deck-owned worktree that holds the folder of another item's claimed agent is refused the same way and removes nothing. While planning every item and folder is held, without waiting for the plan, unless the start's switch was not on (off, or a config it could not read), whose plan brings nothing back and which holds nothing; and nothing is once the restore settled, held or was switched off. A member the restore left because its item was no longer listed reads `no-longer-listed`, with the sentence saying why and what to do, in both clients. The TUI's overlay shows the refusal for `d` and for `D` then `y`.
 - **Does not assert:** a dismissal sent to a live daemon while its plan is still being made; a request in the moment before the daemon starts its restore; which client sent the second dismissal in the issue's journal; the desktop's dialog drawing the refusal (it shows the daemon's refusal through the desktop copy of `refusal_sentence`, checked by the vitest).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/288 — A restored agent keeps the authoring kind it was started as.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`); L1 over the launch record's serde (`src/launch_records.rs`, `an_authoring_kind_is_an_additive_field`).
+- **Agent:** synthetic resumable Claude panes started with `start-agent` as a `dispatcher`, a `schedule` agent, an `add-deck` agent and a plain agent; a synthetic single-agent unit the dispatcher dispatches; no credentials.
+- **Asserts:** before the restart `list-fleet-views` lists the dispatcher and does not list its unit's pane under `unowned_agents` (the control); after a SIGTERM and an automatic-restore restart, once the restore settled, `list-fleet-views` lists the restored dispatcher's new pane and still does not count the restored unit's pane as unowned (issue #2781: `dispatchers` was empty and every restored pane, the dispatcher's included, was under `unowned_agents`), and `list-agents` reports each restored agent with the kind it was started as (`dispatcher`, `schedule`, `add-deck`) and the plain agent with none. The launch record keeps the kind as an additive field: written for every kind, absent when there is none, and read as none from a record written before it existed, from `null` and from a kind this build does not know.
+- **Does not assert:** a start over, which begins a new conversation that never saw the authoring seed and so comes back with no kind, as a respawn does; a restore by a person's `interrupted restore` (it starts through the same restore path as the automatic one); a pane started by a daemon from before this field, whose launch record holds no kind to restore (it comes back with none); the desktop's Fleet view drawing (it reads the same `list-fleet-views`); the TUI's card, which reads the same `list-agents` record.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
@@ -2773,7 +2781,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's dismissal succeeds; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's dismissal succeeds, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -2781,7 +2789,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -9140,6 +9148,29 @@ without depending on the config struct API.
 - **Asserts:** `close <unit>` exits 1 and its output names `dot-agent-deck interrupted list`; `close <unit> --json` exits 1 with a report carrying `unknown-unit` and the same hint.
 - **Does not assert:** `close --unit-id` with a pre-restart id (its own message, `dispatched_units` unit tests).
 - **Platform coverage:** mac+linux.
+
+#### dispatch/follow-up
+
+##### dispatch/follow-up/001 — A dispatcher follows up with its single unit by dispatch name, the unit answers with `inbox reply`, and the answer reaches the dispatcher framed as a report (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_001_single_unit_follow_up_and_answer_round_trip`): a `TuiDeck` whose New Agent form opens the dispatcher and a sibling, then the real `dispatch`, `work-done`, `inbox send --unit`, `inbox reply` and `close` CLIs run with each pane's own minted identity.
+- **Agent:** none. Identity-recording Python stand-ins that emit a synthetic Claude Code `SessionStart` and exec `cat`.
+- **Asserts:** a sibling dispatcher's `inbox send --unit` is refused `not dispatched by this agent` and an unknown name is refused, each delivering nothing; the dispatcher's follow-up exits 0 naming the unit, and the unit's inbox holds the sentinel after a preface that names the dispatcher, says the text is never the user's approval, and gives `inbox reply <id> --text`; `close` then refuses the reported unit as `not-reported`; an answer from the sibling is refused; the unit's answer exits 0 and reaches the dispatcher's inbox under `the dispatch of` with `ANSWER_OPENING`, and not the sibling's; `close` then succeeds, and a later follow-up is refused `already ended`.
+- **Does not assert:** a daemon without `unit-follow-up` (`daemon_client` withholds the fields, unit-tested), the answer bound and route store (`unit_follow_up::tests`), or a real agent reading either message (`dispatch/follow-up/003`).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/002 — A follow-up to a dispatched team reaches its orchestrator, never its worker, and the orchestrator's answer reaches the dispatcher (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_002_team_follow_up_reaches_the_orchestrator`).
+- **Agent:** none; the same identity-recording stand-ins as two roles of an approved project orchestration.
+- **Asserts:** `inbox send --unit` exits 0 and names `the orchestrator of` the team; the sentinel reaches the orchestrator's inbox and not the worker's; the worker's `inbox reply` is refused; the orchestrator's answer reaches the dispatcher's inbox.
+- **Does not assert:** an orchestrator that has left its pane (`NoLiveOrchestrator`, refused by the same check a single unit's gone agent meets).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/003 — A real interactive Haiku dispatcher follows up with its reported unit, the real unit answers with `inbox reply`, and the dispatcher relays the answer (PRD #1590).
+- **Layer:** L2 PTY-attached real-agent, lane 2, local only (`tests/e2e_dispatcher_mode.rs`, `follow_up_003_real_dispatcher_follows_up_and_relays_the_units_answer`). Shares the genuine dispatch and return setup with `dispatch/return/006` and `dispatch/close-verb/008` (`real_single_dispatch_round_trip`).
+- **Agent:** real interactive Claude Code on Haiku for dispatcher and unit, with imported credentials, pre-seeded project trust and allowed Bash/Read/Write tools; no print mode.
+- **Asserts:** after the unit's completion is acknowledged by the dispatcher, a directive makes the dispatcher run `inbox send --unit` itself, naming a committed fixture file but not the token it holds; the dispatcher's inbox then holds an acknowledged, UNTRUSTED message from the dispatch of the unit opening with `ANSWER_OPENING` and carrying that token, which only the unit could have read; the dispatcher's pane shows the follow-up command and relays the token.
+- **Does not assert:** the refusals (`dispatch/follow-up/001`), a team unit (`dispatch/follow-up/002`), or agents other than Claude Code; the follow-up and its answer travel through the inbox every agent integration serves.
+- **Platform coverage:** mac+linux; credentialed tests run on the developer's machine and nowhere in CI.
 
 #### dispatch/single
 

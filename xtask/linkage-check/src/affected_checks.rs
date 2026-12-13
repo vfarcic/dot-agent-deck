@@ -190,8 +190,9 @@ pub(crate) const TEXT_CLASSES: &[TextClass] = &[
     },
     TextClass {
         name: "Renovate configuration",
-        read_by: "read by xtask/linkage-check's renovate_lock_file_maintenance and \
-                  release_workflow_wiring",
+        read_by: "read by xtask/linkage-check's renovate_lock_file_maintenance, \
+                  renovate_automerge_lanes, release_workflow_wiring, pin_lockstep and \
+                  code_cleanup_scope",
         patterns: &[Pattern::File("renovate.json")],
         root_tests: &[],
         root_lib_modules: &[],

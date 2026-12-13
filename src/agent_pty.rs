@@ -1053,6 +1053,14 @@ pub struct SpawnOptions<'a> {
     /// `pane restart` / `pane spawn`, an authoring seed, a schedule fire)
     /// starts agents, so a path that says nothing fails closed.
     pub pane_kind: Option<crate::control_plane::PaneKind>,
+    /// Issue #2781: the authoring kind this spawn starts the agent as,
+    /// decided by the daemon's spawn path and never taken from the wire as
+    /// is: a client's accepted authoring start, or a restore replaying the
+    /// kind its launch record kept. Pinned on the record
+    /// ([`RunningAgent::authoring_kind`]) and kept in the launch record, so a
+    /// later restore of this generation brings it back as the same kind.
+    /// `None` for every other spawn, a respawn included.
+    pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 
 impl Default for SpawnOptions<'_> {
@@ -1070,6 +1078,7 @@ impl Default for SpawnOptions<'_> {
             work_id: None,
             placement: Placement::Local,
             pane_kind: None,
+            authoring_kind: None,
         }
     }
 }
@@ -5881,7 +5890,7 @@ fn is_zero_u16(v: &u16) -> bool {
 /// `ListAgents` reply from a newer daemon over one card's label. An unknown
 /// kind is shown as a single agent, which is what a daemon predating the field
 /// gives.
-fn lenient_authoring_kind<'de, D>(
+pub(crate) fn lenient_authoring_kind<'de, D>(
     deserializer: D,
 ) -> Result<Option<crate::authoring_seeds::AuthoringKind>, D::Error>
 where
@@ -10168,6 +10177,13 @@ pub struct AgentPtyRegistry {
         { crate::lock_rank::LEAF },
         crate::dispatched_units::DispatchedUnits,
     >,
+    /// PRD #1590: where an answer to a follow-up goes. See
+    /// [`crate::unit_follow_up`]. A leaf: never held with
+    /// `dispatched_units`.
+    reply_routes: crate::lock_rank::RankedMutex<
+        { crate::lock_rank::LEAF },
+        crate::unit_follow_up::ReplyRoutes,
+    >,
     /// PRD #2374: the agent cards' reports, delivery state and revisions.
     /// See [`crate::agent_cards`].
     agent_cards: crate::agent_cards::CardStore,
@@ -12862,6 +12878,9 @@ impl AgentPtyRegistry {
             attach_endpoint: Mutex::new(AttachEndpoint::NotConfigured),
             dispatched_units: crate::lock_rank::RankedMutex::new(
                 crate::dispatched_units::DispatchedUnits::default(),
+            ),
+            reply_routes: crate::lock_rank::RankedMutex::new(
+                crate::unit_follow_up::ReplyRoutes::default(),
             ),
             agent_cards: crate::agent_cards::CardStore::default(),
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
@@ -16949,6 +16968,8 @@ impl AgentPtyRegistry {
             .pane_kind
             .get_or_insert(crate::control_plane::PaneKind::Agent);
         let agent_pane = pane_kind == crate::control_plane::PaneKind::Agent;
+        // Issue #2781: read before `opts` is consumed by the spawn below.
+        let spawn_authoring_kind = opts.authoring_kind;
         let attach_pin = match &*self.attach_endpoint.lock().unwrap() {
             AttachEndpoint::Listening(endpoints) => {
                 // The agent path the daemon resolved at startup, never one
@@ -18004,6 +18025,7 @@ impl AgentPtyRegistry {
                 child.process_id().map(|pid| (pid, child_started)),
                 launch_nonce.clone(),
                 pane_kind,
+                spawn_authoring_kind,
             )
         });
         let agent = RunningAgent {
@@ -18059,9 +18081,10 @@ impl AgentPtyRegistry {
             crashed: None,
             // Issue #714: a fresh agent has reported no quota block.
             quota_block: None,
-            // Issue #1496: set after the spawn, by the `StartAgent` handler
-            // that accepted an authoring start.
-            authoring_kind: None,
+            // Issue #1496 / #2781: the kind the spawn path decided — a
+            // client's accepted authoring start, or a restore replaying the
+            // kind its launch record kept.
+            authoring_kind: spawn_authoring_kind,
             launch_check,
             // PRD #1666 part 3, round 5: moved from the reservation, under
             // the lock that publishes the record.
@@ -18184,6 +18207,7 @@ impl AgentPtyRegistry {
                 identity,
                 launch_nonce,
                 launched_kind,
+                launched_authoring_kind,
             )),
         ) = (&work, &launch_record)
         {
@@ -18203,6 +18227,7 @@ impl AgentPtyRegistry {
                     pid_start: identity.and_then(|(_, started)| started),
                     launch_nonce: launch_nonce.as_deref(),
                     pane_kind: Some(*launched_kind),
+                    authoring_kind: *launched_authoring_kind,
                 },
             );
         }
@@ -19836,6 +19861,9 @@ impl AgentPtyRegistry {
             work_id: previous_facts.work.clone(),
             placement,
             pane_kind: Some(previous_pane_kind),
+            // Issue #1496: a respawn is a new record with a new prompt, so it
+            // starts without the predecessor's authoring kind.
+            authoring_kind: None,
         };
         // PRD #1666 part 3, round 5 (plan D7): from here to the end of the
         // replacement's `publish` there is no `.await`, so the window runs as
@@ -20413,6 +20441,8 @@ impl AgentPtyRegistry {
             // PRD #1886 (design 2.3): nothing records what the pane was, so it
             // is an agent's, the kind that is refused rather than served.
             pane_kind: Some(crate::control_plane::PaneKind::Agent),
+            // Nothing records what the pane was started as.
+            authoring_kind: None,
         })
     }
 
@@ -24644,6 +24674,20 @@ impl AgentPtyRegistry {
     /// Issue #2620: the presses queued to be typed into agents' input boxes.
     pub fn typed_deliveries(&self) -> &crate::typed_delivery::TypedDeliveryStore {
         &self.typed_deliveries
+    }
+
+    /// PRD #1590: the routes answers to follow-ups take. Held only for pure
+    /// reads and updates of [`crate::unit_follow_up::ReplyRoutes`]; never
+    /// across an await, with `dispatched_units`, or while taking the registry
+    /// lock.
+    pub fn reply_routes(
+        &self,
+    ) -> crate::lock_rank::RankedGuard<
+        '_,
+        { crate::lock_rank::LEAF },
+        crate::unit_follow_up::ReplyRoutes,
+    > {
+        self.reply_routes.lock_recovering()
     }
 
     pub fn dispatched_units(

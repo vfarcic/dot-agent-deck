@@ -55,7 +55,7 @@
     },
     {
       "customType": "regex",
-      "description": "The tauri-driver version the desktop-driver job installs (issue #953), written once as `TAURI_DRIVER_VERSION: <X.Y.Z>` in that job's `env:`. It is not duplicated in devbox.json — CI installs it with `cargo install --locked` from crates.io and devbox carries no copy — so scripts/check-pin-lockstep.sh has no second site to compare it with; `desktop/scripts/driver-test.sh` reads this same line for a local run rather than restating the number, which is what keeps local and CI on one driver. No automerge rule matches it, so a bump waits for a human, which is right for the component that decides whether the flake-prone tier can even start a session. `semver` versioning, as the workflow cargo-nextest manager above uses (issue #2568): the `crate` datasource's default `cargo` versioning reads a bare X.Y.Z as the requirement `^X.Y.Z`, which every later release in that range already satisfies, so this pin was offered no update at all.",
+      "description": "The tauri-driver version the desktop-driver job installs (issue #953), written once as `TAURI_DRIVER_VERSION: <X.Y.Z>` in that job's `env:`. It is not duplicated in devbox.json — CI installs it with `cargo install --locked` from crates.io and devbox carries no copy — so scripts/check-pin-lockstep.sh has no second site to compare it with; `desktop/scripts/driver-test.sh` reads this same line for a local run rather than restating the number, which is what keeps local and CI on one driver. A patch or minor bump automerges with the other custom.regex pins (issue #2790, the maintainer's decision of 2026-12-13): the desktop-driver job installs exactly this version and drives the real desktop window with it, and Renovate's own merge (`platformAutomerge: false`) waits for that job although it is not a required check, so a driver that cannot start a session keeps its own PR open. `semver` versioning, as the workflow cargo-nextest manager above uses (issue #2568): the `crate` datasource's default `cargo` versioning reads a bare X.Y.Z as the requirement `^X.Y.Z`, which every later release in that range already satisfies, so this pin was offered no update at all.",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": ["TAURI_DRIVER_VERSION:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "datasourceTemplate": "crate",
@@ -171,6 +171,14 @@
     },
     {
       "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "description": "Issue #2790: tool-version pins read by the custom.regex managers automerge on a patch or minor: knip, cargo-shear and cargo-mutants in .claude/skills/code-cleanup/find-targets.sh, cross in the crossbuild workflows, and tauri-driver in ci.yml's desktop-driver job. Before this rule they matched no automerge rule, so they fell to config:recommended's default and waited for the maintainer by accident rather than by decision (#2748, knip 6.53.0 -> 6.55.0, was one; the decision is recorded in #2790). PLACED BEFORE every hold that reaches a custom.regex pin, because later packageRules override earlier ones: the rustc/cargo-nextest rule right below, the majors rule, the `pnpm (devbox and workflows)` and `Rust toolchain (devbox, workflows and rust-version)` groups and the OpenCode 1.x and 2.x rules all come after it and set `automerge: false` again, so those pins stay with a person. A pin a later customManager adds automerges by default; give it a hold after this rule if it needs one. `platformAutomerge: false` for the reason the lock file maintenance rule gives: GitHub's own auto-merge waits only for the five required checks, while the job that exercises a pin can be unrequired (`aarch64-crossbuild-check` builds with cross, and `desktop-driver` runs tauri-driver), so Renovate merges it itself, once every check on the head is green. What green does not cover: no CI job runs knip, cargo-shear or cargo-mutants, so a bad release of one of them shows at the next /code-cleanup run."
+    },
+    {
+      "matchManagers": ["custom.regex"],
       "matchDepNames": ["rustc", "cargo-nextest"],
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
@@ -182,11 +190,26 @@
       "description": "Do not propose an npm package until it is three days old. pnpm 11 (arrived via #776) enforces a supply-chain policy that REJECTS lockfile entries for packages published within the last 24 hours — its own default, not configured here — so a PR opened hours after publication fails `desktop-web` at `pnpm install --frozen-lockfile` with ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION, and one that MERGES leaves `main` red until the package ages out (issue #813). Measured twice in two days: lucide-react 1.38.0 merged via #790 and held `main` red ~16h, and 1.39.0 arrived on #809 at 1h28m old. The failure is time-based and self-healing, which is what makes it corrosive rather than merely annoying — a recurring red check that means nothing trains everyone to ignore red checks, and an unrelated PR opened in that window inherits it (#805 failed at 23h31m, 29 minutes short). Renovate's internalChecksFilter holds the update rather than opening a PR, so nothing is created for CI to reject. THREE days rather than 24 hours on purpose: pnpm evaluates the cutoff at install time, so matching the figure exactly leaves no margin for a PR opened at the boundary, and for the packages this actually affects — an icon set or test tooling — three days costs nothing. SCOPED TO npm DELIBERATELY: pnpm's policy governs npm packages only, so cargo, devbox and github-actions lanes keep their current cadence; a global delay would change three lanes to fix a problem in one. NOTE the 24-hour figure is pnpm's default, not a value pinned in this repository — if it changes, or is later configured explicitly, this number has to track it, which is a two-halves-of-one-number problem of the same shape as #648 in a lane scripts/check-pin-lockstep.sh does not cover. What bounds it since issue #1262 is that pnpm itself is pinned to an exact version in devbox.json and the workflows, and that guard holds the two together, so the default can move only in a pnpm bump somebody reviews — before #1262 CI took `version: 12`, i.e. any 12.x the day it shipped. It was deliberately NOT pinned as an explicit `minimumReleaseAge` in desktop/pnpm-workspace.yaml: pnpm 11.22.0 makes `minimumReleaseAgeStrict` default to true once `minimumReleaseAge` is set explicitly (its changelog dates that to 11.0.4), while the built-in 1440-minute default stays non-strict, so writing down the same number would change behaviour rather than record it."
     },
     {
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "description": "Issue #2790: npm patch and minor updates automerge. Before this rule they matched no automerge rule, so they fell to config:recommended's default and waited for the maintainer by accident rather than by decision (#2776, vite 8.4.1 -> 8.4.2 with only the lockfile moving, was one; the decision is recorded in #2790). The three-day `minimumReleaseAge` of the rule above still applies, because this rule sets no age of its own. `platformAutomerge: false` is load-bearing, as on the lock file maintenance rule: `desktop-web`, the job that installs, tests and builds desktop/, is not a required check and GitHub's own auto-merge waits only for the required ones, so it would land an update that job rejects; Renovate's own merge waits for every check on the head. PLACED BEFORE the holds it must not override, because later packageRules override earlier ones: the Tauri npm hold below (whose crate half never automerges, and `tauri build` refuses mismatched halves), the majors rule, the typebox rule (disabled outright) and the OpenCode 1.x and 2.x rules all come after it. OpenCode 2.x patches are released by their own rule after the OpenCode 2.x hold, not by this one."
+    },
+    {
       "matchManagers": ["cargo"],
       "matchPackageNames": ["/^tauri(-.+)?$/"],
       "minimumReleaseAge": "4 days",
       "automerge": false,
       "description": "Hold the Tauri CRATES one day longer than the npm lane above (four days against three), and never automerge them, so a Rust-only half of `config:recommended`'s tauri monorepo group cannot land by itself. Equal delays would not be enough: Renovate counts each registry's release age from that registry's own publish time, so if crates.io publishes before npm, an equal age makes the crates eligible first (Qodo and Greptile on PR #1363). The extra day covers a same-day publish; `automerge: false` overrides the cargo minor-update automerge rule above for these crates, so anything that still splits waits for a person instead of merging. Without this they split: the npm rule above holds `@tauri-apps/api` and `@tauri-apps/cli` while the cargo lane has no delay, so Renovate opened #1358 with the Rust half alone (tauri 2.11.6 → 2.12.0, tauri-build 2.6.3 → 2.7.0, Cargo.lock only) the same day both halves were published, and it merged. `tauri build` refuses a crate and an npm package on different major/minor releases (\"Found version mismatched Tauri packages\"), so `main` then failed the desktop-driver job and would have failed release.yml's desktop-bundle leg, which runs the same build; the npm half could follow only through a temporary, owner-approved `minimumReleaseAgeExclude` in desktop/pnpm-workspace.yaml (#1360), because pnpm's 24-hour release-age gate (the rule above) otherwise refused packages that young. This is the exception to the npm rule's 'SCOPED TO npm DELIBERATELY', and it is scoped to the Tauri crates alone for the same reason: the rest of the cargo lane keeps its cadence."
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["/^@tauri-apps\\//"],
+      "automerge": false,
+      "labels": ["dependencies", "manual-review"],
+      "description": "Issue #2790: the npm half of Tauri (`@tauri-apps/api`, `@tauri-apps/cli`, and any `@tauri-apps/*` package added later) is held for a person, as the crate half is by the rule above. Before the npm automerge rule existed this hold was implicit, because no npm update automerged. With that rule, the npm half would merge on its own, and it becomes eligible a day before the crates (three days against four), so it would reach `main` alone and `tauri build` would refuse the pair ('Found version mismatched Tauri packages'), which is #1358 the other way round. MUST STAY AFTER the npm automerge rule, which it overrides because later packageRules override earlier ones."
     },
     {
       "matchPackageNames": ["crossterm", "futures-util", "insta"],
@@ -274,6 +297,15 @@
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
       "description": "Issue #2051: as the OpenCode 1.x rule above, for scripts/opencode-pins/v2 and bootstrap.sh's `OPENCODE_2_VERSION`, including its three-day `minimumReleaseAge` on both halves (issue #2566, PR #2527). No allowedVersions: a major bump arrives as a manual-review PR like any other, and the lane-1 tests, which require major 2, go red on it until the deck's support follows."
+    },
+    {
+      "matchPackageNames": ["@opencode/cli"],
+      "matchUpdateTypes": ["patch"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "labels": ["dependencies"],
+      "description": "Issue #2790: OpenCode 2.x PATCH releases automerge, both halves of the `OpenCode 2.x (lane-1 pin and box bootstrap)` group together (scripts/opencode-pins/v2 and bootstrap.sh's `OPENCODE_2_VERSION`). Its minors and majors stay with the OpenCode 2.x rule above, which this rule overrides for patches only, and OpenCode 1.x (`opencode-ai`) stays held by its own rule. So it MUST STAY AFTER the OpenCode 2.x rule, because later packageRules override earlier ones, and before the release.yml artifact-actions hold, which the release-workflow wiring guard requires to stay the last rule. The three-day `minimumReleaseAge` that the OpenCode 2.x rule sets on both halves still applies, so they become eligible together (#2566). What green means here: the `e2e-deterministic` shards install the v2 pin and run tests/e2e_opencode_real_binary.rs against it, and pin_lockstep fails a PR that moves one half alone. `platformAutomerge: false` for the reason the npm automerge rule gives, and `labels` drops the `manual-review` label the OpenCode 2.x rule sets."
     },
     {
       "matchManagers": ["github-actions"],

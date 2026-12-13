@@ -312,6 +312,8 @@ pub mod typed_delivery_daemon;
 pub mod ui;
 // Issue #2094: what the deck sets for an agent in a pane another agent drives.
 pub mod unattended_pane;
+// PRD #1590: a follow-up to a dispatched unit by name, and its answer back.
+pub mod unit_follow_up;
 // Issue #670: the one implementation of the control-character / Unicode-bidi
 // filter applied to producer-supplied strings before they reach a terminal.
 pub mod untrusted_text;
