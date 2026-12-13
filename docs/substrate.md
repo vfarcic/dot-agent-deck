@@ -72,7 +72,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
 | `anthropic_key_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | — | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
 | `network.allow`, `network.defaults` | no | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
-| `checkout.max_bundle` | no | `256Mi` | [The size limit](substrate-work.md#the-size-limit) on a project's commits. |
+| `checkout.max_bundle`, `checkout.import_memory` | no | `256Mi`, `2Gi` | [The size and memory limits](substrate-work.md#the-size-limit) of a project's work. |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |

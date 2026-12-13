@@ -611,6 +611,24 @@ pub(super) fn run_git(
     max: u64,
     limit: Duration,
 ) -> Result<Ran, String> {
+    run_git_in_memory(dir, args, stdin, out, max, limit, None)
+}
+
+/// [`run_git`], with git and the processes it starts held to `memory` bytes
+/// of private memory (`RLIMIT_DATA`) on Linux; `None`, and any other
+/// system, sets no limit (audit A25-2). `RLIMIT_DATA` counts the heap and
+/// private writable mappings, where git builds an object, and not the
+/// read-only mappings of pack files, which a large repository's history
+/// takes many of.
+pub(super) fn run_git_in_memory(
+    dir: &Path,
+    args: &[&str],
+    stdin: std::process::Stdio,
+    out: &mut (dyn std::io::Write + Send),
+    max: u64,
+    limit: Duration,
+    memory: Option<u64>,
+) -> Result<Ran, String> {
     use std::io::Read as _;
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -654,6 +672,37 @@ pub(super) fn run_git(
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(bytes) = memory {
+        use std::os::unix::process::CommandExt as _;
+        let bytes: libc::rlim_t = bytes;
+        // SAFETY: the closure runs in the child between fork and exec. It
+        // calls getrlimit(2) and setrlimit(2) alone, which are
+        // async-signal-safe, and allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let mut now = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_DATA, &mut now) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Lowered, never raised past what the daemon may have.
+                let most = bytes.min(now.rlim_max);
+                let limit = libc::rlimit {
+                    rlim_cur: most,
+                    rlim_max: most,
+                };
+                if libc::setrlimit(libc::RLIMIT_DATA, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = memory;
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot run git on the deck's machine: {e}"))?;

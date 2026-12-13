@@ -286,10 +286,12 @@ pub const MAX_OBJECTS: u32 = 1_000_000;
 pub const IMPORT_LIMIT: Duration = Duration::from_secs(300);
 
 /// Audit A22-6, A23-4: what git may keep in memory while it reads a return
-/// in, set on each of those commands. One thread resolves the deltas, with a
-/// 16 MiB cache of their bases, and a blob over 32 MiB that is not a delta is
-/// streamed rather than read whole. Measured in `docs/develop/agent-link.md`;
-/// a single delta that expands into a large object is not bounded by these.
+/// in, set on `index-pack` and the bundle `fetch`. One thread resolves the
+/// deltas, with a 16 MiB cache of their bases, and a blob over 32 MiB that is
+/// not a delta is streamed rather than read whole. Measured in
+/// `docs/develop/agent-link.md`. A single delta that expands into a large
+/// object is not bounded by these; on Linux, `checkout.import_memory` bounds
+/// it ([`Limits::memory`], audit A25-2).
 pub const IMPORT_MEMORY: [&str; 6] = [
     "-c",
     "pack.threads=1",
@@ -305,11 +307,15 @@ pub struct Limits {
     /// Its pack's bytes (`checkout.max_bundle`).
     pub bytes: u64,
     pub objects: u32,
+    /// The most memory git may take for it, `checkout.import_memory`; `None`
+    /// for no limit.
+    pub memory: Option<u64>,
 }
 
 /// [`keep`], with what is read into the repository within `limits`: a pack
-/// of more objects is refused before git reads it, and one of more bytes by
-/// git itself (`index-pack --max-input-size`).
+/// of more objects is refused before git reads it, one of more bytes by git
+/// itself (`index-pack --max-input-size`), and on Linux one that needs more
+/// memory than `limits.memory` when git runs out of it.
 pub fn keep_within(
     repo: &Path,
     prefix: &str,
@@ -318,9 +324,6 @@ pub fn keep_within(
     have: &[String],
     limits: Limits,
 ) -> Result<Vec<SavedRef>, String> {
-    // Audit A22-6, A23-4: a few at once, daemon-wide; the wait ends with the
-    // pane and by the deadline of the bound this runs under.
-    let _slot = super::work::IMPORTS.take()?;
     keep_in(repo, prefix, returned, bundle, have, limits)
 }
 
@@ -337,6 +340,7 @@ pub fn keep(
     let limits = Limits {
         bytes: u64::MAX,
         objects: MAX_OBJECTS,
+        memory: None,
     };
     keep_in(repo, prefix, returned, bundle, have, limits)
 }
@@ -371,7 +375,14 @@ fn keep_in(
         return Err("the agent's host named something that is not a commit".into());
     }
     let bundled = match bundle {
-        Some(bundle) => take(repo, &refs, bundle, limits)?,
+        Some(bundle) => {
+            // Audit A22-6, A23-4, review R25-3: a few bundles read in at
+            // once, daemon-wide, and a return with none waits for none of
+            // them. The wait ends with the pane and by the deadline of the
+            // bound this runs under.
+            let _slot = super::work::IMPORTS.take()?;
+            take(repo, &refs, bundle, limits)?
+        }
         None => HashSet::new(),
     };
     let have: Vec<&str> = have.iter().map(String::as_str).collect();
@@ -440,7 +451,7 @@ fn take(
         &path,
     ]);
     args.extend(held.iter().map(String::as_str));
-    done(repo, &args, std::process::Stdio::null(), FETCH_LIMIT)?;
+    import(repo, &args, std::process::Stdio::null(), limits.memory)?;
     Ok(held)
 }
 
@@ -486,6 +497,7 @@ fn check_objects(repo: &Path, bundle: &Path, limits: Limits) -> Result<(), Strin
     args.extend([
         "index-pack",
         "--stdin",
+        "--threads=1",
         "--fix-thin",
         // Old commits of real projects have these, and they harm nothing.
         "--strict=zeroPaddedFilemode=ignore,badTimezone=ignore,missingSpaceBeforeDate=ignore",
@@ -493,7 +505,7 @@ fn check_objects(repo: &Path, bundle: &Path, limits: Limits) -> Result<(), Strin
     if limits.bytes < u64::MAX {
         args.push(&most);
     }
-    done(repo, &args, file.into(), FETCH_LIMIT).map_err(|why| {
+    import(repo, &args, file.into(), limits.memory).map_err(|why| {
         if why.contains("maximum allowed size") {
             format!(
                 "the agent's work is over the limit of {} (checkout.max_bundle)",
@@ -594,6 +606,45 @@ fn stdin_of(bytes: &[u8]) -> Result<std::process::Stdio, String> {
         .and_then(|()| file.rewind())
         .map_err(|e| e.to_string())?;
     Ok(file.into())
+}
+
+/// Run one of the git commands that read a return into the repository, in
+/// `repo`, with `stdin`, under `memory` ([`Limits::memory`]). One that ran
+/// out of memory says so, and names the setting.
+fn import(
+    repo: &Path,
+    args: &[&str],
+    stdin: std::process::Stdio,
+    memory: Option<u64>,
+) -> Result<(), String> {
+    let ran = super::work::run_git_in_memory(
+        repo,
+        args,
+        stdin,
+        &mut std::io::sink(),
+        1 << 20,
+        FETCH_LIMIT,
+        memory,
+    )?;
+    match (ran, memory) {
+        (Ran::Done { ok: true, .. }, _) => Ok(()),
+        (Ran::Done { stderr, .. }, Some(most)) if out_of_memory(&stderr) => Err(format!(
+            "reading the agent's work back needs more memory on the deck's machine than the {} \
+             that checkout.import_memory allows, so it is not saved: raise checkout.import_memory, \
+             or set it to 0 for no limit",
+            super::work::mib(most)
+        )),
+        (Ran::Done { stderr, .. }, _) => {
+            Err(format!("git could not keep the agent's work: {stderr}"))
+        }
+        (Ran::TooLarge, _) => Err("git said too much".into()),
+    }
+}
+
+/// Whether git's `stderr` says it ran out of memory: what git says when an
+/// allocation fails, as under `RLIMIT_DATA`.
+fn out_of_memory(stderr: &str) -> bool {
+    stderr.contains("Out of memory") || stderr.contains("Cannot allocate memory")
 }
 
 /// Run git in `repo` for what it does, with `stdin`.
@@ -777,5 +828,341 @@ mod tests {
         let why = prepare(&repo, "pane", Some(prefix), &over).unwrap_err();
         assert!(why.contains("took longer than it had"), "{why}");
         assert_eq!(scratch_files(), 0);
+    }
+
+    /// Scenario: The deck makes the file an agent's work arrives in, in the repository's git folder, after the agent's pane closed or once the return's time is over. It is not made: the deck says why, and no file is left (review R25-4, audit A25-4).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_the_file_for_a_return_is_not_made_once_its_pane_closed_or_its_time_is_over() {
+        use super::super::work::{Bound, STOPPED, within};
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, _) = project(&root);
+        let closed = Bound {
+            stop: Arc::new(AtomicBool::new(true)),
+            until: Instant::now() + Duration::from_secs(60),
+        };
+        let why = within(&closed, || scratch_file(&repo)).unwrap_err();
+        assert_eq!(why, STOPPED);
+        let over = Bound {
+            stop: Arc::default(),
+            until: Instant::now(),
+        };
+        let why = within(&over, || scratch_file(&repo)).unwrap_err();
+        assert!(why.contains("took longer than it had"), "{why}");
+        let left = std::fs::read_dir(repo.join(".git"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(SCRATCH))
+            .count();
+        assert_eq!(left, 0);
+    }
+
+    fn git(repo: &Path, root: &Path, args: &[&str]) -> String {
+        let out = crate::git_env::fixture_git(repo, root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A repository at `root/proj` with one commit on `main`: where it is,
+    /// and the commit.
+    fn project(root: &Path) -> (std::path::PathBuf, String) {
+        let repo = root.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, root, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, root, &["add", "-A"]);
+        git(&repo, root, &["commit", "-q", "-m", "a"]);
+        let commit = git(&repo, root, &["rev-parse", "HEAD"]);
+        (repo, commit)
+    }
+
+    /// A bundle of `repo`'s `main` in `root`, named as the host names it:
+    /// where it is, and its size.
+    fn main_bundle(repo: &Path, root: &Path) -> (std::path::PathBuf, u64) {
+        let name = format!("{}main", crate::agent_link::frame::BUNDLE_BRANCHES);
+        git(repo, root, &["update-ref", &name, "HEAD"]);
+        let file = root.join("main.bundle");
+        git(
+            repo,
+            root,
+            &["bundle", "create", "-q", file.to_str().unwrap(), &name],
+        );
+        git(repo, root, &["update-ref", "-d", &name]);
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        (file, bytes)
+    }
+
+    /// What the host answers for `main` at `commit`, with a bundle of
+    /// `bytes` or none.
+    fn returned(commit: &str, bytes: Option<u64>) -> Returned {
+        Returned {
+            req: 1,
+            branches: vec![crate::agent_link::frame::ReturnedBranch {
+                name: "main".into(),
+                commit: commit.into(),
+            }],
+            bundle: bytes,
+            ..Default::default()
+        }
+    }
+
+    const LIMITS: Limits = Limits {
+        bytes: crate::substrate::work::DEFAULT_MAX_BUNDLE,
+        objects: MAX_OBJECTS,
+        memory: None,
+    };
+
+    /// Scenario: Other returns hold every slot for reading work into the deck's repositories. A save that brings no new commits, as one of an agent that changed nothing does, keeps its refs at once; one that brings a bundle waits for a slot, and gives up when its time is over or its pane closes, each saying why (review R25-3, R25-4, audit A25-4).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_return_with_nothing_to_read_in_does_not_wait_for_other_returns() {
+        use super::super::work::{Bound, IMPORTS, IMPORTS_AT_ONCE, STOPPED, within};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, commit) = project(&root);
+        let (file, bytes) = main_bundle(&repo, &root);
+        let prefix = format!("{ROOT}pane/");
+        let held: Vec<_> = (0..IMPORTS_AT_ONCE)
+            .map(|_| IMPORTS.take().unwrap())
+            .collect();
+        let soon = |stop: &Arc<AtomicBool>, secs| Bound {
+            stop: Arc::clone(stop),
+            until: Instant::now() + Duration::from_secs(secs),
+        };
+
+        let asked = Instant::now();
+        let refs = within(&soon(&Arc::default(), 5), || {
+            keep_within(
+                &repo,
+                &prefix,
+                &returned(&commit, None),
+                None,
+                std::slice::from_ref(&commit),
+                LIMITS,
+            )
+        })
+        .expect("kept without a slot");
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            asked.elapsed()
+        );
+        assert_eq!(
+            refs,
+            [SavedRef {
+                name: format!("{prefix}main"),
+                commit: commit.clone(),
+            }]
+        );
+
+        let asked = Instant::now();
+        let late = within(&soon(&Arc::default(), 1), || {
+            keep_within(
+                &repo,
+                &prefix,
+                &returned(&commit, Some(bytes)),
+                Some(&file),
+                &[],
+                LIMITS,
+            )
+        })
+        .unwrap_err();
+        assert!(late.contains("all the time this return had"), "{late}");
+        assert!(
+            asked.elapsed() >= Duration::from_millis(900),
+            "{:?}",
+            asked.elapsed()
+        );
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::SeqCst);
+            });
+            within(&soon(&stop, 60), || {
+                keep_within(
+                    &repo,
+                    &prefix,
+                    &returned(&commit, Some(bytes)),
+                    Some(&file),
+                    &[],
+                    LIMITS,
+                )
+            })
+            .unwrap_err()
+        });
+        assert_eq!(stopped, STOPPED);
+        drop(held);
+    }
+
+    /// `data` as a zlib stream of stored blocks, which git inflates.
+    #[cfg(target_os = "linux")]
+    fn zlib_stored(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x78, 0x01];
+        let blocks: Vec<&[u8]> = data.chunks(0xffff).collect();
+        for (i, block) in blocks.iter().enumerate() {
+            out.push(u8::from(i + 1 == blocks.len()));
+            let len = block.len() as u16;
+            out.extend(len.to_le_bytes());
+            out.extend((!len).to_le_bytes());
+            out.extend(*block);
+        }
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in data {
+            a = (a + u32::from(*byte)) % 65521;
+            b = (b + a) % 65521;
+        }
+        out.extend(((b << 16) | a).to_be_bytes());
+        out
+    }
+
+    /// A pack object's header: its `kind` and `size`.
+    #[cfg(target_os = "linux")]
+    fn object_header(kind: u8, mut size: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut byte = (kind << 4) | (size & 0x0f) as u8;
+        size >>= 4;
+        while size > 0 {
+            out.push(byte | 0x80);
+            byte = (size & 0x7f) as u8;
+            size >>= 7;
+        }
+        out.push(byte);
+        out
+    }
+
+    #[cfg(target_os = "linux")]
+    fn varint(mut n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    /// A bundle in `dir` whose pack is a blob of `base` bytes and one delta
+    /// of a few KiB that copies it again and again into a blob of `result`
+    /// bytes: what git builds whole in memory to read it back. Where it is,
+    /// and the blob's id, which its one ref names.
+    #[cfg(target_os = "linux")]
+    fn expanding_bundle(dir: &Path, base: usize, result: usize) -> (std::path::PathBuf, String) {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let base: Vec<u8> = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .take(base)
+        .collect();
+        let blob = dir.join("base");
+        std::fs::write(&blob, &base).unwrap();
+        let id = git(dir, dir, &["hash-object", blob.to_str().unwrap()]);
+        let copies = result / base.len();
+        let copy = [
+            0x80 | 0x10 | 0x20 | 0x40,
+            base.len() as u8,
+            (base.len() >> 8) as u8,
+            (base.len() >> 16) as u8,
+        ];
+        let mut delta = varint(base.len());
+        delta.extend(varint(copies * base.len()));
+        for _ in 0..copies {
+            delta.extend(copy);
+        }
+        let mut pack = b"PACK".to_vec();
+        pack.extend(2u32.to_be_bytes());
+        pack.extend(2u32.to_be_bytes());
+        pack.extend(object_header(3, base.len()));
+        pack.extend(zlib_stored(&base));
+        // OFS_DELTA: how far back its base begins.
+        let mut back = pack.len() - 12;
+        let mut offset = vec![(back & 0x7f) as u8];
+        back >>= 7;
+        while back > 0 {
+            back -= 1;
+            offset.insert(0, 0x80 | (back & 0x7f) as u8);
+            back >>= 7;
+        }
+        pack.extend(object_header(6, delta.len()));
+        pack.extend(offset);
+        pack.extend(zlib_stored(&delta));
+        let unsigned = dir.join("pack");
+        std::fs::write(&unsigned, &pack).unwrap();
+        let sum = std::process::Command::new("sha1sum")
+            .arg(&unsigned)
+            .output()
+            .unwrap();
+        let sum = String::from_utf8(sum.stdout).unwrap();
+        let sum = &sum[..40];
+        pack.extend((0..20).map(|i| u8::from_str_radix(&sum[2 * i..2 * i + 2], 16).unwrap()));
+        let mut bundle = format!(
+            "# v2 git bundle\n{id} {}main\n\n",
+            crate::agent_link::frame::BUNDLE_BRANCHES
+        )
+        .into_bytes();
+        bundle.extend(pack);
+        let file = dir.join("expanding.bundle");
+        std::fs::write(&file, bundle).unwrap();
+        (file, id)
+    }
+
+    /// Scenario: An agent's work comes back as a small bundle with one delta that expands into a blob far larger than the memory the deck lets git use to read work back (`checkout.import_memory`). The save is refused, saying it needs more memory than that setting allows, and no ref of the agent's moves; an ordinary bundle under the same limit is kept (audit A25-2).
+    #[cfg(target_os = "linux")]
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_return_that_needs_more_memory_than_the_deck_allows_is_refused() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, commit) = project(&root);
+        let prefix = format!("{ROOT}pane/");
+        let limits = Limits {
+            memory: Some(48 << 20),
+            ..LIMITS
+        };
+        let (file, blob) = expanding_bundle(&root, 64 << 10, 128 << 20);
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        let why = keep_within(
+            &repo,
+            &prefix,
+            &returned(&blob, Some(bytes)),
+            Some(&file),
+            &[],
+            limits,
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("memory") && why.contains("checkout.import_memory"),
+            "{why}"
+        );
+        assert!(list(&repo, &prefix).unwrap().is_empty());
+
+        let (file, bytes) = main_bundle(&repo, &root);
+        let refs = keep_within(
+            &repo,
+            &prefix,
+            &returned(&commit, Some(bytes)),
+            Some(&file),
+            &[],
+            limits,
+        )
+        .expect("an ordinary bundle is kept under the limit");
+        assert_eq!(refs.len(), 1);
     }
 }

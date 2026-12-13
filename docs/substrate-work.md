@@ -29,11 +29,19 @@ The commits sent with a start, and the work that comes back in one save, can eac
 dot-agent-deck substrate set checkout.max_bundle 512Mi
 ```
 
+Reading a save back into your repository may use up to 2 GiB of memory on the deck's machine. A save that needs more is refused, and the card says it needs more memory than `checkout.import_memory` allows. Raise that setting in either client's Substrate settings or with the CLI, or set it to `0` for no limit:
+
+```bash
+dot-agent-deck substrate set checkout.import_memory 4Gi
+```
+
+The memory limit applies when the deck's daemon runs on Linux. On macOS and Windows the deck sets no memory limit for it.
+
 ## Where the agent's work goes
 
 The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, before the agent goes to sleep, and when the agent exits or you stop it. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
 
-The save before a sleep has what the agent wrote up to about half a minute before it went to sleep. A file that a program the agent runs writes after that, without printing anything, is saved once the agent wakes, and is lost if the agent is stopped while it sleeps.
+A program the agent runs can write a file after the save before a sleep, without printing anything, before the agent is suspended. So a fetch, a close and a stop or restart of the daemon each wake a sleeping agent and save its work again first. If it cannot be woken in time, they say since when its work is not saved.
 
 Your branches, your files and your index do not change. The work is kept under names of its own:
 
@@ -52,7 +60,7 @@ dot-agent-deck pane work <pane>
 dot-agent-deck pane work <pane> --fetch
 ```
 
-`--fetch` wakes a sleeping agent, unless all of its work was saved when it went to sleep. `--json` prints the same for a script. In the desktop app, say "save the agent's work". Only you can ask for it: run from an agent's pane, the command is refused.
+`--fetch` wakes a sleeping agent to save its work. `--json` prints the same for a script. In the desktop app, say "save the agent's work". Only you can ask for it: run from an agent's pane, the command is refused.
 
 Then use the work with git, from your repository:
 
@@ -67,7 +75,7 @@ The agent can also push and open a pull request itself from its sandbox, when th
 
 The deck keeps saved work when the agent stops, crashes or is closed. It removes two names by itself: `wip`, once the agent has committed or dropped those changes, and `replaced/<commit>`. That one holds the last commit of a branch whose name the agent gave to another branch, such as `a` once it has `a/b`, which git cannot keep beside it. The deck removes it in the same save when one of the branches that save brings back includes that commit; otherwise it stays until you delete it. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before.
 
-Each save has the limits above, but nothing limits how much your repository grows over many saves, and a save that fails can leave objects behind that no name holds. Delete the saved work you no longer need, as below, and `git gc` then removes what no name holds any more, once it is older than two weeks (`git gc --prune=now` removes it at once). A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
+Each save has the limits above, but nothing limits how much your repository grows over many saves, and a save that fails can leave objects behind that no name holds. Delete the saved work you no longer need, as below, then run `git gc`. It does not free the space at once: git keeps what no name holds until it is older than `gc.pruneExpire` (two weeks by default), and what a reflog still lists until that entry expires (`gc.reflogExpireUnreachable`, 30 days by default). Plain `git gc` is fine while the deck runs. Do not run `git gc --prune=now` while an agent of the deck can save into the repository: a save writes its objects before the names that hold them, and a prune in between can delete them. Close the agents that work on that repository first. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
 
 ```bash
 git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pane>/ | git update-ref --stdin
@@ -85,7 +93,7 @@ Closing an agent, or its whole orchestration, saves its work first, which can ta
   - In the TUI, **Upgrade all daemons** (`U`).
   - In the desktop app, **Stop daemon**, **Upgrade**, **Upgrade all** and **Replace daemon**.
 
-  An agent that is asleep with all of its work saved is not woken for it. These do not save, so run `dot-agent-deck pane work <pane> --fetch` for each agent first, or what it did since the time on its card is lost:
+  An agent that is asleep is woken for it. These do not save, so run `dot-agent-deck pane work <pane> --fetch` for each agent first, or what it did since the time on its card is lost:
   - `dot-agent-deck daemon stop --force` and `daemon restart --force`.
   - In the TUI, **Stop** in the dialog `Ctrl+C` opens, and the restart the TUI offers when its version differs from the daemon's, unless that daemon runs as a service.
 

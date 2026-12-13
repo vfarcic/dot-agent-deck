@@ -1062,7 +1062,11 @@ mod tests {
         let root = scratch.path().canonicalize().unwrap();
         let (repo, returned, bundle, have, prefix) = three_files(&root);
         let before = git(&repo, &root, &["for-each-ref"]);
-        let limits = |bytes, objects| saved_work::Limits { bytes, objects };
+        let limits = |bytes, objects| saved_work::Limits {
+            bytes,
+            objects,
+            memory: None,
+        };
         let why = saved_work::keep_within(
             &repo,
             &prefix,

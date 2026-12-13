@@ -64,6 +64,7 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         ("network.defaults", "off"),
         // PRD #2662 M5b: the `[checkout]` table.
         ("checkout.max_bundle", "1Gi"),
+        ("checkout.import_memory", "4Gi"),
     ] {
         text = edit(&text, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
     }

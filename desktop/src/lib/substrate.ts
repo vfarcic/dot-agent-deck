@@ -198,13 +198,14 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
   ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi). Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."],
   ["checkout.max_bundle", false, "256Mi", "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."],
+  ["checkout.import_memory", false, "2Gi", "The most memory git may use on the deck's machine to read an agent's work back into your repository (2Gi), or 0 for no limit. A save that needs more is refused. Applies when the daemon runs on Linux; on macOS and Windows no limit is set."],
   ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
-const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle"]);
+const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory"]);
 
 /** The keys that take a size in bytes. */
-const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle"]);
+const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle", "checkout.import_memory"]);
 
 /** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. */
 function fixtureRefusal(key: string, value: string): string | undefined {
@@ -212,7 +213,7 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if ((key === "control_api" || key === "router") && value.includes("://")) return "give host:port, without a scheme such as https://";
   if ((key === "control_api" || key === "router") && !/^[^\s:]+:\d+$/.test(value)) return `"${value}" is not host:port`;
   if (SIZES.has(key) && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return `"${value}" is not a size: give it as 4Gi, 512Mi, 20Gi or similar`;
-  if (SIZES.has(key) && Number.parseFloat(value) === 0) return `"${value}" is not a usable size`;
+  if (SIZES.has(key) && Number.parseFloat(value) === 0 && !(key === "checkout.import_memory" && value === "0")) return `"${value}" is not a usable size`;
   if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return `"${value}" is not a CPU amount: give cores (2, 1.5) or millicores (500m)`;
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);

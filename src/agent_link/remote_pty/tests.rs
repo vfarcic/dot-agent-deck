@@ -4078,18 +4078,25 @@ impl ProjectLink {
         bundle: Option<std::fs::File>,
         sleeper: Option<Arc<dyn crate::agent_link::transport::Sleeper>>,
     ) -> Self {
-        Self::open(bundle, sleeper, None)
+        Self::open(bundle, sleeper, None, None)
     }
 
     /// [`Self::new`], with a return's time to arrive and to be read in.
     fn with_limits(receive: Duration, import: Duration) -> Self {
-        Self::open(None, None, Some((receive, import)))
+        Self::open(None, None, Some((receive, import)), None)
+    }
+
+    /// [`Self::with_sleeper`], where a sleep takes the save asked for it
+    /// when it ended less than `fresh` ago.
+    fn for_sleep(sleeper: Arc<dyn crate::agent_link::transport::Sleeper>, fresh: Duration) -> Self {
+        Self::open(None, Some(sleeper), None, Some(fresh))
     }
 
     fn open(
         bundle: Option<std::fs::File>,
         sleeper: Option<Arc<dyn crate::agent_link::transport::Sleeper>>,
         limits: Option<(Duration, Duration)>,
+        fresh: Option<Duration>,
     ) -> Self {
         use crate::agent_link::session;
         let scratch = crate::test_temp::tempdir().unwrap();
@@ -4121,11 +4128,17 @@ impl ProjectLink {
             false,
             sleeper,
             Arc::new(super::NetState::default()),
-            Some(Arc::new(match limits {
-                Some((receive, import)) => {
-                    super::work::WorkState::new(plan).with_limits(receive, import)
+            Some(Arc::new({
+                let work = match limits {
+                    Some((receive, import)) => {
+                        super::work::WorkState::new(plan).with_limits(receive, import)
+                    }
+                    None => super::work::WorkState::new(plan),
+                };
+                match fresh {
+                    Some(fresh) => work.with_sleep_fresh(fresh),
+                    None => work,
                 }
-                None => super::work::WorkState::new(plan),
             })),
         )
         .expect("the session opens");
@@ -4593,10 +4606,10 @@ fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// Scenario: An agent's work was all saved when it went to sleep. A save asked while the agent wakes, while its suspend still runs, after a suspend whose outcome is unknown, or with a wake already asked does not take that save for the agent's work; one asked while the agent is surely asleep, or could not be woken, with no wake asked, does.
+/// Scenario: A save is asked while an agent is asked to sleep, is suspending, is asleep (with its suspend's outcome known or not, with a wake asked or not), or could not be woken. Each wakes the agent for its work, and none takes an earlier save for it; one asked while it wakes waits for it.
 #[spec("substrate/work/005")]
 #[test]
-fn work_005_a_save_takes_the_save_before_a_sleep_only_while_the_agent_is_surely_asleep() {
+fn work_005_a_save_asked_while_the_agent_sleeps_wakes_it_whatever_its_phase() {
     use super::SleepPhase;
     use super::work::Admitted;
     let link = ProjectLink::new(None);
@@ -4605,10 +4618,11 @@ fn work_005_a_save_takes_the_save_before_a_sleep_only_while_the_agent_is_surely_
     let core = Arc::clone(&link.session.core);
     let work = Arc::clone(core.work.as_ref().unwrap());
     let cases = [
+        ("asked", SleepPhase::Asked, false, false, true),
         ("waking", SleepPhase::Waking, false, false, false),
-        ("suspending", SleepPhase::Suspending, false, false, false),
-        ("unknown", SleepPhase::Asleep, true, false, false),
-        ("a wake asked", SleepPhase::Asleep, false, true, false),
+        ("suspending", SleepPhase::Suspending, false, false, true),
+        ("unknown", SleepPhase::Asleep, true, false, true),
+        ("a wake asked", SleepPhase::Asleep, false, true, true),
         ("asleep", SleepPhase::Asleep, false, false, true),
         (
             "wake failed",
@@ -4618,62 +4632,108 @@ fn work_005_a_save_takes_the_save_before_a_sleep_only_while_the_agent_is_surely_
             true,
         ),
     ];
-    for (what, phase, unknown, wake_asked, kept) in cases {
+    for (what, phase, unknown, wake_asked, wakes) in cases {
         {
             let mut sleep = core.lock_sleep();
             sleep.phase = phase;
-            sleep.work_kept = true;
             sleep.reconcile_at = unknown.then(Instant::now);
             sleep.wake_asked = wake_asked;
         }
-        let admitted = core.admit_save(&work);
-        assert_eq!(matches!(admitted, Admitted::Kept), kept, "{what}");
+        for to_stop in [false, true] {
+            let admitted = core.admit_save(&work, to_stop);
+            assert!(!matches!(admitted, Admitted::Kept), "{what}");
+            assert_eq!(matches!(admitted, Admitted::Asleep), wakes, "{what}");
+        }
     }
     *core.lock_sleep() = super::SleepState::default();
 }
 
-/// Put `link`'s agent to sleep with its work all saved, through `sleeper`,
-/// as a sleep the deck decided: the sleep's task, which runs until it ends.
-fn asleep_with_its_work_saved(link: &ProjectLink) -> tokio::task::JoinHandle<()> {
-    let core = Arc::clone(&link.session.core);
-    {
-        let mut sleep = core.lock_sleep();
-        sleep.phase = super::SleepPhase::Asked;
-        sleep.asked_epoch = Some(core.activity_mark());
-        sleep.work_kept = true;
-    }
-    let (queue, frames) = crate::agent_link::session::deliver_queue();
-    let inlet = super::Inlet::new(frames);
-    link.runtime.spawn(async move {
-        let _queue = queue;
-        let _ = core.sleep_and_wake(&inlet).await;
-    })
+/// The sleep `link`'s agent is asked for asks for its work first: the host
+/// answers it on `conn` with `answer`, and the save ends.
+fn saved_for_the_sleep(link: &ProjectLink, answer: &impl Fn(u32) -> Vec<u8>, conn: u32) {
+    use crate::agent_link::frame::Sequenced;
+    let launch = link.launch();
+    assert!(!launch.try_sleep(), "the sleep asks for the work first");
+    let req = link.asked().req;
+    link.says(bundle_out(conn));
+    link.says(Sequenced::ConnData {
+        conn,
+        bytes: answer(req),
+    });
+    link.says(Sequenced::ConnEof { conn });
+    until("the save for the sleep", || {
+        !link.session.core.work_in_flight()
+    });
 }
 
-/// Scenario: An agent whose work was all saved goes to sleep and is then woken; the wake is held, and then fails. A save asked while it wakes does not take the save from before the sleep for its work, and one asked after the wake failed wakes it again for its work.
+/// Put `link`'s agent to sleep through `sleeper` as the deck does: the
+/// sleep asks for its work, takes that save once it ended, and the host is
+/// suspended. The sleep's task, which runs until it ends.
+fn asleep_after_its_own_save(
+    link: &ProjectLink,
+    answer: &impl Fn(u32) -> Vec<u8>,
+) -> tokio::task::JoinHandle<()> {
+    saved_for_the_sleep(link, answer, 7);
+    assert!(link.launch().try_sleep(), "the sleep takes its own save");
+    let core = Arc::clone(&link.session.core);
+    let (queue, frames) = crate::agent_link::session::deliver_queue();
+    let inlet = super::Inlet::new(frames);
+    let sleeping = link.runtime.spawn(async move {
+        let _queue = queue;
+        let _ = core.sleep_and_wake(&inlet).await;
+    });
+    until("the sleep", || {
+        link.session.core.lock_sleep().phase == super::SleepPhase::Asleep
+    });
+    sleeping
+}
+
+/// Scenario: An agent is put to sleep the way the deck does it: the sleep asks for the agent's work first, takes that save, and the host is suspended. A save asked then, and a stop's save right after the save for the sleep, both wake the agent for its work rather than take the earlier save for it (audit A25-1).
 #[spec("substrate/work/005")]
 #[test]
-fn work_005_a_wake_ends_what_the_save_before_the_sleep_vouched_for() {
+fn work_005_a_save_or_a_stop_of_an_agent_asleep_wakes_it_for_its_work() {
+    use super::work::Admitted;
+    let sleeper = FakeSleeper::new();
+    let link = ProjectLink::with_sleeper(None, Some(Arc::clone(&sleeper) as _));
+    let answer = link.answer();
+    let core = Arc::clone(&link.session.core);
+    let work = Arc::clone(core.work.as_ref().unwrap());
+    let sleeping = asleep_after_its_own_save(&link, &answer);
+    assert!(
+        matches!(core.admit_save(&work, false), Admitted::Asleep),
+        "a save"
+    );
+    let launch = link.launch();
+    let stopped = link
+        .runtime
+        .block_on(launch.save_work_to_stop(Duration::from_millis(500)));
+    assert!(
+        sleeper.calls().contains(&"resume"),
+        "a stop's save did not wake it: {:?} {stopped:?}",
+        sleeper.calls()
+    );
+    sleeping.abort();
+}
+
+/// Scenario: An agent that went to sleep is woken, and the wake is held and then fails. A save asked while it wakes waits for the wake, and one asked after the wake failed wakes it again for its work.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_save_asked_while_the_agent_wakes_waits_and_after_a_failed_wake_wakes_it_again() {
     use super::SleepPhase;
     use super::work::Admitted;
     let sleeper = FakeSleeper::new();
     let link = ProjectLink::with_sleeper(None, Some(Arc::clone(&sleeper) as _));
     let answer = link.answer();
-    link.saved(&answer, 7);
     let core = Arc::clone(&link.session.core);
     let work = Arc::clone(core.work.as_ref().unwrap());
-    let sleeping = asleep_with_its_work_saved(&link);
-    until("the sleep", || {
-        core.lock_sleep().phase == SleepPhase::Asleep
-    });
-    assert!(matches!(core.admit_save(&work), Admitted::Kept), "asleep");
+    let sleeping = asleep_after_its_own_save(&link, &answer);
 
     sleeper.hold_resumes();
     *sleeper.fail_resume.lock().unwrap() = Some("the actor is gone".into());
     core.wake(super::WakeTrigger::Person);
     until("the resume", || sleeper.calls().contains(&"resume"));
     assert!(
-        !matches!(core.admit_save(&work), Admitted::Kept),
+        matches!(core.admit_save(&work, false), Admitted::Away),
         "while it wakes"
     );
     sleeper.release_resumes();
@@ -4681,32 +4741,81 @@ fn work_005_a_wake_ends_what_the_save_before_the_sleep_vouched_for() {
         matches!(core.lock_sleep().phase, SleepPhase::WakeFailed(_))
     });
     assert!(
-        matches!(core.admit_save(&work), Admitted::Asleep),
+        matches!(core.admit_save(&work, false), Admitted::Asleep),
         "after the wake failed"
     );
     sleeping.abort();
 }
 
-/// Scenario: An agent whose work was all saved is put to sleep; the suspend fails and the state of its host cannot be read, so the host may still be running. A save asked then does not take the save from before the sleep for its work: the agent is woken for it.
+/// Scenario: An agent is put to sleep; the suspend fails and the state of its host cannot be read, so the host may still be running. A save asked then wakes the agent for its work.
 #[spec("substrate/work/005")]
 #[test]
-fn work_005_a_suspend_of_unknown_outcome_ends_what_the_save_before_it_vouched_for() {
+fn work_005_a_save_after_a_suspend_of_unknown_outcome_wakes_the_agent() {
     use super::work::Admitted;
     let sleeper = FakeSleeper::new();
     *sleeper.fail_suspend.lock().unwrap() = Some("the answer was lost".into());
     sleeper.answer_after_failed_suspend(crate::agent_link::transport::AfterFailedSuspend::Unknown);
     let link = ProjectLink::with_sleeper(None, Some(Arc::clone(&sleeper) as _));
     let answer = link.answer();
-    link.saved(&answer, 7);
     let core = Arc::clone(&link.session.core);
     let work = Arc::clone(core.work.as_ref().unwrap());
-    let sleeping = asleep_with_its_work_saved(&link);
+    saved_for_the_sleep(&link, &answer, 7);
+    assert!(link.launch().try_sleep(), "the sleep takes its own save");
+    let sleeping = {
+        let core = Arc::clone(&core);
+        let (queue, frames) = crate::agent_link::session::deliver_queue();
+        let inlet = super::Inlet::new(frames);
+        link.runtime.spawn(async move {
+            let _queue = queue;
+            let _ = core.sleep_and_wake(&inlet).await;
+        })
+    };
     until("the unknown suspend", || {
         let sleep = core.lock_sleep();
         sleep.phase == super::SleepPhase::Asleep && sleep.reconcile_at.is_some()
     });
-    assert!(matches!(core.admit_save(&work), Admitted::Asleep));
+    assert!(matches!(core.admit_save(&work, false), Admitted::Asleep));
     sleeping.abort();
+}
+
+/// Scenario: The save an agent's sleep asks for takes longer than the deck's looks at whether the agent may sleep are apart. Once it has ended, the next look puts the agent to sleep, instead of asking for its work again (review R25-1).
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_save_for_a_sleep_that_took_longer_than_a_look_lets_the_agent_sleep() {
+    use crate::agent_link::frame::Sequenced;
+    let link = ProjectLink::for_sleep(FakeSleeper::new(), Duration::from_millis(500));
+    let answer = link.answer();
+    let launch = link.launch();
+    assert!(!launch.try_sleep(), "the sleep asks for the work first");
+    let req = link.asked().req;
+    std::thread::sleep(Duration::from_millis(900));
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData {
+        conn: 7,
+        bytes: answer(req),
+    });
+    link.says(Sequenced::ConnEof { conn: 7 });
+    until("the save for the sleep", || {
+        !link.session.core.work_in_flight()
+    });
+    assert!(
+        launch.try_sleep(),
+        "the sleep takes the save that just ended"
+    );
+}
+
+/// Scenario: The deck's look at whether an agent may sleep comes late, after the save its sleep asked for ended longer ago than it takes such a save. It asks for the work once more, and the look after that, late again, puts the agent to sleep (audit A25-6).
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_sleep_whose_looks_come_late_asks_for_the_work_again_once() {
+    let link = ProjectLink::for_sleep(FakeSleeper::new(), Duration::from_millis(300));
+    let answer = link.answer();
+    let launch = link.launch();
+    saved_for_the_sleep(&link, &answer, 7);
+    std::thread::sleep(Duration::from_millis(600));
+    saved_for_the_sleep(&link, &answer, 8);
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(launch.try_sleep(), "the second save is taken, however old");
 }
 
 /// The agent's commits come back without its uncommitted changes, which
@@ -4793,5 +4902,41 @@ fn work_002_git_gets_its_time_once_the_work_has_arrived() {
     link.asked();
     link.says(bundle_out(7));
     let why = saved.recv_timeout(SOON).unwrap().unwrap_err();
+    assert!(why.contains("did not send it within 1 seconds"), "{why}");
+}
+
+/// Scenario: An agent's sandbox answers an ask for its work and then sends the work a byte at a time, each sooner than the deck looks at its limits. The return gives up when its time to arrive is over, while bytes still come, and says so (review R25-2, audit A25-3).
+#[spec("substrate/work/002")]
+#[test]
+fn work_002_work_that_keeps_arriving_slowly_is_given_up_at_its_time() {
+    use crate::agent_link::frame::Sequenced;
+    let link = ProjectLink::with_limits(Duration::from_secs(1), Duration::from_secs(60));
+    let answer = link.answer();
+    let saved = link.save();
+    let whole = answer(link.asked().req);
+    let line = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let asked = Instant::now();
+    link.says(bundle_out(7));
+    link.says(Sequenced::ConnData {
+        conn: 7,
+        bytes: whole[..line].to_vec(),
+    });
+    let mut at = line;
+    let why = loop {
+        if let Ok(result) = saved.try_recv() {
+            break result.unwrap_err();
+        }
+        assert!(
+            asked.elapsed() < Duration::from_millis(2500),
+            "the return outlived its time while bytes came"
+        );
+        assert!(at < whole.len(), "the bundle ran out first");
+        link.says(Sequenced::ConnData {
+            conn: 7,
+            bytes: whole[at..=at].to_vec(),
+        });
+        at += 1;
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert!(why.contains("did not send it within 1 seconds"), "{why}");
 }

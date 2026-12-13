@@ -82,10 +82,10 @@ const PIECES: usize = 8;
 /// agent that is awake.
 const JUST_KEPT: Duration = Duration::from_secs(10);
 
-/// How recently the return a sleep asked for must have begun for a sleep
+/// How recently the return a sleep asked for must have ended for a sleep
 /// decided afterwards to take it ([`WorkState::before_sleep`]): twice the
-/// sleep monitor's time between looks, so the look after the one that asked
-/// finds it fresh.
+/// sleep monitor's time between looks, so the look after the one it ended
+/// before finds it fresh, however long it took (review R25-1).
 const BEFORE_SLEEP_FRESH: Duration = Duration::from_secs(30);
 
 const _: () = assert!(
@@ -123,6 +123,8 @@ pub(super) struct WorkState {
     /// How long a return may take to arrive, and then to be read into the
     /// repository: [`RECEIVE_LIMIT`] and [`saved_work::IMPORT_LIMIT`].
     limits: (Duration, Duration),
+    /// [`BEFORE_SLEEP_FRESH`].
+    sleep_fresh: Duration,
 }
 
 #[derive(Default)]
@@ -152,12 +154,15 @@ struct Inner {
     saved_mark: u64,
     kept_at: Option<Instant>,
     /// The link's activity count when the newest return that ended began,
-    /// and when it began, whatever it came to.
+    /// and when it ended, whatever it came to.
     tried_mark: Option<u64>,
-    tried_at: Option<Instant>,
+    tried_ended: Option<Instant>,
     /// The return asked for the sleep the link decides next
     /// ([`WorkState::before_sleep`]).
     sleep_ticket: Option<u64>,
+    /// That return was asked again because the one before it, at the same
+    /// activity count, was too old when the sleep looked (audit A25-6).
+    sleep_renewed: bool,
     /// The newest return failed, after the one that kept `saved_at`.
     failed_since: bool,
     /// Why the latest return failed, or did not bring everything; `None` once
@@ -170,8 +175,8 @@ struct Inner {
 pub(super) enum BeforeSleep {
     /// A return asked for the sleep runs: not yet.
     Saving,
-    /// It may, and whether that return kept all of the agent's work.
-    Ready { kept: bool },
+    /// It may.
+    Ready,
 }
 
 /// Why a save did not keep everything, and whether the return it asked for
@@ -347,6 +352,7 @@ impl WorkState {
             asked: Notify::new(),
             answered: watch::channel(0).0,
             limits: (RECEIVE_LIMIT, saved_work::IMPORT_LIMIT),
+            sleep_fresh: BEFORE_SLEEP_FRESH,
         }
     }
 
@@ -354,6 +360,13 @@ impl WorkState {
     #[cfg(test)]
     pub(super) fn with_limits(mut self, receive: Duration, import: Duration) -> Self {
         self.limits = (receive, import);
+        self
+    }
+
+    /// [`Self::new`], with [`BEFORE_SLEEP_FRESH`] of `fresh`.
+    #[cfg(test)]
+    pub(super) fn with_sleep_fresh(mut self, fresh: Duration) -> Self {
+        self.sleep_fresh = fresh;
         self
     }
 
@@ -421,34 +434,37 @@ impl WorkState {
     }
 
     /// Whether a sleep decided at activity count `mark` may be taken
-    /// (audit A24-1, review R24-1). Each sleep asks for a return of its own,
-    /// which begins after it is decided, and is refused while that runs;
-    /// the next sleep decided at the same count takes it, when it began
-    /// less than [`BEFORE_SLEEP_FRESH`] ago. A return asked for anything else
-    /// does not count, however recent: a program the agent runs can write
-    /// files after it without the count moving. An agent that never started
-    /// has nothing to save.
+    /// (audit A24-1, A25-6, review R24-1, R25-1). Each sleep asks for a
+    /// return of its own, which begins after it is decided, so the work is
+    /// in the deck's repository should the sandbox be lost while it sleeps,
+    /// and is refused while that runs. The next sleep decided at the same
+    /// count takes it, whatever it came to, when it ended less than
+    /// [`BEFORE_SLEEP_FRESH`] ago; an older one is asked for again once, and
+    /// the one after that is taken whatever its age, so looks that come late
+    /// do not keep the agent awake. A return asked for anything else does
+    /// not count. Nothing here vouches for the checkout the suspend freezes:
+    /// a save of a sleeping agent wakes it ([`Core::admit_save`]). An agent
+    /// that never started has nothing to save.
     pub(super) fn before_sleep(&self, mark: u64) -> BeforeSleep {
         {
             let mut inner = self.lock();
             if !inner.started || inner.closed {
-                return BeforeSleep::Ready { kept: false };
+                return BeforeSleep::Ready;
             }
             if let Some(ticket) = inner.sleep_ticket {
                 if inner.done < ticket {
                     return BeforeSleep::Saving;
                 }
-                let fresh = inner.tried_mark == Some(mark)
-                    && inner
-                        .tried_at
-                        .is_some_and(|at| at.elapsed() < BEFORE_SLEEP_FRESH);
-                if fresh {
+                let same = inner.tried_mark == Some(mark);
+                let fresh = inner
+                    .tried_ended
+                    .is_some_and(|at| at.elapsed() < self.sleep_fresh);
+                if same && (fresh || inner.sleep_renewed) {
                     inner.sleep_ticket = None;
-                    let kept = inner.error.is_none()
-                        && inner.saved_at.is_some()
-                        && inner.saved_mark == mark;
-                    return BeforeSleep::Ready { kept };
+                    inner.sleep_renewed = false;
+                    return BeforeSleep::Ready;
                 }
+                inner.sleep_renewed = same;
             }
             if inner.asked <= inner.taken {
                 inner.asked = inner.taken + 1;
@@ -478,16 +494,9 @@ impl WorkState {
         lately && self.all_kept(mark)
     }
 
-    /// What the return numbered `ticket`, asked for at `at` (`began` on this
-    /// machine's clock) and activity count `mark`, came to.
-    fn finished(
-        &self,
-        ticket: u64,
-        at: u64,
-        began: Instant,
-        mark: u64,
-        kept: Result<Kept, String>,
-    ) {
+    /// What the return numbered `ticket`, asked for at `at` (Unix seconds)
+    /// and activity count `mark`, came to.
+    fn finished(&self, ticket: u64, at: u64, mark: u64, kept: Result<Kept, String>) {
         {
             let mut inner = self.lock();
             match kept {
@@ -508,7 +517,7 @@ impl WorkState {
                 }
             }
             inner.tried_mark = Some(mark);
-            inner.tried_at = Some(began);
+            inner.tried_ended = Some(Instant::now());
             inner.done = ticket;
         }
         *self.lock_arriving() = None;
@@ -645,8 +654,8 @@ impl RemoteLaunch {
     /// `Ok` once everything it did until this call is in the deck's
     /// repository, and for an agent with no project. An agent that is awake
     /// is always asked: its host answers at once when nothing changed. A
-    /// sleeping agent is woken for it, unless its work was all kept when it
-    /// went to sleep, which nothing can change while it sleeps.
+    /// sleeping agent is woken for it (audit A25-1): the save before its
+    /// sleep cannot show what was written between it and the suspend.
     pub async fn save_work(&self, limit: Duration) -> Result<(), String> {
         self.save(limit, false).await.map_err(|unsaved| unsaved.why)
     }
@@ -668,9 +677,9 @@ impl RemoteLaunch {
         }
     }
 
-    /// [`Self::save_work`] before the agent is stopped: a return that ended
-    /// just now, with nothing done since, is the one the stop needs
-    /// ([`JUST_KEPT`]).
+    /// [`Self::save_work`] before the agent is stopped: for an agent that is
+    /// awake, a return that ended just now, with nothing done since, is the
+    /// one the stop needs ([`JUST_KEPT`]).
     pub async fn save_work_to_stop(&self, limit: Duration) -> Result<(), String> {
         self.save(limit, true).await.map_err(|unsaved| unsaved.why)
     }
@@ -693,15 +702,12 @@ impl RemoteLaunch {
         // Not for a wake, which may be what keeps the session.
         drop(session);
         let saved = async {
-            if to_stop && work.just_kept(core.activity_mark()) {
-                return Ok(());
-            }
             let mut woken = false;
             loop {
                 if work.lock().closed {
                     return Err(gone());
                 }
-                match core.admit_save(work) {
+                match core.admit_save(work, to_stop) {
                     Admitted::Asked(ticket) => {
                         return work.answer(ticket).await.map_err(|why| Unsaved {
                             answered: work.lock().done >= ticket,
@@ -744,8 +750,7 @@ impl RemoteLaunch {
     /// work had `limit` to come back; `None` when that is nothing. Audit
     /// A23-1: an agent that is awake is asked whatever the link saw it do,
     /// since a program it runs can write files without the link seeing it;
-    /// a sleeping one is woken unless its work was all kept when it went to
-    /// sleep ([`Self::save_work`]).
+    /// a sleeping one is woken for it ([`Self::save_work`]).
     pub async fn lost_with_the_deck(&self, limit: Duration) -> Option<String> {
         let work = self.work.as_ref()?;
         self.live_session()?;
@@ -769,9 +774,10 @@ impl RemoteLaunch {
 pub(super) enum Admitted {
     /// It was asked: the number to wait for.
     Asked(u64),
-    /// The agent is surely asleep with all of its work kept.
+    /// A stop of an agent that is awake, right after a return kept all of
+    /// its work ([`JUST_KEPT`]).
     Kept,
-    /// The agent sleeps, or is falling asleep, without it: wake it.
+    /// The agent sleeps, or is asked to or falling asleep: wake it.
     Asleep,
     /// The link is not up, or a wake or a suspend is under way: wait.
     Away,
@@ -781,33 +787,27 @@ impl Core {
     /// Audit A23-3: ask for the agent's work if its host is awake and
     /// connected, decided under the sleep lock a suspend is decided under,
     /// so a suspend either began first (and the agent is woken) or sees the
-    /// return in flight (and does not begin). Review R24-2, audit A24-2: the
-    /// return before a sleep vouches for the work only while the host is
-    /// surely suspended, with no wake asked.
-    pub(super) fn admit_save(&self, work: &WorkState) -> Admitted {
+    /// return in flight (and does not begin). Audit A25-1, review R25-5: a
+    /// sleeping agent is woken, whatever the return before its sleep kept,
+    /// and `to_stop` takes a return that ended just now ([`JUST_KEPT`]) only
+    /// while the agent is awake.
+    pub(super) fn admit_save(&self, work: &WorkState, to_stop: bool) -> Admitted {
         use super::SleepPhase;
         let sleep = self.lock_sleep();
-        let kept = sleep.work_kept && !sleep.wake_asked;
         match sleep.phase {
+            SleepPhase::Awake if to_stop && work.just_kept(self.activity_mark()) => Admitted::Kept,
             SleepPhase::Awake if self.link_state() == LinkState::Connected => {
                 Admitted::Asked(work.ask())
             }
             SleepPhase::Awake => Admitted::Away,
-            // The pump is ending for the sleep: a wake cancels it.
-            SleepPhase::Asked => Admitted::Asleep,
-            // A suspend whose outcome is unknown may have left it running.
-            SleepPhase::Asleep | SleepPhase::WakeFailed(_)
-                if kept && sleep.reconcile_at.is_none() =>
-            {
-                Admitted::Kept
-            }
             // It runs again before the wake ends: asked once it is connected.
             SleepPhase::Waking => Admitted::Away,
-            // Kept once the suspend is done, woken if it fails.
-            SleepPhase::Suspending if kept => Admitted::Away,
-            SleepPhase::Suspending | SleepPhase::Asleep | SleepPhase::WakeFailed(_) => {
-                Admitted::Asleep
-            }
+            // Asked: the pump is ending for the sleep, and a wake cancels it.
+            // Suspending: woken once the suspend is done.
+            SleepPhase::Asked
+            | SleepPhase::Suspending
+            | SleepPhase::Asleep
+            | SleepPhase::WakeFailed(_) => Admitted::Asleep,
         }
     }
 
@@ -848,12 +848,12 @@ impl Core {
                 inner.taken = inner.asked;
                 inner.taken
             };
-            let (at, began, mark) = (unix_now(), Instant::now(), self.activity_mark());
+            let (at, mark) = (unix_now(), self.activity_mark());
             let kept = self.bring_back(&work).await;
             if let Err(why) | Ok(Kept::CommitsOnly(why)) = &kept {
                 tracing::warn!(why, host = %self.transport.describe(), "agent link: the agent's work did not come back");
             }
-            work.finished(ticket, at, began, mark, kept);
+            work.finished(ticket, at, mark, kept);
             self.poke_watcher();
         }
     }
@@ -880,12 +880,11 @@ impl Core {
         have.push(seed);
         have.sort();
         have.dedup();
-        let max = off_the_executor(|| {
-            Ok(
+        let (max, memory) = off_the_executor(|| {
+            let settings =
                 crate::substrate::settings::load_from(&crate::substrate::settings::settings_path())
-                    .unwrap_or_default()
-                    .max_bundle(),
-            )
+                    .unwrap_or_default();
+            Ok((settings.max_bundle(), settings.import_memory()))
         })
         .await?;
         let (returned, bundle) = self
@@ -902,6 +901,7 @@ impl Core {
         let limits = saved_work::Limits {
             bytes: max,
             objects: saved_work::MAX_OBJECTS,
+            memory,
         };
         let refs = off_the_executor(move || {
             let bundle = keeping.bundle.map(|_| bundle.path());
@@ -973,13 +973,28 @@ impl Core {
         };
         ask();
         let late = || Err("the agent's sandbox did not send it in time".to_string());
+        let over = || {
+            format!(
+                "the agent's sandbox did not send it within {}",
+                spoken(work.limits.0)
+            )
+        };
+        // Review R25-2, audit A25-3: the deadline holds while pieces keep
+        // coming. It is looked at before each one is taken, and its timer
+        // comes first in the select.
+        let deadline = tokio::time::sleep_until(tokio::time::Instant::from_std(until));
+        tokio::pin!(deadline);
         // When it was last asked, last had a connection open for the answer
         // or not, and last sent some of it.
         let mut asked = Instant::now();
         let (mut unheard, mut opened, mut heard) = (asked, None, None);
         loop {
+            if Instant::now() >= until {
+                return Err(over());
+            }
             tokio::select! {
                 biased;
+                () = &mut deadline => return Err(over()),
                 piece = pieces.recv() => match piece {
                     None => return Err("the agent's sandbox is gone".into()),
                     Some(Piece::Whole(returned)) => return Ok((*returned, bundle)),
@@ -990,8 +1005,10 @@ impl Core {
                                 format!("it cannot be kept on the deck's machine: {e}")
                             })
                         });
-                        bundle = match tokio::time::timeout(STALL, write).await {
+                        let left = until.saturating_duration_since(Instant::now());
+                        bundle = match tokio::time::timeout(STALL.min(left), write).await {
                             Ok(written) => written?,
+                            Err(_) if left < STALL => return Err(over()),
                             Err(_) => return Err(
                                 "it took too long to keep on the deck's machine".into()
                             ),
@@ -1001,12 +1018,6 @@ impl Core {
                 },
                 () = tokio::time::sleep(LIMIT_TICK) => {
                     let now = Instant::now();
-                    if now >= until {
-                        return Err(format!(
-                            "the agent's sandbox did not send it within {}",
-                            spoken(work.limits.0)
-                        ));
-                    }
                     let Some((open, began)) = work
                         .lock_arriving()
                         .as_ref()
