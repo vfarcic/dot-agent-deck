@@ -15,8 +15,16 @@ It is the desktop counterpart of the TUI's dashboard, which shows the same agent
 Each daemon's section is headed with its name (**Local daemon** for this machine, the ssh user and host for a remote one) and has:
 
 - **Stop daemon** ([Daemons → Stop a daemon](daemons.md#stop-a-daemon)), **New agent**, which starts an agent on that daemon, and, for a remote daemon older than the app, **Upgrade** ([Daemons → Upgrade a remote daemon](daemons.md#upgrade-a-remote-daemon)).
-- A **⋯** menu, while the daemon shows agent cards, whose **Card actions** opens [the Card actions editor](agent-cards-catalog.md#the-card-actions-editor).
+- A **⋯** menu, with **Move up** and **Move down** while more than one daemon is shown ([Arrange the daemons](#arrange-the-daemons)) and, while the daemon shows agent cards, **Card actions**, which opens [the Card actions editor](agent-cards-catalog.md#the-card-actions-editor).
 - A **Host** button: green when the machine's disk, load and memory are fine, amber **Host: warning** or red **Host: critical** when one is not. Click it, or `Tab` to it and press `Enter`, to open **Host of this deck** with each figure; `Esc` closes it. With voice on, say "show host" ([Voice Control → Checking a daemon's machine](voice-commands.md#checking-a-daemons-machine)). The TUI shows the same figures with `m` ([Session Management → Check the machine a deck runs on](../session-management.md#check-the-machine-a-deck-runs-on)).
+
+### Arrange the daemons
+
+With more than one daemon on the Dashboard, put them in the order you want: drag a daemon by the handle at the left of its name (⋮⋮) and drop it on the upper or lower half of another daemon's section, choose **Move up** or **Move down** in its **⋯** menu, or `Tab` to its handle and press `↑` or `↓`. With voice on, say "move the build box up" ([Voice Control → Moving a daemon on the dashboard](voice-commands.md#moving-a-daemon-on-the-dashboard)).
+
+The order is kept by the app on this computer and survives a restart. A daemon you add appears at the bottom. A daemon reconnecting, restarting or answering before the others, a **Refresh**, or adding or removing another daemon does not move the rest. A daemon you remove and later add back at the same address returns to the place it had. The TUI shows one daemon at a time, so it has no daemon order.
+
+### Agents in a section
 
 Inside a section, agents are grouped: **Standalone agents** (kicker **NO TAB**) and one group per orchestration (kicker **ORCHESTRATION**), whose rows are in role order with the start role marked **ORCHESTRATOR**. A group header shows how many agents it holds, how many are in each status, and the working directory most of them share; a row shows its own directory only when it differs.
 

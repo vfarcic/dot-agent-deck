@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "../test/projectTrust";
 import { agentDomKey } from "../components/AgentOverview";
-import { createFixtureSnapshot } from "../data/fixture";
+import { createFixtureFleet, createFixtureSnapshot } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_VOICE_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "./bridge";
 import type { DeckActionResult, DeckRuntimeState } from "../types";
 
@@ -57,6 +57,7 @@ vi.mock("../components/TerminalViewport", () => ({
 
 import { DeckShell } from "../App";
 import { saysCommand } from "./voiceActions";
+import { DECK_ORDER_STORAGE_KEY } from "./deckOrder";
 
 function settingsStore() {
   let document: DesktopSettingsDto = { ...DEFAULT_DESKTOP_SETTINGS };
@@ -858,5 +859,55 @@ describe("saysCommand (PR #1451 round 4, audit A1)", () => {
   it("reads the singular word command and nothing else", () => {
     expect(["Set the command to devbox run agent.", "COMMAND: bash", "start it with the command npm test"].map(saysCommand)).toEqual([true, true, true]);
     expect(["what commands can I say", "start it", "commander", ""].map(saysCommand)).toEqual([false, false, false, false]);
+  });
+});
+
+describe("moving a daemon by voice (issue #2801)", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/?fixture=1&experimental=1");
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    registryDispatch.mockClear();
+    vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+      matches: false, media: query, onchange: null,
+      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+    })));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  const order = () => screen.getAllByTestId("daemon-group").map((section) => section.getAttribute("data-daemon-id"));
+
+  /// Scenario: Several daemons are on the dashboard. The user says "move the remote daemon up"; it moves above the local daemon through the same registry entry as its ⋯ menu's Move up, and is saved. Saying "move it down" for the same daemon moves it back.
+  it("desktop/deck-order/010: a spoken move moves the named daemon through the menu's registry entry", async () => {
+    const fleet = createFixtureFleet("fleet");
+    const [local, remote, ...rest] = fleet.map((deck) => deck.connection.deckId!);
+    const spoken = (action: "move_deck_up" | "move_deck_down"): VoiceResultDto["outcome"] => ({
+      kind: "dispatch", transcript: `move the remote daemon ${action === "move_deck_up" ? "up" : "down"}`, action,
+      invoke: action === "move_deck_up" ? "moveDeckUp" : "moveDeckDown",
+      params: [{ name: "deck", kind: "deck_ref", spoken: "the remote daemon", value: remote, label: "remote" }],
+      sentence: `Moved remote ${action === "move_deck_up" ? "up" : "down"}.`,
+    });
+    /* Spoken dispatch reads the original registry, not the recording wrapper this file mocks in. */
+    const { VOICE_ACTIONS } = await vi.importActual<typeof import("./voiceActions")>("./voiceActions");
+    const up = vi.spyOn(VOICE_ACTIONS.moveDeckUp, "run");
+    const downRun = vi.spyOn(VOICE_ACTIONS.moveDeckDown, "run");
+    const { resolveVoice, view } = renderDashboardVoice("move the remote daemon up", "overview", spoken("move_deck_up"), { snapshot: fleet[0], fleet });
+    expect(order()).toEqual([local, remote, ...rest]);
+    await speakDashboardCommand(resolveVoice);
+    await waitFor(() => expect(order()).toEqual([remote, local, ...rest]));
+    expect(up).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(window.localStorage.getItem(DECK_ORDER_STORAGE_KEY) ?? "{}").decks).toEqual([remote, local, ...rest]);
+    view.unmount();
+
+    const down = renderDashboardVoice("move the remote daemon down", "overview", spoken("move_deck_down"), { snapshot: fleet[0], fleet });
+    expect(order()).toEqual([remote, local, ...rest]);
+    await speakDashboardCommand(down.resolveVoice);
+    await waitFor(() => expect(order()).toEqual([local, remote, ...rest]));
+    expect(downRun).toHaveBeenCalledTimes(1);
+    up.mockRestore();
+    downRun.mockRestore();
   });
 });

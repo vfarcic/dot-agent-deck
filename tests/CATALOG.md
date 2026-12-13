@@ -19988,6 +19988,80 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the agent's own output, which the dialog does not show; a real daemon (`desktop/add-deck/012`); a webview that throttles its timers.
 - **Platform coverage:** jsdom on Node.
 
+### Desktop deck order (issue #2801)
+
+The order of the daemons' sections on the desktop Dashboard. Desktop-only: the TUI attaches to one daemon at a time.
+
+##### desktop/deck-order/001 — A deck that answers before the one above it does not jump over it.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; the real Tauri bridge over a mocked `@tauri-apps/api` invoke and event seam.
+- **Asserts:** three configured decks render in the configured order on the first frame (the two remote ones pending), and stay in that order when the third deck's snapshot arrives before the second's. Fails without the saved order: the bridge orders decks by snapshot arrival.
+- **Does not assert:** a real crate, real watchers or their timing.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/002 — A Refresh does not reorder the decks by which one answers first.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** as 001.
+- **Asserts:** after all three decks reported in order, a whole-fleet bootstrap (the dashboard's Refresh) followed by the decks answering in the reverse order leaves the sections in the original order.
+- **Does not assert:** the Refresh button's wiring (`desktop/deck-order/009` presses it in a browser).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/003 — Dragging a deck's handle onto another deck moves it there.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet, drag events fired by hand with a fake `dataTransfer` and a stubbed section box.
+- **Asserts:** a drop on the upper half of a section lands the dragged deck before it and on the lower half after it; the section under the pointer is marked with the drop side while dragging; a drag of something that is not a deck (no deck drag type) moves nothing.
+- **Does not assert:** a real engine's drag gesture (`desktop/deck-order/008`).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/004 — The arrow keys on a focused handle move its deck one place.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** the handle is a button advertising `ArrowUp ArrowDown`; `↓`/`↑` move its deck one place, focus stays on the handle after the move, and a modified arrow moves nothing.
+- **Does not assert:** screen-reader announcements.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/005 — A deck's ⋯ menu moves it up or down, and not past either end.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** Move up and Move down in a deck's ⋯ menu move it one place; Move up is disabled on the top deck and Move down on the bottom one; a lone deck has no handle and no ⋯ menu.
+- **Does not assert:** the menu's keyboard navigation (`MoreMenu`'s own tests).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/006 — The order is saved and survives a restart of the app.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** a move writes the order to local storage under the deck-order key, and a fresh mount over a fleet listed in another order shows the saved order.
+- **Does not assert:** a real app restart (`desktop/deck-order/008` reloads a browser page).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/007 — A new deck goes last, and a reconnect or a removal moves no other deck.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
+- **Agent:** none; synthetic fleet.
+- **Asserts:** with two decks arranged, a third deck listed FIRST by the fleet appears last; a deck going disconnected and back moves nothing; removing the top deck leaves the others in their order.
+- **Does not assert:** Settings' own add and remove flows.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/deck-order/008 — A dragged deck stays where it was dropped, across a restart.
+- **Layer:** desktop Playwright, Chromium and WebKit (`desktop/e2e/deck-order.spec.ts`).
+- **Agent:** none; the production bundle's live bridge over a mocked Tauri IPC.
+- **Asserts:** dragging the last deck's handle onto the top of the middle deck's section moves it above; after a page reload, with the decks answering in the configured order, the dragged order is shown.
+- **Does not assert:** WebKitGTK or WKWebView under Tauri, or a real daemon.
+- **Platform coverage:** Chromium and Playwright's WebKit.
+
+##### desktop/deck-order/009 — A Refresh does not reorder the decks by which daemon answers first.
+- **Layer:** desktop Playwright, Chromium and WebKit (`desktop/e2e/deck-order.spec.ts`).
+- **Agent:** as 008.
+- **Asserts:** pressing Refresh with the decks then answering in reverse order leaves the sections in their order.
+- **Does not assert:** a real daemon.
+- **Platform coverage:** Chromium and Playwright's WebKit.
+
+##### desktop/deck-order/010 — A spoken move moves the named daemon through the menu's registry entry.
+- **Layer:** desktop jsdom Vitest (`desktop/src/lib/voiceActions.test.ts`).
+- **Agent:** none; the voice resolution is synthetic.
+- **Asserts:** a resolved `move_deck_up` / `move_deck_down` dispatch naming a daemon moves that section one place through `VOICE_ACTIONS.moveDeckUp` / `moveDeckDown`, the entries the ⋯ menu uses, and saves the order. The Rust side (`voice_outcome_move_deck_dispatches_the_named_daemon`, `voice_outcome_move_deck_without_a_daemon_asks_which`) pins the rows' resolution, a disconnected daemon included, and the refusal when no daemon is named.
+- **Does not assert:** a microphone or the real model's phrase matching.
+- **Platform coverage:** jsdom on Node.
+
 ## Desktop agent permissions (webview)
 
 These Vitest contracts live outside the Rust `#[spec]` scanner and are named by their test titles in `desktop/src/lib/agent-permission-voice.test.ts`.

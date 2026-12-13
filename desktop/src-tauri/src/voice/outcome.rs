@@ -226,6 +226,10 @@ const FLEET_DISPATCHER_ROWS: [&str; 5] = [
 /// All daemons, the Daemon selector's entry for every daemon at once, is
 /// refused: the figures are per daemon, so the user is asked which.
 pub const SHOW_HOST_METRICS_ROW: &str = "show_host_metrics";
+/// Issue #2801 — the rows that move a daemon's section on the agent dashboard.
+/// Their `deck` resolves against every daemon shown, connected or not: a daemon
+/// that is not answering still has a place to move.
+pub const MOVE_DECK_ROWS: [&str; 2] = ["move_deck_up", "move_deck_down"];
 /// One reading of a pick in [`UNGROUNDED_READS_AS`]: the row it is answered
 /// as, and where it may be read that way.
 type Reading = (&'static str, ReadWhere);
@@ -2228,7 +2232,8 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                 new_agent,
                 row.id != SWITCH_DECK_ROW
                     && row.id != FILTER_DASHBOARD_ROW
-                    && row.id != SHOW_HOST_METRICS_ROW,
+                    && row.id != SHOW_HOST_METRICS_ROW
+                    && !MOVE_DECK_ROWS.contains(&row.id.as_str()),
                 row,
             )
         };
@@ -11201,6 +11206,102 @@ mod tests {
         );
     }
 
+    /// Scenario (issue #2801): "move the build box up" and "move the build box
+    /// down" dispatch the row for that direction with the daemon resolved,
+    /// and a daemon that cannot take a new agent — not connected, here — is
+    /// resolved too, since it still has a place on the dashboard. The report
+    /// names the daemon.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_dispatches_the_named_daemon() {
+        for (row, invoke, said, report) in [
+            (
+                "move_deck_up",
+                "moveDeckUp",
+                "move the build box up",
+                "Moved deploy@build-box.example.com:2222 up.",
+            ),
+            (
+                "move_deck_down",
+                "moveDeckDown",
+                "move the build box down",
+                "Moved deploy@build-box.example.com:2222 down.",
+            ),
+        ] {
+            assert!(MOVE_DECK_ROWS.contains(&row));
+            let resolver = StubResolver::new().answering(
+                said,
+                IntentAnswer::new(row).with_param("deck", "the build box"),
+            );
+            let outcome = handle_utterance(
+                &resolver,
+                table(),
+                Screen::Overview,
+                &fleet(),
+                &decks(),
+                None,
+                None,
+                Transcript::new(said),
+            )
+            .await
+            .outcome;
+            let VoiceOutcome::Dispatch {
+                action,
+                invoke: dispatched,
+                params,
+                sentence,
+                ..
+            } = &outcome
+            else {
+                panic!("expected a dispatch, got {outcome:?}");
+            };
+            assert_eq!((action.as_str(), dispatched.as_str()), (row, invoke));
+            assert_eq!(params.len(), 1);
+            assert_eq!(params[0].kind, ParamKind::DeckRef);
+            assert_eq!(params[0].value, "deck-build");
+            assert_eq!(sentence, report);
+        }
+
+        let (outcome, _) = open_new_agent_over(
+            &[
+                deck("deck-local", "Local deck", true),
+                unavailable_deck("deck-stale", "ci@stale-box", false, NOT_CONNECTED),
+            ],
+            IntentAnswer::new("move_deck_down").with_param("deck", "stale box"),
+            "move stale box down",
+        )
+        .await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { params, .. }
+                if params.len() == 1 && params[0].value == "deck-stale"),
+            "{outcome:?}"
+        );
+    }
+
+    /// Scenario (issue #2801): "move up", with no daemon named, moves nothing
+    /// and asks which daemon: there is no one daemon a bare move means.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_without_a_daemon_asks_which() {
+        let said = "move up";
+        let resolver = StubResolver::new().answering(said, IntentAnswer::new("move_deck_up"));
+        let outcome = handle_utterance(
+            &resolver,
+            table(),
+            Screen::Overview,
+            &fleet(),
+            &decks(),
+            None,
+            None,
+            Transcript::new(said),
+        )
+        .await
+        .outcome;
+        assert!(
+            matches!(&outcome, VoiceOutcome::ParamMissing { action, param, .. }
+                if action == "move_deck_up" && param == "deck"),
+            "{outcome:?}"
+        );
+    }
+
     /// Scenario (PR #1672): a daemon the user SAID that matches nothing is
     /// refused rather than set aside, and one that matches several is the
     /// numbered choice — a popover for another daemon would not answer what
@@ -19413,7 +19514,7 @@ mod tests {
     /// included — whose control has a voice row, with that row. `docs/develop/voice-first-design.md`
     /// section 5 has the rule; the labels left out on purpose are listed there
     /// with their reasons.
-    const CONTROL_LABELS: [ControlLabel; 34] = [
+    const CONTROL_LABELS: [ControlLabel; 36] = [
         // PRD #2174 — the star reminder's three buttons, each its own row.
         // Shown at startup over the dashboard, never over the New agent form.
         ControlLabel {
@@ -19568,6 +19669,21 @@ mod tests {
             said: "dispatcher",
             row: "choose_mode",
             over_the_form: true,
+        },
+        // Issue #2801 — a daemon's ⋯ menu: Move up and Move down.
+        ControlLabel {
+            source: "label: \"Move up\"",
+            file: AGENT_OVERVIEW_TSX,
+            said: "Move up",
+            row: "move_deck_up",
+            over_the_form: false,
+        },
+        ControlLabel {
+            source: "label: \"Move down\"",
+            file: AGENT_OVERVIEW_TSX,
+            said: "Move down",
+            row: "move_deck_down",
+            over_the_form: false,
         },
         ControlLabel {
             source: "<span>New agent</span>",
@@ -19897,6 +20013,9 @@ mod tests {
             ("show_host_metrics", "host of this deck"),
             ("show_host_metrics", "open host info"),
             ("show_host_metrics", "show resource usage"),
+            // Issue #2801 — a daemon's ⋯ menu.
+            ("move_deck_up", "move up"),
+            ("move_deck_down", "move down"),
             ("close", "close host"),
             ("close", "close host info"),
             ("close", "close resource usage"),

@@ -4,6 +4,7 @@ import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "
 import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
+import type { DeckMove } from "./deckOrder";
 
 /**
  * PRD #802 M2 — the frontend action registry, and the app's one dispatch seam
@@ -397,6 +398,18 @@ export type VoiceActionContext = {
    * popover is open; see {@link VoiceOverviewContext}.
    */
   showHostMetrics: (deckId?: string) => string | undefined;
+  /**
+   * Issue #2801 — move a daemon's section on the agent dashboard: one place
+   * up or down (its ⋯ menu's Move up and Move down, the arrow keys on its
+   * drag handle, and the `move_deck_up` / `move_deck_down` rows), or to a
+   * position in the order shown (a drag's drop). `deckId` is the daemon a
+   * row's `deck_ref` resolved to, or the control's own. The new order is
+   * saved and kept across restarts. Answers `undefined` when the daemon moved
+   * (or a drop left it where it was), or the sentence saying why not: no
+   * daemon named, one that is not on the dashboard, or one already at that
+   * end. **Served by the OVERVIEW**, which renders the sections.
+   */
+  moveDeck: (deckId: string | undefined, move: DeckMove) => string | undefined;
   /**
    * PR #1672 — close the open Host popover: what its X (`Close host`), Escape
    * and a press outside it do.
@@ -1474,6 +1487,40 @@ export const VOICE_ACTIONS = {
       const refused = context.showHostMetrics(target?.preselectDeckId || undefined);
       if (refused !== undefined) context.reportRefused?.(refused);
     },
+  },
+
+  /* Issue #2801 — a daemon's place on the agent dashboard: its ⋯ menu's Move
+     up and Move down, the arrow keys on its drag handle, and the
+     `move_deck_up` / `move_deck_down` rows, whose `deck_ref` `App.tsx`
+     carries in as `preselectDeckId`. A move is undone by the opposite one
+     and starts, stops and changes nothing else. `reportRefused` is read
+     through `?.` for `showHostMetrics`' reason. */
+  moveDeckUp: {
+    label: "Move a daemon up the agent dashboard",
+    voice: true,
+    needs: ["moveDeck"],
+    run: (context: Pick<VoiceActionContext, "moveDeck"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: { preselectDeckId?: string }) => {
+      const refused = context.moveDeck(target?.preselectDeckId || undefined, "up");
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  moveDeckDown: {
+    label: "Move a daemon down the agent dashboard",
+    voice: true,
+    needs: ["moveDeck"],
+    run: (context: Pick<VoiceActionContext, "moveDeck"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: { preselectDeckId?: string }) => {
+      const refused = context.moveDeck(target?.preselectDeckId || undefined, "down");
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* Issue #2801 — the drop at the end of dragging a daemon's handle. */
+  placeDeck: {
+    label: "Drop a dragged daemon at a place on the agent dashboard",
+    no_voice: "the drop of a drag, which places a daemon where the pointer let go of it; a spoken position among the daemons has no resolver kind, and voice reaches every arrangement a drag can make one step at a time through `move_deck_up` and `move_deck_down`",
+    needs: ["moveDeck"],
+    run: (context: Pick<VoiceActionContext, "moveDeck">, deckId: string, to: number) => context.moveDeck(deckId, { to }),
   },
 
   /* Issue #2312 follow-up — the dashboard's counters button, by voice. The
@@ -3067,7 +3114,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
  * dialog, which lives on that screen because its deck step lists the fleet the
  * overview shows, and — while it is open — closing it (U5).
  */
-export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | AgentCardMember>;
+export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "moveDeck" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | "sendSavedTask" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
 type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pressFleetPageAction" | "openFleetPageLink" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
