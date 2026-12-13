@@ -15,7 +15,8 @@ W=$(mktemp -d); trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
 mkdir -p "$W/tools" "$W/shim"
 
 # Stand-in npm. `view <pkg>[@major] version --json` answers from
-# LATEST_<pkg> / LATEST<major>_<pkg> (non-alphanumerics as _); `install`
+# LATEST_<pkg> / LATEST<major>_<pkg> (non-alphanumerics as _), or with an
+# E404 error body when VIEW_ERROR_<pkg> is set; `install`
 # writes the version into the package.json it would install, or fails when
 # FAIL_<pkg> is set; `config get ignore-scripts` answers IGNORE_SCRIPTS.
 cat > "$W/tools/npm" <<'NPM'
@@ -25,6 +26,8 @@ case "$1" in
   view)
     spec=$2; major=
     case "$spec" in @*@*|[!@]*@*) pkg=${spec%@*}; major=${spec##*@} ;; *) pkg=$spec ;; esac
+    e=VIEW_ERROR_$(key "$pkg")
+    [ -n "${!e:-}" ] && { printf '{\n  "error": {\n    "code": "E404",\n    "summary": "Not found"\n  }\n}\n'; exit 1; }
     if [ -n "$major" ]; then v=LATEST${major}_$(key "$pkg"); else v=LATEST_$(key "$pkg"); fi
     [ -n "${!v:-}" ] && printf '"%s"\n' "${!v}"; exit 0 ;;
   config) echo "${IGNORE_SCRIPTS:-false}"; exit 0 ;;
@@ -55,6 +58,7 @@ mkagent() {
 #!/usr/bin/env bash
 if [ "\${1:-}" = --version ]; then
   [ -e "$d/BROKEN" ] && exit 1
+  [ -e "$d/REPORTS" ] && { cat "$d/REPORTS"; exit 0; }
   sed -En '0,/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*/s//\\1/p' "$d/package.json"; exit 0
 fi
 sleep "\${1:-60}"
@@ -141,6 +145,16 @@ check hold-major "sa-oc: 2.5.1 is current"
 touch "$OC_PKG/BROKEN"
 OUT=$("$U" --dry-run); check broken "WARNING sa-oc: 2.5.1 is installed but"
 rm -f "$OC_PKG/BROKEN"
+# Nor is one that reports a different version holding this one as a substring.
+echo "opencode v2.5.10" > "$OC_PKG/REPORTS"
+OUT=$("$U" --dry-run); check near-miss "WARNING sa-oc: 2.5.1 is installed but \`sa-oc --version\` reports 'opencode v2.5.10'"
+rm -f "$OC_PKG/REPORTS"
+
+# A registry error body is not a version: nothing is installed.
+: > "$NPM_CALLS"
+OUT=$(VIEW_ERROR__standin_pi=1 "$U")
+check registry-error "WARNING sa-pi: could not read @standin/pi's newest release from npm; still 1.10.0"
+nocalls registry-error
 
 # Semver precedence: an installed prerelease is older than its release.
 printf '{\n  "version": "2.5.2-rc.1"\n}\n' > "$OC_PKG/package.json"

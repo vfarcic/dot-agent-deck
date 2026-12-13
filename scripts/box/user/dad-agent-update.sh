@@ -150,21 +150,33 @@ busy_pids() {
   done
 }
 
+# A semver version: X.Y.Z with an optional prerelease.
+SEMVER='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+
 # The newest release npm offers for $pkg: its `latest` tag, or with a major
 # given, the newest release in that major (a range, so no prerelease).
+# Nothing when npm fails or answers anything but versions (an error body).
 newest() {
-  local pkg=$1 major=${2:-} spec=$1
+  local pkg=$1 major=${2:-} spec=$1 out v best=
   [ -n "$major" ] && spec="$pkg@$major"
-  PATH="$path" "$npm" view "$spec" version --json 2>/dev/null \
-    | grep -oE '"[^"]+"' | tr -d '"' | sort -V | tail -n1
+  out=$(PATH="$path" "$npm" view "$spec" version --json 2>/dev/null) || return 0
+  while IFS= read -r v; do
+    [[ $v =~ ^$SEMVER$ ]] || return 0
+    if [ -z "$best" ] || older "$best" "$v"; then best=$v; fi
+  done < <(printf '%s\n' "$out" | tr -d '[],' | tr -s ' \t' '\n' | sed '/^$/d; s/^"//; s/"$//')
+  echo "$best"
 }
 
-# Whether the agent at $1 answers `--version` with a line holding version $2.
+# Whether the agent at $1 exits 0 from `--version` and reports exactly version
+# $2 (not 2.5.10 or 2.5.1-rc.1 for 2.5.1); otherwise prints what it reported.
 answers() {
-  local reported
-  reported=$(PATH="$path" timeout 60 "$1" --version 2>/dev/null </dev/null | head -n1)
-  case "$reported" in *"$2"*) return 0 ;; esac
-  echo "${reported:-nothing}"
+  local out reported
+  if out=$(PATH="$path" timeout 60 "$1" --version 2>/dev/null </dev/null); then
+    reported=$(printf '%s\n' "$out" | head -n1 | grep -oE "$SEMVER" | head -n1)
+    [ "$reported" = "$2" ] && return 0
+  fi
+  out=$(printf '%s\n' "$out" | head -n1)
+  echo "${out:-nothing}"
   return 1
 }
 
@@ -215,17 +227,12 @@ update() {
     say "$name: $have -> $latest skipped, busy (pid $pids: the agent running, or an install in progress); next run tries again"
     return
   fi
-  # npm's ignore-scripts would leave OpenCode's platform binary out: skip
-  # before touching the working install rather than replace it with one that
-  # cannot start.
-  if [ "$(PATH="$path" "$npm" config get ignore-scripts 2>/dev/null)" = true ]; then
-    say "WARNING $name: $have -> $latest skipped, npm's ignore-scripts is set and the install would leave its postinstall out"
-    return
-  fi
-
   local target=$prefix
+  local -a run where
   [ "$mode" = global ] && target="$prefix/lib/node_modules"
+  if [ "$mode" = global ]; then where=(-g --prefix "$prefix"); else where=(--prefix "$prefix"); fi
   if [ -w "$target" ]; then
+    run=("$npm")
     if [ "$mode" = global ]; then
       cmd=("$npm" install -g --prefix "$prefix" --no-fund --no-audit "$pkg@$latest")
     else
@@ -234,9 +241,19 @@ update() {
   elif [ "$mode" = global ] && [ "$SUDO_OK" != 0 ] && sudo -n true 2>/dev/null; then
     # As bootstrap installs it: root's own npm from sudo's secure_path, never
     # an npm, node or PATH the user chose.
+    run=(sudo -n npm)
     cmd=(sudo -n npm install -g --prefix "$prefix" --no-fund --no-audit "$pkg@$latest")
   else
     say "WARNING $name: $have -> $latest skipped, $target is not writable and sudo -n is unavailable (or DAD_AGENT_UPDATE_SUDO=0); run: sudo npm install -g --prefix $prefix $pkg@$latest"
+    return
+  fi
+
+  # npm's ignore-scripts would leave OpenCode's platform binary out: skip
+  # before touching the working install rather than replace it with one that
+  # cannot start. Asked of the npm, user and prefix that would install, so a
+  # prefix's .npmrc or root's config counts.
+  if [ "$(PATH="$path" "${run[@]}" config get ignore-scripts "${where[@]}" 2>/dev/null)" = true ]; then
+    say "WARNING $name: $have -> $latest skipped, npm's ignore-scripts is set and the install would leave its postinstall out"
     return
   fi
 
