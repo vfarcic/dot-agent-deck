@@ -371,6 +371,9 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-network-not-updated",
     "substrate-network-note",
     "substrate-project-note",
+    "substrate-setup-run-in",
+    "substrate-setup-default",
+    "substrate-old-daemon",
     "substrate-work",
     "substrate-work-not-saved",
     "substrate-close-unsaved",
@@ -5919,5 +5922,162 @@ fn docs_screenshot_agent_permission_allowed() {
         grid.contains("Agents may now stop the deck.")
             && !grid.contains("Let agents stop the deck?")
             && grid.contains(AGENT_PERMISSION_PANE)
+    });
+}
+
+/// Every Substrate capability, which the old-daemon scene's daemon withholds
+/// so it stands in for one from before Substrate.
+const SUBSTRATE_CAPABILITIES: &str = "substrate-settings,substrate-agents,substrate-role-placement,substrate-network,substrate-work,substrate-setup";
+
+/// A deck in the docs project with no Substrate settings, whose connection
+/// check answers the passing report and whose HOME has a kubeconfig with two
+/// contexts; the scratch dir holds the report.
+fn substrate_setup_deck() -> (TuiDeck, tempfile::TempDir) {
+    let reports: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/substrate-check-reports.json"))
+            .expect("the check report fixture is JSON");
+    let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+    let file = scratch.path().join("substrate-report.json");
+    std::fs::write(&file, reports["router-pass"].to_string()).expect("write the check report");
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR).with_env(
+            dot_agent_deck::substrate::test_hooks::REPORT_ENV,
+            file.to_str().expect("a UTF-8 scratch path"),
+        )
+    });
+    let kube = deck.home_dir().join(".kube");
+    std::fs::create_dir_all(&kube).expect("create ~/.kube");
+    std::fs::write(
+        kube.join("config"),
+        "apiVersion: v1\nkind: Config\ncurrent-context: prod\ncontexts:\n- name: kind-dev\n  context: {cluster: kind-dev, user: dev}\n- name: prod\n  context: {cluster: prod, user: dev}\n",
+    )
+    .expect("write the kubeconfig");
+    deck.wait_for_string("No active agents");
+    (deck, scratch)
+}
+
+/// Save `key` as `value` through the CLI, as a person would.
+fn substrate_cli_set(deck: &TuiDeck, key: &str, value: &str) {
+    let out = deck.run_deck_cli(deck.workdir(), &["substrate", "set", key, value]);
+    assert!(out.status.success(), "set {key}: {out:?}");
+}
+
+/// Open New agent on the docs project and wait for its Run in row.
+fn substrate_setup_new_agent(deck: &TuiDeck) {
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("Run in:");
+}
+
+/// Scenario: Open the New agent form on a deck with no Substrate settings. Capture Run in offering Local and Set up Substrate….
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_setup_run_in() {
+    html_dir();
+    let (deck, _scratch) = substrate_setup_deck();
+    substrate_setup_new_agent(&deck);
+    deck.send_keys(b"\t\t\t");
+    capture(&deck, "substrate-setup-run-in", |grid| {
+        grid.contains("┌ New Agent") && grid.contains("[Local] [Set up Substrate…]")
+    });
+}
+
+/// Scenario: Open New agent on a deck with no Substrate settings, move to Run in, choose Set up Substrate… and press Enter. Capture the guide's Cluster step listing the kubeconfig's two contexts.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_setup_cluster() {
+    html_dir();
+    let (deck, _scratch) = substrate_setup_deck();
+    substrate_setup_new_agent(&deck);
+    deck.send_keys(b"\t\t\t\x1b[C\r");
+    capture(&deck, "substrate-setup-cluster", |grid| {
+        grid.contains("Step 1 of 7 · Cluster")
+            && grid.contains("Contexts on the deck's machine: kind-dev, prod (current: prod)")
+    });
+}
+
+/// Scenario: With the addresses and image saved, press `,` then `s` to open the guide, Tab to Where agents run and press Right. Capture Substrate chosen and saved as the deck's default.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_setup_placement() {
+    html_dir();
+    let (deck, _scratch) = substrate_setup_guide_at_placement();
+    deck.send_keys(b"\x1b[C");
+    capture(&deck, "substrate-setup-placement", |grid| {
+        grid.contains("Step 6 of 7 · Where agents run") && grid.contains("Saved default_runs_in.")
+    });
+}
+
+/// The guide, opened from the settings form of a deck whose addresses and
+/// image are saved, at its Where agents run step.
+fn substrate_setup_guide_at_placement() -> (TuiDeck, tempfile::TempDir) {
+    let (deck, scratch) = substrate_setup_deck();
+    substrate_cli_set(&deck, "control_api", SUBSTRATE_CONTROL_API);
+    substrate_cli_set(&deck, "router", SUBSTRATE_ROUTER);
+    substrate_cli_set(&deck, "image", SUBSTRATE_IMAGE);
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_for_string("size.disk");
+    deck.send_keys(b"s");
+    deck.wait_for_string("Step 1 of 7");
+    for step in 2..=6 {
+        deck.send_keys(b"\t");
+        deck.wait_for_string(&format!("Step {step} of 7"));
+    }
+    (deck, scratch)
+}
+
+/// Scenario: In the guide, choose Substrate on Where agents run, Tab to Test connection and press `t`. Capture the passing check with Finish offered.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_setup_check() {
+    html_dir();
+    let (deck, _scratch) = substrate_setup_guide_at_placement();
+    deck.send_keys(b"\x1b[C");
+    deck.wait_for_string("Saved default_runs_in.");
+    deck.send_keys(b"\t");
+    deck.wait_for_string("Step 7 of 7");
+    deck.send_keys(b"t");
+    capture(&deck, "substrate-setup-check", |grid| {
+        grid.contains("The deck can reach Substrate.") && grid.contains("[Finish Enter]")
+    });
+}
+
+/// Scenario: With the deck set up and Substrate saved as its default, open New agent. Capture Run in on Substrate, marked as this deck's default.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_setup_default() {
+    html_dir();
+    let (deck, _scratch) = substrate_setup_deck();
+    substrate_cli_set(&deck, "control_api", SUBSTRATE_CONTROL_API);
+    substrate_cli_set(&deck, "router", SUBSTRATE_ROUTER);
+    substrate_cli_set(&deck, "image", SUBSTRATE_IMAGE);
+    substrate_cli_set(&deck, "default_runs_in", "substrate");
+    substrate_setup_new_agent(&deck);
+    capture(&deck, "substrate-setup-default", |grid| {
+        grid.lines().any(|line| {
+            line.contains("Run in:") && line.contains("[Substrate] (this deck's default)")
+        })
+    });
+}
+
+/// Scenario: Open New agent on a deck whose daemon withholds every Substrate capability, standing in for a daemon from before Substrate. Capture the notice where Run in would be.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_old_daemon() {
+    html_dir();
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR).with_env(
+            "DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES",
+            SUBSTRATE_CAPABILITIES,
+        )
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    capture(&deck, "substrate-old-daemon", |grid| {
+        grid.contains("┌ New Agent") && grid.contains("too old for Substrate")
     });
 }

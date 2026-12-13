@@ -39,9 +39,9 @@ use std::time::Duration;
 
 use super::*;
 use crate::daemon_client::{ClientError, GatedQuery};
+use crate::daemon_protocol::RunsIn;
 use crate::substrate::check::SubstrateTestReport;
 use crate::substrate::discovery::{KubeContexts, SubstrateDiscovery};
-use crate::daemon_protocol::RunsIn;
 use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
 
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
@@ -340,10 +340,22 @@ impl SubstrateForm {
             return Vec::new();
         };
         match key {
+            // The kubeconfig's current context first, as kubectl would use it.
             "context" => guide
                 .contexts
                 .as_ref()
-                .map(|c| c.contexts.clone())
+                .map(|c| {
+                    let mut found = c.contexts.clone();
+                    if let Some(at) = c
+                        .current
+                        .as_ref()
+                        .and_then(|current| found.iter().position(|name| name == current))
+                    {
+                        let current = found.remove(at);
+                        found.insert(0, current);
+                    }
+                    found
+                })
                 .unwrap_or_default(),
             "control_api" => guide
                 .discovery
@@ -995,7 +1007,7 @@ fn save(form: &mut SubstrateForm, key: String, value: String) {
 
 /// `text` wrapped to `width`, the first line after `first` and the rest after
 /// `rest` (both counted in the width).
-fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<String> {
     let room = width.saturating_sub(first.chars().count()).max(8);
     wrap_words(text, room)
         .into_iter()
@@ -1149,7 +1161,7 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         for line in wrapped(
             "  ",
             "  ",
-            &crate::substrate::settings::describe("default_runs_in"),
+            crate::substrate::settings::describe("default_runs_in"),
             width,
         ) {
             lines.push(Line::styled(line, text_dim()));
@@ -1157,86 +1169,86 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     }
     let rows_at = lines.len() + 1;
     if !shown.is_empty() && !placement {
-    lines.push(Line::styled(
-        format!(
-            "   {:key_width$}  {:value_width$}  {}",
-            "Setting", "Value", "Source"
-        ),
-        text_dim().add_modifier(Modifier::BOLD),
-    ));
-    for i in shown.iter().copied() {
-        let Some(entry) = view.entries.get(i) else {
-            continue;
-        };
-        let selected = i == form.selected;
-        let editing = selected.then_some(form.editing.as_ref()).flatten();
-        let marker = if selected { " › " } else { "   " };
-        let key = format!("{marker}{:key_width$}  ", entry.key);
-        let source = source_words(entry.source, entry.required);
-        let mut spans = vec![Span::styled(
-            key,
-            if selected {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                text_primary()
-            },
-        )];
-        match editing {
-            Some(buffer) => {
-                // The tail of a long edit stays in view, with the cursor.
-                let shown: String = {
-                    let room = value_width.saturating_sub(1);
-                    let count = buffer.chars().count();
-                    buffer.chars().skip(count.saturating_sub(room)).collect()
-                };
-                let pad = value_width.saturating_sub(shown.chars().count() + 1);
-                spans.push(Span::styled(
-                    format!("{shown}▏"),
-                    // Reversed, so the typed text takes the terminal's own
-                    // background colour: black on cyan is hard to read in a
-                    // light theme, whose cyan is dark.
+        lines.push(Line::styled(
+            format!(
+                "   {:key_width$}  {:value_width$}  {}",
+                "Setting", "Value", "Source"
+            ),
+            text_dim().add_modifier(Modifier::BOLD),
+        ));
+        for i in shown.iter().copied() {
+            let Some(entry) = view.entries.get(i) else {
+                continue;
+            };
+            let selected = i == form.selected;
+            let editing = selected.then_some(form.editing.as_ref()).flatten();
+            let marker = if selected { " › " } else { "   " };
+            let key = format!("{marker}{:key_width$}  ", entry.key);
+            let source = source_words(entry.source, entry.required);
+            let mut spans = vec![Span::styled(
+                key,
+                if selected {
                     Style::default()
                         .fg(Color::Cyan)
-                        .add_modifier(Modifier::REVERSED),
-                ));
-                spans.push(Span::raw(" ".repeat(pad)));
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    text_primary()
+                },
+            )];
+            match editing {
+                Some(buffer) => {
+                    // The tail of a long edit stays in view, with the cursor.
+                    let shown: String = {
+                        let room = value_width.saturating_sub(1);
+                        let count = buffer.chars().count();
+                        buffer.chars().skip(count.saturating_sub(room)).collect()
+                    };
+                    let pad = value_width.saturating_sub(shown.chars().count() + 1);
+                    spans.push(Span::styled(
+                        format!("{shown}▏"),
+                        // Reversed, so the typed text takes the terminal's own
+                        // background colour: black on cyan is hard to read in a
+                        // light theme, whose cyan is dark.
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::REVERSED),
+                    ));
+                    spans.push(Span::raw(" ".repeat(pad)));
+                }
+                None => {
+                    let (value, style) = match (&entry.value, entry.source) {
+                        (Some(value), SettingSource::Set) => (value.clone(), text_primary()),
+                        (Some(value), _) => (value.clone(), text_dim()),
+                        (None, SettingSource::Default) => {
+                            ("decided when connecting".to_string(), text_dim())
+                        }
+                        (None, _) => ("—".to_string(), text_dim()),
+                    };
+                    spans.push(Span::styled(
+                        format!("{:value_width$}", cut(&value, value_width)),
+                        style,
+                    ));
+                }
             }
-            None => {
-                let (value, style) = match (&entry.value, entry.source) {
-                    (Some(value), SettingSource::Set) => (value.clone(), text_primary()),
-                    (Some(value), _) => (value.clone(), text_dim()),
-                    (None, SettingSource::Default) => {
-                        ("decided when connecting".to_string(), text_dim())
-                    }
-                    (None, _) => ("—".to_string(), text_dim()),
-                };
-                spans.push(Span::styled(
-                    format!("{:value_width$}", cut(&value, value_width)),
-                    style,
-                ));
+            let source_style = match (entry.source, entry.required) {
+                (SettingSource::Unset, true) => Style::default().fg(Color::Yellow),
+                (SettingSource::Set, _) => Style::default().fg(Color::Green),
+                _ => text_dim(),
+            };
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(source.to_string(), source_style));
+            lines.push(Line::from(spans));
+        }
+        lines.push(Line::from(""));
+        if let Some(entry) = view
+            .entries
+            .get(form.selected)
+            .filter(|_| shown.contains(&form.selected))
+        {
+            for line in wrapped("  ", "  ", &entry.description, width) {
+                lines.push(Line::styled(line, text_dim()));
             }
         }
-        let source_style = match (entry.source, entry.required) {
-            (SettingSource::Unset, true) => Style::default().fg(Color::Yellow),
-            (SettingSource::Set, _) => Style::default().fg(Color::Green),
-            _ => text_dim(),
-        };
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(source.to_string(), source_style));
-        lines.push(Line::from(spans));
-    }
-    lines.push(Line::from(""));
-    if let Some(entry) = view
-        .entries
-        .get(form.selected)
-        .filter(|_| shown.contains(&form.selected))
-    {
-        for line in wrapped("  ", "  ", &entry.description, width) {
-            lines.push(Line::styled(line, text_dim()));
-        }
-    }
     }
     if let Some(guide) = &form.guide {
         guide_proposals(&mut lines, form, guide, width);
@@ -1274,7 +1286,10 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             for line in wrapped(
                 "  ",
                 "  ",
-                &format!("Still unset: {}. Go back to set them, or save without testing.", unset.join(", ")),
+                &format!(
+                    "Still unset: {}. Go back to set them, or save without testing.",
+                    unset.join(", ")
+                ),
                 width,
             ) {
                 lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
@@ -1346,7 +1361,12 @@ const PLACE_SUBSTRATE_LABEL: &str = "Substrate";
 
 /// PRD #2662 M5c: what the deck found for the step shown: the kubeconfig's
 /// contexts on Cluster, the cluster's addresses on Addresses.
-fn guide_proposals(lines: &mut Vec<Line<'static>>, form: &SubstrateForm, guide: &Guide, width: usize) {
+fn guide_proposals(
+    lines: &mut Vec<Line<'static>>,
+    form: &SubstrateForm,
+    guide: &Guide,
+    width: usize,
+) {
     let mut say = |text: String, style: Style| {
         for line in wrapped("  ", "  ", &text, width) {
             lines.push(Line::styled(line, style));
@@ -1354,20 +1374,32 @@ fn guide_proposals(lines: &mut Vec<Line<'static>>, form: &SubstrateForm, guide: 
     };
     let found = Style::default().fg(Color::Green);
     if let Some(why) = &guide.proposal_failed {
-        say(format!("The deck could not propose values: {why}"), Style::default().fg(Color::Yellow));
+        say(
+            format!("The deck could not propose values: {why}"),
+            Style::default().fg(Color::Yellow),
+        );
     }
     match guide.step {
         1 => {
             if let Some(contexts) = &guide.contexts {
                 if contexts.contexts.is_empty() {
-                    say("The deck found no contexts in its kubeconfig; type one.".into(), text_dim());
+                    say(
+                        "The deck found no contexts in its kubeconfig; type one.".into(),
+                        text_dim(),
+                    );
                 } else {
                     let current = contexts
                         .current
                         .as_deref()
                         .map(|c| format!(" (current: {c})"))
                         .unwrap_or_default();
-                    say(format!("Contexts on the deck's machine: {}{current}", contexts.contexts.join(", ")), found);
+                    say(
+                        format!(
+                            "Contexts on the deck's machine: {}{current}",
+                            contexts.contexts.join(", ")
+                        ),
+                        found,
+                    );
                 }
                 for problem in &contexts.problems {
                     say(problem.clone(), Style::default().fg(Color::Yellow));
@@ -1376,7 +1408,10 @@ fn guide_proposals(lines: &mut Vec<Line<'static>>, form: &SubstrateForm, guide: 
         }
         ADDRESSES_STEP => {
             if guide.discovering {
-                say("Looking in the cluster for Substrate's addresses…".into(), text_dim());
+                say(
+                    "Looking in the cluster for Substrate's addresses…".into(),
+                    text_dim(),
+                );
             } else if let Some(discovery) = &guide.discovery {
                 let mut parts = Vec::new();
                 if let Some(api) = &discovery.control_api {
@@ -1400,7 +1435,10 @@ fn guide_proposals(lines: &mut Vec<Line<'static>>, form: &SubstrateForm, guide: 
             .selected_key()
             .is_some_and(|key| !form.proposals(key).is_empty())
     {
-        say("◀/▶ put what the deck found into the edit.".into(), text_dim());
+        say(
+            "◀/▶ put what the deck found into the edit.".into(),
+            text_dim(),
+        );
     }
 }
 
@@ -1603,6 +1641,7 @@ pub(super) fn render_seeded(
 mod tests {
     use super::*;
     use crate::substrate::settings::{self, SubstrateSettings};
+    use spec::spec;
 
     fn ready_form() -> SubstrateForm {
         let view = settings::view(
@@ -2200,11 +2239,13 @@ mod tests {
                 .join("\n")
         };
         let rows = view.entries.len();
-        assert_eq!(view.entries[rows - 1].key, "sleep_after");
+        // The last row, whichever key that is.
+        let last = view.entries[rows - 1].key.clone();
+        let chosen = format!("› {last}");
         let grid = draw(&ui);
         assert!(grid.contains("Settings file:"), "{grid}");
         assert!(
-            !grid.contains("sleep_after"),
+            !grid.contains(last.as_str()),
             "the row starts below the body:\n{grid}"
         );
         for _ in 1..rows {
@@ -2213,7 +2254,7 @@ mod tests {
         }
         let grid = draw(&ui);
         assert!(
-            grid.contains("› sleep_after"),
+            grid.contains(chosen.as_str()),
             "the chosen row is shown:\n{grid}"
         );
         // A finished check scrolled to its verdict; Enter still shows the edit.
@@ -2222,7 +2263,7 @@ mod tests {
         let grid = draw(&ui);
         assert!(
             grid.lines()
-                .any(|line| line.contains("› sleep_after") && line.contains('▏')),
+                .any(|line| line.contains(chosen.as_str()) && line.contains('▏')),
             "the editor is shown on its row:\n{grid}"
         );
     }
@@ -2271,5 +2312,149 @@ mod tests {
             &mut ui,
         );
         assert!(ui.substrate.refusal.is_none());
+    }
+
+    /// The guide over an empty deck's settings, at `step`, drawn 110x40.
+    fn guide_text(form: &SubstrateForm) -> String {
+        let buffer = super::super::draw_to_buffer(110, 40, |frame| {
+            let area = frame.area();
+            render(frame, area, form);
+        });
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    fn guide_at(step: u32) -> SubstrateForm {
+        let mut form = ready_form();
+        let mut guide = Guide::new(GuideFrom::NewAgent);
+        guide.step = step;
+        guide.contexts = Some(KubeContexts {
+            files: vec!["/home/dev/.kube/config".into()],
+            contexts: vec!["kind-dev".into(), "prod".into()],
+            current: Some("prod".into()),
+            problems: vec![],
+        });
+        form.guide = Some(guide);
+        form.select_in_step();
+        form
+    }
+
+    /// Scenario: Draw the Set up Substrate guide on an empty deck at its Cluster step, its placement step and its connection check after a passing check. Cluster shows only its three settings and the deck's contexts, the current one named; the placement step shows the two choices and no table; the check step names the settings still unset, shows the passing check, and offers Finish and Save without testing.
+    #[spec("substrate/setup/014")]
+    #[test]
+    fn setup_014_the_guide_draws_one_step_at_a_time() {
+        let cluster = guide_text(&guide_at(1));
+        insta::assert_snapshot!("setup_guide_cluster", cluster);
+        assert!(cluster.contains("Step 1 of 7 · Cluster"), "{cluster}");
+        for key in ["kubeconfig", "context", "token_file"] {
+            assert!(cluster.contains(key), "{key}: {cluster}");
+        }
+        for other in ["control_api", "image", "size.cpu", "Connection check"] {
+            assert!(!cluster.contains(other), "{other}: {cluster}");
+        }
+        assert!(
+            cluster.contains("kind-dev, prod (current: prod)"),
+            "{cluster}"
+        );
+
+        let placement = guide_text(&guide_at(6));
+        insta::assert_snapshot!("setup_guide_placement", placement);
+        assert!(
+            placement.contains("New agents run on:  [This machine] [Substrate]"),
+            "{placement}"
+        );
+        assert!(
+            !placement.contains("default_runs_in  "),
+            "no table: {placement}"
+        );
+
+        let reports: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/substrate-check-reports.json"
+        ))
+        .unwrap();
+        let report: SubstrateTestReport =
+            serde_json::from_value(reports["router-pass"].clone()).unwrap();
+        let mut check = guide_at(7);
+        check.report = Some(report);
+        let check = guide_text(&check);
+        insta::assert_snapshot!("setup_guide_check", check);
+        assert!(check.contains("Step 7 of 7 · Test connection"), "{check}");
+        assert!(
+            check.contains("Still unset: control_api, router, image."),
+            "{check}"
+        );
+        assert!(check.contains(crate::substrate::VERDICT_OK), "{check}");
+        assert!(
+            check.contains("[Finish Enter]") && check.contains("[Save without testing w]"),
+            "{check}"
+        );
+    }
+
+    /// PRD #2662 M5c: in the guide, Tab and Shift+Tab move between steps,
+    /// staying within the first and last; Up/Down stay on the step's rows; the
+    /// placement step's arrows choose and Enter there moves on; Enter on the
+    /// check step tests until a check passed, then finishes.
+    #[test]
+    fn the_guides_keys_move_between_steps_and_stay_on_the_steps_rows() {
+        let mut ui = UiState {
+            substrate: guide_at(1),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let go = |ui: &mut UiState, code| {
+            if let Action::Substrate(p) = handle_key(key(code), ui) {
+                press(ui, p);
+            }
+        };
+        go(&mut ui, KeyCode::BackTab);
+        assert_eq!(ui.substrate.guide.as_ref().unwrap().step, 1);
+        assert_eq!(ui.substrate.selected_key(), Some("kubeconfig"));
+        for _ in 0..5 {
+            go(&mut ui, KeyCode::Down);
+        }
+        assert_eq!(ui.substrate.selected_key(), Some("token_file"));
+        go(&mut ui, KeyCode::Tab);
+        assert_eq!(ui.substrate.guide.as_ref().unwrap().step, 2);
+        assert_eq!(ui.substrate.selected_key(), Some("control_api"));
+        for _ in 0..4 {
+            go(&mut ui, KeyCode::Tab);
+        }
+        assert!(ui.substrate.on_placement_step());
+        assert!(matches!(
+            handle_key(key(KeyCode::Right), &mut ui),
+            Action::Substrate(Press::Place(RunsIn::Substrate))
+        ));
+        assert!(matches!(
+            handle_key(key(KeyCode::Left), &mut ui),
+            Action::Substrate(Press::Place(RunsIn::Local))
+        ));
+        go(&mut ui, KeyCode::Enter);
+        assert!(ui.substrate.on_check_step());
+        go(&mut ui, KeyCode::Tab);
+        assert_eq!(
+            ui.substrate.guide.as_ref().unwrap().step,
+            7,
+            "the last step"
+        );
+        assert!(matches!(
+            handle_key(key(KeyCode::Enter), &mut ui),
+            Action::Substrate(Press::Test)
+        ));
+        ui.substrate.report = Some(SubstrateTestReport {
+            ok: true,
+            atespace: "unit".into(),
+            pieces: vec![],
+        });
+        assert!(matches!(
+            handle_key(key(KeyCode::Enter), &mut ui),
+            Action::Substrate(Press::Finish)
+        ));
     }
 }

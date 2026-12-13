@@ -598,10 +598,10 @@ id          = "open_substrate_settings"
 description = """Open Settings on its Substrate section, where a deck is connected to Agent Substrate (a
 Kubernetes cluster that runs agents): the deck's Substrate settings — the control API and router
 addresses, the kubeconfig, the atespace, the agent image and its size — and the connection check.
-Use for open Substrate settings, Substrate, connect to Substrate, set up Substrate, Substrate
-connection, where do I configure Substrate. This only opens the section; it changes no setting and
-runs no check (testing the connection is `test_substrate_connection`). Plain settings with no
-mention of Substrate is `open_settings`."""
+Use for open Substrate settings, Substrate, Substrate connection, where do I configure Substrate.
+This only opens the section; it changes no setting and runs no check (testing the connection is
+`test_substrate_connection`). Setting Substrate up step by step is `open_substrate_setup`. Plain
+settings with no mention of Substrate is `open_settings`."""
 invoke      = "openSubstrateSettings"
 screens     = ["overview"]
 unavailable_hint = "settings open from the rail once the agent's pane is closed"
@@ -654,6 +654,76 @@ try_saying  = "let agents sleep after ten minutes"
   [[commands.params]]
   name = "delay"
   kind = "sleep_delay"
+
+# PRD #2662 M5c — the Set up Substrate… guide, by voice, on the selected deck.
+# New agent's Run in row and the Substrate section's button open the same
+# guide through the same registry entry (`openSubstrateSetup`), each on the
+# deck it shows. Opening it saves nothing: each step saves what the person
+# enters there, and the guide's fields are typed (`editSubstrateSetting`'s
+# reason keeps free-text values off voice). `screens` is `open_settings`'s.
+[[commands]]
+id          = "open_substrate_setup"
+description = """Open the Set up Substrate guide on the selected deck: the deck's Agent Substrate settings
+asked for one step at a time — the cluster, the addresses, the atespace, the agent image, the
+credentials, where new agents run by default — ending with the connection check. Use for set up
+Substrate, Substrate setup, walk me through Substrate, connect this deck to Substrate step by step,
+configure Substrate for this deck. It saves nothing by itself. Opening the settings table instead is
+`open_substrate_settings`; running only the check is `test_substrate_connection`."""
+invoke      = "openSubstrateSetup"
+screens     = ["overview"]
+unavailable_hint = "the guide opens from the dashboard once the agent's pane is closed"
+report      = "Setting up Substrate."
+asks_to     = "set up Substrate"
+try_saying  = "set up Substrate"
+
+# PRD #2662 M5c — where the selected deck's new agents run unless the person
+# chooses otherwise: saves the deck's `default_runs_in` setting, which New
+# agent's Run in row preselects in both clients. With the Set up Substrate
+# guide open it is the guide's own Where agents run choice. The place is the
+# user's words (`command_text`, held to the transcript); the app reads them as
+# this machine or Substrate and changes nothing for any other words.
+[[commands]]
+id          = "set_default_placement"
+description = """Choose where the selected deck's new agents run by default: on this machine (local) or in
+Agent Substrate. Saves the deck's default, which New agent's Run in starts from; the person can
+still choose otherwise for one agent. Use for run new agents in Substrate by default, start agents
+locally by default, new agents should run on this machine, make Substrate the default. Set
+`placement` to the place exactly as the user said it ("Substrate", "this machine", "locally"),
+copied from their own words. It is not `run_new_agent_in_substrate` or `run_new_agent_locally`,
+which choose for the one agent in an open New agent form."""
+invoke      = "setDefaultPlacement"
+screens     = ["overview"]
+unavailable_hint = "the default is set from the dashboard once the agent's pane is closed"
+report      = "Saving where new agents run by default: {placement}."
+asks_to     = "choose where new agents run by default"
+try_saying  = "run new agents in Substrate by default"
+
+  [[commands.params]]
+  name = "placement"
+  kind = "command_text"
+
+# PRD #2662 M5c — the Set up Substrate guide's Where agents run step: its This
+# machine and Substrate buttons dispatch the same registry entry
+# (`chooseDefaultPlacement`), so this row exposes those clicks. Each saves the
+# deck's `default_runs_in` as it is pressed. With no guide open it refuses
+# with a sentence saying how to open one.
+[[commands]]
+id          = "choose_default_placement"
+description = """In the open Set up Substrate guide, answer its Where agents run step: press This machine or
+Substrate, which saves where the deck's new agents run by default. Use for this machine, Substrate,
+choose Substrate, run them here, agents run in the cluster, while that guide is open. Set
+`placement` to the place exactly as the user said it, copied from their own words. With no guide
+open, saying the same as a default is `set_default_placement`."""
+invoke      = "chooseDefaultPlacement"
+screens     = ["overview"]
+unavailable_hint = "the guide opens from the dashboard once the agent's pane is closed"
+report      = "Choosing where agents run: {placement}."
+asks_to     = "choose where agents run in the Set up Substrate guide"
+try_saying  = "choose Substrate"
+
+  [[commands.params]]
+  name = "placement"
+  kind = "command_text"
 
 # Issue #2663 — Add a deck, by voice (PRD #2274's add_daemon row, which opened
 # the Add a daemon form until then). The Dashboard's "Add a deck" button and the

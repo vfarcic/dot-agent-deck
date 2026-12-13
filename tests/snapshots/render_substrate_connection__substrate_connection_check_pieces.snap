@@ -5,7 +5,6 @@ expression: checked
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
@@ -29,6 +28,7 @@ expression: checked
     │   checkout.max_bundle     256Mi                                                             default          │    
     │   checkout.import_memory  2Gi                                                               default          │    
     │   sleep_after             5m                                                                default          │    
+    │   default_runs_in         local                                                             default          │    
     │                                                                                                              │    
     │  The address (host:port) of Substrate's control API, as this deck's daemon reaches it.                       │    
     │                                                                                                              │    
@@ -40,6 +40,6 @@ expression: checked
     │  [note] Router identity's reach: The router identity reaches every actor in the cluster.                     │    
     │  The deck cannot use Substrate yet: fix what failed above, then test again.                                  │    
     │                                                                                                              │    
-    │  [Edit Enter] [Test connection t] [Close Esc]                                                                │    
-    │  ↑/↓ select · Enter edit · t test the connection · Esc close                                                 │    
+    │  [Edit Enter] [Test connection t] [Set up… s] [Close Esc]                                                    │    
+    │  ↑/↓ select · Enter edit · t test the connection · s set up · Esc close                                      │    
     └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

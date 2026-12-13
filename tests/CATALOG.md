@@ -22120,7 +22120,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`).
 - **Agent:** none.
 - **Asserts:** an empty deck has no required settings, New agent visibly offers Set up Substrate, and choosing it opens Cluster with kubeconfig without starting an agent.
-- **Does not assert:** completing the guide through the TUI; the desktop's full synthetic guide flow is `substrate/setup/002`, and daemon step persistence, a synthetic passing connection check and reopening New agent with the default are `substrate/setup/007`. Completing the full guide through the PTY awaits the guide's keyboard navigation contract.
+- **Does not assert:** completing the guide (`substrate/setup/011` does, through the PTY); the desktop's full synthetic guide flow is `substrate/setup/002`, and daemon step persistence is `substrate/setup/007`.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/setup/003 — The Substrate offer carries this deck's default placement.
@@ -22134,21 +22134,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** fast integration (`tests/substrate_setup.rs`) and Vitest (`desktop/src/lib/substrate.test.ts`).
 - **Agent:** none.
 - **Asserts:** kubeconfig and context share a step, control API and router share a step, the credential settings share a step, the six setting stages have distinct identities, and desktop normalization preserves the daemon's metadata.
-- **Does not assert:** the final serialized step schema or either guide's rendered ordering; the desktop fixture's `{order,title}` shape awaits coder/orchestrator confirmation.
+- **Does not assert:** either guide's rendered ordering (`substrate/setup/011`, `substrate/setup/014` and `substrate/setup/002` draw it). The step is `{order, title}` on each entry, and the view lists every step with its intro.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/setup/005 — SetupState is additive New agent option data.
 - **Layer:** fast integration (`tests/substrate_setup.rs`).
 - **Agent:** none.
 - **Asserts:** not-set-up and incomplete states survive decoding and encoding options, without changing protocol version 12.
-- **Does not assert:** an older executable; the serde fixture uses the proposed tagged state shape, to be confirmed with the implementation.
+- **Does not assert:** an older executable. The state is tagged by `state` (`not-set-up`, `incomplete` with `missing`), as the daemon sends it.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/setup/006 — Discovery has its own capability and request variants.
 - **Layer:** fast integration (`tests/substrate_setup.rs`).
 - **Agent:** none.
 - **Asserts:** substrate-setup is advertised and ListKubeContexts and DiscoverSubstrate requests can be decoded.
-- **Does not assert:** withholding the requests against an older peer; the client methods do not exist at the RED checkpoint and need a socket-peer test when implemented.
+- **Does not assert:** withholding the requests from a daemon that does not advertise the capability (`substrate/setup/015`).
 - **Platform coverage:** mac+linux (the capability is Unix-only).
 
 ##### substrate/setup/007 — The daemon reports incomplete setup and keeps completed settings.
@@ -22172,12 +22172,61 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real actor or a real agent, or a CLI parser's placement projection; the daemon receives starts over its real socket.
 - **Platform coverage:** mac+linux.
 
-##### substrate/setup/010 — The add-deck briefing tells the person about Substrate setup.
-- **Layer:** fast integration (`tests/substrate_setup.rs`); the CLI follow-up extends `remote/setup/001` in `tests/e2e_add_deck.rs`.
-- **Agent:** none for the briefing; a shell stand-in for remote setup.
-- **Asserts:** the agent-independent briefing names Set up Substrate without telling the agent to set settings, and remote setup's output names connect followed by substrate setup.
-- **Does not assert:** an agent acting on the new briefing or a real remote host.
-- **Platform coverage:** mac+linux; the pure briefing check also runs on windows.
+##### substrate/setup/011 — The TUI guide saves each step and finishes back in New agent.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`).
+- **Agent:** none; the connection check is the synthetic report `DOT_AGENT_DECK_TEST_SUBSTRATE_REPORT` supplies.
+- **Asserts:** from New agent's Set up Substrate…, the keyboard walks all seven steps: typed kubeconfig, context, control API, router and image are each saved as they are given, the guide says it could not look in a cluster it cannot reach, the atespace's default is not pinned, Right saves Substrate as the default placement, Enter tests and then finishes once the check passes, and New agent comes back with Run in on Substrate marked as this deck's default, with no agent started.
+- **Does not assert:** a real cluster's proposals (`substrate/setup/013`) or the desktop app (`substrate/setup/002`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/012 — The CLI guide saves each typed answer and tests the connection.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`): `substrate::cli::run_setup` over a sandboxed daemon's real socket, with answers on its input.
+- **Agent:** none; the synthetic passing check.
+- **Asserts:** the guide prints each step in the daemon's words, saves every typed answer, saves nothing for Enter on a default, prints the passing check, and, when its input ends at the first prompt, stops and keeps what was saved.
+- **Does not assert:** the `substrate setup` subcommand's terminal (its refusal from an agent's pane is `substrate/setup/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/013 — The guide proposes the KinD cluster's addresses, and its check passes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`); runs against the developer KinD cluster and prints SKIP without it (fails under `DOT_AGENT_DECK_REQUIRE_REAL_E2E`).
+- **Agent:** none.
+- **Asserts:** with the cluster's kubeconfig and context set, the daemon lists the context, discovers the same control API and router addresses `scripts/substrate-kind.sh` recorded, Enter in the CLI guide saves them, and the guide's connection check against the real cluster passes.
+- **Does not assert:** a LoadBalancer Service, or a cluster whose Services the kubeconfig's user cannot list.
+- **Platform coverage:** linux (Docker Engine).
+
+##### substrate/setup/014 — The TUI guide draws one step at a time.
+- **Layer:** L1 TestBackend + insta (`src/ui_substrate.rs`).
+- **Agent:** none.
+- **Asserts:** the Cluster step shows only its three settings and the deck's contexts with the current one named; the placement step shows This machine and Substrate and no table; the check step names the required settings still unset, shows a passing check, and offers Finish and Save without testing.
+- **Does not assert:** key handling across steps (a unit test beside it, and `substrate/setup/011`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/setup/015 — Discovery is withheld from a daemon without substrate-setup.
+- **Layer:** fast unit over a Unix socket (`src/substrate/cli.rs`).
+- **Agent:** none; a stand-in daemon that records each request.
+- **Asserts:** a daemon that does not advertise `substrate-setup` is sent neither `list-kube-contexts` nor `discover-substrate`, and the client reports both unsupported; one that advertises it is sent each.
+- **Does not assert:** the guide's typed fields on such a daemon.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/016 — New agent says a daemon from before Substrate is too old for it.
+- **Layer:** L1 TestBackend + insta (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** on a deck whose daemon predates Substrate, New agent says the daemon is too old for Substrate and should be upgraded, wrapped within the form with its buttons shown; with a mode chosen, or on a current deck, it says nothing. The desktop's notices, including the orchestration one, are Vitest cases in `desktop/src/components/NewAgentDialog.test.tsx`.
+- **Does not assert:** the daemon's capability exchange (`predates_substrate` reads the same `Hello` as every gated request).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/setup/017 — Run in offers setup, and preselects the deck's default.
+- **Layer:** L1 TestBackend (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** on a deck not set up, Run in reads [Local] [Set up Substrate…] with Local chosen and a click on the second chip stands for setting up; on a deck whose default is Substrate, Substrate is chosen, noted as this deck's default, and sent on a start untouched; the chips stay clickable past the note.
+- **Does not assert:** opening the guide (`substrate/setup/001`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/setup/018 — New agent says a daemon from before Substrate is too old, through the PTY.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`), with the daemon withholding every Substrate capability (`DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES`).
+- **Agent:** none.
+- **Asserts:** the real TUI's New agent, attached to that daemon, shows the too-old notice and no Run in row.
+- **Does not assert:** a real older release's daemon (`cargo xver` pairs one), or the desktop app (Vitest, `desktop/src/components/NewAgentDialog.test.tsx`).
+- **Platform coverage:** mac+linux.
 
 #### substrate/live
 

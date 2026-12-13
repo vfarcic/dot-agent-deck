@@ -5,6 +5,7 @@ import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
 import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
+import { substrateGuideOpen, PLACEMENT_NOT_HEARD, placementOf, type Placement } from "./substrateSetup";
 
 /**
  * PRD #802 M2 — the frontend action registry, and the app's one dispatch seam
@@ -339,6 +340,22 @@ export type VoiceActionContext = {
    * shell, as {@link openAddDaemon} is.
    */
   openAddDeckWithAgent: (agent: string) => string | undefined;
+  /**
+   * PRD #2662 M5c — open the **Set up Substrate…** guide: from New agent's Run
+   * in and the Substrate section, on the deck each shows; from the shell, on
+   * the selected deck. Answers `undefined` when it opened, or the sentence
+   * saying why not (no deck selected, or this window cannot reach the deck's
+   * Substrate settings).
+   */
+  openSubstrateSetup: () => string | undefined;
+  /**
+   * PRD #2662 M5c — save where the selected deck's new agents run unless the
+   * person chooses (`default_runs_in`), or choose it in the guide when one is
+   * open. Answers `undefined` when it went ahead, or why not.
+   */
+  setDefaultPlacement: (place: Placement) => string | undefined;
+  /** PRD #2662 M5c — the guide's Where agents run choice; answers why not when no guide is open. */
+  chooseDefaultPlacement: (place: Placement) => string | undefined;
   /**
    * PR #1451 round 3, change 4 — turn the page of the list on screen that is
    * split into pages while voice is on: the New agent dialog's while it has
@@ -1498,6 +1515,10 @@ export const VOICE_ACTIONS = {
     needs: ["openOverlay"],
     run: (context: Partial<Pick<VoiceActionContext, "openOverlay">>) => {
       requestSubstrateTest();
+      /* PRD #2662 M5c — an open Set up Substrate guide runs the check
+         itself (its report shows on the guide's last step), so Settings is
+         not opened under it. */
+      if (substrateGuideOpen()) return;
       if (context.openOverlay) {
         requestSettingsSection("substrate");
         context.openOverlay("settings");
@@ -1523,6 +1544,51 @@ export const VOICE_ACTIONS = {
          be opened: from the dashboard, with Settings closed, nothing else
          mounts it (Qodo finding 1). */
       context.openOverlay("settings");
+    },
+  },
+
+  /* PRD #2662 M5c — the Set up Substrate… guide: New agent's Run in chip and
+     the Substrate section's button, each on the deck it shows, and the
+     `open_substrate_setup` row on the selected deck. Opening it saves
+     nothing; each step saves what the person enters there. */
+  openSubstrateSetup: {
+    label: "Set up Substrate on a deck, step by step",
+    voice: true,
+    needs: ["openSubstrateSetup"],
+    run: (context: Pick<VoiceActionContext, "openSubstrateSetup"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.openSubstrateSetup();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* PRD #2662 M5c — the `set_default_placement` row: where the selected
+     deck's new agents run unless the person chooses, saved as the deck's
+     `default_runs_in` setting so the TUI and every window read the same
+     default. With the guide open it is the guide's own choice. The place is
+     the user's words (`command_text`), read as one of two places; anything
+     else changes nothing. */
+  setDefaultPlacement: {
+    label: "Choose where a deck's new agents run by default",
+    voice: true,
+    needs: ["setDefaultPlacement"],
+    run: (context: Pick<VoiceActionContext, "setDefaultPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
+      const place = placementOf(target.commandText);
+      const refused = place === undefined ? PLACEMENT_NOT_HEARD : context.setDefaultPlacement(place);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* PRD #2662 M5c — the guide's This machine and Substrate buttons on its
+     Where agents run step, and the `choose_default_placement` row. Each saves
+     `default_runs_in` as it is pressed. */
+  chooseDefaultPlacement: {
+    label: "Choose where agents run in the Set up Substrate guide",
+    voice: true,
+    needs: ["chooseDefaultPlacement"],
+    run: (context: Pick<VoiceActionContext, "chooseDefaultPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
+      const place = placementOf(target.commandText);
+      const refused = place === undefined ? PLACEMENT_NOT_HEARD : context.chooseDefaultPlacement(place);
+      if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
 
@@ -3225,7 +3291,7 @@ export type VoicePanelChannel = { current: Partial<VoicePanelContext> | undefine
  * Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "openSubstrateSetup" | "setDefaultPlacement" | "chooseDefaultPlacement" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the

@@ -4,6 +4,10 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[allow(dead_code)]
+#[path = "support/substrate_kind.rs"]
+mod substrate_kind;
+
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
 use serde_json::{Value, json};
 use spec::spec;
@@ -299,4 +303,298 @@ fn setup_009_an_unspecified_start_uses_the_deck_default() {
         "the deck default must not move an orchestration role with no runs_in"
     );
     rt.block_on(client.stop_agent(&agent)).unwrap();
+}
+
+/// The value `key` holds in the deck's settings, as `substrate show` reads it.
+fn saved_value(settings: &Value, key: &str) -> Option<String> {
+    settings["entries"]
+        .as_array()?
+        .iter()
+        .find(|e| e["key"] == key && e["source"] == "set")
+        .and_then(|e| e["value"].as_str())
+        .map(str::to_string)
+}
+
+/// Wait until the TUI says `key` is saved, which it does once the daemon
+/// answered the save, then read it back: a key pressed while a save is on its
+/// way is ignored.
+fn wait_saved(deck: &common::TuiDeck, key: &str, value: &str) {
+    deck.wait_for_string(&format!("Saved {key}."));
+    let shown = settings(deck);
+    assert_eq!(
+        saved_value(&shown, key).as_deref(),
+        Some(value),
+        "{shown}\ngrid:\n{}",
+        deck.snapshot_grid()
+    );
+}
+
+const SETUP_IMAGE: &str = "registry.example.test/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Scenario: On a deck with no Substrate settings, open New agent, choose Set up Substrate and walk the whole guide with the keyboard: type the kubeconfig and context on Cluster, the control API and router on Addresses, keep the atespace's default, type the image, skip the optional credentials, choose Substrate with the right arrow, then test the connection (a synthetic passing check) and press Enter to finish. Each answer is saved as it is given, and New agent comes back with Run in on Substrate, marked as this deck's default, with no agent started.
+#[spec("substrate/setup/011")]
+#[test]
+fn setup_011_the_tui_guide_saves_each_step_and_finishes_back_in_new_agent() {
+    let fixture = common::harness_tempdir().unwrap();
+    let report_path = fixture.path().join("connection-report.json");
+    let reports: Value =
+        serde_json::from_str(include_str!("fixtures/substrate-check-reports.json")).unwrap();
+    std::fs::write(
+        &report_path,
+        serde_json::to_vec(&reports["router-pass"]).unwrap(),
+    )
+    .unwrap();
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 55)
+        .with_env(
+            "DOT_AGENT_DECK_TEST_SUBSTRATE_REPORT",
+            report_path.to_string_lossy(),
+        )
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    open_new_agent(&deck);
+    deck.wait_for_string("Set up Substrate");
+    deck.send_keys(b"\t\t\t\x1b[C\r");
+    deck.wait_for_string("Step 1 of 7");
+
+    // Cluster: kubeconfig is the first row, context the second.
+    let edit = |deck: &common::TuiDeck, key: &str, value: &str| {
+        deck.send_keys(b"\r");
+        deck.send_keys(value.as_bytes());
+        deck.send_keys(b"\r");
+        wait_saved(deck, key, value);
+    };
+    edit(&deck, "kubeconfig", "/home/dev/.kube/setup-011");
+    deck.send_keys(b"\x1b[B");
+    edit(&deck, "context", "setup-011");
+
+    deck.send_keys(b"\t");
+    deck.wait_for_string("Step 2 of 7");
+    // No cluster answers that kubeconfig: the guide says so and the
+    // addresses are typed.
+    deck.wait_for_string("could not look in the cluster");
+    edit(&deck, "control_api", "api.example.test:443");
+    deck.send_keys(b"\x1b[B");
+    edit(&deck, "router", "router.example.test:443");
+
+    deck.send_keys(b"\t");
+    deck.wait_for_string("Step 3 of 7");
+    deck.send_keys(b"\t");
+    deck.wait_for_string("Step 4 of 7");
+    edit(&deck, "image", SETUP_IMAGE);
+    deck.send_keys(b"\t");
+    deck.wait_for_string("Step 5 of 7");
+    deck.send_keys(b"\t");
+    deck.wait_for_string("Step 6 of 7");
+    deck.wait_for_string("New agents run on:");
+    deck.send_keys(b"\x1b[C");
+    wait_saved(&deck, "default_runs_in", "substrate");
+
+    deck.send_keys(b"\t");
+    deck.wait_for_string("Step 7 of 7");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("The deck can reach Substrate.");
+    deck.send_keys(b"\r");
+    deck.wait_until_grid(
+        "New agent comes back on Substrate, the deck's default",
+        |grid| {
+            !grid.contains("Step 7 of 7")
+                && grid.lines().any(|line| {
+                    line.contains("Run in:")
+                        && line.contains("[Substrate]")
+                        && line.contains("(this deck's default)")
+                })
+        },
+    );
+    let shown = settings(&deck);
+    assert_eq!(
+        saved_value(&shown, "atespace"),
+        None,
+        "a default is not pinned: {shown}"
+    );
+    assert!(common::agent_records_on(deck.attach_socket_path()).is_empty());
+}
+
+/// Scenario: Run the CLI's setup guide against a sandboxed daemon with answers typed on its input: a kubeconfig and a context, the two addresses, Enter to keep the atespace's default, an image, Enter past each credential, substrate as the default placement, and Y to test (a synthetic passing check). Every answer is saved, the default is not pinned, and the guide prints the passing check. A second run that ends its input at the first prompt stops and keeps what was saved.
+#[spec("substrate/setup/012")]
+#[test]
+fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
+    let fixture = common::harness_tempdir().unwrap();
+    let report_path = fixture.path().join("connection-report.json");
+    let reports: Value =
+        serde_json::from_str(include_str!("fixtures/substrate-check-reports.json")).unwrap();
+    std::fs::write(
+        &report_path,
+        serde_json::to_vec(&reports["router-pass"]).unwrap(),
+    )
+    .unwrap();
+    let daemon = common::spawn_daemon_serve_with_env(
+        None,
+        "0",
+        &[(
+            "DOT_AGENT_DECK_TEST_SUBSTRATE_REPORT",
+            &report_path.to_string_lossy(),
+        )],
+    );
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone());
+    // kubeconfig, context, token_file; control_api, router; atespace; image;
+    // four credential keys; default_runs_in; test.
+    let answers = format!(
+        "/home/dev/.kube/setup-012\nsetup-012\n\napi.example.test:443\nrouter.example.test:443\n\n{SETUP_IMAGE}\n\n\n\n\nsubstrate\ny\n"
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = rt.block_on(dot_agent_deck::substrate::cli::run_setup(
+        &client,
+        &mut std::io::Cursor::new(answers.into_bytes()),
+        &mut out,
+        &mut err,
+    ));
+    let (out, err) = (
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    for step in [
+        "Step 1 of 7: Cluster",
+        "Step 2 of 7: Addresses",
+        "Step 6 of 7: Where agents run",
+        "Step 7 of 7: Test connection",
+        "The deck can reach Substrate.",
+    ] {
+        assert!(out.contains(step), "{step:?} missing:\n{out}");
+    }
+    let shown = daemon.run_deck_cli(&daemon.home, &["substrate", "show", "--json"]);
+    let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    for (key, value) in [
+        ("kubeconfig", "/home/dev/.kube/setup-012"),
+        ("context", "setup-012"),
+        ("control_api", "api.example.test:443"),
+        ("router", "router.example.test:443"),
+        ("image", SETUP_IMAGE),
+        ("default_runs_in", "substrate"),
+    ] {
+        assert_eq!(saved_value(&shown, key).as_deref(), Some(value), "{shown}");
+    }
+    assert_eq!(saved_value(&shown, "atespace"), None, "{shown}");
+
+    // End of input at the first prompt: stopped, nothing lost.
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = rt.block_on(dot_agent_deck::substrate::cli::run_setup(
+        &client,
+        &mut std::io::Cursor::new(Vec::new()),
+        &mut out,
+        &mut err,
+    ));
+    let out = String::from_utf8_lossy(&out);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Stopped. What was saved stays"), "{out}");
+    let again = daemon.run_deck_cli(&daemon.home, &["substrate", "show", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&again.stdout).unwrap(),
+        shown
+    );
+}
+
+/// Scenario: Point an isolated daemon's kubeconfig and context at the developer KinD cluster, then run the CLI's setup guide pressing Enter at both addresses. The deck lists the cluster's context, proposes the control API and router the cluster exposes, saves them when Enter accepts them, and the guide's connection check against the real cluster passes. Prints SKIP without the cluster.
+#[spec("substrate/setup/013")]
+#[test]
+fn setup_013_the_guide_proposes_the_kind_clusters_addresses_and_its_check_passes() {
+    let Some(cluster) = substrate_kind::kind_cluster() else {
+        assert!(
+            !common::require_real_e2e(),
+            "UNVERIFIED: no KinD Substrate cluster is configured"
+        );
+        eprintln!(
+            "SKIP: [e2e] no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)"
+        );
+        return;
+    };
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let kubeconfig = cluster.kubeconfig.to_string_lossy().into_owned();
+    for (key, value) in [
+        ("kubeconfig", kubeconfig.as_str()),
+        ("context", cluster.context.as_str()),
+    ] {
+        let set = daemon.run_deck_cli(&daemon.home, &["substrate", "set", key, value]);
+        assert!(set.status.success(), "set {key}: {set:?}");
+    }
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone());
+    let GatedQuery::Answered(contexts) = rt.block_on(client.list_kube_contexts(None)).unwrap()
+    else {
+        panic!("the current daemon lists contexts")
+    };
+    assert!(contexts.contexts.contains(&cluster.context), "{contexts:?}");
+    let GatedQuery::Answered(found) = rt.block_on(client.discover_substrate()).unwrap() else {
+        panic!("the current daemon discovers")
+    };
+    assert_eq!(
+        found.control_api.as_deref(),
+        Some(cluster.control_api.as_str()),
+        "{found:?}"
+    );
+    assert_eq!(
+        found.router.as_deref(),
+        Some(cluster.router.as_str()),
+        "{found:?}"
+    );
+
+    // Enter keeps the saved kubeconfig and context, takes both proposed
+    // addresses; the atespace is the cluster's; the check pulls no image, so
+    // a digest-pinned stand-in serves when the cluster has none recorded.
+    let image = cluster
+        .image
+        .clone()
+        .unwrap_or_else(|| SETUP_IMAGE.to_string());
+    let answers = format!(
+        "\n\n\n\n\n{}\n{image}\n\n\n\n\nlocal\ny\n",
+        cluster.atespace
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = rt.block_on(dot_agent_deck::substrate::cli::run_setup(
+        &client,
+        &mut std::io::Cursor::new(answers.into_bytes()),
+        &mut out,
+        &mut err,
+    ));
+    let (out, err) = (
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    );
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("The deck can reach Substrate."), "{out}");
+    let shown = daemon.run_deck_cli(&daemon.home, &["substrate", "show", "--json"]);
+    let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(
+        saved_value(&shown, "control_api").as_deref(),
+        Some(cluster.control_api.as_str())
+    );
+    assert_eq!(
+        saved_value(&shown, "router").as_deref(),
+        Some(cluster.router.as_str())
+    );
+    assert_eq!(
+        saved_value(&shown, "default_runs_in").as_deref(),
+        Some("local")
+    );
+}
+
+/// Scenario: Start the TUI against a daemon that withholds every Substrate capability, standing in for one from before Substrate, and open New agent. Where Run in would be, the form says the daemon is too old for Substrate and should be upgraded, and it offers no Run in.
+#[spec("substrate/setup/018")]
+#[test]
+fn setup_018_new_agent_says_an_old_daemon_is_too_old_for_substrate() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 55)
+        .with_env(
+            "DOT_AGENT_DECK_E2E_WITHHOLD_CAPABILITIES",
+            "substrate-settings,substrate-agents,substrate-role-placement,substrate-network,substrate-work,substrate-setup",
+        )
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    open_new_agent(&deck);
+    deck.wait_for_string("This deck's daemon is too old for Substrate.");
+    deck.wait_for_string("Upgrade it to run agents in Substrate.");
+    let grid = deck.snapshot_grid();
+    assert!(!grid.contains("Run in:"), "{grid}");
 }

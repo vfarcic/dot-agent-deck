@@ -187,8 +187,9 @@ pub struct SubstrateSettings {
     /// PRD #2662 M5b: the `[checkout]` table.
     #[serde(default, skip_serializing_if = "CheckoutSettings::is_empty")]
     pub checkout: CheckoutSettings,
-    /// PRD #2662 M5c: where a new agent runs when its start names no place,
-    /// `local` or `substrate` ([`default_runs_in`]).
+    /// PRD #2662 M5c: the place New agent's **Run in** starts on, and where a
+    /// plain start that names no place runs, `local` or `substrate`
+    /// ([`default_runs_in`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_runs_in: Option<String>,
 }
@@ -387,8 +388,8 @@ pub fn runs_in_word(place: RunsIn) -> &'static str {
     }
 }
 
-/// PRD #2662 M5c: where a new agent whose start names no place runs, by
-/// `default_runs_in`: [`RunsIn::Local`] when it is unset or not valid.
+/// PRD #2662 M5c: the place New agent's **Run in** starts on, and where a
+/// plain start that names no place runs, by `default_runs_in`: [`RunsIn::Local`] when it is unset or not valid.
 pub fn default_runs_in(settings: &SubstrateSettings) -> RunsIn {
     settings
         .default_runs_in

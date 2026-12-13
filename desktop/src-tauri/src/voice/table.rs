@@ -1440,6 +1440,21 @@ mod tests {
                     vec!["overview"]
                 ),
                 ("set_agent_sleep", "setAgentSleep", vec!["overview"]),
+                (
+                    "open_substrate_setup",
+                    "openSubstrateSetup",
+                    vec!["overview"]
+                ),
+                (
+                    "set_default_placement",
+                    "setDefaultPlacement",
+                    vec!["overview"]
+                ),
+                (
+                    "choose_default_placement",
+                    "chooseDefaultPlacement",
+                    vec!["overview"]
+                ),
                 ("add_daemon", "addDaemon", vec!["overview"]),
                 ("add_deck_with_agent", "addDeckWithAgent", vec!["overview"]),
                 ("show_host_metrics", "showHostMetrics", vec!["overview"]),
@@ -2745,6 +2760,9 @@ mod tests {
                 "open_substrate_settings",
                 "test_substrate_connection",
                 "set_agent_sleep",
+                "open_substrate_setup",
+                "set_default_placement",
+                "choose_default_placement",
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",
@@ -3774,9 +3792,17 @@ mod tests {
         // Issue #2663: `add_deck_with_agent` takes the user's words for an
         // agent's NAME, which the dialog resolves against the installed agents
         // and never runs; it sets no Command field.
+        // PRD #2662 M5c: the two default placement rows take the user's
+        // words for a place, which the webview reads as this machine or
+        // Substrate and nothing else.
         assert_eq!(
             takes_command_text,
-            vec!["add_deck_with_agent", "set_new_agent_command"]
+            vec![
+                "set_default_placement",
+                "choose_default_placement",
+                "add_deck_with_agent",
+                "set_new_agent_command"
+            ]
         );
         let add_deck = table.row("add_deck_with_agent").expect("present");
         assert_eq!(add_deck.invoke, "addDeckWithAgent");

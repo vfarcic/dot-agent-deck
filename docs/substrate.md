@@ -1,6 +1,6 @@
 # Run Agents in Agent Substrate
 
-DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that runs AI coding agents in their own sandboxes. Connect a deck once, then choose **Run in: Substrate** in the **New agent** form to run that agent in the cluster instead of on the deck's machine, while you work with it from its pane as usual. To connect, open **Settings → Substrate** in the desktop app, press `,` on the TUI's dashboard, or run `dot-agent-deck substrate show`.
+DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://github.com/agent-substrate/substrate) cluster, a Kubernetes runtime that runs AI coding agents in their own sandboxes. Connect a deck once, then choose **Run in: Substrate** in the **New agent** form to run that agent in the cluster instead of on the deck's machine, while you work with it from its pane as usual. To connect, choose **Set up Substrate…** in **New agent**'s **Run in** row, or run `dot-agent-deck substrate setup`; **Settings → Substrate** in the desktop app and `,` on the TUI's dashboard show every setting.
 
 ## What you bring
 
@@ -14,6 +14,20 @@ DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://g
 **Build a new image and set its digest each time you upgrade the deck**: an image built from another version of the deck can fail to start. An agent started from such an image goes from `Substrate · starting` to `Substrate · link lost` within about two minutes, and its pane's last line says why. An orchestration role also needs an image from this release or later to carry its commands to the deck: started from an older one, it goes to `Substrate · link lost` and its pane says to rebuild the agent image. The connection check does not look inside the image, so it does not catch either.
 
 A deck's settings belong to its daemon and are stored on the deck's machine, in `substrate.toml` beside the daemon's `config.toml` (`~/.config/dot-agent-deck/substrate.toml` on Linux). A deck on another machine is configured the same way from any client attached to it, and its settings are kept on that machine. No setting holds a secret: each is an address, a path on the deck's machine, or a name.
+
+## Set up a deck step by step
+
+On a deck whose Substrate settings are missing or incomplete, **New agent**'s **Run in** row offers **Local** and **Set up Substrate…**. Choosing **Set up Substrate…** opens a guide for that deck instead of starting an agent. The Substrate settings form opens the same guide (**Set up Substrate…** in the desktop app, `s` in the TUI), and `dot-agent-deck substrate setup` runs it on the terminal. It asks, one step at a time:
+
+1. **Cluster**: `kubeconfig`, `context` and an optional `token_file`. The guide lists the contexts in the kubeconfig on the deck's machine.
+2. **Addresses**: `control_api` and `router`. The guide proposes the addresses it finds in the cluster, or says why it found none.
+3. **Atespace**, 4. **Image**, 5. **Credentials**, each Secret optional.
+6. **Where agents run**: where this deck's new agents run unless you choose otherwise, **This machine** or **Substrate** (`default_runs_in`).
+7. **Test connection**: run the [connection check](#the-connection-check). **Finish** is offered once it passes; **Save without testing** leaves the guide as it is.
+
+Each answer is saved as you give it, so leaving part-way keeps it. After **Finish**, **New agent** comes back with **Substrate** chosen. In the TUI, `Tab` and `Shift+Tab` move between steps, `Enter` edits a setting, `Left` and `Right` choose or put in what the guide found, `t` tests, `w` saves without testing and `Escape` leaves. On the CLI, `Enter` keeps what is shown or takes what was found, `-` clears a value, and `Ctrl+D` stops.
+
+In the desktop app, say "set up Substrate" to open the guide, "choose Substrate" or "this machine" at **Where agents run**, and "run new agents in Substrate by default" at any time to change `default_runs_in`.
 
 ## Connect a deck from the desktop app
 
@@ -38,6 +52,7 @@ On the dashboard, press `,` to open **Substrate connection** (the `substrate_con
 | Paste | Pastes the first line of the clipboard into the setting being edited |
 | `Escape` | Cancel the edit (not once `Enter` has sent it: it waits for the deck's answer); with no edit open, close the form |
 | `t` | Run the connection check |
+| `s` | Open the [step-by-step guide](#set-up-a-deck-step-by-step) |
 | `PageUp` / `PageDown` | Scroll a long check, also while editing |
 
 Choosing a setting, or opening its edit, scrolls it into view on a short terminal.
@@ -55,7 +70,7 @@ dot-agent-deck substrate test                     # the connection check
 
 Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
 
-The Substrate settings are for a person: run from an agent's pane, `substrate show`, `substrate set` and `substrate test` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes, such as a machine where the deck cannot tell which pane a connection comes from. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster as an agent's pane, where they are refused too.
+The Substrate settings are for a person: run from an agent's pane, `substrate show`, `set`, `test` and `setup` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes, such as a machine where the deck cannot tell which pane a connection comes from. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster as an agent's pane, where they are refused too.
 
 ## The settings
 
@@ -76,19 +91,17 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |
 | `size.memory` | no | `4Gi` | Each agent's memory by default. |
 | `size.disk` | no | `20Gi` | Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default disk whatever this says. The connection check says so when it is set. |
+| `default_runs_in` | no | `local` | Where this deck's **New agent** starts an agent unless you choose otherwise: `local` (the deck's machine) or `substrate`. Orchestration roles keep their own `runs_in`. |
 | `sleep_after` | no | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
 `kubeconfig`, `context` and `token_file` show "decided when connecting" when unset, because the deck works them out when it connects.
 
-When `kubeconfig` is unset and the daemon's `KUBECONFIG` names several files, the deck merges them as `kubectl` does: a file that does not exist is skipped, the first file to set a current context sets it, and the first file to name a context, cluster or user supplies it. The check's Kubeconfig line names every file it merged. The kubeconfig, the files it names and the `token_file` must be regular files; a pipe or a device given as one of them fails the check rather than being read.
-
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent. It stops after about 100 seconds: a piece still running then fails and says so, and the pieces after it are skipped. The desktop app, the TUI and the CLI wait up to two minutes for it.
+The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent.
 
-Reading or saving a setting waits up to 15 seconds. A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open to save again. A change sent with no answer is reported as not confirmed, since it may or may not have been saved: the desktop app and the TUI then show what the deck has stored, and the CLI asks you to run `dot-agent-deck substrate show`.
+A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open. One sent with no answer is reported as not confirmed: it may have been saved, so check with `dot-agent-deck substrate show`, which the desktop app and the TUI do for you.
 
-In the cluster, the check gets a short-lived control API token for `ate-client` (unless `token_file` is set), and it creates a certificate request for the router identity and deletes it again. If that delete fails, or the check cannot confirm the request is gone before it stops, the Router identity line fails and names the request, with the command to delete it.
 
 ```text
 [ok  ] Settings: Every required setting is set.
@@ -116,12 +129,12 @@ A failing piece names its own fix in the check's output, and that line is the on
 
 ## Run an agent in Substrate
 
-Once a deck's Substrate settings are complete (run the connection check to make sure they work), its **New agent** form offers **Run in**, with **Local** (the deck's own machine, the default) and **Substrate**. Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.cpu` and `size.memory` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
+Once a deck's Substrate settings are complete (run the connection check to make sure they work), its **New agent** form offers **Run in**, with **Local** (the deck's own machine) and **Substrate**, the deck's `default_runs_in` chosen and marked "(this deck's default)". Choose **Substrate** and start the agent as usual: the deck creates a sandbox for it in the deck's atespace, from the `image` setting and at the `size.cpu` and `size.memory` settings, and the agent works in it while you type to it, read it and stop it from its pane as you would a local agent.
 
 - **Desktop app:** in **New agent**, press **Substrate** in the **Run in** row, then **Start**. By voice, say "run it in Substrate" (or "run it locally") while the form is open.
 - **TUI:** in the New agent form (`Ctrl+n`), `Tab` to the **Run in** row and press `Right` or `Left` to switch between **Local** and **Substrate**, then `Enter`.
 
-The **Run in** row shows only when the deck's settings are complete and its daemon is current and runs on Linux or macOS, and only with **Mode** at **No mode**: an authoring mode always runs on the deck's machine, and an orchestration's roles run where its configuration says (next section). A scheduled agent's form has no **Run in** row.
+The **Run in** row shows only when the deck's daemon is current and runs on Linux or macOS, offering **Set up Substrate…** until the settings are complete, and only with **Mode** at **No mode**: an authoring mode always runs on the deck's machine, and an orchestration's roles run where its configuration says (next section). A scheduled agent's form has no **Run in** row.
 
 ## Run an orchestration role in Substrate
 
@@ -138,9 +151,9 @@ The role then starts in Substrate whenever it starts: when you open the orchestr
 
 **A restarted role keeps its sandbox.** When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there. So is anything else the previous agent left behind, in its work folder or its home folder, including any program it started that outlived it: a restart is not a clean start. For a clean one, stop the agent, which deletes its sandbox, and start the role again, for example with `pane spawn`.
 
-If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it does not start on the deck's machine instead. The role does not start either when the deck cannot read the orchestration's config as it starts the role, when that config no longer has the orchestration or the role, or when the role's `runs_in` changed after you opened the orchestration: open it again. A daemon too old to run roles in Substrate is covered in [When the daemon is too old](#when-the-daemon-is-too-old). This also covers a `clear = true` role restarted by `delegate`: if Substrate cannot start it, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
+If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it does not start on the deck's machine instead. Nor does it start when the orchestration's config cannot be read, or changed since you opened it: open it again. A daemon too old to run roles in Substrate is covered in [When the daemon is too old](#when-the-daemon-is-too-old). This also covers a `clear = true` role restarted by `delegate`: if Substrate cannot start it, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
 
-The agent's card and its pane carry a badge that says where it runs: in the TUI, on its dashboard card and its pane's border; in the desktop app, on its row in the dashboard's Table view, its card in the Cards view, and its pane. On a narrow card the badge moves to a line of its own, or the agent's name is shortened to make room. An orchestration role that has ended keeps its badge where it shows as `Exited`, on its card and its pane's border in the TUI and on its row, card and pane in the desktop app: `Substrate · link lost` when it ended because the deck lost its connection to the sandbox, plain `Substrate` when it ended any other way.
+The agent's card and its pane carry a badge that says where it runs: in the TUI, on its dashboard card and its pane's border; in the desktop app, on its row in the dashboard's Table view, its card in the Cards view, and its pane. An orchestration role that has ended keeps its badge where it shows as `Exited`, on its card and its pane's border in the TUI and on its row, card and pane in the desktop app: `Substrate · link lost` when it ended because the deck lost its connection to the sandbox, plain `Substrate` when it ended any other way.
 
 | Badge | Means |
 | --- | --- |
@@ -157,9 +170,9 @@ The agent's card and its pane carry a badge that says where it runs: in the TUI,
 
 **Mail reaches an agent in Substrate as it reaches a local one.** Claude Code's waiter wakes the agent when mail arrives, `dot-agent-deck inbox fetch` returns it, and the deck records whether each message reached the agent. A message the agent received is not delivered again after the connection to the sandbox drops and comes back. If the deck cannot set up the waiter, `dot-agent-deck inbox wait` fails with an error that says why, and the mail waits for `dot-agent-deck inbox fetch`.
 
-A long message fetched with `dot-agent-deck inbox fetch` arrives whole. One too long for the waiter arrives shortened, with a line saying how much was left out, and usually names a copy of the whole message in the agent's home folder in the sandbox (`~/.dot-agent-deck/inbox-message-<id>.md`; the newest 64 are kept). The copy is the agent's own file, which it can change; `dot-agent-deck inbox fetch` returns the message as the deck sent it.
+A long message fetched with `dot-agent-deck inbox fetch` arrives whole. One too long for the waiter arrives shortened, with a line saying how much was left out; `dot-agent-deck inbox fetch` returns it whole.
 
-**The doorbell rings an agent in Substrate as it rings a local one.** An idle agent with no waiter running gets the doorbell, the one-line notice the deck types into its pane, once the deck sees that the agent waits at an empty prompt. While the connection to the sandbox is down or slow, the mail stays queued. Once you type in the agent's pane yourself, the deck stops ringing and the message waits until the agent runs `dot-agent-deck inbox fetch` or you send it a prompt ([Message delivery](orchestration-delivery.md)).
+**The doorbell rings an agent in Substrate as it rings a local one.** An idle agent with no waiter running gets the doorbell, a one-line notice in its pane. While the connection to the sandbox is down or slow, the mail stays queued. Once you type in its pane, the deck stops ringing and the message waits for `dot-agent-deck inbox fetch` or your next prompt ([Message delivery](orchestration-delivery.md)).
 
 ## Sleeping agents
 
@@ -211,4 +224,4 @@ A deck whose daemon predates these settings cannot store them. The desktop app a
 
 A daemon from before roles could run in Substrate ignores `runs_in`, and would start such a role on the deck's machine. On such a daemon the TUI refuses to open an orchestration with a role with `runs_in = "substrate"`, saying "this deck's daemon is too old to run roles in Substrate; upgrade it", and starts none of its roles. The desktop app shows the same words and starts nothing for any orchestration on a daemon that can run agents in Substrate but not roles.
 
-On a daemon from before Substrate, the desktop app does not warn you: an orchestration with a role in Substrate opens, and every role starts on the deck's own machine. Before you open such an orchestration from the desktop app, check that the deck's daemon is up to date: if the deck's Substrate settings form says "This deck's daemon is too old for Substrate", upgrade the daemon first (`dot-agent-deck daemon restart` for a deck on your machine, **Upgrade** for a remote deck).
+On a daemon from before Substrate, **New agent** offers no **Run in** and says "This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate." In the desktop app, choosing an orchestration there says that roles set to run in Substrate will run on the deck's own machine, which is what happens if you open it: upgrade the daemon first.

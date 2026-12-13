@@ -95,9 +95,7 @@ pub fn offer_or_setup() -> (Option<SubstrateOffer>, Option<SetupState>) {
                 Ok(settings) => setup_state(&settings),
                 // A file the daemon cannot read: the guide still opens, and
                 // the settings form names the problem.
-                Err(why) => Some(SetupState::Incomplete {
-                    missing: vec![why],
-                }),
+                Err(why) => Some(SetupState::Incomplete { missing: vec![why] }),
             };
             (None, state)
         }

@@ -1,0 +1,30 @@
+---
+source: src/ui_substrate.rs
+expression: placement
+---
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+ ┌ Set up Substrate ────────────────────────────────────────────────────────────────────────────────────────┐ 
+ │  Step 6 of 7 · Where agents run                                                                          │ 
+ │  Where do this deck's new agents run by default?                                                         │ 
+ │                                                                                                          │ 
+ │  New agents run on:  [This machine] [Substrate]                                                          │ 
+ │                                                                                                          │ 
+ │  Where this deck's New agent starts an agent unless you choose otherwise: local (this machine) or        │ 
+ │  substrate. Orchestration roles keep their own runs_in. Default: local.                                  │ 
+ │                                                                                                          │ 
+ │  [Back Shift+Tab] [This machine ◀] [Substrate ▶] [Next Tab] [Leave Esc]                                  │ 
+ │  ◀/▶ choose · Tab next · Shift+Tab back · Esc leave (what was saved stays)                               │ 
+ └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘

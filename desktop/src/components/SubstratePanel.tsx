@@ -26,17 +26,20 @@
  * deck's daemon is too old for Substrate.
  *
  * Its controls: Edit (`VOICE_ACTIONS.editSubstrateSetting`, off voice with its
- * reason) and Test connection (`VOICE_ACTIONS.testSubstrateConnection`, the
+ * reason), Test connection (`VOICE_ACTIONS.testSubstrateConnection`, the
  * `test_substrate_connection` row, which also runs a check asked for before the
- * panel was on screen).
+ * panel was on screen), and Set up Substrate… (`VOICE_ACTIONS.openSubstrateSetup`,
+ * PRD #2662 M5c), which opens the step-by-step guide on the deck shown.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Pencil, PlugZap } from "lucide-react";
+import { AlertTriangle, Cloud, Pencil, PlugZap } from "lucide-react";
 import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import { onSubstrateSleep, onSubstrateTest } from "../lib/settingsRequests";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
+import { substrateGuideOpen } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { SubstrateSetupGuide, type SubstrateSetupOutcome } from "./SubstrateSetupGuide";
 
 type Loaded =
   | { state: "loading" }
@@ -78,6 +81,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   const [testAsked, setTestAsked] = useState(false);
   /** PRD #2662 M4 — a `sleep_after` value asked for by voice, saved once the deck's settings are in. */
   const [sleepAsked, setSleepAsked] = useState<string | undefined>(undefined);
+  /** PRD #2662 M5c — the deck the Set up Substrate… guide is open on. */
+  const [guideDeck, setGuideDeck] = useState<string | undefined>(undefined);
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
   const generation = useRef(0);
   /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
@@ -116,7 +121,10 @@ export function SubstratePanel(_props: SettingsPanelProps) {
 
   // A check asked for by voice before the panel was showing runs once the
   // deck's settings are in.
-  useEffect(() => onSubstrateTest(() => setTestAsked(true)), []);
+  // An open Set up Substrate guide runs it there instead (PRD #2662 M5c).
+  useEffect(() => onSubstrateTest(() => {
+    if (!substrateGuideOpen()) setTestAsked(true);
+  }), []);
 
   const runTest = useCallback(() => {
     if (!api || !shownDeck) return;
@@ -152,6 +160,30 @@ export function SubstratePanel(_props: SettingsPanelProps) {
 
   const save = () => {
     if (edit) saveEdit(edit);
+  };
+
+  /** PRD #2662 M5c — open the guide on the deck shown. */
+  const openGuide = () => {
+    if (!api || !shownDeck) return "This window cannot reach the deck's Substrate settings.";
+    setGuideDeck(shownDeck);
+    return undefined;
+  };
+  /** The guide saved as it went, so the section reads the deck's settings again. */
+  const closeGuide = (_outcome: SubstrateSetupOutcome) => {
+    setGuideDeck(undefined);
+    if (!api || !shownDeck) return;
+    const asked = generation.current;
+    const round = saveRound.current;
+    setCheck({ state: "idle" });
+    api.settings(shownDeck).then(
+      (reply) => {
+        if (asked !== generation.current || round < viewRound.current) return;
+        setLoaded(reply.state === "unsupported" ? { state: "unsupported", message: reply.message } : { state: "ready", view: reply.answer });
+      },
+      (error: unknown) => {
+        if (asked === generation.current) setLoaded({ state: "failed", reason: reasonOf(error) });
+      },
+    );
   };
 
   const saveEdit = (edit: Edit) => {
@@ -396,6 +428,16 @@ export function SubstratePanel(_props: SettingsPanelProps) {
               <PlugZap size={13} aria-hidden="true" />
               {check.state === "running" ? "Testing…" : "Test connection"}
             </button>
+            {/* PRD #2662 M5c — the same settings, one step at a time. */}
+            <button
+              type="button"
+              className="button secondary"
+              disabled={check.state === "running" || edit !== undefined}
+              onClick={() => VOICE_ACTIONS.openSubstrateSetup.run({ openSubstrateSetup: openGuide })}
+            >
+              <Cloud size={13} aria-hidden="true" />
+              Set up Substrate…
+            </button>
           </div>
           {check.state === "failed" && (
             <p className="settings-error" role="alert">
@@ -421,6 +463,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
           )}
         </>
       )}
+      {guideDeck && api && <SubstrateSetupGuide api={api} deckId={guideDeck} deckName={decks.length > 1 ? deck?.label : undefined} onClose={closeGuide} />}
     </div>
   );
 }

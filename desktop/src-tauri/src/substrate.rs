@@ -303,6 +303,84 @@ pub(crate) async fn project_note(client: &DaemonClient, path: &str) -> Option<St
     }
 }
 
+/// PRD #2662 M5c: what the guide's proposals say to a daemon that can be set
+/// up but cannot propose values (it predates `substrate-setup`): the guide
+/// asks for them as typed fields.
+pub(crate) const SETUP_OLDER_DAEMON: &str = "This deck's daemon cannot look up values for the guide: it is older than this app. Type them, or restart it on this version (dot-agent-deck daemon restart).";
+
+/// PRD #2662 M5c: how long the guide waits for the cluster's addresses,
+/// longer than the daemon's own bound on discovery so its answer arrives.
+const DISCOVERY_WAIT: Duration =
+    Duration::from_secs(dot_agent_deck::substrate::discovery::DISCOVERY_TIMEOUT.as_secs() + 10);
+
+/// A gated answer within `timeout`, `Unsupported` worded with
+/// [`SETUP_OLDER_DAEMON`].
+async fn setup_reply<T, U>(
+    what: &str,
+    timeout: Duration,
+    request: impl Future<Output = Result<GatedQuery<T>, ClientError>>,
+    shape: impl FnOnce(T) -> U,
+) -> Result<SubstrateReply<U>, String> {
+    match reply(what, timeout, request, shape).await? {
+        SubstrateReply::Unsupported { .. } => Ok(SubstrateReply::Unsupported {
+            message: SETUP_OLDER_DAEMON.to_string(),
+        }),
+        other => Ok(other),
+    }
+}
+
+/// `contexts` with the text a daemon sent scrubbed before the webview shows
+/// it, as [`scrubbed`] scrubs the settings.
+fn scrubbed_contexts(
+    mut contexts: dot_agent_deck::substrate::discovery::KubeContexts,
+) -> dot_agent_deck::substrate::discovery::KubeContexts {
+    contexts.files = contexts.files.iter().map(safe_display_text).collect();
+    contexts.contexts = contexts.contexts.iter().map(safe_display_text).collect();
+    contexts.current = contexts.current.as_deref().map(safe_display_text);
+    contexts.problems = contexts.problems.iter().map(safe_message).collect();
+    contexts
+}
+
+/// `found` scrubbed, as [`scrubbed_contexts`].
+fn scrubbed_discovery(
+    mut found: dot_agent_deck::substrate::discovery::SubstrateDiscovery,
+) -> dot_agent_deck::substrate::discovery::SubstrateDiscovery {
+    found.control_api = found.control_api.as_deref().map(safe_display_text);
+    found.router = found.router.as_deref().map(safe_display_text);
+    found.notes = found.notes.iter().map(safe_message).collect();
+    found
+}
+
+/// PRD #2662 M5c: the contexts of the kubeconfig at `kubeconfig` on the
+/// deck's machine (`None`: the saved setting, else the daemon's own lookup),
+/// for the guide's Cluster step.
+pub(crate) async fn kube_contexts(
+    client: &DaemonClient,
+    kubeconfig: Option<&str>,
+) -> Result<SubstrateReply<dot_agent_deck::substrate::discovery::KubeContexts>, String> {
+    setup_reply(
+        "ListKubeContexts",
+        SETTINGS_TIMEOUT,
+        client.list_kube_contexts(kubeconfig),
+        scrubbed_contexts,
+    )
+    .await
+}
+
+/// PRD #2662 M5c: the control API and router addresses the cluster of the
+/// saved kubeconfig and context exposes, for the guide's Addresses step.
+pub(crate) async fn discover(
+    client: &DaemonClient,
+) -> Result<SubstrateReply<dot_agent_deck::substrate::discovery::SubstrateDiscovery>, String> {
+    setup_reply(
+        "DiscoverSubstrate",
+        DISCOVERY_WAIT,
+        client.discover_substrate(),
+        scrubbed_discovery,
+    )
+    .await
+}
+
 /// Run the connection check on the deck's daemon.
 pub(crate) async fn test(
     client: &DaemonClient,
@@ -319,6 +397,31 @@ pub(crate) async fn test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2662 M5c: a remote deck's kubeconfig and cluster are the source
+    /// of the guide's proposals, so their words are scrubbed before the
+    /// webview shows them, as the settings are.
+    #[test]
+    fn the_guide_s_proposals_are_scrubbed() {
+        let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
+            files: vec!["/home/dev/.kube/con\u{202e}fig".into()],
+            contexts: vec!["kind-\u{1b}[31mdev".into()],
+            current: Some("kind\u{7}-dev".into()),
+            problems: vec!["bad\u{1b} file\nsecond line".into()],
+        });
+        assert_eq!(contexts.files, ["/home/dev/.kube/config"]);
+        assert_eq!(contexts.contexts, ["kind-[31mdev"]);
+        assert_eq!(contexts.current.as_deref(), Some("kind-dev"));
+        assert_eq!(contexts.problems, ["bad file\nsecond line"]);
+        let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
+            control_api: Some("api.\u{202e}test:443".into()),
+            router: Some("router.test:\u{7}443".into()),
+            notes: vec!["picked\u{1b} the NodePort".into()],
+        });
+        assert_eq!(found.control_api.as_deref(), Some("api.test:443"));
+        assert_eq!(found.router.as_deref(), Some("router.test:443"));
+        assert_eq!(found.notes, ["picked the NodePort"]);
+    }
     use dot_agent_deck::substrate::check::{CheckPiece, PieceId};
 
     fn piece(id: PieceId, state: PieceState, remedy: Option<&str>) -> CheckPiece {

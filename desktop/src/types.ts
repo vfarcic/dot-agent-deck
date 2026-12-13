@@ -655,8 +655,32 @@ export type NewAgentOptions =
      * its Run in row only then.
      */
     substrate?: boolean;
+    /**
+     * PRD #2662 M5c: the deck's daemon can run agents in Substrate but its
+     * settings cannot offer it yet, and why. Run in then offers Local and
+     * **Set up Substrate…**. Absent from a deck that offers Substrate, cannot
+     * run it, or predates the field.
+     */
+    substrateSetup?: SubstrateSetupState;
+    /** PRD #2662 M5c: where this deck's new agents run unless the person chooses (`default_runs_in`); Run in preselects it. */
+    defaultRunsIn?: "local" | "substrate";
+    /** PRD #2662 M5c: on a deck whose daemon predates Substrate, the sentence shown where Run in would be. */
+    substrateNotice?: string;
+    /** PRD #2662 M5c: on such a deck, the sentence shown while an orchestration is chosen. */
+    substrateRolesNotice?: string;
   }
-  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string };
+  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string; substrateNotice?: string; substrateRolesNotice?: string };
+
+/**
+ * PRD #2662 M5c: why a deck that can run agents in Substrate cannot offer it
+ * yet, as the daemon's `SetupState` sends it: `not-set-up`, or `incomplete`
+ * with the keys still `missing`. A string rather than the two words, so a
+ * newer daemon's state still offers the guide.
+ */
+export interface SubstrateSetupState {
+  state: string;
+  missing?: string[];
+}
 
 /**
  * Which of the app's experimental surfaces to show (issue #1198) — the Tauri

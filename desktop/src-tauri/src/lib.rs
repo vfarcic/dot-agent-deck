@@ -2450,6 +2450,57 @@ async fn substrate_project_note(
     Ok(crate::substrate::project_note(&daemon.client, &path).await)
 }
 
+/// PRD #2662 M5c: the contexts of the kubeconfig at `kubeconfig` on deck
+/// `deck_id`'s machine (absent: the deck's saved setting, else its own
+/// lookup), for the **Set up Substrate…** guide's Cluster step. Reads only.
+/// `unsupported` when that daemon does not advertise `substrate-setup`.
+#[tauri::command]
+async fn substrate_kube_contexts(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    kubeconfig: Option<String>,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::discovery::KubeContexts>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    // The value the guide would save for `kubeconfig`, held to the same rule
+    // before the deck is asked to read it.
+    let kubeconfig = kubeconfig
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            dot_agent_deck::substrate::settings::validate_value("kubeconfig", &path)
+                .map_err(safe_message)
+        })
+        .transpose()?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::kube_contexts(&daemon.client, kubeconfig.as_deref()).await
+}
+
+/// PRD #2662 M5c: the control API and router addresses the cluster deck
+/// `deck_id`'s saved kubeconfig and context reach exposes, as proposals for
+/// the guide's Addresses step. Reads only, and saves nothing. `unsupported`
+/// when that daemon does not advertise `substrate-setup`.
+#[tauri::command]
+async fn substrate_discover(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::discovery::SubstrateDiscovery>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::discover(&daemon.client).await
+}
+
 /// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
 #[tauri::command]
 async fn substrate_test(
@@ -3799,6 +3850,31 @@ async fn new_agent_options_on(
             .map_err(|error| safe_message(error.to_string()))?,
         GatedQuery::Unsupported => false,
     };
+    // PRD #2662 M5c: Set up Substrate… and the deck's default, as the TUI's
+    // form asks them, and the notice for a daemon that predates Substrate.
+    let (substrate_setup, default_runs_in) = match &answer {
+        GatedQuery::Answered(options) => {
+            let offers_setup = daemon
+                .client
+                .offers_substrate_setup(options)
+                .await
+                .map_err(|error| safe_message(error.to_string()))?;
+            crate::dto::substrate_placement(
+                options.substrate.as_ref(),
+                options.substrate_setup.as_ref(),
+                substrate,
+                offers_setup,
+            )
+        }
+        GatedQuery::Unsupported => (None, None),
+    };
+    let (substrate_notice, substrate_roles_notice) = crate::dto::substrate_notices(
+        daemon
+            .client
+            .predates_substrate()
+            .await
+            .map_err(|error| safe_message(error.to_string()))?,
+    );
     Ok(match answer {
         GatedQuery::Answered(options) => DesktopNewAgentOptions::Deck {
             default_command: options.default_command,
@@ -3814,10 +3890,16 @@ async fn new_agent_options_on(
             last_command,
             installed_agents: options.installed_agents,
             substrate,
+            substrate_setup,
+            default_runs_in,
+            substrate_notice,
+            substrate_roles_notice,
         },
         GatedQuery::Unsupported => DesktopNewAgentOptions::Unsupported {
             desktop_agents: desktop_agent_registry(),
             last_command,
+            substrate_notice,
+            substrate_roles_notice,
         },
     })
 }
@@ -9095,6 +9177,8 @@ pub fn run() {
             substrate_allow,
             substrate_fetch_work,
             substrate_project_note,
+            substrate_kube_contexts,
+            substrate_discover,
             substrate_test,
             interrupted_work_show,
             interrupted_work_reclaim,

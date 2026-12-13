@@ -289,7 +289,7 @@ fn remote_setup_005_dropped_reply_reports_an_unconfirmed_start() {
     );
 }
 
-/// Scenario: With a sandbox daemon running, run remote setup with an explicit stand-in command from a directory outside HOME. A single add-deck pane starts in HOME, receives its briefing, and the CLI tells the user where the agent is and how to set up Substrate after connecting the new deck. Then run it again with a command that exits a second after it starts: the CLI fails and names the stopped command instead of pointing at an empty dashboard.
+/// Scenario: With a sandbox daemon running, run remote setup with an explicit stand-in command from a directory outside HOME. A single add-deck pane starts in HOME, receives its briefing, and the CLI tells the user where the agent is. Then run it again with a command that exits a second after it starts: the CLI fails, says the agent stopped as soon as it started and names the command, instead of pointing the user at a dashboard that has nothing to open.
 #[spec("remote/setup/001")]
 #[test]
 fn remote_setup_001_starts_a_local_briefed_agent_in_home() {
@@ -337,12 +337,6 @@ fn remote_setup_001_starts_a_local_briefed_agent_in_home() {
     assert_eq!(
         inbox_view::messages(&daemon.attach_socket, pane_id).len(),
         1
-    );
-    assert!(
-        stdout.contains("To run this deck's agents in Substrate:")
-            && stdout.contains("dot-agent-deck connect <name>")
-            && stdout.contains("dot-agent-deck substrate setup"),
-        "remote setup must tell the person how to set up the new deck for Substrate: {stdout}"
     );
 
     // Reported 2026-12-07: an agent whose command fails as it launches (the

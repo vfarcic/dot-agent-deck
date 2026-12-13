@@ -98,31 +98,18 @@ beforeEach(() => {
 });
 
 describe("Add a deck from the Dashboard", () => {
-  /// Scenario: Add a deck, then let that newly added deck connect for the first time without Substrate settings. The app offers setup once; choosing Not now survives reconnecting and remounting the app.
-  it("substrate/setup/002: offers Substrate setup once after the new deck connects", async () => {
-    const current = runtime({ defaultCommand: "cat" }, 1);
+  /// Scenario: On the Dashboard with one deck that can run agents in Substrate once it is set up, open New agent and use the home directory. Run in offers Set up Substrate…, and pressing it opens the guide at Cluster over the form.
+  it("substrate/setup/002: New agent opened from the Dashboard offers Set up Substrate…", async () => {
+    const current = runtime({ substrateSetup: { state: "not-set-up" } }, 1);
     current.substrate = fixtureSubstrateApi();
-    const options = { kind: "deck" as const, agents: AGENTS, authoringKinds: ["add-deck"], defaultCommand: "cat", substrateSetup: { state: "not-set-up" } };
-    current.newAgentOptions = vi.fn(async () => options);
-    const view = await mount(current);
-    fireEvent.click(addDeck());
-    await expectStart(current, "cat");
-    const added = structuredClone(createFixtureFleet("fleet")[1]);
-    added.connection = { ...added.connection, status: "connected", deckId: "deck-0000000000005c01", name: "setup-new-deck" };
-    const connected = { ...current, fleet: [...current.fleet, added] };
-    view.rerender(<DeckShell runtime={connected} initialView={{ kind: "overview" }} />);
-    const prompt = await screen.findByRole("dialog", { name: /Set up Substrate for/ });
-    expect(prompt).toHaveTextContent("setup-new-deck");
-    expect(within(prompt).getByRole("button", { name: /Set up Substrate/ })).toBeVisible();
-    fireEvent.click(within(prompt).getByRole("button", { name: "Not now" }));
-    view.rerender(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    await act(async () => { await Promise.resolve(); });
-    view.rerender(<DeckShell runtime={connected} initialView={{ kind: "overview" }} />);
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.queryByRole("dialog", { name: /Set up Substrate for/ })).toBeNull();
-    view.unmount();
-    await mount(connected);
-    expect(screen.queryByRole("dialog", { name: /Set up Substrate for/ })).toBeNull();
+    await mount(current);
+    fireEvent.click(screen.getByTestId("overview-new-agent"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-current-path").textContent).toBe(HOME.path));
+    fireEvent.keyDown(screen.getByTestId("new-agent-directory-list"), { key: " " });
+    fireEvent.click(await screen.findByRole("button", { name: "Set up Substrate…" }));
+    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
+    expect(screen.getByTestId("new-agent-dialog")).toBeInTheDocument();
+    expect(current.runAction).not.toHaveBeenCalled();
   });
 
   /// Scenario: Voice asks to set up Substrate on the selected deck. The action registry opens the same visible guide at Cluster without starting an agent.

@@ -146,16 +146,22 @@ pub fn contexts_in(text: &str) -> Result<(Vec<String>, Option<String>), String> 
 pub fn propose(services: &serde_json::Value, nodes: &serde_json::Value) -> SubstrateDiscovery {
     let node_ip = nodes["items"].as_array().and_then(|items| {
         items.iter().find_map(|node| {
-            node["status"]["addresses"].as_array()?.iter().find_map(|a| {
-                (a["type"] == "InternalIP")
-                    .then(|| a["address"].as_str().map(str::to_string))
-                    .flatten()
-            })
+            node["status"]["addresses"]
+                .as_array()?
+                .iter()
+                .find_map(|a| {
+                    (a["type"] == "InternalIP")
+                        .then(|| a["address"].as_str().map(str::to_string))
+                        .flatten()
+                })
         })
     });
     let mut out = SubstrateDiscovery::default();
     let items = services["items"].as_array().cloned().unwrap_or_default();
-    for (app, port_name) in [(CONTROL_API_APP, None), (ROUTER_APP, Some(ROUTER_PORT_NAME))] {
+    for (app, port_name) in [
+        (CONTROL_API_APP, None),
+        (ROUTER_APP, Some(ROUTER_PORT_NAME)),
+    ] {
         let mut best: Option<(u8, String)> = None;
         for svc in &items {
             if svc["spec"]["selector"]["app"] != app {
@@ -172,9 +178,9 @@ pub fn propose(services: &serde_json::Value, nodes: &serde_json::Value) -> Subst
                         .or_else(|| ingress["hostname"].as_str())
                         .and_then(|host| port["port"].as_u64().map(|p| (2, join(host, p))))
                 }
-                Some("NodePort") => node_ip.as_deref().and_then(|ip| {
-                    port["nodePort"].as_u64().map(|p| (1, join(ip, p)))
-                }),
+                Some("NodePort") => node_ip
+                    .as_deref()
+                    .and_then(|ip| port["nodePort"].as_u64().map(|p| (1, join(ip, p)))),
                 _ => None,
             };
             if let Some(candidate) = candidate
@@ -225,9 +231,14 @@ fn join(host: &str, port: u64) -> String {
 
 /// Ask the cluster the settings name for Substrate's addresses. Never an
 /// error: a failure is a note, and the guide falls back to typed fields.
-pub async fn discover(settings: &SubstrateSettings, env: &super::check::CheckEnv) -> SubstrateDiscovery {
+pub async fn discover(
+    settings: &SubstrateSettings,
+    env: &super::check::CheckEnv,
+) -> SubstrateDiscovery {
     let failed = |why: String| SubstrateDiscovery {
-        notes: vec![format!("The deck could not look in the cluster: {why}. Type the addresses instead.")],
+        notes: vec![format!(
+            "The deck could not look in the cluster: {why}. Type the addresses instead."
+        )],
         ..SubstrateDiscovery::default()
     };
     let resolved = super::settings::resolve(settings, "", env.home.as_deref());
@@ -293,7 +304,11 @@ mod tests {
         let one = dir.path().join("one");
         let two = dir.path().join("two");
         std::fs::write(&one, "current-context: a\ncontexts:\n- name: a\n").unwrap();
-        std::fs::write(&two, "current-context: b\ncontexts:\n- name: b\n- name: a\n").unwrap();
+        std::fs::write(
+            &two,
+            "current-context: b\ncontexts:\n- name: b\n- name: a\n",
+        )
+        .unwrap();
         let found = kube_contexts(&[one.clone(), dir.path().join("missing"), two]);
         assert_eq!(found.contexts, ["a", "b"]);
         assert_eq!(found.current.as_deref(), Some("a"));

@@ -2720,6 +2720,71 @@ describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", runsIn: "substrate" })));
   });
 
+  /* PRD #2662 M5c — the daemon crate's two sentences (`SUBSTRATE_DAEMON_TOO_OLD`, `SUBSTRATE_ROLES_RUN_LOCALLY`), as the desktop's options carry them. */
+  const TOO_OLD = "This deck's daemon is too old for Substrate. Upgrade it to run agents in Substrate.";
+  const ROLES_LOCAL = "This deck's daemon is too old for Substrate, so roles set to run in Substrate will run on the deck's own machine. Upgrade the daemon to run them in Substrate.";
+  const loopProject = () => vi.fn(async (): Promise<NewAgentOrchestrations> => ({ kind: "project", path: "/home/dev/Alpha-project", displayPath: "/home/dev/Alpha-project", displayName: "Alpha-project", orchestrations: [{ name: "loop", displayName: "loop", default: true, roles: [{ name: "planner", displayName: "planner", start: true }] }] }));
+  const intoProject = async () => {
+    await currentPath("/home/dev");
+    fireEvent.keyDown(directoryList(), { key: "Enter" });
+    await currentPath("/home/dev/Alpha-project");
+    fireEvent.keyDown(directoryList(), { key: "Enter" });
+  };
+
+  /** Scenario: Open New agent on a deck whose daemon predates Substrate and keep No mode. The form says the daemon is too old for Substrate where Run in would be, offers no Run in row, and the start carries no placement. */
+  it("substrate/setup/002: says a plain agent cannot run in Substrate on an old daemon", async () => {
+    const runtime = fakeRuntime({ newAgentOptions: vi.fn(async () => ({ ...structuredClone(DECK_OPTIONS), substrateNotice: TOO_OLD, substrateRolesNotice: ROLES_LOCAL })), newAgentOrchestrations: loopProject() });
+    renderDialog(runtime);
+    await intoProject();
+    expect(await screen.findByTestId("new-agent-substrate-notice")).toHaveTextContent(TOO_OLD);
+    expect(screen.queryByTestId("new-agent-substrate-roles-notice")).toBeNull();
+    expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.not.objectContaining({ runsIn: expect.anything() })));
+  });
+
+  /** Scenario: On the same old deck choose an orchestration in Mode. The form swaps to the sentence that roles set to run in Substrate will run on the deck's own machine; choosing No mode again brings the plain sentence back. */
+  it("substrate/setup/002: says an orchestration's Substrate roles run locally on an old daemon", async () => {
+    const runtime = fakeRuntime({ newAgentOptions: vi.fn(async () => ({ ...structuredClone(DECK_OPTIONS), substrateNotice: TOO_OLD, substrateRolesNotice: ROLES_LOCAL })), newAgentOrchestrations: loopProject() });
+    renderDialog(runtime);
+    await intoProject();
+    fireEvent.click(await screen.findByTestId("new-agent-mode-orch:loop"));
+    expect(await screen.findByTestId("new-agent-substrate-roles-notice")).toHaveTextContent(ROLES_LOCAL);
+    expect(screen.queryByTestId("new-agent-substrate-notice")).toBeNull();
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    expect(await screen.findByTestId("new-agent-substrate-notice")).toHaveTextContent(TOO_OLD);
+  });
+
+  /** Scenario: On a current deck (its options carry neither sentence), with No mode and then an orchestration chosen, neither old-daemon sentence is shown. */
+  it("substrate/setup/002: says nothing about an old daemon on a current deck", async () => {
+    const runtime = fakeRuntime({ newAgentOptions: substrate(), newAgentOrchestrations: loopProject() });
+    renderDialog(runtime);
+    await intoProject();
+    expect(await screen.findByTestId("new-agent-run-in")).toBeVisible();
+    expect(screen.queryByTestId("new-agent-substrate-notice")).toBeNull();
+    fireEvent.click(await screen.findByTestId("new-agent-mode-orch:loop"));
+    expect(screen.queryByTestId("new-agent-substrate-roles-notice")).toBeNull();
+  });
+
+  /** Scenario: Open Set up Substrate from New agent's Run in and press Leave on the first step. The guide closes, New agent is still open with Local chosen, the deck's options are read again, and nothing was saved or started. */
+  it("substrate/setup/002: leaving the guide returns to the form with nothing saved", async () => {
+    const api = fixtureSubstrateApi();
+    const set = vi.spyOn(api, "set");
+    const options = vi.fn(async () => ({ ...structuredClone(DECK_OPTIONS), substrateSetup: { state: "not-set-up" } }));
+    const runtime = { ...fakeRuntime({ newAgentOptions: options }), substrate: api };
+    renderDialog(runtime);
+    await reachForm();
+    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
+    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
+    const calls = options.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(screen.queryByTestId("substrate-setup")).toBeNull());
+    await waitFor(() => expect(options.mock.calls.length).toBeGreaterThan(calls));
+    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
+    expect(set).not.toHaveBeenCalled();
+    expect(runtime.runAction).not.toHaveBeenCalled();
+  });
+
   /** Scenario: a deck that offers neither Substrate nor the additive setup state shows no Run in row or setup guide, and the start carries no placement. */
   it("shows no Run in row for a deck that does not offer Substrate", async () => {
     const runtime = fakeRuntime();

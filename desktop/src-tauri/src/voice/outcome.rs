@@ -12597,6 +12597,76 @@ mod tests {
         );
     }
 
+    // -- Where a deck's new agents run by default (PRD #2662 M5c) -----------
+
+    /// Scenario: on the Dashboard the user says "run new agents in Substrate by
+    /// default" and "start agents on this machine by default". Each dispatches
+    /// `set_default_placement` with the place in the user's own words, which
+    /// the webview reads as Substrate or this machine; a place the model
+    /// supplies that the user did not say dispatches nothing.
+    #[tokio::test]
+    async fn voice_outcome_set_default_placement_takes_the_place_the_user_said() {
+        for (said, model_value, expected) in [
+            (
+                "run new agents in Substrate by default",
+                "Substrate",
+                "Substrate",
+            ),
+            (
+                "start agents on this machine by default",
+                "this machine",
+                "this machine",
+            ),
+        ] {
+            let resolver = StubResolver::new().answering(
+                said,
+                IntentAnswer::new("set_default_placement").with_param("placement", model_value),
+            );
+            let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+            let VoiceOutcome::Dispatch {
+                action,
+                invoke,
+                params,
+                ..
+            } = outcome
+            else {
+                panic!("{said}: a dispatch, got {outcome:?}");
+            };
+            assert_eq!(action, "set_default_placement");
+            assert_eq!(invoke, "setDefaultPlacement");
+            assert_eq!(params.len(), 1, "{params:?}");
+            assert_eq!(params[0].name, "placement");
+            assert_eq!(params[0].kind.as_str(), "command_text");
+            assert_eq!(params[0].value, expected, "{said}");
+        }
+        let said = "run new agents locally by default";
+        let resolver = StubResolver::new().answering(
+            said,
+            IntentAnswer::new("set_default_placement").with_param("placement", "Substrate"),
+        );
+        let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            !matches!(&outcome, VoiceOutcome::Dispatch { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    /// Scenario: the user says "set up Substrate" on the Dashboard; it
+    /// dispatches `open_substrate_setup`, which opens the guide, and not
+    /// `open_substrate_settings`.
+    #[tokio::test]
+    async fn voice_outcome_set_up_substrate_opens_the_guide() {
+        let said = "set up Substrate";
+        let resolver =
+            StubResolver::new().answering(said, IntentAnswer::new("open_substrate_setup"));
+        let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, invoke, .. }
+                if action == "open_substrate_setup" && invoke == "openSubstrateSetup"),
+            "{outcome:?}"
+        );
+    }
+
     // -- Add a deck with a named agent (issue #2663) -------------------------
 
     /// Scenario: on the Dashboard, with no New agent dialog open, the user says

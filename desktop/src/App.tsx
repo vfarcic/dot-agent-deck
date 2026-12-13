@@ -77,6 +77,19 @@ import { agentSpokenName } from "./lib/agentNames";
 import { questionAgentName } from "./lib/voiceQuestion";
 import { PAGE_UP, PANE_AGENT_GONE, PANE_COVERED, PANE_SCROLLING_DOWN, PANE_SCROLLING_UP, PANE_TERMINAL_HIDDEN, paneScrollFailed, scrollAgentPane } from "./lib/paneScroll";
 import { getTerminal } from "./lib/terminalRegistry";
+import { chooseGuidePlacement, substrateGuideOpen, type Placement } from "./lib/substrateSetup";
+import { SubstrateSetupGuide } from "./components/SubstrateSetupGuide";
+
+/** PRD #2662 M5c — a Substrate request with no deck selected. */
+const NO_DECK_FOR_SUBSTRATE = "No deck is selected, so there is no deck to set up Substrate on. Choose one in the Daemon selector first.";
+/** PRD #2662 M5c — a window that cannot reach a deck's Substrate settings. */
+const SUBSTRATE_UNREACHABLE = "This window cannot reach a deck's Substrate settings.";
+
+/** The name the guide's title gives the deck it is open on. */
+function substrateSetupDeckName(runtime: DeckRuntimeState, deckId: string): string | undefined {
+  const entry = runtime.fleet.find((deck) => deck.connection.deckId === deckId);
+  return entry ? deckName(entry.connection) : undefined;
+}
 
 /** Issue #2454: how many times one open of an agent is reported before giving up. */
 export const AGENT_OPENED_ATTEMPTS = 3;
@@ -531,6 +544,33 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [overviewSettingsOpen, setOverlay]);
   const selectedDeckId = runtime.snapshot.connection.deckId;
+  /*
+    PRD #2662 M5c — the Set up Substrate… guide on the selected deck, for
+    voice's `open_substrate_setup` (New agent and the Substrate section open
+    it on the deck each shows, themselves), and `set_default_placement`,
+    which saves that deck's `default_runs_in`, or chooses in an open guide.
+  */
+  // voice-registry-exempt: the deck the shell's Set up Substrate guide is open on, written only by `openSubstrateSetup` below, which the registry's `openSubstrateSetup` reaches, and by the guide's own close
+  const [substrateSetupDeck, setSubstrateSetupDeck] = useState<string | undefined>(undefined);
+  const substrateApi = runtime.substrate;
+  const openSubstrateSetup = useCallback((): string | undefined => {
+    if (!substrateApi) return SUBSTRATE_UNREACHABLE;
+    if (!selectedDeckId) return NO_DECK_FOR_SUBSTRATE;
+    setSubstrateSetupDeck(selectedDeckId);
+    return undefined;
+  }, [selectedDeckId, substrateApi]);
+  const setDefaultPlacement = useCallback((place: Placement): string | undefined => {
+    if (substrateGuideOpen()) return chooseGuidePlacement(place);
+    if (!substrateApi) return SUBSTRATE_UNREACHABLE;
+    if (!selectedDeckId) return NO_DECK_FOR_SUBSTRATE;
+    void substrateApi.set(selectedDeckId, "default_runs_in", place).then(
+      (reply) => {
+        if (reply.state !== "answered") panelVoiceContext.current?.reportRefused?.(reply.message);
+      },
+      (cause: unknown) => panelVoiceContext.current?.reportRefused?.(cause instanceof Error ? cause.message : String(cause)),
+    );
+    return undefined;
+  }, [selectedDeckId, substrateApi]);
   /** The fleet entry the open pane's agent lives on, if the app is observing it. */
   const paneDeck = agentView ? runtime.fleet.find((entry) => entry.connection.deckId === agentView.deckId) : undefined;
   /**
@@ -1623,6 +1663,11 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       openAddDaemon,
       /* Add a deck with the agent the user named (issue #2663). */
       openAddDeckWithAgent,
+      /* PRD #2662 M5c — the Set up Substrate guide on the selected deck, its
+         placement choice, and the deck's default placement. */
+      openSubstrateSetup,
+      setDefaultPlacement,
+      chooseDefaultPlacement: chooseGuidePlacement,
       /* The page of whichever list on screen pages (PR #1451 round 3, change 4).
          The agent dashboard scrolls instead of paging (issue #1492), so with
          nothing over it, a page turn there scrolls it by about a screen. */
@@ -1658,7 +1703,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!dispatchVoiceAction(outcome.invoke, context, target)) return undefined;
     // voice-registry-exempt: the Undo beside a voice report, restoring exactly the view that dispatch replaced
     return moved ? { undo: () => setView(previous) } : {};
-  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
+  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, openSubstrateSetup, setDefaultPlacement, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
   /** PRD #1223 — what the directory browser shows, read at declaration time. */
   const readDirectories = useCallback(() => newAgentVoice.current?.directories, []);
   /** PRD #1223 — what the New agent dialog shows besides its browser, while it is open. */
@@ -1814,6 +1859,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         <VoiceControlPanel runtime={runtime} screen={prBrowser ? "pull_request" : view.kind} onDispatch={dispatchVoice} channel={panelVoiceContext} directories={readDirectories} newAgent={readNewAgent} newAgentInstance={readNewAgentInstance} endpoints={readEndpoints} pane={voicePane} fleet={runtime.fleet} selectedDeckId={selectedDeckId} confirmationOpen={confirmationOpen || selfUpgradeOpen} reading={settings.loaded ? readingSwitch : undefined} readingAgents={readingAgents} readingDecks={readingDecks} onReadingSwitch={switchReading} onReadingNoticeShown={readingNoticeShown} onVoiceChange={setVoiceOn} agentIncarnations={readAgentIncarnations} numbered={readNumbered} pages={readPager} dashboard={readDashboard} onChoiceChange={setChoiceOpen} keyboard={panelKeyboard} />
         <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckAgent={addDeckAgent} addDeckVoiceRequests={addDeckVoiceRequests} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
+        {substrateSetupDeck && substrateApi && <SubstrateSetupGuide api={substrateApi} deckId={substrateSetupDeck} deckName={runtime.fleet.length > 1 ? substrateSetupDeckName(runtime, substrateSetupDeck) : undefined} onClose={() => setSubstrateSetupDeck(undefined)} />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due} onChoose={star.choose} />
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />

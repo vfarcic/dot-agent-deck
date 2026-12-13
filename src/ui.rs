@@ -1247,6 +1247,9 @@ struct NewPaneFormState {
     /// [`RUN_IN_DEFAULT_SUBSTRATE`]). Preselects that chip until the person
     /// chooses, and marks it "(this deck's default)" when the offer said.
     run_in_default: Arc<std::sync::atomic::AtomicU8>,
+    /// PRD #2662 M5c: the deck's daemon predates Substrate, so the form says
+    /// so where "Run in" would be ([`crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD`]).
+    substrate_too_old: Arc<std::sync::atomic::AtomicBool>,
     /// PRD #2662 M2: the "Run in" choice. Sent only while the row shows.
     /// Until [`Self::runs_in_touched`], the deck's default is shown instead.
     runs_in: crate::daemon_protocol::RunsIn,
@@ -1307,6 +1310,7 @@ impl NewPaneFormState {
             run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             run_in_setup: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             run_in_default: Arc::new(std::sync::atomic::AtomicU8::new(RUN_IN_DEFAULT_UNKNOWN)),
+            substrate_too_old: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runs_in: crate::daemon_protocol::RunsIn::Local,
             runs_in_touched: false,
             setup_chosen: false,
@@ -1332,10 +1336,21 @@ impl NewPaneFormState {
 
     /// PRD #2662 M5c: the deck offers **Set up Substrate…** instead.
     fn setup_offered(&self) -> bool {
-        !self.substrate_offered()
+        !self.substrate_offered() && self.run_in_setup.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// PRD #2662 M5c: what the form says where "Run in" would be when the
+    /// deck's daemon predates Substrate: for a plain agent, on a form that is
+    /// not a schedule's. An orchestration's Substrate role is refused at its
+    /// start on such a daemon instead, with
+    /// [`crate::daemon_protocol::ROLE_PLACEMENT_DAEMON_TOO_OLD`].
+    fn substrate_notice(&self) -> Option<&'static str> {
+        (!self.schedule_locked
+            && self.selection_index == 0
             && self
-                .run_in_setup
-                .load(std::sync::atomic::Ordering::Relaxed)
+                .substrate_too_old
+                .load(std::sync::atomic::Ordering::Relaxed))
+        .then_some(crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD)
     }
 
     /// PRD #2662 M5c: the deck's default place for a new agent, as its offer
@@ -1348,7 +1363,10 @@ impl NewPaneFormState {
     /// PRD #2662 M5c: the default the deck's offer named, if it named one
     /// (a daemon predating `default_runs_in` names none).
     fn announced_default(&self) -> Option<crate::daemon_protocol::RunsIn> {
-        match self.run_in_default.load(std::sync::atomic::Ordering::Relaxed) {
+        match self
+            .run_in_default
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             RUN_IN_DEFAULT_LOCAL => Some(crate::daemon_protocol::RunsIn::Local),
             RUN_IN_DEFAULT_SUBSTRATE => Some(crate::daemon_protocol::RunsIn::Substrate),
             _ => None,
@@ -1579,6 +1597,7 @@ impl NewPaneFormState {
             run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             run_in_setup: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             run_in_default: Arc::new(std::sync::atomic::AtomicU8::new(RUN_IN_DEFAULT_UNKNOWN)),
+            substrate_too_old: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runs_in: crate::daemon_protocol::RunsIn::Local,
             runs_in_touched: false,
             setup_chosen: false,
@@ -12206,32 +12225,41 @@ fn transition_after_dir_pick(ui: &mut UiState) {
 /// asks ([`crate::daemon_client::DaemonClient::offers_substrate`]). The row
 /// appears once the answer is yes; until then, and on any failure, the form is
 /// the one it always was.
-pub(super) fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
+fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
     let Some(link) = ui.substrate.link.as_ref() else {
         return;
     };
     let offered = Arc::clone(&form.run_in_offered);
     let setup = Arc::clone(&form.run_in_setup);
     let default = Arc::clone(&form.run_in_default);
+    let too_old = Arc::clone(&form.substrate_too_old);
     let client = link.client.clone();
     let note = Arc::clone(&form.project_note);
     let dir = form.dir.to_str().map(str::to_string);
     link.runtime.spawn(async move {
         // PRD #2662 M5c: whether Substrate is offered now, whether setting it
         // up is (a capable deck not set up), and the deck's default.
-        let (answer, setup_answer, announced) =
+        // PRD #2662 M5c: and whether the daemon predates Substrate, which a
+        // daemon too old for New agent options does too.
+        let (answer, setup_answer, announced, predates) =
             tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, async {
                 match client.new_agent_options().await {
                     Ok(crate::daemon_client::GatedQuery::Answered(options)) => (
                         client.offers_substrate(&options).await.unwrap_or(false),
-                        client.offers_substrate_setup(&options).await.unwrap_or(false),
+                        client
+                            .offers_substrate_setup(&options)
+                            .await
+                            .unwrap_or(false),
                         options.substrate.as_ref().and_then(|o| o.default_runs_in),
+                        client.predates_substrate().await.unwrap_or(false),
                     ),
-                    _ => (false, false, None),
+                    Ok(crate::daemon_client::GatedQuery::Unsupported) => (false, false, None, true),
+                    Err(_) => (false, false, None, false),
                 }
             })
             .await
-            .unwrap_or((false, false, None));
+            .unwrap_or((false, false, None, false));
+        too_old.store(predates, std::sync::atomic::Ordering::Relaxed);
         default.store(
             match announced {
                 Some(crate::daemon_protocol::RunsIn::Local) => RUN_IN_DEFAULT_LOCAL,
@@ -22365,9 +22393,7 @@ pub fn run_tui(
                                 )
                             });
                             form_action = Some(match (field, chip) {
-                                (FormField::RunIn, Some(choice)) => {
-                                    Action::FormSelectRunIn(choice)
-                                }
+                                (FormField::RunIn, Some(choice)) => Action::FormSelectRunIn(choice),
                                 _ => Action::FormFocusField(field),
                             });
                         }
@@ -30800,6 +30826,9 @@ fn render_new_pane_form(
     let run_in_visible = form.run_in_visible();
     let project_note = form.project_note();
     let run_in_rows: u16 = if run_in_visible { 2 } else { 0 } + u16::from(project_note.is_some());
+    // PRD #2662 M5c: the old-daemon notice, wrapped to the form's width once
+    // that is known, with its spacing row.
+    let substrate_notice = form.substrate_notice();
     // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
     // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
@@ -30881,8 +30910,22 @@ fn render_new_pane_form(
     } else {
         mode_lines + 1
     };
-    let desired_h =
-        9 + name_rows + mode_extra + cmd_rows + run_in_rows + schedule_rows + warning_rows;
+    let notice_lines: Vec<String> = substrate_notice
+        .map(|text| substrate_view::wrapped("  ", "  ", text, popup_width.saturating_sub(4).into()))
+        .unwrap_or_default();
+    let notice_rows: u16 = if notice_lines.is_empty() {
+        0
+    } else {
+        notice_lines.len() as u16 + 1
+    };
+    let desired_h = 9
+        + name_rows
+        + mode_extra
+        + cmd_rows
+        + run_in_rows
+        + notice_rows
+        + schedule_rows
+        + warning_rows;
     let popup_area = modal_rect(desired_w, desired_h, area, 56, 10);
 
     frame.render_widget(Clear, popup_area);
@@ -31043,6 +31086,14 @@ fn render_new_pane_form(
                 format!("  {note}"),
                 Style::default().fg(Color::Yellow),
             ));
+        }
+    }
+    // PRD #2662 M5c: on a deck whose daemon predates Substrate, the form says
+    // so where "Run in" would be.
+    if !notice_lines.is_empty() {
+        lines.push(Line::from(""));
+        for line in notice_lines {
+            lines.push(Line::styled(line, text_dim()));
         }
     }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
@@ -51016,6 +51067,159 @@ mod tests {
             assert_eq!(run_in_choice_at(end, false, None), Some(choice), "{chip}");
         }
         assert_eq!(run_in_choice_at(at("Run in") - rect.x, false, None), None);
+    }
+
+    /// Scenario: Draw New agent on a deck whose daemon predates Substrate, at 80 columns. Where Run in would be, the form says the daemon is too old for Substrate and should be upgraded, wrapped within the form with its buttons still shown; with a mode or an orchestration chosen, or on a current deck, it says nothing.
+    #[spec("substrate/setup/016")]
+    #[test]
+    fn setup_016_new_agent_says_an_old_daemon_does_not_support_substrate() {
+        let mut form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        let render = |form: &NewPaneFormState| {
+            buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+                let area = frame.area();
+                render_new_pane_form(frame, area, form);
+            }))
+        };
+        let current = render(&form);
+        assert!(!current.contains("too old"), "{current}");
+        form.substrate_too_old
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let old = render(&form);
+        insta::assert_snapshot!("new_agent_old_daemon_notice", old);
+        let joined: String = old
+            .lines()
+            .map(|line| line.trim_matches(|c: char| c == '│' || c == ' '))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.contains(crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD),
+            "{old}"
+        );
+        assert!(!old.contains("Run in:"), "{old}");
+        assert!(old.contains("Submit"), "the buttons still fit: {old}");
+        form.select_next_mode();
+        assert!(!render(&form).contains("too old"));
+    }
+
+    /// Scenario: Draw New agent on a deck that can run agents in Substrate but is not set up, then on one whose default is Substrate. The first offers [Local] [Set up Substrate…] with Local chosen, and a click on the second chip stands for setting up; the second preselects Substrate, notes it as this deck's default, sends it on a start without a touch, and its chips stay clickable past the note.
+    #[spec("substrate/setup/017")]
+    #[test]
+    fn setup_017_run_in_offers_setup_and_preselects_the_decks_default() {
+        let render = |form: &NewPaneFormState| {
+            let mut targets = None;
+            let text = buffer_to_string(&render_overlay_to_buffer(100, 24, |frame| {
+                let area = frame.area();
+                targets = Some(render_new_pane_form(frame, area, form));
+            }));
+            (text, targets.expect("rendered").0)
+        };
+        let chip_offsets = |text: &str, fields: &[(FormField, Rect)], chips: &[&str]| {
+            let rect = fields
+                .iter()
+                .find(|(f, _)| *f == FormField::RunIn)
+                .unwrap()
+                .1;
+            let row: Vec<char> = text
+                .lines()
+                .nth(usize::from(rect.y))
+                .unwrap()
+                .chars()
+                .collect();
+            chips
+                .iter()
+                .map(|chip| {
+                    let needle: Vec<char> = chip.chars().collect();
+                    let at = row
+                        .windows(needle.len())
+                        .position(|w| w == needle.as_slice())
+                        .unwrap_or_else(|| panic!("{chip} in {row:?}"))
+                        as u16;
+                    (at - rect.x, at - rect.x + needle.len() as u16 - 1)
+                })
+                .collect::<Vec<_>>()
+        };
+        let setup = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        setup
+            .run_in_setup
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let (text, fields) = render(&setup);
+        let line = text.lines().find(|l| l.contains("Run in:")).unwrap();
+        assert!(line.contains("[Local] [Set up Substrate…]"), "{line}");
+        assert!(!line.contains("default"), "{line}");
+        let offsets = chip_offsets(&text, &fields, &["[Set up Substrate…]"]);
+        assert_eq!(
+            run_in_choice_at(offsets[0].1, true, None),
+            Some(crate::daemon_protocol::RunsIn::Substrate)
+        );
+        assert_eq!(
+            setup.effective_runs_in(),
+            crate::daemon_protocol::RunsIn::Local
+        );
+        assert_eq!(build_new_pane_request(&setup, "").runs_in, None);
+
+        let defaulted = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        defaulted
+            .run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        defaulted.run_in_default.store(
+            RUN_IN_DEFAULT_SUBSTRATE,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let (text, fields) = render(&defaulted);
+        let line = text.lines().find(|l| l.contains("Run in:")).unwrap();
+        assert!(
+            line.contains("[Local] [Substrate] (this deck's default)"),
+            "{line}"
+        );
+        assert_eq!(
+            defaulted.effective_runs_in(),
+            crate::daemon_protocol::RunsIn::Substrate
+        );
+        assert_eq!(
+            build_new_pane_request(&defaulted, "").runs_in,
+            Some(crate::daemon_protocol::RunsIn::Substrate)
+        );
+        let local_default = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        local_default
+            .run_in_offered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        local_default
+            .run_in_default
+            .store(RUN_IN_DEFAULT_LOCAL, std::sync::atomic::Ordering::Relaxed);
+        let (text, fields_local) = render(&local_default);
+        let line = text.lines().find(|l| l.contains("Run in:")).unwrap();
+        assert!(
+            line.contains("[Local] (this deck's default) [Substrate]"),
+            "{line}"
+        );
+        let offsets = chip_offsets(&text, &fields_local, &["[Substrate]"]);
+        for at in [offsets[0].0, offsets[0].1] {
+            assert_eq!(
+                run_in_choice_at(at, false, Some(crate::daemon_protocol::RunsIn::Local)),
+                Some(crate::daemon_protocol::RunsIn::Substrate)
+            );
+        }
+        let _ = fields;
     }
 
     /// PRD #2662 M2: clicking `[Substrate]` selects it, as clicking a Mode

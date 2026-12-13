@@ -129,18 +129,3 @@ fn setup_006_discovery_has_its_own_capability_and_requests() {
         );
     }
 }
-
-/// Scenario: Read the briefing given to any supported add-deck agent. It tells the person about Set up Substrate after connecting the new deck, without instructing the agent to edit the person's Substrate settings.
-#[spec("substrate/setup/010")]
-#[test]
-fn setup_010_the_add_deck_brief_tells_the_person_about_setup() {
-    let brief = dot_agent_deck::authoring_seeds::add_deck_seed_prompt();
-    assert!(
-        brief.contains("Set up Substrate"),
-        "the brief must tell the person where to finish setting up their new deck: {brief}"
-    );
-    assert!(
-        !brief.contains("substrate set "),
-        "the add-deck agent must not configure Substrate itself"
-    );
-}

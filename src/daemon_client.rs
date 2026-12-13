@@ -2843,6 +2843,19 @@ impl DaemonClient {
             .supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS))
     }
 
+    /// PRD #2662 M5c: whether this deck's daemon predates Substrate: it does
+    /// not advertise [`crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS`], which
+    /// every daemon that knows Substrate does, on every platform. Both clients
+    /// then say so ([`crate::daemon_protocol::SUBSTRATE_DAEMON_TOO_OLD`]) instead
+    /// of offering Substrate; a current daemon that cannot run Substrate agents
+    /// (one on Windows) is not told to upgrade.
+    pub async fn predates_substrate(&self) -> Result<bool, ClientError> {
+        Ok(!self
+            .fresh_capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS))
+    }
+
     /// PRD #2662 M5c: whether New agent's **Run in** offers **Set up
     /// Substrate…**: the daemon said it can run agents in Substrate but is
     /// not set up ([`crate::new_agent_options::NewAgentOptions::substrate_setup`]),
@@ -6248,13 +6261,12 @@ impl DaemonClient {
             .await?
         {
             GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
-            GatedQuery::Answered(resp) => {
-                resp.substrate_discovery
-                    .map(GatedQuery::Answered)
-                    .ok_or_else(|| {
-                        ClientError::Malformed("the daemon answered no Substrate discovery".into())
-                    })
-            }
+            GatedQuery::Answered(resp) => resp
+                .substrate_discovery
+                .map(GatedQuery::Answered)
+                .ok_or_else(|| {
+                    ClientError::Malformed("the daemon answered no Substrate discovery".into())
+                }),
         }
     }
 

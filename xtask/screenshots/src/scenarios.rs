@@ -382,6 +382,41 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-setup-run-in",
+        description: "The New agent form of a deck with no Substrate settings: Run in offers Local and Set up Substrate….",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-setup-cluster",
+        description: "The Set up Substrate guide at its Cluster step, listing the kubeconfig's contexts.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-setup-placement",
+        description: "The Set up Substrate guide at Where agents run, with Substrate chosen as the deck's default.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-setup-check",
+        description: "The Set up Substrate guide's last step after a passing connection check, with Finish offered.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-setup-default",
+        description: "New agent after the guide finished: Run in on Substrate, marked as this deck's default.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-old-daemon",
+        description: "New agent on a deck whose daemon predates Substrate: the notice that it is too old, where Run in would be.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-old-daemon-roles",
+        description: "The desktop New agent with an orchestration chosen on a deck whose daemon predates Substrate: roles set to run in Substrate will run on the deck's own machine.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "substrate-pane",
         description: "An agent started with Run in: Substrate at work, its card and pane wearing the Substrate badge.",
         clients: &[Client::Tui, Client::Desktop],
