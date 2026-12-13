@@ -21,7 +21,8 @@
 #      for non-interactive shells and systemd --user,
 #      so the deck daemon finds every agent and every agent inherits the same environment
 #   5. agents (claude, opencode 2.x, codex, pi, devin, agy; a pinned opencode 1.x off PATH for tests), sem,
-#      dot-agent-deck, `hooks install`
+#      dot-agent-deck, `hooks install`, the dad-agent-update user timer that keeps codex, pi and
+#      opencode 2.x on their latest releases
 #   6. with --relay: the relay container and the dot-agent-deck-collector user service
 #   7. the optional repo (with --desktop, Playwright's browsers for it)
 #   8. which agents and tools still need logging in
@@ -470,20 +471,29 @@ step "agents"
 # installed some other way is left alone, and a binary that answers nothing
 # readable is reported, not replaced, since a broken 2.x cannot be told from
 # anything else that way.
+# On a box the pin is a floor, not the version (issue #2806): a prefix already
+# holding a newer 2.x is left alone, because the dad-agent-update timer below
+# keeps it on the latest 2.x release, and re-running this script must not
+# downgrade it. CI's lane 1 installs the pin exactly (scripts/install-pinned-opencode.sh).
 OPENCODE_2_VERSION=2.4.6
 OPENCODE_2_DIR="$HOME/.local/share/dot-agent-deck/opencode-2"
 OPENCODE_2_BIN="$OPENCODE_2_DIR/node_modules/.bin/opencode"
 OC_BIN="$HOME/.opencode/bin/opencode"
 oc_major() { "$OC_BIN" --version 2>/dev/null | head -n1 | sed 's/^opencode //; s/^v//; s/\..*//'; }
 oc2_version() { "$OPENCODE_2_BIN" --version 2>/dev/null | head -n1 | sed 's/^opencode //; s/^v//'; }
+# Whether the prefix holds OpenCode 2.x at the pin or newer.
+oc2_at_pin() {
+  local v; v=$(oc2_version)
+  [ -n "$v" ] && [ "${v%%.*}" = 2 ] && [ "$(printf '%s\n%s\n' "$OPENCODE_2_VERSION" "$v" | sort -V | head -n1)" = "$OPENCODE_2_VERSION" ]
+}
 install_opencode_2() {
-  if [ "$(oc2_version)" != "$OPENCODE_2_VERSION" ]; then
+  if ! oc2_at_pin; then
     mkdir -p "$OPENCODE_2_DIR"
     npm install --prefix "$OPENCODE_2_DIR" --no-fund --no-audit --no-save "@opencode/cli@$OPENCODE_2_VERSION"
     # As for 1.x below: an npm that holds install scripts back leaves the
     # package's placeholder; the user's `ignore-scripts` policy is honoured
     # and reported, not overridden.
-    if [ "$(oc2_version)" != "$OPENCODE_2_VERSION" ]; then
+    if ! oc2_at_pin; then
       if [ "$(npm config get ignore-scripts 2>/dev/null)" = true ]; then
         echo "  warning: npm's ignore-scripts is set, so @opencode/cli's postinstall did not run; to finish the OpenCode $OPENCODE_2_VERSION install, run it yourself: (cd $OPENCODE_2_DIR/node_modules/@opencode/cli && node ./postinstall.mjs)"
       else
@@ -491,11 +501,11 @@ install_opencode_2() {
       fi
     fi
   fi
-  if [ "$(oc2_version)" = "$OPENCODE_2_VERSION" ]; then
+  if oc2_at_pin; then
     mkdir -p "$(dirname "$OC_BIN")"
     ln -sfn "$OPENCODE_2_BIN" "$OC_BIN"
   else
-    echo "  warning: $OPENCODE_2_BIN is not OpenCode $OPENCODE_2_VERSION; $OC_BIN left as it is"
+    echo "  warning: $OPENCODE_2_BIN is not OpenCode $OPENCODE_2_VERSION or newer; $OC_BIN left as it is"
   fi
 }
 if [ ! -e "$OC_BIN" ] || [ "$(readlink "$OC_BIN" 2>/dev/null)" = "$OPENCODE_2_BIN" ] \
@@ -544,6 +554,23 @@ if have codex && ! "$HERE/require-codex-version.sh" 2>/dev/null; then
   hash -r
   "$HERE/require-codex-version.sh" ||
     echo "  warning: the Codex on PATH ($(command -v codex)) is still too old after upgrading the global install; upgrade that copy"
+fi
+# dad-agent-update (user/ beside this script, issue #2806): every 4 hours,
+# upgrades Codex, Pi and the OpenCode 2.x above to their latest releases, each
+# in the npm prefix it is installed in, skipping an agent while any process of
+# it runs. Claude Code updates itself. Installed after the agents, since its
+# first run can start as soon as the timer is enabled.
+# docs/develop/box-agent-updates.md says what it does and leaves alone.
+install -m 0755 "$HERE/user/dad-agent-update.sh" "$HOME/.local/bin/dad-agent-update"
+changed=0
+for u in dad-agent-update.service dad-agent-update.timer; do
+  cmp -s "$HERE/user/$u" "$CLEANUP_UNIT_DIR/$u" || { install -m 0644 "$HERE/user/$u" "$CLEANUP_UNIT_DIR/$u"; changed=1; }
+done
+[ "$changed" -eq 1 ] && { systemctl --user daemon-reload || true; }
+if systemctl --user enable --now dad-agent-update.timer >/dev/null 2>&1; then
+  echo "dad-agent-update timer: $(systemctl --user is-active dad-agent-update.timer 2>/dev/null || true)"
+else
+  echo "  warning: could not enable dad-agent-update.timer in the systemd --user manager; run: systemctl --user enable --now dad-agent-update.timer"
 fi
 # Devin's installer ends by running `devin setup`, an interactive login, which
 # fails without a terminal. The install itself is complete by then, so feed it

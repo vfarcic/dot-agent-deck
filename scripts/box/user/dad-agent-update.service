@@ -1,0 +1,7 @@
+[Unit]
+Description=Upgrade the box's npm-installed agent CLIs (Codex, Pi, OpenCode) to their latest releases
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=%h/.local/bin/dad-agent-update
