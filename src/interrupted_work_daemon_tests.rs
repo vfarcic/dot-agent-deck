@@ -1953,6 +1953,7 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
                 state.path(),
                 &LaunchRecord {
                     pane_kind: None,
+                    authoring_kind: None,
                     v: SCHEMA_VERSION,
                     work,
                     attempt: AttemptId::new(RUN, agent).unwrap(),
