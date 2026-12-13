@@ -5,6 +5,7 @@
 //! client for another machine's deck reaches them the same way. Connect-only:
 //! a daemon this command started would have nothing to configure yet.
 
+use std::io::Write as _;
 use std::time::Duration;
 
 use crate::daemon_client::{ClientError, DaemonClient, GatedQuery};
@@ -492,4 +493,269 @@ mod tests {
         );
         assert!(seen_rx.try_recv().is_err(), "nothing reached the daemon");
     }
+}
+
+/// PRD #2662 M5c: how long the guide waits for the cluster's addresses.
+const DISCOVERY_WAIT: Duration = Duration::from_secs(40);
+
+/// What one answer to a guide prompt asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupAnswer {
+    /// Keep what is in effect, or take the proposal when nothing is stored.
+    Keep,
+    /// Clear the stored value (`-`).
+    Clear,
+    /// Save this value.
+    Value(String),
+    /// End of input: stop, keeping what was saved.
+    Stop,
+}
+
+/// One line typed at a guide prompt, read as an answer; `None` is end of
+/// input.
+pub fn setup_answer(line: Option<&str>) -> SetupAnswer {
+    match line.map(str::trim) {
+        None => SetupAnswer::Stop,
+        Some("") => SetupAnswer::Keep,
+        Some("-") => SetupAnswer::Clear,
+        Some(value) => SetupAnswer::Value(value.to_string()),
+    }
+}
+
+/// The value `answer` saves for a setting shown as `entry` with `proposal`,
+/// or `None` when it saves nothing. An answer that keeps a stored value or a
+/// default saves nothing, so a default is not pinned; one that keeps an
+/// unset value with a proposal saves the proposal.
+pub fn setup_save(
+    answer: &SetupAnswer,
+    entry: &super::settings::SettingEntry,
+    proposal: Option<&str>,
+) -> Option<String> {
+    match answer {
+        SetupAnswer::Keep if entry.source == SettingSource::Unset => proposal.map(str::to_string),
+        SetupAnswer::Keep | SetupAnswer::Stop => None,
+        SetupAnswer::Clear if entry.source == SettingSource::Set => Some(String::new()),
+        SetupAnswer::Clear => None,
+        SetupAnswer::Value(value) => Some(value.clone()),
+    }
+}
+
+/// `substrate setup`: the **Set up Substrate…** guide on the terminal, its
+/// steps and words the daemon's ([`super::settings::SETUP_STEPS`]). Each
+/// answer is saved as it is given, so stopping half-way (Ctrl+D) keeps what
+/// was saved. Refused from an agent's pane: the daemon refuses an agent's
+/// reading of the settings, which is the guide's first request. Answers the
+/// exit code.
+pub async fn run_setup(
+    client: &DaemonClient,
+    input: &mut dyn std::io::BufRead,
+    output: &mut dyn std::io::Write,
+    errors: &mut dyn std::io::Write,
+) -> u8 {
+    let mut view = match within(super::SETTINGS_TIMEOUT, client.substrate_settings()).await {
+        Ok(GatedQuery::Answered(view)) => view,
+        Ok(GatedQuery::Unsupported) => {
+            let _ = writeln!(errors, "{UNSUPPORTED}");
+            return 2;
+        }
+        Err(e) => {
+            let failed = client_error(e, false);
+            let _ = write!(errors, "{}", failed.stderr);
+            return failed.code;
+        }
+    };
+    if view.steps.is_empty() {
+        let _ = writeln!(
+            errors,
+            "The running daemon has no setup guide: it is older than this command. Set each value with `dot-agent-deck substrate set <key> <value>`, or restart the daemon on this version (`dot-agent-deck daemon restart`) and try again."
+        );
+        return 2;
+    }
+    let _ = writeln!(
+        output,
+        "Set up Substrate for this deck ({}).\nEach answer is saved when you give it. Press Enter to keep what is shown, type - to clear a value, Ctrl+D to stop; what was saved stays.",
+        view.file
+    );
+    let steps = view.steps.clone();
+    let total = steps.len();
+    for step in &steps {
+        let _ = writeln!(
+            output,
+            "\nStep {} of {total}: {}\n  {}",
+            step.order, step.title, step.intro
+        );
+        let keys: Vec<String> = view
+            .entries
+            .iter()
+            .filter(|e| e.step.as_ref().is_some_and(|s| s.order == step.order))
+            .map(|e| e.key.clone())
+            .collect();
+        if keys.is_empty() {
+            // The connection check, the guide's last step.
+            let _ = write!(output, "Test the connection now? [Y/n] ");
+            let _ = output.flush();
+            match read_line(input) {
+                None => return stopped(output),
+                Some(line) if line.trim().eq_ignore_ascii_case("n") => {
+                    let _ = writeln!(
+                        output,
+                        "Saved without testing. Run `dot-agent-deck substrate test` to check it."
+                    );
+                    return 0;
+                }
+                Some(_) => {}
+            }
+            let tested = run_test_within(client, false, super::TEST_TIMEOUT).await;
+            let _ = write!(output, "{}", tested.stdout);
+            let _ = write!(errors, "{}", tested.stderr);
+            return tested.code;
+        }
+        let proposals = setup_proposals(client, &keys, &view, output).await;
+        for key in keys {
+            loop {
+                let Some(entry) = view.entry(&key).cloned() else {
+                    break;
+                };
+                let proposal = proposals
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.as_str());
+                let shown = match (&entry.value, entry.source, proposal) {
+                    (_, SettingSource::Unset, Some(p)) => format!(" [{p}, found]"),
+                    (Some(v), SettingSource::Set, _) => format!(" [{v}]"),
+                    (Some(v), _, _) => format!(" [{v}, default]"),
+                    (None, SettingSource::Default, _) => " [decided when connecting]".into(),
+                    (None, _, _) if entry.required => " (required)".into(),
+                    (None, _, _) => String::new(),
+                };
+                let label = if key == "default_runs_in" {
+                    format!("{key} (local or substrate)")
+                } else {
+                    key.clone()
+                };
+                let _ = write!(output, "  {label}{shown}: ");
+                let _ = output.flush();
+                let answer = setup_answer(read_line(input).as_deref());
+                if answer == SetupAnswer::Stop {
+                    return stopped(output);
+                }
+                let Some(value) = setup_save(&answer, &entry, proposal) else {
+                    break;
+                };
+                match super::save_within(client, &key, &value, super::SETTINGS_TIMEOUT).await {
+                    Ok(GatedQuery::Answered(next)) => {
+                        let _ = writeln!(
+                            output,
+                            "  {}",
+                            if value.is_empty() {
+                                format!("Cleared {key}.")
+                            } else {
+                                format!("Saved {key}.")
+                            }
+                        );
+                        view = next;
+                        break;
+                    }
+                    Ok(GatedQuery::Unsupported) => {
+                        let _ = writeln!(errors, "{UNSUPPORTED}");
+                        return 2;
+                    }
+                    // The daemon's reason; ask again.
+                    Err(super::SaveFailure::Refused(reason)) => {
+                        let _ = writeln!(output, "  {key} was not saved: {reason}");
+                    }
+                    Err(super::SaveFailure::NotSent(e)) => {
+                        let failed = not_sent(e);
+                        let _ = write!(errors, "{}", failed.stderr);
+                        return failed.code;
+                    }
+                    Err(super::SaveFailure::Unconfirmed(e)) => {
+                        let failed = client_error(e, true);
+                        let _ = write!(errors, "{}", failed.stderr);
+                        return failed.code;
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+/// One line of `input`, without its line break; `None` at end of input or on
+/// a read error.
+fn read_line(input: &mut dyn std::io::BufRead) -> Option<String> {
+    let mut line = String::new();
+    match input.read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+    }
+}
+
+fn stopped(output: &mut dyn std::io::Write) -> u8 {
+    let _ = writeln!(
+        output,
+        "\nStopped. What was saved stays; run `dot-agent-deck substrate setup` again to go on."
+    );
+    0
+}
+
+/// What the daemon proposes for a step's `keys`, printed as it is read: the
+/// kubeconfig's contexts for the Cluster step, the cluster's addresses for
+/// the Addresses step. Nothing from a daemon without
+/// [`crate::daemon_protocol::CAP_SUBSTRATE_SETUP`]: the prompts are typed.
+async fn setup_proposals(
+    client: &DaemonClient,
+    keys: &[String],
+    view: &SubstrateSettingsView,
+    output: &mut dyn std::io::Write,
+) -> Vec<(String, String)> {
+    let has = |key: &str| keys.iter().any(|k| k == key);
+    let mut proposals = Vec::new();
+    if has("context") {
+        let kubeconfig = view
+            .entry("kubeconfig")
+            .filter(|e| e.source == SettingSource::Set)
+            .and_then(|e| e.value.clone());
+        if let Ok(Ok(GatedQuery::Answered(found))) = tokio::time::timeout(
+            super::SETTINGS_TIMEOUT,
+            client.list_kube_contexts(kubeconfig.as_deref()),
+        )
+        .await
+        {
+            if !found.contexts.is_empty() {
+                let _ = writeln!(
+                    output,
+                    "  Contexts in {}: {}{}",
+                    found.files.join(", "),
+                    found.contexts.join(", "),
+                    found
+                        .current
+                        .as_deref()
+                        .map(|c| format!(" (current: {c})"))
+                        .unwrap_or_default()
+                );
+            }
+            for problem in &found.problems {
+                let _ = writeln!(output, "  {problem}");
+            }
+        }
+    }
+    if has("control_api") || has("router") {
+        let _ = writeln!(output, "  Looking for Substrate's addresses in the cluster…");
+        let _ = output.flush();
+        if let Ok(Ok(GatedQuery::Answered(found))) =
+            tokio::time::timeout(DISCOVERY_WAIT, client.discover_substrate()).await
+        {
+            for note in &found.notes {
+                let _ = writeln!(output, "  {note}");
+            }
+            if let Some(address) = found.control_api {
+                proposals.push(("control_api".to_string(), address));
+            }
+            if let Some(address) = found.router {
+                proposals.push(("router".to_string(), address));
+            }
+        }
+    }
+    proposals
 }

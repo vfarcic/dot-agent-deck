@@ -18,6 +18,16 @@
 //! - **Requests** run on the tokio runtime, never on the render thread; their
 //!   answers come back on a channel that [`drain`] empties once per frame. An
 //!   answer to an earlier opening of the form is dropped.
+//! - **Set up Substrate…** (PRD #2662 M5c) is the same form in guide mode
+//!   ([`Guide`]): one step at a time, in the steps and words the daemon serves
+//!   ([`crate::substrate::settings::SETUP_STEPS`]), each answer saved through
+//!   the same `SetSubstrateSetting` as the form's edits, so leaving half-way
+//!   keeps what was saved. It opens from New agent's **Set up Substrate…**
+//!   (and goes back there), from this form's `s`, and nowhere else. Keys:
+//!   Up/Down select, Enter edits and saves, Tab next step, Shift+Tab back,
+//!   ◀/▶ choose the default placement (and, in an edit, step through what the
+//!   deck found), `t` test, Enter finish once the check passes, `w` save
+//!   without testing, Escape leave.
 //! - **Words.** The source of each value is the daemon's (`set`, `default`,
 //!   `unset`), and the check's lines are the CLI's, through the shared
 //!   [`crate::substrate`] helpers, so the CLI, the TUI and the desktop app say
@@ -30,6 +40,7 @@ use std::time::Duration;
 use super::*;
 use crate::daemon_client::{ClientError, GatedQuery};
 use crate::substrate::check::SubstrateTestReport;
+use crate::substrate::discovery::{KubeContexts, SubstrateDiscovery};
 use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
 
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
@@ -58,6 +69,59 @@ pub enum Press {
     /// Run the connection check.
     Test,
     Close,
+    /// PRD #2662 M5c: open the guide from the settings form (`s`).
+    Guide,
+    /// The guide's next step (Tab).
+    Next,
+    /// The guide's previous step (Shift+Tab).
+    Back,
+    /// The default placement, on the guide's placement step (◀/▶).
+    Place(crate::daemon_protocol::RunsIn),
+    /// In an edit: the next (`true`) or previous of what the deck found.
+    Propose(bool),
+    /// Finish the guide once the check passed.
+    Finish,
+    /// Leave the guide without testing; what was saved stays.
+    SaveWithoutTesting,
+}
+
+/// PRD #2662 M5c: where the guide was opened, so leaving it goes back there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuideFrom {
+    /// New agent's **Set up Substrate…**: the form comes back.
+    NewAgent,
+    /// The settings form's `s`: the settings form comes back.
+    Settings,
+}
+
+/// PRD #2662 M5c: the guide's state while the form shows it.
+pub(super) struct Guide {
+    /// The step shown, counted from 1 as the daemon numbers them.
+    pub(super) step: u32,
+    from: GuideFrom,
+    /// The kubeconfig's contexts, for the Cluster step.
+    contexts: Option<KubeContexts>,
+    /// What the cluster exposes, for the Addresses step.
+    discovery: Option<SubstrateDiscovery>,
+    discovering: bool,
+    /// Why discovery or the context listing did not answer.
+    proposal_failed: Option<String>,
+    /// Which proposal ◀/▶ put in the edit last.
+    proposal_at: usize,
+}
+
+impl Guide {
+    fn new(from: GuideFrom) -> Self {
+        Self {
+            step: 1,
+            from,
+            contexts: None,
+            discovery: None,
+            discovering: false,
+            proposal_failed: None,
+            proposal_at: 0,
+        }
+    }
 }
 
 /// Where the form's settings stand.
@@ -89,6 +153,10 @@ enum Answer {
         round: u64,
         result: Result<GatedQuery<SubstrateTestReport>, String>,
     },
+    /// PRD #2662 M5c: the kubeconfig's contexts, for the guide.
+    Contexts(Result<GatedQuery<KubeContexts>, String>),
+    /// PRD #2662 M5c: the cluster's addresses, for the guide.
+    Discovered(Result<GatedQuery<SubstrateDiscovery>, String>),
 }
 
 use crate::substrate::SaveFailure;
@@ -137,6 +205,8 @@ pub(super) struct SubstrateForm {
     /// Written by [`render`].
     body_height: std::cell::Cell<usize>,
     rows_at: std::cell::Cell<usize>,
+    /// PRD #2662 M5c: the guide, while the form shows it.
+    pub(super) guide: Option<Guide>,
 }
 
 impl Default for SubstrateForm {
@@ -164,6 +234,7 @@ impl Default for SubstrateForm {
             overflow: std::cell::Cell::new(0),
             body_height: std::cell::Cell::new(0),
             rows_at: std::cell::Cell::new(0),
+            guide: None,
         }
     }
 }
@@ -201,12 +272,103 @@ impl SubstrateForm {
         self.status == Status::Ready && self.settings.is_some()
     }
 
+    /// The rows the form shows, as indexes into the settings' entries: every
+    /// setting, or in the guide the current step's.
+    fn shown_rows(&self) -> Vec<usize> {
+        let Some(view) = self.settings.as_ref() else {
+            return Vec::new();
+        };
+        match &self.guide {
+            None => (0..view.entries.len()).collect(),
+            Some(guide) => view
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.step.as_ref().is_some_and(|s| s.order == guide.step))
+                .map(|(i, _)| i)
+                .collect(),
+        }
+    }
+
+    /// PRD #2662 M5c: how many steps the guide has, as the daemon serves them.
+    fn step_count(&self) -> u32 {
+        self.settings
+            .as_ref()
+            .map_or(0, |view| view.steps.len() as u32)
+    }
+
+    /// PRD #2662 M5c: the guide is on the step that asks where new agents run.
+    fn on_placement_step(&self) -> bool {
+        self.guide.is_some()
+            && self
+                .shown_rows()
+                .iter()
+                .any(|&i| self.key_at(i) == Some("default_runs_in"))
+    }
+
+    /// PRD #2662 M5c: the guide is on its last step, the connection check
+    /// (the one that asks for no setting).
+    fn on_check_step(&self) -> bool {
+        self.guide.is_some() && self.ready() && self.shown_rows().is_empty()
+    }
+
+    fn key_at(&self, index: usize) -> Option<&str> {
+        self.settings
+            .as_ref()
+            .and_then(|view| view.entries.get(index))
+            .map(|entry| entry.key.as_str())
+    }
+
+    /// PRD #2662 M5c: select the first row of the guide's step, if the
+    /// selection is not on it.
+    fn select_in_step(&mut self) {
+        let rows = self.shown_rows();
+        if !rows.contains(&self.selected)
+            && let Some(&first) = rows.first()
+        {
+            self.selected = first;
+        }
+    }
+
+    /// PRD #2662 M5c: what the deck found for `key`, in the order ◀/▶ steps
+    /// through it.
+    fn proposals(&self, key: &str) -> Vec<String> {
+        let Some(guide) = &self.guide else {
+            return Vec::new();
+        };
+        match key {
+            "context" => guide
+                .contexts
+                .as_ref()
+                .map(|c| c.contexts.clone())
+                .unwrap_or_default(),
+            "control_api" => guide
+                .discovery
+                .as_ref()
+                .and_then(|d| d.control_api.clone())
+                .into_iter()
+                .collect(),
+            "router" => guide
+                .discovery
+                .as_ref()
+                .and_then(|d| d.router.clone())
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Scroll so the selected row is in view, as the last frame laid the
     /// body out: from the top when the row fits there (the settings file and
     /// the header stay in view), else with the row on the body's last line.
     fn reveal_selected(&mut self) {
         let height = self.body_height.get();
-        let line = self.rows_at.get() + self.selected;
+        let position = self
+            .shown_rows()
+            .iter()
+            .position(|&i| i == self.selected)
+            .unwrap_or(0);
+        let line = self.rows_at.get() + position;
         self.scroll = if line < height { 0 } else { line + 1 - height };
     }
 

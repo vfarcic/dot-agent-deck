@@ -1238,8 +1238,21 @@ struct NewPaneFormState {
     /// row appears once the daemon has answered; `false` until then, and for a
     /// deck that does not offer it.
     run_in_offered: Arc<std::sync::atomic::AtomicBool>,
+    /// PRD #2662 M5c: whether the deck can run agents in Substrate but is not
+    /// set up yet, so "Run in" offers **Local** and **Set up Substrate…**.
+    /// Set by the same check as [`Self::run_in_offered`]; never both.
+    run_in_setup: Arc<std::sync::atomic::AtomicBool>,
+    /// PRD #2662 M5c: the deck's `default_runs_in` is Substrate, as its offer
+    /// says. Preselects **Substrate** until the person chooses.
+    run_in_default_substrate: Arc<std::sync::atomic::AtomicBool>,
     /// PRD #2662 M2: the "Run in" choice. Sent only while the row shows.
+    /// Until [`Self::runs_in_touched`], the deck's default is shown instead.
     runs_in: crate::daemon_protocol::RunsIn,
+    /// PRD #2662 M5c: the person chose a "Run in" chip on this form.
+    runs_in_touched: bool,
+    /// PRD #2662 M5c: **Set up Substrate…** is the chosen chip (a deck not
+    /// set up); Enter on it opens the guide rather than starting an agent.
+    setup_chosen: bool,
     /// PRD #2662 M5b: what an agent in Substrate does not get of the form's
     /// directory, once the daemon has said ([`crate::substrate::work::ProjectPreview::note`]).
     project_note: Arc<std::sync::OnceLock<String>>,
@@ -1290,7 +1303,11 @@ impl NewPaneFormState {
             name_touched: false,
             name_prefill,
             run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            run_in_setup: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            run_in_default_substrate: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runs_in: crate::daemon_protocol::RunsIn::Local,
+            runs_in_touched: false,
+            setup_chosen: false,
             project_note: Arc::default(),
         }
     }
@@ -1302,16 +1319,56 @@ impl NewPaneFormState {
     fn run_in_visible(&self) -> bool {
         !self.schedule_locked
             && self.selection_index == 0
+            && (self.substrate_offered() || self.setup_offered())
+    }
+
+    /// PRD #2662 M2: the deck offers "Run in: Substrate" now.
+    fn substrate_offered(&self) -> bool {
+        self.run_in_offered
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// PRD #2662 M5c: the deck offers **Set up Substrate…** instead.
+    fn setup_offered(&self) -> bool {
+        !self.substrate_offered()
             && self
-                .run_in_offered
+                .run_in_setup
                 .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// PRD #2662 M2: where the submitted agent runs — the choice while the
-    /// row shows, otherwise this machine.
-    fn effective_runs_in(&self) -> crate::daemon_protocol::RunsIn {
-        if self.run_in_visible() {
+    /// PRD #2662 M5c: the deck's default place for a new agent, as its offer
+    /// says; Local when it says nothing.
+    fn default_runs_in(&self) -> crate::daemon_protocol::RunsIn {
+        if self
+            .run_in_default_substrate
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            crate::daemon_protocol::RunsIn::Substrate
+        } else {
+            crate::daemon_protocol::RunsIn::Local
+        }
+    }
+
+    /// PRD #2662 M5c: the chip "Run in" shows chosen: the person's choice,
+    /// else the deck's default.
+    fn chosen_runs_in(&self) -> crate::daemon_protocol::RunsIn {
+        if self.runs_in_touched {
             self.runs_in
+        } else {
+            self.default_runs_in()
+        }
+    }
+
+    /// PRD #2662 M5c: **Set up Substrate…** is chosen on a deck that offers it.
+    fn setup_chip_chosen(&self) -> bool {
+        self.setup_chosen && self.setup_offered()
+    }
+
+    /// PRD #2662 M2: where the submitted agent runs — the choice while the
+    /// row offers Substrate, otherwise this machine.
+    fn effective_runs_in(&self) -> crate::daemon_protocol::RunsIn {
+        if self.run_in_visible() && self.substrate_offered() {
+            self.chosen_runs_in()
         } else {
             crate::daemon_protocol::RunsIn::Local
         }
@@ -1326,10 +1383,16 @@ impl NewPaneFormState {
 
     /// PRD #2662 M2: flip the "Run in" choice (`◀`/`▶` on the row).
     fn toggle_runs_in(&mut self) {
-        self.runs_in = match self.runs_in {
+        if self.setup_offered() {
+            // PRD #2662 M5c: Local and Set up Substrate….
+            self.setup_chosen = !self.setup_chosen;
+            return;
+        }
+        self.runs_in = match self.chosen_runs_in() {
             crate::daemon_protocol::RunsIn::Local => crate::daemon_protocol::RunsIn::Substrate,
             crate::daemon_protocol::RunsIn::Substrate => crate::daemon_protocol::RunsIn::Local,
         };
+        self.runs_in_touched = true;
     }
 
     /// PRD #140 M4.0: attach the daemon's live-orchestration directories to the
@@ -1508,7 +1571,11 @@ impl NewPaneFormState {
             name_prefill: SCHEDULE_MODE_NAME.to_string(),
             // PRD #2662 M2: a schedule's agent runs here; no "Run in" row.
             run_in_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            run_in_setup: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            run_in_default_substrate: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runs_in: crate::daemon_protocol::RunsIn::Local,
+            runs_in_touched: false,
+            setup_chosen: false,
             project_note: Arc::default(),
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
@@ -12432,6 +12499,12 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
             // PRD #106: when the Command field is hidden (orchestration
             // selected), pressing Enter on Name submits — there's no later
             // field to advance to.
+            // PRD #2662 M5c: Enter on Set up Substrate… opens the guide for
+            // this deck; the form waits underneath and comes back after it.
+            FormField::RunIn if form.setup_chip_chosen() => {
+                substrate_view::open_guide(ui, substrate_view::GuideFrom::NewAgent);
+                return Action::Continue;
+            }
             FormField::Name | FormField::Command | FormField::RunIn => {
                 // A name a live orchestration already holds is REFUSED at
                 // submit — no SpawnPane, form stays open. Checked before
@@ -14768,7 +14841,13 @@ fn dispatch_action(
             if let Some(form) = ui.new_pane_form.as_mut()
                 && form.run_in_visible()
             {
-                form.runs_in = choice;
+                if form.setup_offered() {
+                    // PRD #2662 M5c: the second chip is Set up Substrate….
+                    form.setup_chosen = choice == crate::daemon_protocol::RunsIn::Substrate;
+                } else {
+                    form.runs_in = choice;
+                    form.runs_in_touched = true;
+                }
                 form.focused = FormField::RunIn;
             }
         }

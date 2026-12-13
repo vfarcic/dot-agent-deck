@@ -1221,6 +1221,12 @@ enum SubstrateAction {
         #[arg(long)]
         json: bool,
     },
+    /// Set the deck up for Substrate step by step, prompting on the terminal:
+    /// the cluster, Substrate's addresses, the atespace, the image, the
+    /// credential Secrets, where new agents run by default, and the
+    /// connection check. Each answer is saved as it is given. Refused from
+    /// an agent's pane.
+    Setup,
     /// Allow a host (a name such as pypi.org, or *.example.com) through the
     /// network of the agent in one pane (--pane, until it ends) or of every
     /// agent on the deck (--deck, added to network.allow). The host leaves
@@ -5446,6 +5452,9 @@ fn run_agent_host(
 /// `dot-agent-deck substrate …` — PRD #2662. Connect-only, like `card`.
 fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
     use dot_agent_deck::substrate::cli;
+    if let SubstrateAction::Setup = action {
+        return run_substrate_setup();
+    }
     let output = run_card_attach(move |client| async move {
         match action {
             SubstrateAction::Show { json } => cli::run_show(&client, json).await,
@@ -5453,6 +5462,7 @@ fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
                 cli::run_set(&client, &key, &value, json).await
             }
             SubstrateAction::Test { json } => cli::run_test(&client, json).await,
+            SubstrateAction::Setup => unreachable!("handled above"),
             SubstrateAction::Allow {
                 host,
                 pane,
@@ -5461,6 +5471,23 @@ fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
         }
     });
     print_cli_output(output)
+}
+
+/// `dot-agent-deck substrate setup` — PRD #2662 M5c: the guide prompts on
+/// this terminal, so it writes as it goes rather than through
+/// [`print_cli_output`].
+#[tokio::main]
+async fn run_substrate_setup() -> ExitCode {
+    let client = DaemonClient::new(client_attach_socket_path());
+    let stdin = std::io::stdin();
+    let code = dot_agent_deck::substrate::cli::run_setup(
+        &client,
+        &mut stdin.lock(),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+    .await;
+    ExitCode::from(code)
 }
 
 /// The catalog the running daemon resolves cards with, for typing `card

@@ -298,6 +298,7 @@ mod tests {
             last_command: None,
             installed_agents: installed.iter().map(|s| (*s).to_string()).collect(),
             substrate: None,
+            substrate_setup: None,
         }
     }
 

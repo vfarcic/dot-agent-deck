@@ -148,6 +148,14 @@ fn scrubbed(mut view: SubstrateSettingsView) -> SubstrateSettingsView {
         entry.key = safe_display_text(&entry.key);
         entry.value = entry.value.as_deref().map(safe_display_text);
         entry.description = safe_display_text(&entry.description);
+        if let Some(step) = entry.step.as_mut() {
+            step.title = safe_display_text(&step.title);
+        }
+    }
+    // PRD #2662 M5c: the guide's step words, shown as they are.
+    for step in &mut view.steps {
+        step.title = safe_display_text(&step.title);
+        step.intro = safe_display_text(&step.intro);
     }
     view.problems = view.problems.iter().map(safe_message).collect();
     view
@@ -373,14 +381,27 @@ mod tests {
                 source: SettingSource::Set,
                 required: true,
                 description: "The\u{7} image.".into(),
+                step: Some(dot_agent_deck::substrate::settings::SetupStep {
+                    order: 4,
+                    title: "Im\u{202e}age".into(),
+                }),
             }],
             problems: vec!["size.cpu: \u{1b}bad\nsecond line".into()],
+            steps: vec![dot_agent_deck::substrate::settings::SetupStepInfo {
+                order: 4,
+                title: "Im\u{1b}age".into(),
+                intro: "Pick\u{7} one.".into(),
+            }],
         };
         let shown = scrubbed(view);
         assert_eq!(shown.file, "/cfg/substrate.toml");
         assert_eq!(shown.entries[0].value.as_deref(), Some("img[31m:1"));
         assert_eq!(shown.entries[0].description, "The image.");
         assert_eq!(shown.problems, ["size.cpu: bad\nsecond line"]);
+        // PRD #2662 M5c: the guide's step words are scrubbed too.
+        assert_eq!(shown.entries[0].step.as_ref().unwrap().title, "Image");
+        assert_eq!(shown.steps[0].title, "Image");
+        assert_eq!(shown.steps[0].intro, "Pick one.");
     }
 
     #[test]
