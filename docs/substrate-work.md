@@ -51,6 +51,7 @@ Your branches, your files and your index do not change. The work is kept under n
 | `refs/dot-agent-deck/substrate/<pane>/<branch>` | The agent's branch `<branch>`, such as `…/main` or `…/fix/login`. |
 | `refs/dot-agent-deck/substrate/<pane>/HEAD` | The agent's commits when it is on no branch. |
 | `refs/dot-agent-deck/substrate/<pane>/wip` | What the agent has not committed yet, new files included, as one commit. |
+| `refs/dot-agent-deck/substrate/<pane>/claimed` | The deck's mark that this place belongs to this agent, so two agents' work does not land in one place. It points at one of the agent's commits; leave it, or delete it with the rest. |
 
 The agent's card and row say how recent it is, in the TUI and the desktop app: `Work saved 2m ago`, or `Work not saved since 14:02:` and the reason. The deck tries a failed save again by itself.
 
