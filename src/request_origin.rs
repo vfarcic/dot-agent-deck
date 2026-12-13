@@ -613,6 +613,16 @@ pub async fn connection_of(
         PaneProcesses::default(),
     ));
     let caller = caller_class(endpoint, placement, &panes);
+    // PR #2778: one line per accepted attach connection, so a test can read
+    // from the deck log which class and pane a peer was given. Every value is
+    // the kernel's or the daemon's own, never text a caller supplied.
+    tracing::info!(
+        peer_pid = %peer.map_or_else(|| "unknown".to_string(), |pid| pid.to_string()),
+        endpoint = endpoint.log_name(),
+        caller_class = caller.log_name().as_str(),
+        pane = caller.log_pane(),
+        "attach caller placed"
+    );
     match (&caller, placement) {
         (CallerClass::Unverified { why }, _) => tracing::warn!(
             endpoint = endpoint.log_name(),

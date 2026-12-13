@@ -85,6 +85,14 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** descriptor transfer, pid reuse, real-agent resumption or the shared client-only refusal (the interrupted-work verbs have their own refusal).
 - **Platform coverage:** mac+linux.
 
+##### control-plane/origin/004 — Each accepted attach connection logs the class and pane it was placed in.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python agent and the test process as an outside person; no real agent.
+- **Asserts:** the daemon's deck log (`DOT_AGENT_DECK_LOG`) carries an info `attach caller placed` line per connection, with `peer_pid`, `endpoint`, `caller_class` and `pane` fields: the agent's `roles` on the agent endpoint reads `endpoint="agent" caller_class="agent_pane" pane="placed-agent"` with a numeric pid, and the person's Hello on the client endpoint reads `endpoint="client" caller_class="client" pane="unknown"` with the test process's pid.
+- **Test:** `control_plane_origin_004_each_attach_connection_logs_its_placement`.
+- **Does not assert:** an unverified placement's line, or the field order beyond what the parser reads.
+- **Platform coverage:** mac+linux.
+
 #### control-plane/lifecycle
 
 ##### control-plane/lifecycle/001 — Collisions refuse without replacing live listener sockets.

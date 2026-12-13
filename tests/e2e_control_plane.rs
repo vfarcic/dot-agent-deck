@@ -30,6 +30,10 @@ const STOP_ALLOW_NOTICE: &str =
     "The person let agents stop the deck. Run the stop again if you still need it.";
 const STOP_BODY: &str = "Stopping the deck stops every agent it runs. DOT Deck now leaves this to you, in the TUI, the desktop app or a terminal outside the deck, unless you let agents do it too. DOT Deck remembers your answer and won't ask again.";
 
+/// The deck log, under the plane's root, that its daemon writes its tracing
+/// lines to (`DOT_AGENT_DECK_LOG`).
+const DECK_LOG: &str = "deck.log";
+
 struct Plane {
     daemon: common::DaemonProc,
     root: tempfile::TempDir,
@@ -76,12 +80,14 @@ impl Plane {
         );
         let client = root.path().join(name);
         let state = root.path().join("state");
+        let log = root.path().join(DECK_LOG);
         let mut env = vec![
             ("PATH", path.as_str()),
             ("DOT_AGENT_DECK_ATTACH_SOCKET", client.to_str().unwrap()),
             ("DOT_AGENT_DECK_CONFIG", config.to_str().unwrap()),
             ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
             ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
+            ("DOT_AGENT_DECK_LOG", log.to_str().unwrap()),
         ];
         env.extend_from_slice(extra);
         let daemon = inbox::daemon(&env);
@@ -132,6 +138,10 @@ impl Plane {
             (
                 "DOT_AGENT_DECK_STATE_DIR",
                 self.root.path().join("state").to_str().unwrap(),
+            ),
+            (
+                "DOT_AGENT_DECK_LOG",
+                self.root.path().join(DECK_LOG).to_str().unwrap(),
             ),
         ]);
         self.gone.push(std::mem::replace(&mut self.daemon, next));
@@ -926,6 +936,70 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
         failures.is_empty(),
         "exited connector gate failures:\n{}",
         failures.join("\n")
+    );
+}
+
+/// The `attach caller placed` lines in `plane`'s deck log, as their
+/// `key=value` fields, with string values unquoted.
+fn placement_lines(plane: &Plane) -> Vec<std::collections::HashMap<String, String>> {
+    let log = std::fs::read_to_string(plane.root.path().join(DECK_LOG)).unwrap_or_default();
+    log.lines()
+        .filter_map(|line| line.split_once("attach caller placed ").map(|(_, f)| f))
+        .map(|fields| {
+            let mut parsed = std::collections::HashMap::new();
+            let mut rest = fields;
+            while let Some((key, after)) = rest.split_once('=') {
+                let (value, next) = match after.strip_prefix('"') {
+                    Some(quoted) => {
+                        let end = quoted.find('"').unwrap_or(quoted.len());
+                        (&quoted[..end], quoted.get(end + 1..).unwrap_or(""))
+                    }
+                    None => after.split_once(' ').unwrap_or((after, "")),
+                };
+                parsed.insert(key.trim().to_string(), value.to_string());
+                rest = next.trim_start();
+            }
+            parsed
+        })
+        .collect()
+}
+
+/// Scenario: Start an agent stand-in and have it run `roles` through the agent socket, then send a person's Hello on the client socket from the test process. The deck log must carry an "attach caller placed" line for each connection: the agent's names the agent endpoint, the class agent_pane and its pane, and the person's names the client endpoint, the class client, no pane and the test process's pid.
+#[spec("control-plane/origin/004")]
+#[test]
+fn control_plane_origin_004_each_attach_connection_logs_its_placement() {
+    let plane = Plane::new();
+    plane.start("placed-agent", false);
+    ok_cli(&plane.cli("placed-agent", &["roles"], true, false));
+    assert_eq!(
+        plane.person(json!({"op":"hello","client_version":PROTOCOL_VERSION}))["ok"],
+        true
+    );
+    let me = std::process::id().to_string();
+    let found = RefCell::new(Vec::new());
+    let wanted = |lines: &[std::collections::HashMap<String, String>]| {
+        let agent = lines.iter().any(|f| {
+            f.get("endpoint").map(String::as_str) == Some("agent")
+                && f.get("caller_class").map(String::as_str) == Some("agent_pane")
+                && f.get("pane").map(String::as_str) == Some("placed-agent")
+                && f.get("peer_pid")
+                    .is_some_and(|pid| pid.parse::<u32>().is_ok())
+        });
+        let person = lines.iter().any(|f| {
+            f.get("endpoint").map(String::as_str) == Some("client")
+                && f.get("caller_class").map(String::as_str) == Some("client")
+                && f.get("pane").map(String::as_str) == Some("unknown")
+                && f.get("peer_pid") == Some(&me)
+        });
+        agent && person
+    };
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *found.borrow_mut() = placement_lines(&plane);
+            wanted(&found.borrow())
+        }),
+        "the deck log must place the agent's and the person's connections: {:#?}",
+        found.borrow()
     );
 }
 
