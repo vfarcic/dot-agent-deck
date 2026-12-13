@@ -717,6 +717,84 @@ fn work_003_a_loss_whose_pane_another_agent_took_over_is_named_by_its_agent() {
     );
 }
 
+/// A daemon process named `name`.
+fn process(name: &str) -> crate::daemon_client::Incarnation {
+    Some(name.to_string()).into()
+}
+
+/// What closing `pane` loses of the work of its first agent, which the daemon
+/// process `from` runs.
+fn loss_from(pane: &str, from: &str) -> Loss {
+    Loss {
+        agent: DiscardConsent::new(agent_of(pane), Some(&process(from))),
+        ..loss(pane)
+    }
+}
+
+/// Scenario: An orchestration's coder, in Substrate, is asked about for work that did not come back, and the deck's daemon restarts before the question opens, so the coder's pane no longer runs that agent and holds no card yet. The line names the agent whose work Stop anyway loses by its id, not as coder, whether the deck knows the old daemon was replaced or only that its events now come from another one (review R10-1).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_loss_from_a_replaced_daemon_is_named_by_its_agent() {
+    let panes = WorkingPanes::new(&[]);
+    let tabs = two_roles(&panes);
+    let team = CloseTarget::Tab(tab_id_of(&tabs.tabs()[1]).expect("the team's tab"));
+    let coder = agent_of("role-2");
+    let who = |state: &AppState| {
+        who_loses(
+            state,
+            &tabs,
+            team.clone(),
+            vec![loss_from("role-2", "old")],
+            &coder,
+        )
+    };
+
+    let mut live = AppState::default();
+    live.stream_incarnation = process("old");
+    assert_eq!(
+        who(&live).as_deref(),
+        Some("coder"),
+        "control: the daemon that runs the agent still feeds the deck"
+    );
+    let mut replaced = AppState::default();
+    replaced.replaced_processes.push("old".to_string());
+    assert_eq!(who(&replaced).as_deref(), Some(coder.as_str()));
+    let mut restarted = AppState::default();
+    restarted.stream_incarnation = process("new");
+    assert_eq!(who(&restarted).as_deref(), Some(coder.as_str()));
+}
+
+/// Scenario: A close dialog asks about the work of agent `agent-p1` in pane p1, whose own card is gone, while the pane carries a card named reviewer that names no agent. When that card comes from another daemon process than the agent's, the line names the agent by its id instead of as reviewer; from the same process, as reviewer (review R10-1).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_loss_is_not_named_by_another_daemons_agentless_card() {
+    let tabs = TabManager::new(WorkingPanes::new(&[]));
+    let target = CloseTarget::Session {
+        session_id: "other".to_string(),
+        agent_id: Some(agent_of("p1")),
+    };
+    let who = |card_from: &str| {
+        let mut card = card_in("other", "p1", "unused", Some("reviewer"));
+        card.agent_id = None;
+        card.incarnation = process(card_from);
+        let mut state = AppState::default();
+        state.sessions.insert(card.session_id.clone(), card);
+        who_loses(
+            &state,
+            &tabs,
+            target.clone(),
+            vec![loss_from("p1", "old")],
+            &agent_of("p1"),
+        )
+    };
+    assert_eq!(
+        who("old").as_deref(),
+        Some("reviewer"),
+        "control: the card may be the agent's"
+    );
+    assert_eq!(who("new").as_deref(), Some("agent-p1"));
+}
+
 /// Scenario: A person closes the tab of an orchestration with two roles named coder. Only the second coder's stop is refused for work that did not come back. The dialog's line names that coder with its agent's id, so it is not read as the other coder's (review R9-3).
 #[spec("substrate/work/003")]
 #[test]

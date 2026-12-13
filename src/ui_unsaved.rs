@@ -216,18 +216,39 @@ fn arm(
 /// Whether `card` is the agent `consent` names: the same id, on the same
 /// daemon process where both name one.
 fn is_card_of(card: &SessionState, consent: &DiscardConsent) -> bool {
-    card.agent_id.as_deref() == Some(consent.agent_id.as_str())
-        && (consent.incarnation.is_unnamed()
-            || card.incarnation.is_unnamed()
-            || card.incarnation.same_process(&consent.incarnation))
+    card.agent_id.as_deref() == Some(consent.agent_id.as_str()) && same_process_as(card, consent)
+}
+
+/// Whether the daemon process `consent` names is known to be gone: the deck
+/// replaced it, or the event stream now comes from another named process
+/// (review R10-1). Agent and pane ids are daemon-local, so what the pane is
+/// called after that is the new process's, not this agent's.
+fn process_gone(snapshot: &AppState, consent: &DiscardConsent) -> bool {
+    let process = &consent.incarnation;
+    !process.is_unnamed()
+        && (snapshot.process_replaced(process)
+            || (!snapshot.stream_incarnation.is_unnamed()
+                && !snapshot.stream_incarnation.same_process(process)))
+}
+
+/// Whether `card` may come from the daemon process `consent` names: one of
+/// them names no process, or both name the same one.
+fn same_process_as(card: &SessionState, consent: &DiscardConsent) -> bool {
+    consent.incarnation.is_unnamed()
+        || card.incarnation.is_unnamed()
+        || card.incarnation.same_process(&consent.incarnation)
 }
 
 /// Whether `pane` still runs the agent `consent` names, as far as the deck
-/// shows: its placement names no other agent, and a card in it is that
-/// agent's or none names an agent (review R9-1). Another agent can take a
-/// pane over while its work is saved, for up to [`SAVE_TIMEOUT`], and what
-/// the pane is called then is that agent's name.
+/// shows: its daemon process is not known to be gone, its placement names no
+/// other agent, and a card in it is that agent's or none names an agent
+/// (reviews R9-1 and R10-1). Another agent can take a pane over while its
+/// work is saved, for up to [`SAVE_TIMEOUT`], and what the pane is called
+/// then is that agent's name.
 fn holds(snapshot: &AppState, pane: &str, consent: &DiscardConsent) -> bool {
+    if process_gone(snapshot, consent) {
+        return false;
+    }
     if snapshot
         .pane_placements
         .get(pane)
@@ -292,7 +313,8 @@ fn losers(
             .unwrap_or_default()
     };
     // The name of a card in the loss's pane: that agent's own card, else,
-    // while the pane still runs that agent, a card that names no agent.
+    // while the pane still runs that agent, a card that names no agent and
+    // may come from that agent's daemon process (review R10-1).
     let card = |loss: &Loss, holds: bool| {
         let mut cards: Vec<(bool, &String, &SessionState)> = snapshot
             .sessions
@@ -302,7 +324,8 @@ fn losers(
                 if is_card_of(card, &loss.agent) {
                     Some((false, key, card))
                 } else {
-                    (holds && card.agent_id.is_none()).then_some((true, key, card))
+                    (holds && card.agent_id.is_none() && same_process_as(card, &loss.agent))
+                        .then_some((true, key, card))
                 }
             })
             .collect();
