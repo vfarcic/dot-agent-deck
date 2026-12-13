@@ -322,6 +322,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-import-memory",
+        description: "The desktop Substrate connection settings scrolled down to checkout.import_memory, opened for editing so its description shows: the memory git may use to read an agent's work back.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "substrate-edit",
         description: "Editing the image setting in the Substrate connection settings.",
         clients: &[Client::Tui, Client::Desktop],

@@ -585,12 +585,54 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// What the deck's memory limit did to a git command (audit A26-2, A26-4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Memory {
+    /// Each of its git processes could allocate no more than the setting
+    /// (Linux's data limit), so an allocation that failed can be the
+    /// setting's doing.
+    pub per_process: bool,
+    /// The deck's watch stopped it: its processes together held this many
+    /// bytes, past the setting.
+    pub stopped_at: Option<u64>,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// Linux's data limit is not set for the git commands this thread runs,
+    /// so the deck's watch alone holds them, as on macOS.
+    static NO_DATA_LIMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `work` with only the deck's watch on its git commands' memory.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn without_data_limit<T>(work: impl FnOnce() -> T) -> T {
+    NO_DATA_LIMIT.with(|off| off.set(true));
+    let done = work();
+    NO_DATA_LIMIT.with(|off| off.set(false));
+    done
+}
+
+/// Whether Linux's data limit is set for this thread's git commands.
+#[cfg(target_os = "linux")]
+fn data_limit_on() -> bool {
+    #[cfg(test)]
+    {
+        !NO_DATA_LIMIT.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
 /// How one git command ended.
 pub(super) enum Ran {
     Done {
         ok: bool,
         bytes: u64,
         stderr: String,
+        memory: Memory,
     },
     /// It printed more than it was allowed, and was stopped.
     TooLarge,
@@ -614,12 +656,29 @@ pub(super) fn run_git(
     run_git_in_memory(dir, args, stdin, out, max, limit, None)
 }
 
-/// [`run_git`], with git and the processes it starts held to `memory` bytes
-/// of private memory (`RLIMIT_DATA`) on Linux; `None`, and any other
-/// system, sets no limit (audit A25-2). `RLIMIT_DATA` counts the heap and
-/// private writable mappings, where git builds an object, and not the
-/// read-only mappings of pack files, which a large repository's history
-/// takes many of.
+/// How often the deck looks at how much memory a git command run under a
+/// limit holds ([`run_git_in_memory`]). Memory that git takes between two
+/// looks is not seen until the second: the watch can let git go past its
+/// limit by as much as git takes in this time.
+const MEMORY_TICK: Duration = Duration::from_millis(20);
+
+/// [`run_git`], with git and the processes it starts held to `memory`
+/// bytes; `None` sets no limit (audit A25-2, A26-2). Two holds, each where
+/// the system has it:
+///
+/// - **Linux:** each process may allocate no more than `memory`
+///   (`RLIMIT_DATA`, soft and hard), so an allocation past it fails at
+///   once. It counts the heap and private writable mappings, where git
+///   builds an object, and not the read-only mappings of pack files, which
+///   a large repository's history takes many of. A lower soft or hard limit
+///   the daemon was started with is kept (audit A26-3).
+/// - **Linux and macOS:** a watch ([`MEMORY_TICK`]) adds up the memory the
+///   command's process group holds (Linux's `RssAnon`, which leaves out
+///   file-backed pages, and macOS's physical footprint) and stops the group
+///   once it is past `memory`.
+///
+/// Other systems hold nothing. [`Ran::Done`]'s `memory` says which hold was
+/// in force and whether the watch stopped git.
 pub(super) fn run_git_in_memory(
     dir: &Path,
     args: &[&str],
@@ -672,45 +731,27 @@ pub(super) fn run_git_in_memory(
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
+    let mut held = Memory::default();
     #[cfg(target_os = "linux")]
-    if let Some(bytes) = memory {
-        use std::os::unix::process::CommandExt as _;
-        let bytes: libc::rlim_t = bytes;
-        // SAFETY: the closure runs in the child between fork and exec. It
-        // calls getrlimit(2) and setrlimit(2) alone, which are
-        // async-signal-safe, and allocates nothing.
-        unsafe {
-            command.pre_exec(move || {
-                let mut now = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::getrlimit(libc::RLIMIT_DATA, &mut now) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // Lowered, never raised past what the daemon may have.
-                let most = bytes.min(now.rlim_max);
-                let limit = libc::rlimit {
-                    rlim_cur: most,
-                    rlim_max: most,
-                };
-                if libc::setrlimit(libc::RLIMIT_DATA, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+    if let Some(bytes) = memory.filter(|_| data_limit_on()) {
+        held.per_process = lower_data_limit(&mut command, bytes);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = memory;
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot run git on the deck's machine: {e}"))?;
+    let leader = child.id();
+    let watched = memory.filter(|_| WATCHES_MEMORY);
+    let over = std::sync::atomic::AtomicU64::new(0);
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
     let too_large = AtomicBool::new(false);
     let (ended, wait) = std::sync::mpsc::channel::<()>();
+    let (watching, unwatch) = std::sync::mpsc::channel::<()>();
     let (copied, errors, late) = std::thread::scope(|scope| {
+        if let Some(most) = watched {
+            let over = &over;
+            scope.spawn(move || watch_memory(leader, most, &unwatch, over));
+        }
         let reader = scope.spawn({
             let ended = ended.clone();
             let too_large = &too_large;
@@ -775,6 +816,8 @@ pub(super) fn run_git_in_memory(
         if late || halted || too_large.load(Ordering::SeqCst) {
             stop(&mut child);
         }
+        // The watch ends with the command.
+        drop(watching);
         (reader.join(), errors.join(), (late, halted))
     });
     let (late, halted) = late;
@@ -800,11 +843,211 @@ pub(super) fn run_git_in_memory(
     let bytes = copied
         .map_err(|_| format!("git {shown}: its output could not be read"))?
         .map_err(|e| format!("git {shown}: its output could not be kept: {e}"))?;
+    let used = over.load(Ordering::SeqCst);
+    held.stopped_at = (used > 0).then_some(used);
     Ok(Ran::Done {
-        ok: status.success(),
+        ok: status.success() && held.stopped_at.is_none(),
         bytes,
         stderr: errors.unwrap_or_default(),
+        memory: held,
     })
+}
+
+/// Set `command`'s data limit (`RLIMIT_DATA`) to `bytes`, keeping a lower
+/// limit the daemon has: whether `bytes` is the soft limit git gets, so an
+/// allocation it cannot make can be the setting's doing. The limits are
+/// read here, before the fork; a daemon whose limits cannot be read sets
+/// none.
+#[cfg(target_os = "linux")]
+fn lower_data_limit(command: &mut std::process::Command, bytes: u64) -> bool {
+    use std::os::unix::process::CommandExt as _;
+    let mut now = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit(2) on this process, with a valid pointer to a stack
+    // value.
+    if unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut now) } != 0 {
+        tracing::warn!(
+            error = %std::io::Error::last_os_error(),
+            "substrate: the deck's own memory limit could not be read, so git reads work back without one"
+        );
+        return false;
+    }
+    let hard = bytes.min(now.rlim_max);
+    let limit = libc::rlimit {
+        rlim_cur: hard.min(now.rlim_cur),
+        rlim_max: hard,
+    };
+    // SAFETY: the closure runs in the child between fork and exec, and makes
+    // one setrlimit(2) call with a value it owns. POSIX does not list
+    // setrlimit as async-signal-safe; on Linux, glibc's and musl's
+    // setrlimit wrap the system call directly, taking no lock and
+    // allocating nothing.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_DATA, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    limit.rlim_cur == bytes
+}
+
+/// Whether this system has the deck's watch on a git command's memory
+/// ([`watch_memory`]).
+const WATCHES_MEMORY: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// Look at the memory the process group `leader` leads holds every
+/// [`MEMORY_TICK`] until `unwatch` ends, and stop the group once it is past
+/// `most`, keeping what it held in `over`. The leader is not reaped while
+/// this runs, so its id still names the group.
+fn watch_memory(
+    leader: u32,
+    most: u64,
+    unwatch: &std::sync::mpsc::Receiver<()>,
+    over: &std::sync::atomic::AtomicU64,
+) {
+    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = unwatch.recv_timeout(MEMORY_TICK) {
+        let used = group_memory(leader);
+        if used > most {
+            over.store(used, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(unix)]
+            // SAFETY: kill(2) on the group the unreaped `leader` leads.
+            unsafe {
+                libc::kill(-(leader as libc::pid_t), libc::SIGKILL);
+            }
+            return;
+        }
+    }
+}
+
+/// The memory the processes of the group `leader` leads hold, in bytes: on
+/// Linux, the anonymous memory resident of the leader and every process it
+/// started (`RssAnon`).
+#[cfg(target_os = "linux")]
+fn group_memory(leader: u32) -> u64 {
+    group_of(leader).into_iter().map(anonymous).sum()
+}
+
+/// `leader` and the processes it started, and theirs: from each thread's
+/// `children`, or, where the kernel has no such file, every process whose
+/// group `leader` leads.
+#[cfg(target_os = "linux")]
+fn group_of(leader: u32) -> Vec<u32> {
+    let has_children =
+        std::path::Path::new(&format!("/proc/{leader}/task/{leader}/children")).exists();
+    if !has_children {
+        return in_group(leader);
+    }
+    let mut all = vec![leader];
+    let mut next = 0;
+    // Bounded: git starts a few processes, not hundreds.
+    while next < all.len() && all.len() < 256 {
+        let pid = all[next];
+        next += 1;
+        let Ok(threads) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for thread in threads.flatten() {
+            let Ok(children) = std::fs::read_to_string(thread.path().join("children")) else {
+                continue;
+            };
+            all.extend(
+                children
+                    .split_whitespace()
+                    .filter_map(|c| c.parse::<u32>().ok()),
+            );
+        }
+    }
+    all
+}
+
+/// Every process whose group `leader` leads, from `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+fn in_group(leader: u32) -> Vec<u32> {
+    let mut all = vec![leader];
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // After the command's name, which ends with the last `)`: its
+        // state, its parent and its group.
+        let group = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(2))
+            .and_then(|g| g.parse::<u32>().ok());
+        if group == Some(leader) && pid != leader {
+            all.push(pid);
+        }
+    }
+    all
+}
+
+/// The anonymous memory resident of `pid`, in bytes; 0 once it is gone.
+#[cfg(target_os = "linux")]
+fn anonymous(pid: u32) -> u64 {
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return 0;
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"))
+        .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        .map_or(0, |kb| kb * 1024)
+}
+
+/// The memory the processes of the group `leader` leads hold, in bytes: on
+/// macOS, the sum of their physical footprints (`ri_phys_footprint`).
+#[cfg(target_os = "macos")]
+fn group_memory(leader: u32) -> u64 {
+    let mut pids = [0 as libc::pid_t; 256];
+    // SAFETY: the buffer is valid for its size in bytes, which is passed.
+    // Whether the answer counts processes or bytes, at most the buffer's
+    // length is read, and the entries it did not fill are 0.
+    let listed = unsafe {
+        libc::proc_listpgrppids(
+            leader as libc::pid_t,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as libc::c_int,
+        )
+    };
+    let listed = usize::try_from(listed).unwrap_or(0).min(pids.len());
+    let mut group: Vec<libc::pid_t> = pids[..listed].iter().copied().filter(|p| *p > 0).collect();
+    if !group.contains(&(leader as libc::pid_t)) {
+        group.push(leader as libc::pid_t);
+    }
+    group.into_iter().map(footprint).sum()
+}
+
+/// The physical footprint of `pid`, in bytes; 0 once it is gone.
+#[cfg(target_os = "macos")]
+fn footprint(pid: libc::pid_t) -> u64 {
+    // SAFETY: rusage_info_v2 is plain integers, for which zero is valid.
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is a rusage_info_v2, which RUSAGE_INFO_V2 fills.
+    let read = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V2,
+            (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>(),
+        )
+    };
+    if read == 0 { info.ri_phys_footprint } else { 0 }
+}
+
+/// No watch on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn group_memory(_leader: u32) -> u64 {
+    0
 }
 
 /// [`run_git`] with nothing on its stdin.
@@ -1346,6 +1589,99 @@ mod tests {
             asked.elapsed() < Duration::from_secs(5),
             "{:?}",
             asked.elapsed()
+        );
+    }
+
+    /// The test process's own soft `RLIMIT_DATA`, lowered while this lives,
+    /// as a daemon started under a lower limit has it.
+    #[cfg(target_os = "linux")]
+    struct InheritedData(libc::rlimit);
+
+    #[cfg(target_os = "linux")]
+    impl InheritedData {
+        fn lower_to(soft: u64) -> Self {
+            let mut now = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: getrlimit(2) and setrlimit(2) on this process, with
+            // valid pointers to stack values.
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_DATA, &mut now), 0);
+                let lower = libc::rlimit {
+                    rlim_cur: soft,
+                    rlim_max: now.rlim_max,
+                };
+                assert_eq!(libc::setrlimit(libc::RLIMIT_DATA, &lower), 0);
+            }
+            Self(now)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for InheritedData {
+        fn drop(&mut self) {
+            // SAFETY: as above; the soft limit goes back to what it was,
+            // which the unchanged hard limit allows.
+            unsafe { libc::setrlimit(libc::RLIMIT_DATA, &self.0) };
+        }
+    }
+
+    /// The soft and hard data limits a git that [`run_git_in_memory`] runs
+    /// under `memory` has, as the shell its alias starts reads them.
+    #[cfg(target_os = "linux")]
+    fn data_limits_of_git(dir: &Path, memory: u64) -> (String, String) {
+        let mut out = Vec::new();
+        let ran = run_git_in_memory(
+            dir,
+            &["-c", "alias.limits=!cat /proc/self/limits", "limits"],
+            std::process::Stdio::null(),
+            &mut out,
+            1 << 20,
+            std::time::Duration::from_secs(30),
+            Some(memory),
+        )
+        .unwrap();
+        assert!(matches!(ran, Ran::Done { ok: true, .. }), "git failed");
+        let text = String::from_utf8(out).unwrap();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("Max data size"))
+            .unwrap_or_else(|| panic!("{text}"));
+        let mut fields = line["Max data size".len()..].split_whitespace();
+        (
+            fields.next().unwrap().to_string(),
+            fields.next().unwrap().to_string(),
+        )
+    }
+
+    /// Scenario: The daemon runs with a soft memory limit of its own that is lower than `checkout.import_memory`. The git that reads an agent's work back keeps that lower limit, and its hard limit is the setting, so the setting never raises a limit the daemon was started under (audit A26-3).
+    #[cfg(target_os = "linux")]
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_git_reading_work_back_keeps_a_lower_memory_limit_the_daemon_has() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (dir, _) = repo(&root, "project");
+        let mut now = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit(2) with a valid pointer to a stack value.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut now) }, 0);
+        let setting: u64 = now.rlim_max.min(8 << 30);
+        let inherited = setting / 4 * 3;
+        let (soft, hard) = {
+            let _lower = InheritedData::lower_to(inherited);
+            data_limits_of_git(&dir, setting)
+        };
+        assert_eq!(soft, inherited.to_string(), "the soft limit was raised");
+        assert_eq!(hard, setting.to_string());
+        let (soft, hard) = data_limits_of_git(&dir, setting);
+        assert_eq!(
+            (soft, hard),
+            (setting.to_string(), setting.to_string()),
+            "with nothing lower, both are the setting"
         );
     }
 }

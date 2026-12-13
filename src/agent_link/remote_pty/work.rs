@@ -73,15 +73,6 @@ const LIMIT_TICK: Duration = Duration::from_millis(250);
 /// file.
 const PIECES: usize = 8;
 
-/// For how long after a return ended a stop of a connected agent takes it for
-/// its own. A client brings the work back and then stops the agent, and
-/// nothing is gained by asking twice. Not longer: the link sees an agent do
-/// something only when it prints or talks to the deck, and a program it runs
-/// can write files without either. The deck's own last save before it stops
-/// ([`RemoteLaunch::lost_with_the_deck`]) does not take it: it asks every
-/// agent that is awake.
-const JUST_KEPT: Duration = Duration::from_secs(10);
-
 /// How recently the return a sleep asked for must have ended for a sleep
 /// decided afterwards to take it ([`WorkState::before_sleep`]): twice the
 /// sleep monitor's time between looks, so the look after the one it ended
@@ -150,9 +141,8 @@ struct Inner {
     /// What was kept then is the commits alone: the uncommitted changes were
     /// over the limit.
     commits_only: bool,
-    /// The link's activity count then, and when that return ended.
+    /// The link's activity count then.
     saved_mark: u64,
-    kept_at: Option<Instant>,
     /// The link's activity count when the newest return that ended began,
     /// and when it ended, whatever it came to.
     tried_mark: Option<u64>,
@@ -434,10 +424,11 @@ impl WorkState {
     }
 
     /// Whether a sleep decided at activity count `mark` may be taken
-    /// (audit A24-1, A25-6, review R24-1, R25-1). Each sleep asks for a
-    /// return of its own, which begins after it is decided, so the work is
-    /// in the deck's repository should the sandbox be lost while it sleeps,
-    /// and is refused while that runs. The next sleep decided at the same
+    /// (audit A24-1, A25-6, A26-6, review R24-1, R25-1). Each sleep asks for
+    /// a return of its own, which begins after it is decided, so the deck
+    /// attempts a save in case the sandbox is lost while it sleeps, and is
+    /// refused while that runs. What the return came to is what
+    /// [`Self::view`] shows: a failed one lets the sleep go ahead too. The next sleep decided at the same
     /// count takes it, whatever it came to, when it ended less than
     /// [`BEFORE_SLEEP_FRESH`] ago; an older one is asked for again once, and
     /// the one after that is taken whatever its age, so looks that come late
@@ -484,16 +475,6 @@ impl WorkState {
         }
     }
 
-    /// [`Self::all_kept`], and the return that kept it ended just now
-    /// ([`JUST_KEPT`]).
-    pub(super) fn just_kept(&self, mark: u64) -> bool {
-        let lately = self
-            .lock()
-            .kept_at
-            .is_some_and(|at| at.elapsed() < JUST_KEPT);
-        lately && self.all_kept(mark)
-    }
-
     /// What the return numbered `ticket`, asked for at `at` (Unix seconds)
     /// and activity count `mark`, came to.
     fn finished(&self, ticket: u64, at: u64, mark: u64, kept: Result<Kept, String>) {
@@ -503,7 +484,6 @@ impl WorkState {
                 Ok(kept) => {
                     inner.saved_at = Some(at);
                     inner.saved_mark = mark;
-                    inner.kept_at = Some(Instant::now());
                     inner.error = match kept {
                         Kept::All => None,
                         Kept::CommitsOnly(why) => Some(why),
@@ -652,12 +632,14 @@ impl RemoteLaunch {
 
     /// Bring the agent's work back now and wait for it, at most `limit`:
     /// `Ok` once everything it did until this call is in the deck's
-    /// repository, and for an agent with no project. An agent that is awake
-    /// is always asked: its host answers at once when nothing changed. A
-    /// sleeping agent is woken for it (audit A25-1): the save before its
-    /// sleep cannot show what was written between it and the suspend.
+    /// repository, and for an agent with no project. The agent's host is
+    /// asked every time (audit A26-1): what came back before is a sample of
+    /// the checkout as it was then, and a program the agent runs can write
+    /// files without the link seeing anything. When nothing changed, the
+    /// host's answer brings no bundle, since the deck has every commit it
+    /// names. A sleeping agent is woken for it (audit A25-1).
     pub async fn save_work(&self, limit: Duration) -> Result<(), String> {
-        self.save(limit, false).await.map_err(|unsaved| unsaved.why)
+        self.save(limit).await.map_err(|unsaved| unsaved.why)
     }
 
     /// [`Self::save_work`], and when the work was not all kept, why and
@@ -667,7 +649,7 @@ impl RemoteLaunch {
         &self,
         limit: Duration,
     ) -> Result<(), (String, Option<String>)> {
-        let unsaved = self.save(limit, false).await.err();
+        let unsaved = self.save(limit).await.err();
         match unsaved {
             None => Ok(()),
             Some(Unsaved { why, answered }) => {
@@ -677,14 +659,7 @@ impl RemoteLaunch {
         }
     }
 
-    /// [`Self::save_work`] before the agent is stopped: for an agent that is
-    /// awake, a return that ended just now, with nothing done since, is the
-    /// one the stop needs ([`JUST_KEPT`]).
-    pub async fn save_work_to_stop(&self, limit: Duration) -> Result<(), String> {
-        self.save(limit, true).await.map_err(|unsaved| unsaved.why)
-    }
-
-    async fn save(&self, limit: Duration, to_stop: bool) -> Result<(), Unsaved> {
+    async fn save(&self, limit: Duration) -> Result<(), Unsaved> {
         let gone = || Unsaved {
             why: "the agent's sandbox is gone".into(),
             answered: false,
@@ -707,21 +682,30 @@ impl RemoteLaunch {
                 if work.lock().closed {
                     return Err(gone());
                 }
-                match core.admit_save(work, to_stop) {
+                match core.admit_save(work) {
                     Admitted::Asked(ticket) => {
                         return work.answer(ticket).await.map_err(|why| Unsaved {
                             answered: work.lock().done >= ticket,
                             why,
                         });
                     }
-                    Admitted::Kept => return Ok(()),
                     // Audit A23-3: falling asleep counts, so the wake comes
                     // once the suspend is done.
                     Admitted::Asleep if !woken => {
                         core.wake(WakeTrigger::Person);
                         woken = true;
                     }
-                    Admitted::Asleep | Admitted::Away => {}
+                    // Review R26-2: the wake this save asked for was tried
+                    // and failed, so nothing more comes of waiting.
+                    Admitted::Asleep => {
+                        if let Some(why) = core.wake_failed() {
+                            return Err(Unsaved {
+                                why: format!("the agent could not be woken: {why}"),
+                                answered: false,
+                            });
+                        }
+                    }
+                    Admitted::Away => {}
                 }
                 tokio::time::sleep(CONNECT_TICK).await;
             }
@@ -742,7 +726,7 @@ impl RemoteLaunch {
     /// [`STOP_LIMIT`] to come back; `None` when that is nothing: it came
     /// back, the agent has no project, or its sandbox is gone already.
     pub async fn unsaved_work(&self) -> Option<String> {
-        let Unsaved { why, answered } = self.save(STOP_LIMIT, true).await.err()?;
+        let Unsaved { why, answered } = self.save(STOP_LIMIT).await.err()?;
         self.lost(&why, answered)
     }
 
@@ -754,7 +738,7 @@ impl RemoteLaunch {
     pub async fn lost_with_the_deck(&self, limit: Duration) -> Option<String> {
         let work = self.work.as_ref()?;
         self.live_session()?;
-        let Unsaved { why, answered } = self.save(limit, false).await.err()?;
+        let Unsaved { why, answered } = self.save(limit).await.err()?;
         let gone = work.lock().closed || self.live_session().is_none();
         (!gone).then(|| work.lost_for_good(&why, answered))
     }
@@ -774,9 +758,6 @@ impl RemoteLaunch {
 pub(super) enum Admitted {
     /// It was asked: the number to wait for.
     Asked(u64),
-    /// A stop of an agent that is awake, right after a return kept all of
-    /// its work ([`JUST_KEPT`]).
-    Kept,
     /// The agent sleeps, or is asked to or falling asleep: wake it.
     Asleep,
     /// The link is not up, or a wake or a suspend is under way: wait.
@@ -787,15 +768,14 @@ impl Core {
     /// Audit A23-3: ask for the agent's work if its host is awake and
     /// connected, decided under the sleep lock a suspend is decided under,
     /// so a suspend either began first (and the agent is woken) or sees the
-    /// return in flight (and does not begin). Audit A25-1, review R25-5: a
-    /// sleeping agent is woken, whatever the return before its sleep kept,
-    /// and `to_stop` takes a return that ended just now ([`JUST_KEPT`]) only
-    /// while the agent is awake.
-    pub(super) fn admit_save(&self, work: &WorkState, to_stop: bool) -> Admitted {
+    /// return in flight (and does not begin). Audit A25-1, A26-1, review
+    /// R25-5: no return that ended before is taken for the checkout as it
+    /// is now, an awake agent's or a sleeping one's; a sleeping agent is
+    /// woken.
+    pub(super) fn admit_save(&self, work: &WorkState) -> Admitted {
         use super::SleepPhase;
         let sleep = self.lock_sleep();
         match sleep.phase {
-            SleepPhase::Awake if to_stop && work.just_kept(self.activity_mark()) => Admitted::Kept,
             SleepPhase::Awake if self.link_state() == LinkState::Connected => {
                 Admitted::Asked(work.ask())
             }
@@ -808,6 +788,20 @@ impl Core {
             | SleepPhase::Suspending
             | SleepPhase::Asleep
             | SleepPhase::WakeFailed(_) => Admitted::Asleep,
+        }
+    }
+
+    /// Why the agent could not be woken, once the wake asked last was tried
+    /// and failed; `None` while one is asked and not yet tried, or the agent
+    /// is in any other phase. A person's wake ([`WakeTrigger::Person`], the
+    /// one a save asks) asked while a failed one is shown sets `wake_asked`
+    /// until the link takes it, so a failure shown without it came after
+    /// that wake (review R26-2).
+    pub(super) fn wake_failed(&self) -> Option<String> {
+        let sleep = self.lock_sleep();
+        match &sleep.phase {
+            super::SleepPhase::WakeFailed(why) if !sleep.wake_asked => Some(why.clone()),
+            _ => None,
         }
     }
 

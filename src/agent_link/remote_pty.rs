@@ -1643,10 +1643,10 @@ impl Core {
             if self.activity_mark() != mark {
                 return false;
             }
-            // PRD #2662 M5b (review R23-3, R24-1, R25-1, audit A24-1): the
-            // agent's work is asked for first, by this sleep, so it is in the
-            // deck's repository should the sandbox be lost while it sleeps;
-            // the sleep is decided again once that return ended.
+            // PRD #2662 M5b (review R23-3, R24-1, R25-1, audit A24-1, A26-6):
+            // the agent's work is asked for first, by this sleep, so a save is
+            // attempted in case the sandbox is lost while it sleeps; the sleep
+            // is decided again once that return ended, whatever it came to.
             if let Some(work::BeforeSleep::Saving) =
                 self.work.as_ref().map(|work| work.before_sleep(mark))
             {

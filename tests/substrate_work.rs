@@ -410,10 +410,10 @@ fn work_002_a_failed_return_keeps_what_came_back_before() {
     );
 }
 
-/// Scenario: A client saves an agent's work and then stops the agent, as every close does. The host is held still in between, so a second save would run out its time: the stop asks for none, and finds nothing unsaved. Once the host goes on and the agent commits more, the next stop saves that first.
+/// Scenario: A client saves an agent's work and then stops the agent, as every close does. The host is held still in between: the stop does not take that save for the checkout as it is now, and waits for the agent's sandbox to answer (audit A26-1). Once the host goes on and the agent commits more, the next stop saves that first.
 #[spec("substrate/work/003")]
 #[test]
-fn work_003_a_stop_right_after_a_save_does_not_save_again() {
+fn work_003_a_stop_right_after_a_save_waits_for_the_sandbox_again() {
     let host = HostProcess::start();
     let repo = project(&host.root);
     let launch = host.launch(planned(&repo));
@@ -434,7 +434,10 @@ fn work_003_a_stop_right_after_a_save_does_not_save_again() {
     });
     // SAFETY: as above.
     unsafe { libc::kill(host.child.id() as libc::pid_t, libc::SIGCONT) };
-    assert_eq!(lost, Ok(None), "the stop asked for the work again");
+    assert!(
+        lost.is_err(),
+        "the stop took the save before it for the checkout: {lost:?}"
+    );
 
     pty.writer.write_all(b"go\r").unwrap();
     read_until(&mut *pty.reader, &mut seen, "made-42");
@@ -744,6 +747,78 @@ fn work_005_a_file_written_quietly_after_the_save_for_a_sleep_comes_back_with_a_
             rt.block_on(launch.save_work(Duration::from_secs(30))),
             Ok(())
         );
+    });
+}
+
+/// Audit A26-1: an agent's work comes back by `saved`, which a sleep or a
+/// client asks for; then a program the agent runs writes `quiet.txt`
+/// without printing anything, so the link sees nothing happen, and the
+/// agent is stopped at once, while it is still awake. The stop asks the
+/// agent's sandbox again rather than take that save for the checkout, so it
+/// finds nothing unsaved and the quiet file is in the person's repository.
+fn quiet_write_then_a_stop_while_awake(
+    saved: impl FnOnce(&RemoteLaunch, &tokio::runtime::Runtime),
+) {
+    let host = HostProcess::start();
+    let repo = project(&host.root);
+    let sleeper = HeldSleeper::new();
+    let launch = host
+        .launch(planned(&repo))
+        .with_sleeper(Arc::clone(&sleeper) as _);
+    let go = host.root.join("go");
+    let mut pty = launch
+        .start(start(&format!(
+            "echo one > one.txt; {COMMIT}; (while [ ! -e {go} ]; do sleep 0.1; done; echo quiet > quiet.txt; touch {go}-done) </dev/null >/dev/null 2>&1 & echo ready-$((40+2)); exec sleep 600",
+            go = go.display()
+        )))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut *pty.reader, &mut seen, "ready-42");
+    let rt = runtime();
+    saved(&launch, &rt);
+    let at = "refs/dot-agent-deck/substrate/p-work/feature/x";
+    assert_eq!(show(&repo, at, "one.txt"), "one");
+    assert!(!has_ref(&repo, WIP), "nothing uncommitted yet");
+
+    std::fs::write(&go, "").unwrap();
+    wait_for(&host.root.join("go-done"));
+    assert_eq!(
+        launch.link_state(),
+        dot_agent_deck::agent_link::remote_pty::LinkState::Connected,
+        "the agent is still awake"
+    );
+    assert_eq!(rt.block_on(launch.unsaved_work()), None);
+    assert!(has_ref(&repo, WIP), "the quiet file was not saved");
+    assert_eq!(show(&repo, WIP, "quiet.txt"), "quiet");
+    assert!(
+        !sleeper.calls().contains(&"suspend"),
+        "it was put to sleep: {:?}",
+        sleeper.calls()
+    );
+    pty.child.kill().unwrap();
+}
+
+/// Scenario: An agent is asked to sleep and its work is saved for that sleep; then a program it runs writes a file without printing anything, and the agent is stopped before the sleep is taken. The stop asks the agent's sandbox again rather than take the save for the sleep, finds nothing unsaved, and the quiet file is in the person's repository (audit A26-1).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_file_written_quietly_after_the_save_for_a_sleep_is_kept_by_a_stop_before_the_sleep() {
+    quiet_write_then_a_stop_while_awake(|launch, _| {
+        assert!(!launch.try_sleep(), "the sleep asks for the work first");
+        let by = Instant::now() + Duration::from_secs(20);
+        while launch.work_in_flight() {
+            assert!(Instant::now() < by, "the save for the sleep never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+}
+
+/// Scenario: A client saves an agent's work; then a program the agent runs writes a file without printing anything, and the agent is stopped at once, as a close does right after its save. The stop asks the agent's sandbox again rather than take that save, finds nothing unsaved, and the quiet file is in the person's repository (audit A26-1).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_file_written_quietly_after_a_save_is_kept_by_a_stop_right_after_it() {
+    quiet_write_then_a_stop_while_awake(|launch, rt| {
+        rt.block_on(launch.save_work(Duration::from_secs(60)))
+            .unwrap();
     });
 }
 

@@ -4525,31 +4525,30 @@ fn work_002_commits_saved_without_the_uncommitted_changes_are_said_to_be_saved()
     assert!(!work.all_kept(link.session.core.activity_mark()));
 }
 
-/// Scenario: An agent's work is saved, and then the agent is stopped with nothing done in between. The save counts for the stop. Once the agent did something, it does not.
+/// Scenario: An agent's work is saved, and the agent is stopped at once, with nothing counted in between. The stop asks the agent's sandbox again rather than take that save for the checkout as it is now, since a program the agent runs can write files without the link seeing it, and it finds nothing unsaved once the sandbox answers (audit A26-1).
 #[spec("substrate/work/003")]
 #[test]
-fn work_003_a_save_counts_for_a_stop_until_the_agent_does_something() {
+fn work_003_a_stop_right_after_a_save_asks_the_sandbox_again() {
     use crate::agent_link::frame::Sequenced;
     let link = ProjectLink::new(None);
     let answer = link.answer();
+    link.saved(&answer, 7);
     let core = Arc::clone(&link.session.core);
     let work = Arc::clone(core.work.as_ref().unwrap());
-    assert!(
-        !work.just_kept(core.activity_mark()),
-        "nothing is saved yet"
-    );
-    let saved = link.save();
+    assert!(work.all_kept(core.activity_mark()), "the save kept it all");
+    let launch = link.launch();
+    let (tx, stopped) = std::sync::mpsc::channel();
+    link.runtime.spawn(async move {
+        let _ = tx.send(launch.unsaved_work().await);
+    });
     let req = link.asked().req;
-    link.says(bundle_out(7));
+    link.says(bundle_out(8));
     link.says(Sequenced::ConnData {
-        conn: 7,
+        conn: 8,
         bytes: answer(req),
     });
-    link.says(Sequenced::ConnEof { conn: 7 });
-    assert_eq!(saved.recv_timeout(SOON), Ok(Ok(())));
-    assert!(work.just_kept(core.activity_mark()));
-    core.bump_activity();
-    assert!(!work.just_kept(core.activity_mark()));
+    link.says(Sequenced::ConnEof { conn: 8 });
+    assert_eq!(stopped.recv_timeout(SOON), Ok(None));
 }
 
 /// Scenario: A save brings an agent's commits without its uncommitted changes, which are over the limit, and the next save fails. What a stop would lose, and what a stop of the deck lost, say that the commits made since that save are lost too, not only the uncommitted changes.
@@ -4639,11 +4638,9 @@ fn work_005_a_save_asked_while_the_agent_sleeps_wakes_it_whatever_its_phase() {
             sleep.reconcile_at = unknown.then(Instant::now);
             sleep.wake_asked = wake_asked;
         }
-        for to_stop in [false, true] {
-            let admitted = core.admit_save(&work, to_stop);
-            assert!(!matches!(admitted, Admitted::Kept), "{what}");
-            assert_eq!(matches!(admitted, Admitted::Asleep), wakes, "{what}");
-        }
+        let admitted = core.admit_save(&work);
+        assert!(!matches!(admitted, Admitted::Asked(_)), "{what}");
+        assert_eq!(matches!(admitted, Admitted::Asleep), wakes, "{what}");
     }
     *core.lock_sleep() = super::SleepState::default();
 }
@@ -4699,14 +4696,11 @@ fn work_005_a_save_or_a_stop_of_an_agent_asleep_wakes_it_for_its_work() {
     let core = Arc::clone(&link.session.core);
     let work = Arc::clone(core.work.as_ref().unwrap());
     let sleeping = asleep_after_its_own_save(&link, &answer);
-    assert!(
-        matches!(core.admit_save(&work, false), Admitted::Asleep),
-        "a save"
-    );
+    assert!(matches!(core.admit_save(&work), Admitted::Asleep), "a save");
     let launch = link.launch();
     let stopped = link
         .runtime
-        .block_on(launch.save_work_to_stop(Duration::from_millis(500)));
+        .block_on(launch.save_work(Duration::from_millis(500)));
     assert!(
         sleeper.calls().contains(&"resume"),
         "a stop's save did not wake it: {:?} {stopped:?}",
@@ -4733,7 +4727,7 @@ fn work_005_a_save_asked_while_the_agent_wakes_waits_and_after_a_failed_wake_wak
     core.wake(super::WakeTrigger::Person);
     until("the resume", || sleeper.calls().contains(&"resume"));
     assert!(
-        matches!(core.admit_save(&work, false), Admitted::Away),
+        matches!(core.admit_save(&work), Admitted::Away),
         "while it wakes"
     );
     sleeper.release_resumes();
@@ -4741,9 +4735,33 @@ fn work_005_a_save_asked_while_the_agent_wakes_waits_and_after_a_failed_wake_wak
         matches!(core.lock_sleep().phase, SleepPhase::WakeFailed(_))
     });
     assert!(
-        matches!(core.admit_save(&work, false), Admitted::Asleep),
+        matches!(core.admit_save(&work), Admitted::Asleep),
         "after the wake failed"
     );
+    sleeping.abort();
+}
+
+/// Scenario: An agent is asleep, and its sandbox cannot be resumed. A save of its work, as a fetch, a stop or the daemon's last save asks, wakes it; the wake fails at once, and the save ends then with the wake's reason instead of waiting out all of its time (review R26-2).
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_a_save_whose_wake_fails_ends_at_once_with_the_reason() {
+    let sleeper = FakeSleeper::new();
+    let link = ProjectLink::with_sleeper(None, Some(Arc::clone(&sleeper) as _));
+    let answer = link.answer();
+    let sleeping = asleep_after_its_own_save(&link, &answer);
+    *sleeper.fail_resume.lock().unwrap() = Some("the actor is gone".into());
+    let launch = link.launch();
+    let began = Instant::now();
+    let saved = link
+        .runtime
+        .block_on(launch.save_work(Duration::from_secs(8)));
+    let took = began.elapsed();
+    let why = saved.unwrap_err();
+    assert!(
+        why.contains("could not be woken") && why.contains("the actor is gone"),
+        "{why}"
+    );
+    assert!(took < Duration::from_secs(4), "it waited {took:?}");
     sleeping.abort();
 }
 
@@ -4774,7 +4792,7 @@ fn work_005_a_save_after_a_suspend_of_unknown_outcome_wakes_the_agent() {
         let sleep = core.lock_sleep();
         sleep.phase == super::SleepPhase::Asleep && sleep.reconcile_at.is_some()
     });
-    assert!(matches!(core.admit_save(&work, false), Admitted::Asleep));
+    assert!(matches!(core.admit_save(&work), Admitted::Asleep));
     sleeping.abort();
 }
 

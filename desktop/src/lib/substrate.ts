@@ -198,7 +198,7 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["size.memory", false, "4Gi", "The memory of each agent by default (4Gi)."],
   ["size.disk", false, "20Gi", "The disk of each agent by default (20Gi). Not applied yet: Substrate 1.0.1 cannot size an agent's durable disk, so each agent gets the cluster's default."],
   ["checkout.max_bundle", false, "256Mi", "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."],
-  ["checkout.import_memory", false, "2Gi", "The most memory each git process may use on the deck's machine to read an agent's work back into your repository (2Gi), or 0 for no limit. A save that needs more is refused. Applies when the daemon runs on Linux; on macOS and Windows no limit is set."],
+  ["checkout.import_memory", false, "2Gi", "The most memory the git processes that read an agent's work back into your repository may use together on the deck's machine (2Gi), or 0 for no limit. A save that needs more is refused, though git can briefly use a little more before the deck stops it."],
   ["sleep_after", false, "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 

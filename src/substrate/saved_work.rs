@@ -609,8 +609,8 @@ fn stdin_of(bytes: &[u8]) -> Result<std::process::Stdio, String> {
 }
 
 /// Run one of the git commands that read a return into the repository, in
-/// `repo`, with `stdin`, under `memory` ([`Limits::memory`]). One that ran
-/// out of memory says so, and names the setting.
+/// `repo`, with `stdin`, under `memory` ([`Limits::memory`]). One that the
+/// setting stopped says so, and names it ([`import_failed`]).
 fn import(
     repo: &Path,
     args: &[&str],
@@ -626,25 +626,49 @@ fn import(
         FETCH_LIMIT,
         memory,
     )?;
-    match (ran, memory) {
-        (Ran::Done { ok: true, .. }, _) => Ok(()),
-        (Ran::Done { stderr, .. }, Some(most)) if out_of_memory(&stderr) => Err(format!(
-            "reading the agent's work back needs more memory on the deck's machine than the {} \
-             that checkout.import_memory allows, so it is not saved: raise checkout.import_memory, \
-             or set it to 0 for no limit",
-            super::work::mib(most)
-        )),
-        (Ran::Done { stderr, .. }, _) => {
-            Err(format!("git could not keep the agent's work: {stderr}"))
-        }
-        (Ran::TooLarge, _) => Err("git said too much".into()),
+    match ran {
+        Ran::Done { ok: true, .. } => Ok(()),
+        Ran::Done {
+            stderr,
+            memory: held,
+            ..
+        } => Err(import_failed(&stderr, held, memory)),
+        Ran::TooLarge => Err("git said too much".into()),
     }
 }
 
-/// Whether git's `stderr` says it ran out of memory: what git says when an
-/// allocation fails, as under `RLIMIT_DATA`.
+/// Why a git command reading a return in failed, from its `stderr`, what
+/// the deck's memory limit did to it (`held`), and that limit, `memory`.
+/// The setting is named only where it could have caused the failure (audit
+/// A26-4, review R26-1): the deck's watch stopped git past it, or git ran
+/// out of memory while the setting was the limit on each of its processes.
+/// An allocation that failed under no limit of the deck's, or under a lower
+/// one the daemon was started with, is git's own words.
+fn import_failed(stderr: &str, held: super::work::Memory, memory: Option<u64>) -> String {
+    let raise = "raise checkout.import_memory, or set it to 0 for no limit";
+    match (memory, held.stopped_at) {
+        (Some(most), Some(used)) => format!(
+            "reading the agent's work back took {} of memory on the deck's machine, past the {} \
+             that checkout.import_memory allows, so git was stopped and the work is not saved: \
+             {raise}",
+            super::work::mib(used),
+            super::work::mib(most)
+        ),
+        (Some(most), None) if held.per_process && out_of_memory(stderr) => format!(
+            "git ran out of memory reading the agent's work back under the {} that \
+             checkout.import_memory allows each git process, so it is not saved: {raise} ({})",
+            super::work::mib(most),
+            stderr
+        ),
+        _ => format!("git could not keep the agent's work: {stderr}"),
+    }
+}
+
+/// Whether git's `stderr` says it ran out of memory: what git and zlib say
+/// when an allocation fails, in any case.
 fn out_of_memory(stderr: &str) -> bool {
-    stderr.contains("Out of memory") || stderr.contains("Cannot allocate memory")
+    let stderr = stderr.to_ascii_lowercase();
+    stderr.contains("out of memory") || stderr.contains("cannot allocate memory")
 }
 
 /// Run git in `repo` for what it does, with `stdin`.
@@ -1164,5 +1188,81 @@ mod tests {
         )
         .expect("an ordinary bundle is kept under the limit");
         assert_eq!(refs.len(), 1);
+    }
+
+    /// Scenario: An agent's work comes back as a small bundle with one delta that expands far past the memory the deck lets git use to read work back (`checkout.import_memory`), with only the deck's watch on git's memory, as on macOS: Linux's per-process limit is off. The watch stops git, the save is refused naming the setting, and no ref of the agent's moves; an ordinary bundle under the same limit is kept (audit A26-2).
+    #[cfg(target_os = "linux")]
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_return_that_grows_past_the_memory_the_deck_allows_is_stopped_by_its_watch() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, commit) = project(&root);
+        let prefix = format!("{ROOT}pane/");
+        let limits = Limits {
+            memory: Some(48 << 20),
+            ..LIMITS
+        };
+        let (file, blob) = expanding_bundle(&root, 64 << 10, 512 << 20);
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        let why = crate::substrate::work::without_data_limit(|| {
+            keep_within(
+                &repo,
+                &prefix,
+                &returned(&blob, Some(bytes)),
+                Some(&file),
+                &[],
+                limits,
+            )
+        })
+        .unwrap_err();
+        assert!(
+            why.contains("memory") && why.contains("checkout.import_memory"),
+            "{why}"
+        );
+        assert!(list(&repo, &prefix).unwrap().is_empty());
+
+        let (file, bytes) = main_bundle(&repo, &root);
+        let refs = crate::substrate::work::without_data_limit(|| {
+            keep_within(
+                &repo,
+                &prefix,
+                &returned(&commit, Some(bytes)),
+                Some(&file),
+                &[],
+                limits,
+            )
+        })
+        .expect("an ordinary bundle is kept under the limit");
+        assert_eq!(refs.len(), 1);
+    }
+
+    /// Scenario: git fails while reading an agent's work back. The deck names `checkout.import_memory` only when that setting could have caused it: git ran out of memory (in any case of the words, zlib's included) while the setting held each git process, or the deck's watch stopped git past it. A git that ran out of memory under no limit of the deck's, or under a lower one the daemon was started with, and an ordinary git failure, are reported with git's own words (audit A26-4, review R26-1).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_running_out_of_memory_is_put_on_the_setting_only_where_it_held_git() {
+        use crate::substrate::work::Memory;
+        let most = Some(2u64 << 30);
+        let held = Memory {
+            per_process: true,
+            stopped_at: None,
+        };
+        let names = |why: &str| why.contains("checkout.import_memory");
+        let malloc = "fatal: Out of memory, malloc failed (tried to allocate 536870913 bytes)";
+        let zlib = "error: inflate: out of memory (stream error)\nfatal: pack has bad object";
+        assert!(names(&import_failed(malloc, held, most)), "malloc");
+        assert!(names(&import_failed(zlib, held, most)), "zlib");
+        let unheld = import_failed(malloc, Memory::default(), most);
+        assert!(!names(&unheld) && unheld.contains(malloc), "{unheld}");
+        let off = import_failed(malloc, Memory::default(), None);
+        assert!(!names(&off) && off.contains(malloc), "{off}");
+        let bad = import_failed("fatal: pack has bad object", held, most);
+        assert!(!names(&bad) && bad.contains("pack has bad object"), "{bad}");
+        let watched = Memory {
+            per_process: false,
+            stopped_at: Some(3 << 30),
+        };
+        let stopped = import_failed("", watched, most);
+        assert!(names(&stopped) && stopped.contains("3072 MiB"), "{stopped}");
     }
 }

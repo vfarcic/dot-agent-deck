@@ -1813,6 +1813,18 @@ desktopScenario("substrate-settings", async (page) => {
   await expect(panel.getByTestId("substrate-row-kubeconfig")).toContainText(SUBSTRATE_KUBECONFIG);
 });
 
+desktopScenario("substrate-import-memory", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await fillSubstrate(panel);
+  const row = panel.getByTestId("substrate-row-checkout.import_memory");
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toContainText("2Gi");
+  await panel.getByRole("button", { name: "Edit checkout.import_memory", exact: true }).click();
+  await expect(row.getByTestId("substrate-description")).toContainText("may use together on the deck's machine");
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport();
+});
+
 desktopScenario("substrate-edit", async (page) => {
   const panel = await openSubstrateSettings(page);
   await fillSubstrate(panel);

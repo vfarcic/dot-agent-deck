@@ -29,19 +29,19 @@ The commits sent with a start, and the work that comes back in one save, can eac
 dot-agent-deck substrate set checkout.max_bundle 512Mi
 ```
 
-By default, each git process that reads a save back into your repository may use up to 2 GiB of memory on the deck's machine. A save that needs more is refused, and the card says it needs more memory than `checkout.import_memory` allows. Raise that setting in either client's Substrate settings or with the CLI, or set it to `0` for no limit:
+By default, the git processes that read a save back into your repository may use up to 2 GiB of memory together on the deck's machine. A save that needs more is refused, and the card names `checkout.import_memory`. Raise that setting in either client's Substrate settings or with the CLI, or set it to `0` for no limit:
 
 ```bash
 dot-agent-deck substrate set checkout.import_memory 4Gi
 ```
 
-The memory limit applies when the deck's daemon runs on Linux. On macOS and Windows the deck sets no memory limit for it.
+The deck keeps checking that memory while git runs and stops git once it is past the limit, so git can briefly use a little more than the setting first. On Linux, each git process also cannot allocate more than the setting. If the daemon was started with a lower memory limit of its own, git keeps that lower limit, and a save it stops shows git's own words instead of the setting's name.
 
 ## Where the agent's work goes
 
-The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, before the agent goes to sleep, and when the agent exits or you stop it. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
+The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, and when the agent exits or you stop it, and it tries a save before the agent goes to sleep; the card shows whether that save worked. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
 
-A program the agent runs can write a file after the save before a sleep, without printing anything, before the agent is suspended. So a fetch, a close and a stop or restart of the daemon each wake a sleeping agent and save its work again first. If it cannot be woken in time, they say since when its work is not saved.
+A program the agent runs can write a file without printing anything, so the deck does not take an earlier save for the agent's work as it is now. A fetch, a close and a stop or restart of the daemon each ask the agent's sandbox again, even right after a save, and wake a sleeping agent for it first. When it cannot be woken, they say so with the reason, and what is not saved: its work since its last save, or all of it when nothing was saved yet.
 
 Your branches, your files and your index do not change. The work is kept under names of its own:
 
@@ -75,7 +75,11 @@ The agent can also push and open a pull request itself from its sandbox, when th
 
 The deck keeps saved work when the agent stops, crashes or is closed. It removes two names by itself: `wip`, once the agent has committed or dropped those changes, and `replaced/<commit>`. That one holds the last commit of a branch whose name the agent gave to another branch, such as `a` once it has `a/b`, which git cannot keep beside it. The deck removes it in the same save when one of the branches that save brings back includes that commit; otherwise it stays until you delete it. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before.
 
-Each save has the limits above, but nothing limits how much your repository grows over many saves, and a save that fails can leave objects behind that no name holds. Delete the saved work you no longer need, as below, then run `git gc`. It does not free the space at once: git keeps what no name holds until it is older than `gc.pruneExpire` (two weeks by default), and what a reflog still lists until that entry expires (`gc.reflogExpireUnreachable`, 30 days by default). Plain `git gc` is fine while the deck runs. Do not run `git gc --prune=now` while an agent of the deck can save into the repository: a save writes its objects before the names that hold them, and a prune in between can delete them. Close the agents that work on that repository first. A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
+Each save has the limits above, but nothing limits how much your repository grows over many saves, and a save that fails can leave objects behind that no name holds. Delete the saved work you no longer need, as below, then run `git gc`. It does not free the space at once: git keeps what no name holds until it is older than `gc.pruneExpire` (two weeks by default), and what a reflog still lists until that entry expires (`gc.reflogExpireUnreachable`, 30 days by default), so space can take that long to come back.
+
+Keep those expiry settings well above a few minutes in a repository the deck saves into: a save writes its objects before the names that hold them, and a prune that expires them at once, `git gc --prune=now` or a `gc.pruneExpire` of `now`, can delete them in between. Prune at once only while nothing writes to the repository: no agent of any deck that saves into it, and no fetch, commit or other git command of yours.
+
+A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
 
 ```bash
 git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pane>/ | git update-ref --stdin
