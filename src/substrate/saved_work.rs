@@ -30,6 +30,16 @@ pub const WIP: &str = "wip";
 /// branch's name is in the way of ([`set`]), each under its commit's name.
 const REPLACED: &str = "replaced";
 
+/// The ref, under an agent's own, by which its first save claims the prefix
+/// ([`keep_within`]): created in the same transaction as the work's refs,
+/// and only where no ref of that name is, so of two saves that chose one
+/// empty prefix the one that writes second writes nothing there.
+const CLAIM: &str = "claimed";
+
+/// How many prefixes a first save tries before it gives up, each taken by
+/// another save between its choice and its write.
+const CLAIM_TRIES: usize = 10;
+
 /// The most branches one answer may name.
 const MAX_BRANCHES: usize = 1000;
 
@@ -69,7 +79,8 @@ fn key(pane: &str) -> String {
 /// The prefix for the work of a new agent in `pane`: the pane's, or with a
 /// number while an earlier agent's work is there. Pane ids start over with
 /// the daemon, and the next agent's work must not replace what the last one
-/// left.
+/// left. Nothing is reserved here: two saves can choose the same prefix, and
+/// [`keep_within`]'s claim decides which one keeps it.
 pub fn prefix_for(repo: &Path, pane: &str) -> Result<String, String> {
     let key = key(pane);
     for n in 1u32.. {
@@ -162,10 +173,10 @@ pub fn scratch_file(repo: &Path) -> Result<tempfile::NamedTempFile, String> {
 }
 
 /// Where a branch is kept, under an agent's prefix: its own name, or beside
-/// the deck's own two there.
+/// the deck's own names there.
 fn branch_ref(branch: &str) -> String {
     match branch.split('/').next() {
-        Some(WIP | REPLACED | "HEAD" | "heads") => format!("heads/{branch}"),
+        Some(WIP | REPLACED | CLAIM | "HEAD" | "heads") => format!("heads/{branch}"),
         _ => branch.to_string(),
     }
 }
@@ -241,6 +252,12 @@ impl<'a> Refs<'a> {
         self.add("update", name, &[commit])
     }
 
+    /// Create `name` at `commit`; the whole transaction fails when a ref of
+    /// that name is there.
+    fn create(&mut self, name: &str, commit: &str) -> Result<(), String> {
+        self.add("create", name, &[commit])
+    }
+
     fn delete(&mut self, old: &SavedRef) -> Result<(), String> {
         self.add("delete", &old.name, &[&old.commit])
     }
@@ -312,6 +329,26 @@ pub struct Limits {
     pub memory: Option<u64>,
 }
 
+/// Where a save kept an agent's work, and what is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The prefix the work is under; `None` when a first save had nothing to
+    /// write, so it claimed none.
+    pub prefix: Option<String>,
+    /// The refs under it, the claim left out.
+    pub refs: Vec<SavedRef>,
+}
+
+/// Which prefix a save writes under ([`keep_within`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Place<'a> {
+    /// The agent's own, which an earlier save of its claimed.
+    Own(&'a str),
+    /// One [`prefix_for`] chose for pane `pane`'s first save: claimed by
+    /// this save, or, when another took it since, the next one free.
+    First { prefix: &'a str, pane: &'a str },
+}
+
 /// [`keep`], with what is read into the repository within `limits`: a pack
 /// of more objects is refused before git reads it, one of more bytes by git
 /// itself (`index-pack --max-input-size`), and on Linux one that needs more
@@ -324,7 +361,37 @@ pub fn keep_within(
     have: &[String],
     limits: Limits,
 ) -> Result<Vec<SavedRef>, String> {
-    keep_in(repo, prefix, returned, bundle, have, limits)
+    keep_in(repo, Place::Own(prefix), returned, bundle, have, limits).map(|saved| saved.refs)
+}
+
+/// [`keep_within`] at `place`. A first save claims its prefix in the
+/// transaction that writes its refs (Qodo, PR #2732): two decks whose agents
+/// share a pane id can choose the same empty prefix before either writes,
+/// and the one that writes second finds it claimed and moves to the next
+/// free one, so neither moves or deletes the other's refs.
+pub fn keep_at(
+    repo: &Path,
+    place: Place<'_>,
+    returned: &Returned,
+    bundle: Option<&Path>,
+    have: &[String],
+    limits: Limits,
+) -> Result<Saved, String> {
+    keep_in(repo, place, returned, bundle, have, limits)
+}
+
+/// What a first save's [`set`] says when another save claimed its prefix
+/// since it was chosen.
+const TAKEN: &str = "another save claimed this agent's place in the repository";
+
+/// The refs under `prefix` as a person reads them: the claim is the deck's
+/// own.
+fn shown(repo: &Path, prefix: &str) -> Result<Vec<SavedRef>, String> {
+    let claim = format!("{prefix}{CLAIM}");
+    Ok(list(repo, prefix)?
+        .into_iter()
+        .filter(|r| r.name != claim)
+        .collect())
 }
 
 /// Keep what `returned` says, with its `bundle`, under `prefix` in `repo`;
@@ -342,17 +409,20 @@ pub fn keep(
         objects: MAX_OBJECTS,
         memory: None,
     };
-    keep_in(repo, prefix, returned, bundle, have, limits)
+    keep_in(repo, Place::Own(prefix), returned, bundle, have, limits).map(|saved| saved.refs)
 }
 
+/// [`keep`] at `place`, under `limits`. The work is read into the repository
+/// once; a first save whose prefix another claimed meanwhile writes its refs
+/// under the next free one.
 fn keep_in(
     repo: &Path,
-    prefix: &str,
+    place: Place<'_>,
     returned: &Returned,
     bundle: Option<&Path>,
     have: &[String],
     limits: Limits,
-) -> Result<Vec<SavedRef>, String> {
+) -> Result<Saved, String> {
     if returned.branches.len() > MAX_BRANCHES {
         return Err(format!(
             "the agent's project has over {MAX_BRANCHES} branches"
@@ -394,7 +464,7 @@ fn keep_in(
             ));
         }
     }
-    let wanted: HashMap<String, &str> = refs
+    let under: Vec<(String, &str)> = refs
         .iter()
         .map(|(name, commit)| {
             let under = match name.as_str() {
@@ -402,11 +472,49 @@ fn keep_in(
                 BUNDLE_DETACHED => "HEAD".to_string(),
                 name => branch_ref(name.strip_prefix(BUNDLE_BRANCHES).unwrap_or(name)),
             };
-            (format!("{prefix}{under}"), *commit)
+            (under, *commit)
         })
         .collect();
-    set(repo, prefix, &wanted, returned.uncommitted_too_large)?;
-    list(repo, prefix)
+    let wanted_at = |prefix: &str| -> HashMap<String, &str> {
+        under
+            .iter()
+            .map(|(name, commit)| (format!("{prefix}{name}"), *commit))
+            .collect()
+    };
+    let left_out = returned.uncommitted_too_large;
+    let (mut prefix, pane) = match place {
+        Place::Own(prefix) => {
+            set(repo, prefix, &wanted_at(prefix), left_out, false)?;
+            return Ok(Saved {
+                prefix: Some(prefix.to_string()),
+                refs: shown(repo, prefix)?,
+            });
+        }
+        // Nothing to write claims nothing.
+        Place::First { .. } if under.is_empty() => {
+            return Ok(Saved {
+                prefix: None,
+                refs: Vec::new(),
+            });
+        }
+        Place::First { prefix, pane } => (prefix.to_string(), pane),
+    };
+    for _ in 0..CLAIM_TRIES {
+        match set(repo, &prefix, &wanted_at(&prefix), left_out, true) {
+            Ok(()) => {
+                let refs = shown(repo, &prefix)?;
+                return Ok(Saved {
+                    prefix: Some(prefix),
+                    refs,
+                });
+            }
+            Err(why) if why == TAKEN => prefix = prefix_for(repo, pane)?,
+            Err(why) => return Err(why),
+        }
+    }
+    Err(format!(
+        "another save took each place the deck chose for this agent's work, {CLAIM_TRIES} times"
+    ))
 }
 
 /// Read `bundle` into the repository, without naming anything in it: the
@@ -556,13 +664,40 @@ fn has(repo: &Path, commit: &str, have: &[&str]) -> Result<bool, String> {
 /// of its own, to [`REPLACED`]`/<its commit>`, where it stays unless what is
 /// wanted builds on it: a save that fails after that keeps the commit under
 /// that name, not its old one (audit A23-5).
+///
+/// `first`: the prefix was empty when this save chose it, and the
+/// transaction creates [`CLAIM`] in it too. When the prefix holds refs by
+/// then, or the transaction fails and it does, another save claimed it: the
+/// error is [`TAKEN`], and nothing of this save is there.
 fn set(
     repo: &Path,
     prefix: &str,
     wanted: &HashMap<String, &str>,
     left_out: bool,
+    first: bool,
 ) -> Result<(), String> {
     let now = list(repo, prefix)?;
+    if first {
+        if !now.is_empty() {
+            return Err(TAKEN.into());
+        }
+        let mut refs = Refs::new(prefix);
+        let mut names: Vec<&String> = wanted.keys().collect();
+        names.sort();
+        if let Some(name) = names.first() {
+            refs.create(&format!("{prefix}{CLAIM}"), wanted[*name])?;
+        }
+        for name in names {
+            refs.create(name, wanted[name])?;
+        }
+        return refs.commit(repo).map_err(|why| {
+            if list(repo, prefix).is_ok_and(|there| !there.is_empty()) {
+                TAKEN.to_string()
+            } else {
+                why
+            }
+        });
+    }
     let wip = format!("{prefix}{WIP}");
     let replaced = format!("{prefix}{REPLACED}/");
     let in_the_way = |old: &str| {

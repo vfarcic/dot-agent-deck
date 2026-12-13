@@ -4101,11 +4101,26 @@ impl ProjectLink {
         Self::open(None, Some(sleeper), None, Some(fresh))
     }
 
+    /// [`Self::new`], where the work comes back by itself every `every`.
+    fn with_return_every(every: Duration) -> Self {
+        Self::build(None, None, None, None, Some(every))
+    }
+
     fn open(
         bundle: Option<std::fs::File>,
         sleeper: Option<Arc<dyn crate::agent_link::transport::Sleeper>>,
         limits: Option<(Duration, Duration)>,
         fresh: Option<Duration>,
+    ) -> Self {
+        Self::build(bundle, sleeper, limits, fresh, None)
+    }
+
+    fn build(
+        bundle: Option<std::fs::File>,
+        sleeper: Option<Arc<dyn crate::agent_link::transport::Sleeper>>,
+        limits: Option<(Duration, Duration)>,
+        fresh: Option<Duration>,
+        every: Option<Duration>,
     ) -> Self {
         use crate::agent_link::session;
         let scratch = crate::test_temp::tempdir().unwrap();
@@ -4144,8 +4159,12 @@ impl ProjectLink {
                     }
                     None => super::work::WorkState::new(plan),
                 };
-                match fresh {
+                let work = match fresh {
                     Some(fresh) => work.with_sleep_fresh(fresh),
+                    None => work,
+                };
+                match every {
+                    Some(every) => work.with_return_every(every),
                     None => work,
                 }
             })),
@@ -4966,4 +4985,85 @@ fn work_002_work_that_keeps_arriving_slowly_is_given_up_at_its_time() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(why.contains("did not send it within 1 seconds"), "{why}");
+}
+
+/// Scenario: An agent in Substrate exits by itself and its last save does not come back, so the deck still holds its sandbox. The daemon then stops: its last save before it goes asks that agent's sandbox too, and what the stop loses names it, although its process has ended.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_the_last_save_before_the_daemon_stops_covers_an_agent_that_exited() {
+    use crate::agent_pty::{AgentPtyRegistry, PlacementSource, SpawnOptions};
+
+    let link = ProjectLink::new(None);
+    link.session
+        .core
+        .work
+        .as_ref()
+        .unwrap()
+        .started(Some("pane".into()));
+    let registry = Arc::new(AgentPtyRegistry::new());
+    let id = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("exit 0"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "exited".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the agent starts");
+    let by = Instant::now() + SOON;
+    while registry.agent_records().iter().any(|r| r.id == id) {
+        assert!(Instant::now() < by, "the agent never exited");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        registry.agent_record_any(&id).is_some(),
+        "the registry still holds the exited agent"
+    );
+    registry.set_placement_for_test(&id, Arc::new(link.launch()) as Arc<dyn PlacementSource>);
+
+    let sweeping = Arc::clone(&registry);
+    let sweep = link
+        .runtime
+        .spawn(async move { crate::daemon_protocol::save_work_before_exit(&sweeping).await });
+    let req = link.asked().req;
+    let returned = crate::agent_link::frame::Returned {
+        req,
+        error: Some("the sandbox's disk is full".into()),
+        ..Default::default()
+    };
+    let mut bytes = serde_json::to_vec(&returned).unwrap();
+    bytes.push(b'\n');
+    link.says(bundle_out(7));
+    link.says(crate::agent_link::frame::Sequenced::ConnData { conn: 7, bytes });
+    link.says(crate::agent_link::frame::Sequenced::ConnEof { conn: 7 });
+    let lost = link.runtime.block_on(sweep).unwrap();
+    let work = lost
+        .get(&id)
+        .expect("the exited agent is in what the stop loses");
+    assert!(work.lost.contains("disk is full"), "{work:?}");
+    assert_eq!(work.pane_id.as_deref(), Some("exited"));
+    registry.shutdown_all();
+}
+
+/// Scenario: An agent's work is saved, and then nothing reaches the deck over its link: no output and no hook, as when a program it started writes files quietly. When the periodic save is due it asks the agent's sandbox all the same, since only the sandbox can say whether its files changed.
+#[spec("substrate/work/005")]
+#[test]
+fn work_005_the_periodic_save_asks_the_sandbox_although_the_link_saw_nothing() {
+    use crate::agent_link::frame::Sequenced;
+    let link = ProjectLink::with_return_every(Duration::from_millis(300));
+    let answer = link.answer();
+    link.saved(&answer, 7);
+    let core = Arc::clone(&link.session.core);
+    let mark = core.activity_mark();
+
+    let req = link.asked().req;
+    assert_eq!(
+        core.activity_mark(),
+        mark,
+        "nothing was counted on the link"
+    );
+    link.says(bundle_out(8));
+    link.says(Sequenced::ConnData {
+        conn: 8,
+        bytes: answer(req),
+    });
+    link.says(Sequenced::ConnEof { conn: 8 });
 }

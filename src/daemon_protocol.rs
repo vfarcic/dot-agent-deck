@@ -8479,8 +8479,22 @@ async fn handle_restart_daemon(
     // before their sandboxes go.
     let mut lost = save_work_before_exit(registry).await;
     for agent in &mut at_stake.agents {
-        agent.lost_work = lost.remove(&agent.id);
+        agent.lost_work = lost.remove(&agent.id).map(|work| work.lost);
     }
+    // An agent whose process ended is not at stake, and its sandbox goes
+    // with the restart all the same (Qodo, PR #2732).
+    let mut ended: Vec<_> = lost.into_iter().collect();
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
+    at_stake
+        .agents
+        .extend(ended.into_iter().map(|(id, work)| RestartAgent {
+            id,
+            label: work.label,
+            pane_id: work.pane_id,
+            cwd: work.cwd,
+            comes_back: None,
+            lost_work: Some(work.lost),
+        }));
 
     #[cfg(test)]
     restart
@@ -8706,29 +8720,54 @@ pub(crate) async fn unsaved_work_of(registry: &AgentPtyRegistry, id: &str) -> Op
     }
 }
 
+/// PRD #2662 M5b: what the daemon's stop or restart loses of one agent's
+/// work ([`save_work_before_exit`]), with what names the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LostWork {
+    /// Its display name, else its id.
+    pub label: String,
+    pub pane_id: Option<String>,
+    pub cwd: Option<String>,
+    pub lost: String,
+}
+
 /// PRD #2662 M5b: the last save before the daemon stops or restarts, of every
 /// agent in Substrate at once and at most [`FINAL_SAVE_LIMIT`]: what is lost of
 /// the ones whose work did not come back, by agent id. It holds no stop up.
+/// An agent whose process ended is asked too (Qodo, PR #2732): one whose last
+/// save failed still holds its sandbox, and the names in the answer are read
+/// with the agents, not from a list that leaves it out.
 ///
 /// [`FINAL_SAVE_LIMIT`]: crate::daemon_restart::FINAL_SAVE_LIMIT
 pub(crate) async fn save_work_before_exit(
     registry: &AgentPtyRegistry,
-) -> std::collections::HashMap<String, String> {
+) -> std::collections::HashMap<String, LostWork> {
     #[cfg(unix)]
     {
         let mut saving = tokio::task::JoinSet::new();
-        for record in registry.agent_records() {
-            if let Some(launch) = registry.remote_launch_of(&record.id) {
-                saving.spawn(async move {
-                    let limit = crate::daemon_restart::FINAL_SAVE_LIMIT;
-                    Some((record.id, launch.lost_with_the_deck(limit).await?))
-                });
-            }
+        for agent in registry.remote_agents() {
+            saving.spawn(async move {
+                let limit = crate::daemon_restart::FINAL_SAVE_LIMIT;
+                let lost = agent.launch.lost_with_the_deck(limit).await?;
+                Some((
+                    agent.id,
+                    LostWork {
+                        label: agent.label,
+                        pane_id: agent.pane_id,
+                        cwd: agent.cwd,
+                        lost,
+                    },
+                ))
+            });
         }
         let lost: std::collections::HashMap<_, _> =
             saving.join_all().await.into_iter().flatten().collect();
-        for (agent_id, lost) in &lost {
-            warn!(agent_id, lost, "the daemon stops without this agent's work");
+        for (agent_id, work) in &lost {
+            warn!(
+                agent_id,
+                lost = work.lost,
+                "the daemon stops without this agent's work"
+            );
         }
         lost
     }
@@ -8742,13 +8781,13 @@ pub(crate) async fn save_work_before_exit(
 /// PRD #2662 M5b (review R23-5, R24-5): `save`, the agents' last save before
 /// a stop, unless `restart` already committed, which refuses the stop anyway:
 /// then `None`, and nothing is saved.
-async fn save_unless_restarting<F, Fut>(
+async fn save_unless_restarting<F, Fut, T>(
     restart: &crate::daemon_restart::RestartControl,
     save: F,
-) -> Option<std::collections::HashMap<String, String>>
+) -> Option<T>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = std::collections::HashMap<String, String>>,
+    Fut: std::future::Future<Output = T>,
 {
     if restart.restart_committed() {
         return None;
@@ -9759,16 +9798,11 @@ async fn handle_connection(
             };
             let mut accepted = AttachResponse::ok();
             if !lost.is_empty() {
-                let mut named: Vec<String> = registry
-                    .agent_records()
-                    .into_iter()
-                    .filter_map(|agent| {
-                        let lost = lost.get(&agent.id)?;
-                        Some(format!(
-                            "{}: {lost}",
-                            agent.display_name.unwrap_or(agent.id)
-                        ))
-                    })
+                // Named as the save read them (Qodo, PR #2732): an agent
+                // whose process ended is on no list of live ones.
+                let mut named: Vec<String> = lost
+                    .values()
+                    .map(|work| format!("{}: {}", work.label, work.lost))
                     .collect();
                 named.sort();
                 accepted.lost_work = Some(named);
@@ -22092,7 +22126,7 @@ mod tests {
         let saves = AtomicUsize::new(0);
         let save = || async {
             saves.fetch_add(1, Ordering::SeqCst);
-            std::collections::HashMap::new()
+            std::collections::HashMap::<String, super::LostWork>::new()
         };
         assert!(
             super::save_unless_restarting(&control, save)

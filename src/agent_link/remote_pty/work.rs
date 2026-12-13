@@ -39,9 +39,10 @@ use crate::substrate::work::CheckoutPlan;
 /// daemon looks again at whether its generation still runs.
 const ROOM_TICK: Duration = Duration::from_secs(5);
 
-/// How often the work of an agent that did something comes back without
-/// anyone asking: an agent whose turns the deck cannot see end, and a long
-/// turn.
+/// How often the work of an awake agent comes back without anyone asking:
+/// an agent whose turns the deck cannot see end, a long turn, and a program
+/// the agent started that writes files without the link seeing anything.
+/// When nothing changed, the host answers without a bundle.
 const RETURN_EVERY: Duration = Duration::from_secs(300);
 
 /// How soon a return that failed is tried again.
@@ -116,6 +117,8 @@ pub(super) struct WorkState {
     limits: (Duration, Duration),
     /// [`BEFORE_SLEEP_FRESH`].
     sleep_fresh: Duration,
+    /// [`RETURN_EVERY`].
+    every: Duration,
 }
 
 #[derive(Default)]
@@ -343,7 +346,15 @@ impl WorkState {
             answered: watch::channel(0).0,
             limits: (RECEIVE_LIMIT, saved_work::IMPORT_LIMIT),
             sleep_fresh: BEFORE_SLEEP_FRESH,
+            every: RETURN_EVERY,
         }
+    }
+
+    /// [`Self::new`], with [`RETURN_EVERY`] of `every`.
+    #[cfg(test)]
+    pub(super) fn with_return_every(mut self, every: Duration) -> Self {
+        self.every = every;
+        self
     }
 
     /// [`Self::new`], with a return's time to arrive and to be read in.
@@ -418,6 +429,7 @@ impl WorkState {
 
     /// Whether the agent did nothing since its work was last kept, its
     /// session's activity count being `mark`.
+    #[cfg(test)]
     pub(super) fn all_kept(&self, mark: u64) -> bool {
         let inner = self.lock();
         inner.error.is_none() && inner.saved_at.is_some() && inner.saved_mark == mark
@@ -806,8 +818,11 @@ impl Core {
     }
 
     /// Bring the agent's work back whenever it is asked for, and by itself
-    /// every [`RETURN_EVERY`] while the agent does something, until the
-    /// session ends.
+    /// every [`RETURN_EVERY`] while the agent is awake, until the session
+    /// ends. Qodo, PR #2732: the link's activity does not decide it, since a
+    /// program the agent started can change its files without the link
+    /// seeing anything; a return that finds nothing new costs the host a few
+    /// git commands and sends no bundle.
     pub(super) async fn return_work(self: Arc<Self>) {
         let Some(work) = self.work.clone() else {
             return;
@@ -820,14 +835,13 @@ impl Core {
             if closed {
                 return;
             }
-            let pause = if failed { RETRY_AFTER } else { RETURN_EVERY };
+            let pause = if failed { RETRY_AFTER } else { work.every };
             tokio::select! {
                 () = work.asked.notified() => {}
                 () = tokio::time::sleep(pause) => {
                     let due = work.lock().started
                         && self.link_state() == LinkState::Connected
-                        && !self.preparing()
-                        && !work.all_kept(self.activity_mark());
+                        && !self.preparing();
                     if !due {
                         continue;
                     }
@@ -862,6 +876,7 @@ impl Core {
             let inner = work.lock();
             (inner.pane.clone(), inner.prefix.clone())
         };
+        let first = had.is_none();
         let seed = work.plan.spec.commit.clone();
         // Review R24-3, audit A24-4: what the return needs before it asks,
         // and the answer, have a time of their own; git's time to read it in
@@ -869,6 +884,7 @@ impl Core {
         let (receive_limit, import_limit) = work.limits;
         let receiving = work.bound(receive_limit);
         let until = receiving.until;
+        let pane_for_keep = pane.clone();
         let (prefix, mut have, scratch) =
             off_the_executor(move || saved_work::prepare(&repo, &pane, had, &receiving)).await?;
         have.push(seed);
@@ -889,7 +905,7 @@ impl Core {
             return Err(why);
         }
         let repo = work.plan.repo.clone();
-        let (keeping, at) = (returned.clone(), prefix.clone());
+        let keeping = returned.clone();
         // Audit A23-2 and A22-6: git stops with the pane, and reads back no
         // more than the limits.
         let limits = saved_work::Limits {
@@ -897,17 +913,29 @@ impl Core {
             objects: saved_work::MAX_OBJECTS,
             memory,
         };
-        let refs = off_the_executor(move || {
+        let saved = off_the_executor(move || {
             let bundle = keeping.bundle.map(|_| bundle.path());
+            // Qodo, PR #2732: a first save claims the place it chose, which
+            // another deck's agent in a pane of the same id may have chosen too.
+            let place = if first {
+                saved_work::Place::First {
+                    prefix: &prefix,
+                    pane: &pane_for_keep,
+                }
+            } else {
+                saved_work::Place::Own(&prefix)
+            };
             crate::substrate::work::within(&bound, || {
-                saved_work::keep_within(&repo, &at, &keeping, bundle, &have, limits)
+                saved_work::keep_at(&repo, place, &keeping, bundle, &have, limits)
             })
         })
         .await?;
         {
             let mut inner = work.lock();
-            inner.prefix = Some(prefix);
-            inner.refs = refs;
+            if saved.prefix.is_some() {
+                inner.prefix = saved.prefix;
+            }
+            inner.refs = saved.refs;
         }
         Ok(if returned.uncommitted_too_large {
             Kept::CommitsOnly(format!(

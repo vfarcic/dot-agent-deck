@@ -5428,6 +5428,18 @@ impl PlacementSource for crate::agent_link::remote_pty::RemoteLaunch {
     }
 }
 
+/// PRD #2662 M5b: an agent the registry holds on an agent host
+/// ([`AgentPtyRegistry::remote_agents`]).
+#[cfg(unix)]
+pub struct RemoteAgent {
+    pub id: String,
+    /// Its display name, else its id.
+    pub label: String,
+    pub pane_id: Option<String>,
+    pub cwd: Option<String>,
+    pub launch: Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+}
+
 /// Snapshot of one daemon-side agent that the M2.x rehydration path needs.
 /// Carries the registry id plus the spawn-time `DOT_AGENT_DECK_PANE_ID`
 /// captured in [`RunningAgent::pane_id_env`], so the TUI can rebuild its
@@ -13250,6 +13262,19 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// TEST: give agent `agent_id` the placement `placement`, as a spawn on
+    /// an agent host would have.
+    #[cfg(test)]
+    pub(crate) fn set_placement_for_test(
+        &self,
+        agent_id: &str,
+        placement: Arc<dyn PlacementSource>,
+    ) {
+        if let Some(agent) = self.inner.lock().agents.get_mut(agent_id) {
+            agent.placement = Some(placement);
+        }
+    }
+
     /// TEST: the agent ids of the spawns the registry holds a reservation
     /// for (forked or forking, not yet published).
     #[cfg(test)]
@@ -20864,6 +20889,31 @@ impl AgentPtyRegistry {
         }
         #[cfg(not(unix))]
         let _ = id;
+    }
+
+    /// PRD #2662 M5b (Qodo, PR #2732): every agent the registry holds on an
+    /// agent host, with its child running or not. One that exited by itself
+    /// still holds its sandbox until its pane is closed, so the work its
+    /// last save did not bring back is still there to ask for.
+    #[cfg(unix)]
+    pub fn remote_agents(&self) -> Vec<RemoteAgent> {
+        let inner = self.inner.lock();
+        let mut agents: Vec<RemoteAgent> = inner
+            .agents
+            .iter()
+            .filter_map(|(id, agent)| {
+                let launch = agent.placement.clone()?.remote_launch()?;
+                Some(RemoteAgent {
+                    id: id.clone(),
+                    label: agent.display_name.clone().unwrap_or_else(|| id.clone()),
+                    pane_id: agent.pane_id_env.clone(),
+                    cwd: agent.cwd.clone(),
+                    launch,
+                })
+            })
+            .collect();
+        agents.sort_by_key(|a| a.id.parse::<u64>().unwrap_or(0));
+        agents
     }
 
     /// PRD #2662 M4: the agent host agent `id` runs on, if it runs on one.

@@ -309,7 +309,7 @@ pub fn plan(dir: &Path, max_bundle: u64, allow: &[String]) -> Result<Seed, Strin
             return Ok(Seed::Empty(NoCheckout::NoCommit));
         };
         let branch = branch(dir)?;
-        let remote = chosen_remote(dir, branch.as_deref())?;
+        let remote = chosen_remote(dir, branch.as_deref(), allow)?;
         let (url, basis) = match &remote {
             Some((name, ActorRemote::Https { url, host })) => {
                 if !allow.is_empty() && !super::egress::allowed_by(allow, host) {
@@ -376,10 +376,14 @@ fn branch(dir: &Path) -> Result<Option<String>, String> {
 
 /// The remote a checkout is cloned from, with its name: the one the branch
 /// follows, else `origin`, else the first one, whichever the gateway can
-/// reach; the first choice when it can reach none.
+/// reach and the agent's network `allow`s (empty where nothing restricts
+/// it). When the network allows none the gateway can reach, the first of
+/// those, which [`plan`] refuses naming its host; the first choice when the
+/// gateway can reach none.
 fn chosen_remote(
     dir: &Path,
     branch: Option<&str>,
+    allow: &[String],
 ) -> Result<Option<(String, ActorRemote)>, String> {
     let all = read(dir, &["remote"])?.unwrap_or_default();
     let mut names: Vec<String> = Vec::new();
@@ -392,19 +396,28 @@ fn chosen_remote(
     names.push("origin".into());
     names.extend(all.lines().map(str::to_string));
     names.retain(|name| all.lines().any(|known| known == name));
-    let mut first = None;
+    let (mut first, mut refused) = (None, None);
     for name in names {
         let Some(url) = read(dir, &["remote", "get-url", "--", &name])? else {
             continue;
         };
         let url = url.lines().next().unwrap_or_default().to_string();
         let remote = remote_for_actor(&url);
-        if matches!(remote, ActorRemote::Https { .. }) {
-            return Ok(Some((name, remote)));
+        match &remote {
+            ActorRemote::Https { host, .. }
+                if allow.is_empty() || super::egress::allowed_by(allow, host) =>
+            {
+                return Ok(Some((name, remote)));
+            }
+            ActorRemote::Https { .. } => {
+                refused.get_or_insert((name, remote));
+            }
+            _ => {
+                first.get_or_insert((name, remote));
+            }
         }
-        first.get_or_insert((name, remote));
     }
-    Ok(first)
+    Ok(refused.or(first))
 }
 
 /// The commits of `HEAD` that remote `basis` does not have (all of them
@@ -1623,6 +1636,41 @@ mod tests {
         );
         assert!(plan(&dir, DEFAULT_MAX_BUNDLE, &["*.example.com".to_string()]).is_ok());
         assert!(plan(&dir, DEFAULT_MAX_BUNDLE, &[]).is_ok());
+    }
+
+    /// Scenario: The branch follows a remote on a host the agent's network does not allow, and a later remote, a mirror, is on one it does. The checkout is cloned from the mirror, and only the commits the mirror lacks are bundled; where the network allows the branch's own remote, that one is still chosen.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_a_remote_the_network_allows_is_chosen_over_one_it_refuses() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (dir, pushed) = repo(&root, "clone");
+        with_remote(&dir, &root, "git@git.example.com:o/r.git", &pushed);
+        git(
+            &dir,
+            &root,
+            &["remote", "add", "mirror", "https://github.com/o/r.git"],
+        );
+        git(
+            &dir,
+            &root,
+            &["update-ref", "refs/remotes/mirror/main", &pushed],
+        );
+        git(&dir, &root, &["config", "branch.main.remote", "origin"]);
+        let local = commit(&dir, &root, "two.txt", "two");
+
+        let mut plan = checkout(&dir, &["github.com"]);
+        assert_eq!(plan.spec.url.as_deref(), Some("https://github.com/o/r.git"));
+        let head = header(&mut plan);
+        let basis = format!("-{pushed} ");
+        assert!(head.iter().any(|l| l.starts_with(&basis)), "{head:?}");
+        assert!(head.contains(&format!("{local} HEAD")), "{head:?}");
+
+        let plan = checkout(&dir, &["git.example.com", "github.com"]);
+        assert_eq!(
+            plan.spec.url.as_deref(),
+            Some("https://git.example.com/o/r.git")
+        );
     }
 
     /// Scenario: The directory chosen is a folder inside a repository, a linked worktree of it, or on a detached HEAD: the plan names the folder to start in, the commit that worktree is at, and no branch. A folder that is not a repository, and a repository with no commit, give no checkout.
