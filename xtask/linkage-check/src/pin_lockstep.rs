@@ -304,7 +304,25 @@ fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateMana
 /// `0.9.151` as the range `^0.9.151` (issue #2566), which leaves the extracted
 /// sites and the group unchanged while the two halves no longer mean the same
 /// version, so neither the site comparisons nor the grouping replay sees it.
+///
+/// A `(?<versioning>…)` capture in a matchString would set the versioning per
+/// match just as an override does, so it is refused too. The other route, a
+/// packageRule setting `versioning`, is checked by
+/// `renovate_automerge_lanes::each_toolchain_moves_in_one_pr`, which replays
+/// the rules for both halves of each pin.
 fn reads_versions_as_devbox_does(manager: &serde_json::Value) -> Result<(), String> {
+    let captures_versioning = manager["matchStrings"].as_array().is_some_and(|ss| {
+        ss.iter()
+            .any(|s| s.as_str().is_some_and(|s| s.contains("(?<versioning>")))
+    });
+    if captures_versioning {
+        return Err(
+            "captures `versioning` in a matchString, so a match can choose a \
+                    versioning other than the devbox one devbox.json's half is read with \
+                    (issues #2566, #2800)"
+                .to_string(),
+        );
+    }
     match manager.get("versioningTemplate") {
         None => Ok(()),
         Some(v) if v == "devbox" => Ok(()),
@@ -317,8 +335,9 @@ fn reads_versions_as_devbox_does(manager: &serde_json::Value) -> Result<(), Stri
 }
 
 /// Scenario: A devbox-datasource manager that inherits or names `devbox`
-/// versioning passes, and one overridden to `cargo` or `semver` is refused,
-/// so a versioning regression cannot hide behind unchanged sites.
+/// versioning passes, and one overridden to `cargo` or `semver`, or capturing
+/// `versioning` from the file, is refused, so a versioning regression cannot
+/// hide behind unchanged sites.
 #[test]
 fn a_devbox_manager_with_another_versioning_is_refused() {
     let with = |v: serde_json::Value| -> serde_json::Value {
@@ -333,6 +352,11 @@ fn a_devbox_manager_with_another_versioning_is_refused() {
     assert!(reads_versions_as_devbox_does(&with("devbox".into())).is_ok());
     assert!(reads_versions_as_devbox_does(&with("cargo".into())).is_err());
     assert!(reads_versions_as_devbox_does(&with("semver".into())).is_err());
+    let mut capturing = with(serde_json::Value::Null);
+    capturing["matchStrings"] = serde_json::json!([
+        "tool:\\s*cargo-nextest@(?<currentValue>\\d+\\.\\d+\\.\\d+)(?<versioning>\\S*)"
+    ]);
+    assert!(reads_versions_as_devbox_does(&capturing).is_err());
 }
 
 /// What `managers` extract under `root`, as `<file>:<line> <version>` — the

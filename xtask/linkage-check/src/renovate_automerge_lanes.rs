@@ -445,14 +445,24 @@ fn split_toolchains(config: &Value) -> Vec<String> {
     let mut split = Vec::new();
     for update_type in ["patch", "minor"] {
         for (name, halves) in toolchain_halves(update_type) {
-            let groups: Vec<Option<Value>> = halves
-                .iter()
-                .map(|half| merged(config, half).get("groupName").cloned())
-                .collect();
-            let one_group = groups[0].as_ref().is_some_and(Value::is_string)
-                && groups.iter().all(|g| g == &groups[0]);
+            let settings: Vec<Map<String, Value>> =
+                halves.iter().map(|half| merged(config, half)).collect();
+            let groups: Vec<Option<&Value>> = settings.iter().map(|s| s.get("groupName")).collect();
+            let one_group =
+                groups[0].is_some_and(Value::is_string) && groups.iter().all(|g| g == &groups[0]);
             if !one_group {
                 split.push(format!("{name} ({update_type}): {groups:?}"));
+            }
+            // Every half is read from the devbox datasource with its `devbox`
+            // versioning; a rule setting another `versioning` on one half
+            // would leave the group intact while the halves meant different
+            // versions (`cargo` reads a bare X.Y.Z as `^X.Y.Z`, issue #2566).
+            let versionings: Vec<Option<&Value>> =
+                settings.iter().map(|s| s.get("versioning")).collect();
+            if versionings.iter().any(|v| v.is_some_and(|v| v != "devbox")) {
+                split.push(format!(
+                    "{name} ({update_type}): versioning {versionings:?}"
+                ));
             }
         }
     }
@@ -461,9 +471,10 @@ fn split_toolchains(config: &Value) -> Vec<String> {
 
 /// Scenario: Replaying the real renovate.json's packageRules, every half of
 /// each toolchain pin duplicated between devbox.json and the workflows (pnpm,
-/// the Rust toolchain, cargo-nextest) resolves to one named group, so one PR
-/// moves them all and the lockstep check passes it; without the
-/// cargo-nextest group rule, nextest's two halves would come apart again.
+/// the Rust toolchain, cargo-nextest) resolves to one named group and to no
+/// versioning but devbox's, so one PR moves them all and the lockstep check
+/// passes it; without the cargo-nextest group rule, or with a rule giving one
+/// half `cargo` versioning, the test fails.
 #[test]
 fn each_toolchain_moves_in_one_pr() {
     let config = real_config();
@@ -491,6 +502,23 @@ fn each_toolchain_moves_in_one_pr() {
             .any(|line| line.starts_with("cargo-nextest")),
         "removing the cargo-nextest group rule must split nextest's halves, or this \
          test does not guard it"
+    );
+
+    let mut cargo_versioning = real_config();
+    cargo_versioning["packageRules"]
+        .as_array_mut()
+        .expect("packageRules")
+        .push(serde_json::json!({
+            "matchManagers": ["custom.regex"],
+            "matchDepNames": ["cargo-nextest"],
+            "versioning": "cargo"
+        }));
+    assert!(
+        split_toolchains(&cargo_versioning)
+            .iter()
+            .any(|line| line.starts_with("cargo-nextest") && line.contains("versioning")),
+        "a rule giving the workflow cargo-nextest half `cargo` versioning must fail this \
+         test, or a versioning regression hides behind an intact group"
     );
 }
 
