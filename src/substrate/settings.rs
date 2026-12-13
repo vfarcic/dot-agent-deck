@@ -133,7 +133,7 @@ pub fn describe(key: &str) -> &'static str {
             "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
         }
         "checkout.import_memory" => {
-            "The most memory git may use on the deck's machine to read an agent's work back into your repository (2Gi), or 0 for no limit. A save that needs more is refused. Applies when the daemon runs on Linux; on macOS and Windows no limit is set."
+            "The most memory each git process may use on the deck's machine to read an agent's work back into your repository (2Gi), or 0 for no limit. A save that needs more is refused. Applies when the daemon runs on Linux; on macOS and Windows no limit is set."
         }
         _ => "",
     }

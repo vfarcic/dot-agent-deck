@@ -29,7 +29,7 @@ The commits sent with a start, and the work that comes back in one save, can eac
 dot-agent-deck substrate set checkout.max_bundle 512Mi
 ```
 
-Reading a save back into your repository may use up to 2 GiB of memory on the deck's machine. A save that needs more is refused, and the card says it needs more memory than `checkout.import_memory` allows. Raise that setting in either client's Substrate settings or with the CLI, or set it to `0` for no limit:
+By default, each git process that reads a save back into your repository may use up to 2 GiB of memory on the deck's machine. A save that needs more is refused, and the card says it needs more memory than `checkout.import_memory` allows. Raise that setting in either client's Substrate settings or with the CLI, or set it to `0` for no limit:
 
 ```bash
 dot-agent-deck substrate set checkout.import_memory 4Gi
