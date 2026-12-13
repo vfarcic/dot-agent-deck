@@ -1,6 +1,8 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DesktopSnapshotDto, ObservedDeckDto } from "../lib/bridge";
+import { ALL_ENDPOINT_SELECTION, DEFAULT_DESKTOP_SETTINGS, type DesktopSnapshotDto, type ObservedDeckDto } from "../lib/bridge";
+import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
+import { DECK_ORDER_MAX } from "../lib/deckOrder";
 import { DEFAULT_DESKTOP_FEATURES, type DeckFleet, type DeckRuntimeState } from "../types";
 
 /*
@@ -363,5 +365,31 @@ describe("moving a deck on the dashboard (issue #2801)", () => {
     // The top deck is removed: the rest keep their order.
     view.rerender(<AgentOverview runtime={runtime([deck(BETA), deck(LOCAL)])} onNavigate={vi.fn()} />);
     expect(shownOrder()).toEqual([LOCAL, BETA]);
+  });
+
+  /** Scenario: The saved order is full of daemons removed long ago, with the two configured remote daemons oldest in it. The user switches the Daemon selector to All daemons, and for a moment the Dashboard still shows the one daemon it showed before; then every daemon arrives. The two remote daemons keep their places at the top and this machine goes last, rather than a remote daemon being forgotten in that moment and sent to the bottom. */
+  it("desktop/deck-order/007: switching to All daemons forgets no configured deck before the fleet arrives", () => {
+    const removed = Array.from({ length: DECK_ORDER_MAX }, (_, at) => `deck-removed-${at}`);
+    window.localStorage.setItem(DECK_ORDER_STORAGE_KEY, JSON.stringify({ decks: [BETA, ALPHA, ...removed] }));
+    const settings: DesktopSettingsState = {
+      settings: {
+        ...structuredClone(DEFAULT_DESKTOP_SETTINGS),
+        endpoints: {
+          selection: ALL_ENDPOINT_SELECTION,
+          remote: [{ id: "alpha", host: "alpha", port: 22 }, { id: "beta", host: "beta", port: 22 }],
+        },
+      },
+      loaded: true,
+      chosen: true,
+      save: () => undefined,
+    };
+    const view = render(<AgentOverview runtime={runtime([deck(ALPHA)])} settings={settings} onNavigate={vi.fn()} />);
+    expect(JSON.parse(window.localStorage.getItem(DECK_ORDER_STORAGE_KEY) ?? "{}").decks.slice(0, 2)).toEqual([BETA, ALPHA]);
+    view.rerender(<AgentOverview runtime={runtime([deck(LOCAL), deck(ALPHA), deck(BETA)])} settings={settings} onNavigate={vi.fn()} />);
+    expect(shownOrder()).toEqual([BETA, ALPHA, LOCAL]);
+    const saved: string[] = JSON.parse(window.localStorage.getItem(DECK_ORDER_STORAGE_KEY) ?? "{}").decks;
+    expect(saved).toHaveLength(DECK_ORDER_MAX);
+    expect(saved.slice(0, 2)).toEqual([BETA, ALPHA]);
+    expect(saved.at(-1)).toBe(LOCAL);
   });
 });

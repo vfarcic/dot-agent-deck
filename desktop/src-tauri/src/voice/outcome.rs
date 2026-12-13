@@ -2220,7 +2220,7 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
         // the model supplied it for a bare "move up" or picked another than
         // the one said, is asked about rather than moved.
         if MOVE_DECK_ROWS.contains(&row.id.as_str())
-            && !said_beyond_the_ask(spoken, transcript.text(), row, decks)
+            && !deck_said_beyond_the_ask(spoken, transcript.text(), row, decks)
         {
             return VoiceOutcome::ParamMissing {
                 sentence: heard(&transcript, missing_phrase_for(spec.kind, row)),
@@ -3033,6 +3033,32 @@ fn said_beyond_the_ask(
     let rest = beyond_the_ask(transcript, row).join(" ");
     said(spoken, &rest)
         || (decks.iter().any(|deck| deck.label == spoken) && mentioned(spoken, &rest, decks))
+}
+
+/// Issue #2801 (Qodo on PR #2808) — [`said_beyond_the_ask`], or the daemon
+/// `spoken` resolves to was named by ANOTHER name it answers to
+/// ([`deck_spoken_names`]: its host, its host's first label, its address,
+/// "local"). A daemon shown as "CI Runner" on host `build-box` is named by
+/// "move build box up" although the model returns "CI Runner", whose words
+/// the user never said; a daemon other than the one said still is not.
+fn deck_said_beyond_the_ask(
+    spoken: &str,
+    transcript: &str,
+    row: &CommandRow,
+    decks: &[VoiceDeck],
+) -> bool {
+    if said_beyond_the_ask(spoken, transcript, row, decks) {
+        return true;
+    }
+    let DeckRefMatch::One { id, .. } = resolve_deck_ref(spoken, decks) else {
+        return false;
+    };
+    let rest = beyond_the_ask(transcript, row).join(" ");
+    decks
+        .iter()
+        .filter(|deck| deck.id == id)
+        .flat_map(deck_spoken_names)
+        .any(|name| said(&name, &rest))
 }
 
 /// Whether a model's agent value for `row` holds a word that could name an
@@ -11291,8 +11317,47 @@ mod tests {
         );
     }
 
-    /// Scenario (issue #2801): "move up", with no daemon named, moves nothing
-    /// and asks which daemon: there is no one daemon a bare move means.
+    /// Scenario (issue #2801): a daemon shown under its own name is moved
+    /// when the user says its host instead, as switching to it already works.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_by_its_host_when_shown_by_a_name() {
+        // Qodo on PR #2808: a daemon shown as "CI Runner" whose host is
+        // build-box is named by "move build box up", although the model
+        // returns its shown name, which shares no word with what was said.
+        let named = vec![
+            deck("deck-local", "Local deck", true),
+            VoiceDeck {
+                address: Some("deploy@build-box.example.com:2222".to_string()),
+                ..deck("deck-build", "CI Runner", false)
+            },
+        ];
+        let said = "move build box up";
+        let resolver = StubResolver::new().answering(
+            said,
+            IntentAnswer::new("move_deck_up").with_param("deck", "CI Runner"),
+        );
+        let outcome = handle_utterance(
+            &resolver,
+            table(),
+            Screen::Overview,
+            &fleet(),
+            &named,
+            None,
+            None,
+            Transcript::new(said),
+        )
+        .await
+        .outcome;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, params, .. }
+                if action == "move_deck_up" && params.iter().any(|param| param.value == "deck-build")),
+            "{outcome:?}"
+        );
+    }
+
+    /// Scenario (issue #2801): "move up", with no daemon named, or with a
+    /// daemon only the voice model supplied, moves nothing and asks which
+    /// daemon: there is no one daemon a bare move means.
     #[tokio::test]
     async fn voice_outcome_move_deck_without_a_daemon_asks_which() {
         // No daemon at all, a daemon only the model supplied for a bare "move

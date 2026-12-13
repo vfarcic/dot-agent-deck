@@ -1378,9 +1378,16 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const deckOrder = useDeckOrder();
   const arrangedFleet = useMemo(() => arrangeDecks(fleet, (deck) => deck.connection.deckId, deckOrder), [deckOrder, fleet]);
   /* Every configured deck is on the Dashboard: All daemons, or no remote deck
-     to hide. Only then may the saved order let go of decks it does not show. */
+     to hide, AND the fleet already holds a deck for each (this machine plus
+     every remote row) — the selection is saved before the fleet for it
+     arrives, and a one-daemon fleet still showing then must not count as
+     everything (Qodo on PR #2808). Only then may the saved order let go of
+     decks it does not show. */
   const endpointSection = settings?.settings.endpoints;
-  const everyDeckShown = endpointSection !== undefined && (parseSelection(endpointSection.selection).kind === "all" || !endpointSection.remote?.length);
+  const remoteRows = endpointSection?.remote?.length ?? 0;
+  const everyDeckShown = endpointSection !== undefined
+    && (parseSelection(endpointSection.selection).kind === "all" || remoteRows === 0)
+    && arrangedFleet.length >= remoteRows + 1;
   useEffect(() => {
     const order = currentDeckOrder();
     const recorded = withNewDecks(order, arrangedFleet.map((deck) => deck.connection.deckId), everyDeckShown);
