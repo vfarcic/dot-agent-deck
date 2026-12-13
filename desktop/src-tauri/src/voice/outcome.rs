@@ -3054,11 +3054,17 @@ fn deck_said_beyond_the_ask(
         return false;
     };
     let rest = beyond_the_ask(transcript, row).join(" ");
+    // A name heard counts only when it names this daemon and no other: two
+    // hosts that both answer to "build" leave "move build up" a question,
+    // whichever of them the model picked (Qodo on PR #2808).
     decks
         .iter()
         .filter(|deck| deck.id == id)
         .flat_map(deck_spoken_names)
-        .any(|name| said(&name, &rest))
+        .any(|name| {
+            said(&name, &rest)
+                && matches!(resolve_deck_ref(&name, decks), DeckRefMatch::One { id: named, .. } if named == id)
+        })
 }
 
 /// Whether a model's agent value for `row` holds a word that could name an
@@ -11353,6 +11359,65 @@ mod tests {
                 if action == "move_deck_up" && params.iter().any(|param| param.value == "deck-build")),
             "{outcome:?}"
         );
+    }
+
+    /// Scenario (issue #2801): a name the user said that two daemons answer
+    /// to asks which, whichever the model picked; and a bare "move up" names
+    /// no daemon whose host is "move", while "move the move daemon up" does.
+    #[tokio::test]
+    async fn voice_outcome_move_deck_by_a_shared_or_command_word_name() {
+        let shared = vec![
+            deck("deck-local", "Local deck", true),
+            VoiceDeck {
+                address: Some("ci@build.east.example".to_string()),
+                ..deck("deck-east", "East builder", false)
+            },
+            VoiceDeck {
+                address: Some("ci@build.west.example".to_string()),
+                ..deck("deck-west", "West builder", false)
+            },
+            VoiceDeck {
+                address: Some("ci@move".to_string()),
+                ..deck("deck-move", "CI Runner", false)
+            },
+        ];
+        for (said, row, model, dispatches) in [
+            ("move build up", "move_deck_up", "East builder", None),
+            ("move up", "move_deck_up", "CI Runner", None),
+            ("move down", "move_deck_down", "CI Runner", None),
+            (
+                "move the move daemon up",
+                "move_deck_up",
+                "CI Runner",
+                Some("deck-move"),
+            ),
+        ] {
+            let resolver = StubResolver::new()
+                .answering(said, IntentAnswer::new(row).with_param("deck", model));
+            let outcome = handle_utterance(
+                &resolver,
+                table(),
+                Screen::Overview,
+                &fleet(),
+                &shared,
+                None,
+                None,
+                Transcript::new(said),
+            )
+            .await
+            .outcome;
+            match dispatches {
+                Some(want) => assert!(
+                    matches!(&outcome, VoiceOutcome::Dispatch { params, .. }
+                        if params.iter().any(|param| param.value == want)),
+                    "{said}: {outcome:?}"
+                ),
+                None => assert!(
+                    matches!(&outcome, VoiceOutcome::ParamMissing { action, .. } if action == row),
+                    "{said}: {outcome:?}"
+                ),
+            }
+        }
     }
 
     /// Scenario (issue #2801): "move up", with no daemon named, or with a

@@ -744,9 +744,8 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 7] = [
     // Issue #2801 — the order of the daemons' sections on the Dashboard, as
     // the user arranged it: a view choice for this display, like the column
     // choice above. It holds the decks' opaque `deck-…` tokens and nothing
-    // else — no credential, no address, no project content — capped at 200,
-    // past which it keeps every deck on screen and trims only while every
-    // configured deck is shown.
+    // else — no credential, no address, no project content — one per distinct deck
+    // address ever shown, uncapped (`desktop/src/lib/deckOrder.ts` says why).
     (
         "DECK_ORDER_STORAGE_KEY",
         "dot-agent-deck.desktop.deck-order.v1",

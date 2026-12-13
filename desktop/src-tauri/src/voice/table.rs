@@ -3646,6 +3646,8 @@ mod tests {
             vec![
                 "open_agent",
                 "show_host_metrics",
+                "move_deck_up",
+                "move_deck_down",
                 "show_interrupted_work",
                 "switch_deck",
                 "open_pr",

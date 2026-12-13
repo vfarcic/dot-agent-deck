@@ -719,7 +719,9 @@ action_words = ["host", "resource", "usage", "disk", "machine", "memory", "cpu",
 #
 # `screens = ["overview"]` and `requires = ["new_agent_dialog_closed"]` for
 # `show_host_metrics`' reason: the sections are on the agent dashboard only,
-# and the New agent dialog is modal over them.
+# and the New agent dialog is modal over them. `action_words` are set aside
+# before the daemon is looked for in what was said, so "move up" names no
+# daemon whose host is called "move" (Qodo on PR #2808).
 [[commands]]
 id          = "move_deck_up"
 description = """Move one daemon's section UP the agent dashboard by one place, above the daemon
@@ -731,6 +733,7 @@ the daemon the user named, exactly as listed in `decks`. It only changes where t
 connects and closes nothing. Moving it DOWN is `move_deck_down`; changing which daemon the app
 shows is `switch_deck`; scrolling the dashboard is `scroll_up`."""
 invoke      = "moveDeckUp"
+action_words = ["move", "up", "higher", "raise"]
 screens     = ["overview"]
 requires    = ["new_agent_dialog_closed"]
 unavailable_hint = "daemons are moved on the agent dashboard, once the agent's pane and the New agent dialog are closed"
@@ -753,6 +756,7 @@ the daemon the user named, exactly as listed in `decks`. It only changes where t
 connects and closes nothing. Moving it UP is `move_deck_up`; changing which daemon the app
 shows is `switch_deck`; scrolling the dashboard is `scroll_down`."""
 invoke      = "moveDeckDown"
+action_words = ["move", "down", "lower"]
 screens     = ["overview"]
 requires    = ["new_agent_dialog_closed"]
 unavailable_hint = "daemons are moved on the agent dashboard, once the agent's pane and the New agent dialog are closed"

@@ -20037,7 +20037,7 @@ The order of the daemons' sections on the desktop Dashboard. Desktop-only: the T
 ##### desktop/deck-order/007 — A new deck goes last, and a reconnect or a removal moves no other deck.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
 - **Agent:** none; synthetic fleet.
-- **Asserts:** with two decks arranged, a third deck listed FIRST by the fleet appears last; a deck going disconnected and back moves nothing; removing the top deck leaves the others in their order; with a saved order over the cap, switching to All daemons while the one-daemon fleet is still shown forgets no configured deck, and once every deck arrives the configured ones keep their places and the oldest removed ids go.
+- **Asserts:** with two decks arranged, a third deck listed FIRST by the fleet appears last; a deck going disconnected and back moves nothing; removing the top deck leaves the others in their order.
 - **Does not assert:** Settings' own add and remove flows.
 - **Platform coverage:** jsdom on Node.
 
