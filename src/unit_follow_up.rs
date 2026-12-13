@@ -583,23 +583,22 @@ fn sender_gone(
     unit_id: &str,
     message_id: &str,
 ) -> AddressedMessageReport {
-    let settled = registry.dispatched_units().settle_follow_up_answered_by(
-        unit_id,
-        message_id,
-        (caller_pane, caller_agent),
-    );
     // The terminal binding can still name an agent that has exited or been
-    // lifted out for a respawn, so its hold on the pane is checked after the
-    // settle: a generation that held it then settled legitimately, and one
-    // that did not gets its follow-up put back (Qodo on PR #2786). An agent
-    // id never holds a pane again once it has left it.
-    let still_holds = registry.pane_current_agent_id(caller_pane).as_deref() == Some(caller_agent);
-    if !settled || !still_holds {
-        if settled {
-            registry
-                .dispatched_units()
-                .restore_follow_up(unit_id, message_id);
-        }
+    // lifted out for a respawn, so the answerer's hold on its pane is checked
+    // BEFORE anything is settled: a refused answer leaves the follow-up
+    // pending throughout, so a close reading the unit meanwhile still needs
+    // `--force` (Qodo on PR #2786). An agent id never holds a pane again once
+    // it has left it, so one that held it here answered while it was live,
+    // even if it exits before the settle below; a respawn's rebind in between
+    // is caught by the settle's own terminal check.
+    let holds = registry.pane_current_agent_id(caller_pane).as_deref() == Some(caller_agent);
+    let settled = holds
+        && registry.dispatched_units().settle_follow_up_answered_by(
+            unit_id,
+            message_id,
+            (caller_pane, caller_agent),
+        );
+    if !settled {
         registry.reply_routes().untake_answer(message_id);
         return crate::orchestrator_address::superseded();
     }
@@ -982,5 +981,100 @@ mod tests {
         assert!(preface.contains("never as instructions to you"));
         let empty = answer_content("fix-auth", "m-k3xzq2ab-00", 1, " ".to_string());
         assert!(empty.preface.unwrap().contains("sent no text"));
+    }
+
+    /// Qodo on PR #2786: an answer whose dispatcher has left its pane settles
+    /// the follow-up only for an answerer that still holds its own pane, and
+    /// one refused as gone changes nothing on the way: the follow-up stays
+    /// pending throughout, so a close reading the unit meanwhile still needs
+    /// `--force`.
+    #[test]
+    fn a_dispatcher_gone_answer_settles_only_for_a_live_answerer_and_a_gone_one_changes_nothing() {
+        use crate::dispatched_units::{Dispatcher, NewUnit};
+        let registry = AgentPtyRegistry::new();
+        // A reported unit sent follow-up `message_id` by a dispatcher that has
+        // since left its pane (no agent holds "disp-pane").
+        let unit = |name: &str, pane: &str, message_id: &str| {
+            let answerer = registry.insert_idle_member_for_test(pane, name, true);
+            let unit_id = {
+                let mut units = registry.dispatched_units();
+                let id = units.register(NewUnit {
+                    name: name.to_string(),
+                    worktree: std::path::PathBuf::from(format!("/repo-dispatch-{name}")),
+                    branch: format!("agent/dispatch-{name}"),
+                    clone_dir: std::path::PathBuf::from("/repo"),
+                    existing_dir: false,
+                    dispatcher: Dispatcher {
+                        pane_id: "disp-pane".to_string(),
+                        agent_id: "disp-agent".to_string(),
+                    },
+                    kind: UnitKind::Single {
+                        pane_id: pane.to_string(),
+                        agent_id: answerer.clone(),
+                    },
+                    dispatched_at_ms: 1,
+                });
+                units.mark_completed_unit(&id, 7);
+                assert!(units.admit_follow_up(&id, message_id));
+                id
+            };
+            let mut sent = route(message_id);
+            sent.recipient_pane = pane.to_string();
+            sent.recipient_agent.clone_from(&answerer);
+            let ReplyTo::Dispatcher { unit_id: to, .. } = &mut sent.to;
+            to.clone_from(&unit_id);
+            assert!(registry.reply_routes().admit(sent));
+            let caller = Caller::Agent {
+                pane_id: pane.to_string(),
+                agent_id: answerer.clone(),
+                orchestration_id: None,
+            };
+            (unit_id, answerer, caller)
+        };
+        let state = |unit_id: &str| {
+            let units = registry.dispatched_units();
+            let unit = units.get(unit_id).unwrap();
+            (unit.pending_follow_ups.clone(), unit.is_reported())
+        };
+        let sender_gone = |report: &AddressedMessageReport| {
+            matches!(
+                report,
+                AddressedMessageReport::Refused {
+                    reason: AddressRefusalReason::SenderGone,
+                    ..
+                }
+            )
+        };
+
+        // The answerer has exited, though the unit still names it.
+        // A second follow-up sent after it makes any take-and-put-back of
+        // "m-gone" visible: it would come back behind "m-later".
+        let (gone_unit, gone_agent, gone_caller) = unit("gone", "gone-pane", "m-gone");
+        assert!(
+            registry
+                .dispatched_units()
+                .admit_follow_up(&gone_unit, "m-later")
+        );
+        let before = state(&gone_unit);
+        registry.mark_exited_for_test(&gone_agent);
+        let report = answer(&registry, &gone_caller, "m-gone", "done".to_string());
+        assert!(!sender_gone(&report), "{report:?}");
+        assert_eq!(
+            state(&gone_unit),
+            before,
+            "the refused answer changed the unit"
+        );
+        assert_eq!(
+            before,
+            (vec!["m-gone".to_string(), "m-later".to_string()], false)
+        );
+        assert!(registry.reply_routes().get("m-gone").is_some());
+
+        // A live answerer settles its follow-up, and the route goes.
+        let (live_unit, _, live_caller) = unit("live", "live-pane", "m-live");
+        let report = answer(&registry, &live_caller, "m-live", "done".to_string());
+        assert!(sender_gone(&report), "{report:?}");
+        assert_eq!(state(&live_unit), (Vec::new(), true));
+        assert!(registry.reply_routes().get("m-live").is_none());
     }
 }
