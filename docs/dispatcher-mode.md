@@ -174,10 +174,11 @@ A follow-up takes up to five answers, so the unit can correct itself. Until the 
 |---|---|---|
 | `refused: unit <name>: that unit was not dispatched by this agent` | Another pane dispatched it. | Follow up from that pane, or type into the unit's pane. |
 | `refused: unit <name>: no live unit has that name …` | No unit of that name, or the deck restarted. | Check the name; units a restart interrupted are in [Interrupted Work](interrupted-work.md). |
-| `refused: every agent of unit <name> has exited …`, `… is being closed`, or `that unit already ended` | The unit is gone. | Dispatch a new unit for the work. |
+| `refused: every agent of unit <name> has exited …`, `… is being closed or has ended`, or `that unit already ended` | The unit is gone, or a close of it has begun. | Dispatch a new unit for the work. |
+| `refused: the deck is holding 256 follow-ups no unit has answered yet …` | Your units have not answered that many follow-ups. | Wait for answers, or close units you no longer need. |
 | `refused: <n> live units you dispatched are named <name> …` | You dispatched two units with that name. | Close the one you no longer need. |
 | `refused: message m-… is not one this deck can route an answer for …` | `inbox reply` named a message that is not a follow-up, or the deck restarted since. | Report with `work-done --done` instead. |
-| `refused: the agent that sent this follow-up is no longer in its pane …` | The dispatcher closed or was replaced. | Report with `work-done --done` instead. |
+| `refused: the agent that sent this follow-up is no longer in its pane …` | The dispatcher closed or was replaced. The deck counts the follow-up as answered. | Report with `work-done --done` instead. |
 | `inbox send: the running daemon … is too old …` (exit 2) | The daemon predates follow-ups. | [Restart the daemon after upgrading](upgrading.md#after-upgrading). |
 
 ## Finish up

@@ -927,6 +927,10 @@ pub struct TargetFacts {
     /// `Some(completed)` when the target is (part of) a recorded dispatched
     /// unit; `None` for an ordinary pane or orchestration.
     pub unit_reported: Option<bool>,
+    /// PRD #1590: how many follow-ups the unit has not answered. A unit that
+    /// reported but has one pending is not reported, and its refusal names
+    /// the follow-up rather than a report it already sent.
+    pub unanswered_follow_ups: usize,
     /// The status of each targeted pane that has a session.
     pub statuses: Vec<SessionStatus>,
     /// The background work of the first targeted pane that has any (issue
@@ -964,10 +968,12 @@ fn background_counts(work: &BackgroundWork) -> String {
 pub fn default_refusals(facts: &TargetFacts) -> Vec<(RefusalReason, String)> {
     let mut out = Vec::new();
     if facts.unit_reported == Some(false) {
-        out.push((
-            RefusalReason::NotReported,
-            "had not reported `work-done --done`".to_string(),
-        ));
+        let detail = match facts.unanswered_follow_ups {
+            0 => "had not reported `work-done --done`".to_string(),
+            1 => "had not answered a follow-up sent to it (`inbox reply`)".to_string(),
+            n => format!("had not answered {n} follow-ups sent to it (`inbox reply`)"),
+        };
+        out.push((RefusalReason::NotReported, detail));
     }
     if let Some(status) = facts.statuses.iter().find(|s| is_busy(s)) {
         out.push((RefusalReason::Busy, format!("was {status:?}")));
@@ -1475,6 +1481,7 @@ mod tests {
             background: None,
             still_settling: false,
             strands_orchestration: false,
+            ..Default::default()
         };
         let by_name = default_refusals(&facts);
         let by_pane = default_refusals(&facts.clone());
@@ -1487,6 +1494,7 @@ mod tests {
             background: None,
             still_settling: false,
             strands_orchestration: true,
+            ..Default::default()
         };
         let reasons: Vec<_> = default_refusals(&facts).into_iter().map(|r| r.0).collect();
         assert_eq!(
@@ -1513,6 +1521,7 @@ mod tests {
             }),
             still_settling: false,
             strands_orchestration: false,
+            ..Default::default()
         };
         assert_eq!(
             default_refusals(&facts),

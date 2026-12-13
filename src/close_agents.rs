@@ -966,6 +966,7 @@ async fn facts(
     (
         TargetFacts {
             unit_reported: unit.map(DispatchedUnit::is_reported),
+            unanswered_follow_ups: unit.map_or(0, |u| u.pending_follow_ups.len()),
             statuses: statuses.iter().flatten().cloned().collect(),
             background,
             still_settling,

@@ -63,9 +63,10 @@ pub const ANSWER_SUBJECT: &str = "dispatch follow-up answered";
 /// The subject of a follow-up.
 pub const FOLLOW_UP_SUBJECT: &str = "a follow-up from the agent that dispatched you";
 
-/// The most reply routes the deck keeps; the oldest goes first. A route only
-/// has to outlive the time a unit takes to answer, and the daemon is
-/// memory-only about it anyway.
+/// The most reply routes the deck keeps. A route that has been answered goes
+/// first, oldest first; an unanswered one is never dropped to make room, so a
+/// follow-up past this many unanswered ones is refused instead. The daemon is
+/// memory-only about routes anyway.
 pub const MAX_REPLY_ROUTES: usize = 256;
 
 /// How many answers one follow-up takes. A unit may acknowledge, then answer,
@@ -100,11 +101,6 @@ pub struct ReplyRoute {
     pub to: ReplyTo,
     /// Answers taken so far.
     pub answers: u32,
-    /// Whether the message went in. A route is admitted before its post, so an
-    /// answer has somewhere to go the moment the recipient can read the
-    /// message; until then it takes no answer and is never evicted, and a
-    /// refused post removes it without having displaced anything.
-    pub committed: bool,
 }
 
 /// The routes answers take, newest last, at most [`MAX_REPLY_ROUTES`].
@@ -122,33 +118,36 @@ pub enum RouteRefusal {
 }
 
 impl ReplyRoutes {
-    /// Keep `route` provisionally, for a message about to be posted. It
-    /// displaces nothing: [`Self::commit`] makes room once the post went in.
-    /// A route with the same message id replaces the old one.
-    pub fn admit(&mut self, mut route: ReplyRoute) {
-        route.committed = false;
+    /// Keep `route`, for a message about to be posted: admitted before the
+    /// post, so an answer has somewhere to go the moment the recipient can
+    /// read the message, and removed again if the post is refused. Answered
+    /// routes past [`MAX_REPLY_ROUTES`] are dropped, oldest first; an
+    /// unanswered one never is, so with that many unanswered the route is
+    /// refused (`false`) and nothing is displaced. A route with the same
+    /// message id replaces the old one.
+    #[must_use]
+    pub fn admit(&mut self, route: ReplyRoute) -> bool {
         self.routes.retain(|r| r.message_id != route.message_id);
-        self.routes.push_back(route);
-    }
-
-    /// The post of `message_id` went in: its route takes answers from now on,
-    /// and the oldest committed routes past [`MAX_REPLY_ROUTES`] are dropped
-    /// and returned, so whatever they held open can be settled. Provisional
-    /// routes are neither dropped nor counted against the bound.
-    pub fn commit(&mut self, message_id: &str) -> Vec<ReplyRoute> {
-        if let Some(route) = self.routes.iter_mut().find(|r| r.message_id == message_id) {
-            route.committed = true;
+        if self.routes.iter().filter(|r| r.answers == 0).count() >= MAX_REPLY_ROUTES {
+            return false;
         }
-        let mut committed = self.routes.iter().filter(|r| r.committed).count();
-        let mut evicted = Vec::new();
-        while committed > MAX_REPLY_ROUTES {
-            let Some(at) = self.routes.iter().position(|r| r.committed) else {
+        self.routes.push_back(route);
+        while self.routes.len() > MAX_REPLY_ROUTES {
+            let Some(at) = self.routes.iter().position(|r| r.answers > 0) else {
                 break;
             };
-            evicted.extend(self.routes.remove(at));
-            committed -= 1;
+            self.routes.remove(at);
         }
-        evicted
+        true
+    }
+
+    /// Drop the routes of units `live` says have ended: nothing can answer
+    /// them, and nothing is held open on a unit that is gone.
+    pub fn retain_units(&mut self, live: impl Fn(&str) -> bool) {
+        self.routes.retain(|r| {
+            let ReplyTo::Dispatcher { unit_id, .. } = &r.to;
+            live(unit_id)
+        });
     }
 
     /// Forget the route of `message_id`, as a refused post does.
@@ -175,7 +174,7 @@ impl ReplyRoutes {
         let route = self
             .routes
             .iter_mut()
-            .find(|r| r.message_id == message_id && r.committed)
+            .find(|r| r.message_id == message_id)
             .ok_or(RouteRefusal::Unknown)?;
         if route.recipient_pane != pane_id || route.recipient_agent != agent_id {
             return Err(RouteRefusal::NotTheRecipient);
@@ -448,7 +447,15 @@ pub fn send_follow_up(
             ),
         );
     }
-    registry.reply_routes().admit(ReplyRoute {
+    let live_units: std::collections::HashSet<String> = registry
+        .dispatched_units()
+        .live()
+        .map(|u| u.id.clone())
+        .collect();
+    registry
+        .reply_routes()
+        .retain_units(|id| live_units.contains(id));
+    let admitted = registry.reply_routes().admit(ReplyRoute {
         message_id: message_id.to_string(),
         recipient_pane: target_pane.clone(),
         recipient_agent: target_agent.clone(),
@@ -459,8 +466,20 @@ pub fn send_follow_up(
             unit_name: unit.name.clone(),
         },
         answers: 0,
-        committed: false,
     });
+    if !admitted {
+        registry
+            .dispatched_units()
+            .settle_follow_up(&unit.id, message_id.as_str());
+        return refused(
+            AddressRefusalReason::InboxRefused,
+            format!(
+                "refused: the deck is holding {MAX_REPLY_ROUTES} follow-ups no unit has answered \
+                 yet, the most it keeps; nothing was sent. Wait for answers, or close units you \
+                 no longer need."
+            ),
+        );
+    }
     // Only this send's own entries are undone: another follow-up admitted
     // meanwhile keeps its own.
     let undo = || {
@@ -476,20 +495,16 @@ pub fn send_follow_up(
         &target_agent,
         content,
     ) {
-        Ok(id) => {
-            let evicted = registry.reply_routes().commit(message_id.as_str());
-            settle_evicted(registry, evicted);
-            AddressedMessageReport::Sent {
-                id,
-                pane_id: target_pane,
-                orchestration: match &unit.kind {
-                    UnitKind::Orchestration { name, .. } => Some(name.clone()),
-                    UnitKind::Single { .. } => None,
-                },
-                title: unit.name.clone(),
-                folder: unit.worktree.to_string_lossy().into_owned(),
-            }
-        }
+        Ok(id) => AddressedMessageReport::Sent {
+            id,
+            pane_id: target_pane,
+            orchestration: match &unit.kind {
+                UnitKind::Orchestration { name, .. } => Some(name.clone()),
+                UnitKind::Single { .. } => None,
+            },
+            title: unit.name.clone(),
+            folder: unit.worktree.to_string_lossy().into_owned(),
+        },
         Err(PostRefusal::CallerSuperseded) => {
             undo();
             crate::orchestrator_address::superseded()
@@ -501,19 +516,6 @@ pub fn send_follow_up(
                 format!("refused: the deck's inbox did not take the follow-up: {error}"),
             )
         }
-    }
-}
-
-/// Routes dropped to keep the store bounded can never be answered, so the
-/// follow-ups they held open are settled rather than left pending for good.
-fn settle_evicted(registry: &AgentPtyRegistry, evicted: Vec<ReplyRoute>) {
-    if evicted.is_empty() {
-        return;
-    }
-    let mut units = registry.dispatched_units();
-    for route in evicted {
-        let ReplyTo::Dispatcher { unit_id, .. } = &route.to;
-        units.settle_follow_up(unit_id, &route.message_id);
     }
 }
 
@@ -581,10 +583,16 @@ pub fn answer(
     } = &route.to;
     if registry.pane_current_agent_id(pane_id).as_deref() != Some(agent_id.as_str()) {
         registry.reply_routes().untake_answer(message_id);
+        // The unit has answered; only nobody is left to read it. Held open,
+        // the follow-up would keep the unit unreported for good.
+        registry
+            .dispatched_units()
+            .settle_follow_up(unit_id, message_id);
         return refused(
             AddressRefusalReason::SenderGone,
             "refused: the agent that sent this follow-up is no longer in its pane, so nothing \
-             would read the answer; nothing was sent. Report through `work-done --done` instead."
+             would read the answer; nothing was sent, and the deck counts the follow-up as \
+             answered. Report what matters through `work-done --done` instead."
                 .to_string(),
         );
     }
@@ -648,25 +656,21 @@ mod tests {
                 unit_name: "fix-auth".to_string(),
             },
             answers: 0,
-            committed: false,
         }
     }
 
-    fn committed(routes: &mut ReplyRoutes, id: &str) -> Vec<ReplyRoute> {
-        routes.admit(route(id));
-        routes.commit(id)
+    fn admitted(routes: &mut ReplyRoutes, id: &str) {
+        assert!(routes.admit(route(id)), "{id} admitted");
+    }
+
+    fn answered(routes: &mut ReplyRoutes, id: &str) {
+        routes.take_answer(id, "unit-pane", "unit-agent").unwrap();
     }
 
     #[test]
     fn only_the_generation_a_follow_up_went_to_can_answer_it() {
         let mut routes = ReplyRoutes::default();
-        routes.admit(route("m-1"));
-        assert_eq!(
-            routes.take_answer("m-1", "unit-pane", "unit-agent"),
-            Err(RouteRefusal::Unknown),
-            "a route whose message has not gone in yet takes no answer"
-        );
-        assert!(routes.commit("m-1").is_empty());
+        admitted(&mut routes, "m-1");
         assert_eq!(
             routes.take_answer("m-1", "unit-pane", "other-agent"),
             Err(RouteRefusal::NotTheRecipient),
@@ -690,7 +694,7 @@ mod tests {
     #[test]
     fn a_follow_up_takes_a_bounded_number_of_answers_and_a_refused_post_gives_one_back() {
         let mut routes = ReplyRoutes::default();
-        committed(&mut routes, "m-1");
+        admitted(&mut routes, "m-1");
         for n in 1..=MAX_ANSWERS_PER_ROUTE {
             assert_eq!(
                 routes
@@ -714,53 +718,46 @@ mod tests {
         );
     }
 
+    /// Qodo on PR #2786: making room never drops an unanswered follow-up,
+    /// so filling the store cannot make a unit closable without `--force`.
     #[test]
-    fn the_route_store_is_bounded_and_forgets_the_oldest_first() {
+    fn the_route_store_drops_answered_routes_first_and_never_an_unanswered_one() {
         let mut routes = ReplyRoutes::default();
-        let mut evicted = Vec::new();
-        for n in 0..MAX_REPLY_ROUTES + 3 {
-            evicted.extend(committed(&mut routes, &format!("m-{n}")));
+        for n in 0..MAX_REPLY_ROUTES {
+            admitted(&mut routes, &format!("m-{n}"));
         }
-        assert_eq!(
-            evicted
-                .iter()
-                .map(|r| r.message_id.as_str())
-                .collect::<Vec<_>>(),
-            ["m-0", "m-1", "m-2"],
-            "the dropped routes are handed back, so what they held open is settled"
-        );
+        // Every route is unanswered: a further one is refused, displacing
+        // nothing, and the oldest still takes its answer.
+        assert!(!routes.admit(route("m-over")));
         assert_eq!(routes.len(), MAX_REPLY_ROUTES);
+        assert!(routes.get("m-over").is_none());
+        answered(&mut routes, "m-0");
+        answered(&mut routes, "m-5");
+        // Two are answered now: the next two go in, each displacing the
+        // oldest answered route, and never an unanswered one.
+        admitted(&mut routes, "m-new-1");
         assert!(routes.get("m-0").is_none());
-        assert!(routes.get("m-2").is_none());
-        assert!(routes.get("m-3").is_some());
+        assert!(routes.get("m-1").is_some(), "unanswered, so kept");
+        admitted(&mut routes, "m-new-2");
+        assert!(routes.get("m-5").is_none());
+        assert_eq!(routes.len(), MAX_REPLY_ROUTES);
         assert!(
-            routes
-                .remove(&format!("m-{}", MAX_REPLY_ROUTES + 2))
-                .is_some()
+            !routes.admit(route("m-new-3")),
+            "every route is unanswered again"
         );
+        // A refused post's route is removed.
+        assert!(routes.remove("m-new-2").is_some());
         assert_eq!(routes.len(), MAX_REPLY_ROUTES - 1);
     }
 
     #[test]
-    fn a_refused_send_at_capacity_displaces_no_older_route() {
+    fn the_routes_of_ended_units_are_dropped() {
         let mut routes = ReplyRoutes::default();
-        for n in 0..MAX_REPLY_ROUTES {
-            committed(&mut routes, &format!("m-{n}"));
-        }
-        // A send admits its route, its post is refused, and it is removed.
-        routes.admit(route("m-refused"));
-        routes.remove("m-refused");
-        assert_eq!(routes.len(), MAX_REPLY_ROUTES);
-        assert!(
-            routes.take_answer("m-0", "unit-pane", "unit-agent").is_ok(),
-            "the oldest route still takes its answer"
-        );
-        // A provisional route is never the one evicted, even when oldest.
-        routes.admit(route("m-slow"));
-        let evicted = committed(&mut routes, "m-new");
-        assert_eq!(evicted.len(), 1);
-        assert_eq!(evicted[0].message_id, "m-0");
-        assert!(routes.get("m-slow").is_some());
+        admitted(&mut routes, "m-1");
+        routes.retain_units(|id| id == "u-1");
+        assert!(routes.get("m-1").is_some());
+        routes.retain_units(|_| false);
+        assert!(routes.is_empty());
     }
 
     #[test]
