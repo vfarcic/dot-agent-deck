@@ -185,6 +185,22 @@ check stranded-busy "sa-oc: $W/sa-oc/node_modules.dad-agent-update-prev left by 
 stop
 mv "$W/sa-oc/node_modules.dad-agent-update-prev" "$W/sa-oc/node_modules"
 
+# ... nor while an npm runs whose title npm rewrote without its --prefix.
+mv "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"
+mkdir -p "$W/sa-oc/node_modules/@standin/cli"
+start bash -c 'exec -a "npm install @standin/cli@2.4.6" sleep 30'
+OUT=$("$U")
+check npm-title "sa-oc: $W/sa-oc/node_modules.dad-agent-update-prev left by a stopped run waits, busy (pid $BG)"
+check npm-title "sa-codex: 0.177.4 is current"
+[ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && [ -d "$W/sa-oc/node_modules/@standin/cli" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [npm-title]: a tree was touched"; }
+stop
+rm -rf "$W/sa-oc/node_modules"; mv "$W/sa-oc/node_modules.dad-agent-update-prev" "$W/sa-oc/node_modules"
+# An upgrade, too, waits for it.
+start bash -c 'exec -a "npm ci" sleep 30'
+OUT=$(LATEST2__standin_cli=2.5.3 "$U" --dry-run)
+check npm-title "sa-oc: 2.5.1 -> 2.5.3 skipped, busy (pid $BG"
+stop
+
 # A copy left aside beside a working install (reinstalled since) is dropped,
 # not restored over it; a half-deleted old tree is never restored.
 cp -a "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"

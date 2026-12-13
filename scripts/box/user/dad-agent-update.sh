@@ -126,12 +126,16 @@ installer_arg() {
 #   - another install into the same prefix: an argument that is the prefix
 #     itself (`npm install --prefix <prefix>`, `--prefix=<prefix>`);
 #   - bootstrap.sh or scripts/install-pinned-opencode.sh, which install agents
-#     without naming a prefix.
+#     without naming a prefix;
+#   - any npm that changes packages (install, ci, update, uninstall, rebuild)
+#     anywhere on the box: npm rewrites its process title to `npm install
+#     <specs>` without its flags, so its --prefix cannot be read.
 # Each signal is read on its own, so a process whose executable link cannot be
 # read (another user's) is still judged by its name and command line. Erring
 # towards "busy" only delays an upgrade to the next run.
+NPM_CHANGES='(^| |/)(npm|npm-cli\.js) +(install|i|in|isntall|add|ci|clean-install|update|up|upgrade|uninstall|un|remove|rm|r|rebuild|rb)( |$)'
 busy_pids() {
-  local pkg=$1 prefix=$2 name=$3 p pid exe comm arg
+  local pkg=$1 prefix=$2 name=$3 p pid exe comm arg joined hit
   # Every readable executable link in one pass; the rest is read with shell
   # builtins, so a scan of a few hundred processes forks almost nothing.
   local -A exes=()
@@ -144,15 +148,18 @@ busy_pids() {
     comm=; read -r comm 2>/dev/null < "$p/comm"
     [ "$comm" = "$name" ] && { echo "$pid"; continue; }
     [ -r "$p/cmdline" ] || continue
+    joined= hit=
     while IFS= read -r -d '' arg; do
+      joined+=" $arg"
       case "$arg" in
-        "$prefix"|"--prefix=$prefix"|"$pkg"/*) echo "$pid"; break ;;
+        "$prefix"|"--prefix=$prefix"|"$pkg"/*) hit=1; break ;;
         /*) if [ -L "$arg" ]; then
-              case "$(readlink -f -- "$arg" 2>/dev/null)" in "$pkg"/*) echo "$pid"; break ;; esac
+              case "$(readlink -f -- "$arg" 2>/dev/null)" in "$pkg"/*) hit=1; break ;; esac
             fi ;;
       esac
-      installer_arg "$arg" "$p" && { echo "$pid"; break; }
+      installer_arg "$arg" "$p" && { hit=1; break; }
     done 2>/dev/null < "$p/cmdline"
+    if [ -n "$hit" ] || [[ ${joined# } =~ $NPM_CHANGES ]]; then echo "$pid"; fi
   done
 }
 
