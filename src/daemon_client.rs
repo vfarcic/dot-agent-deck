@@ -2843,6 +2843,25 @@ impl DaemonClient {
             .supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS))
     }
 
+    /// PRD #2662 M5c: whether New agent's **Run in** offers **Set up
+    /// Substrate…**: the daemon said it can run agents in Substrate but is
+    /// not set up ([`crate::new_agent_options::NewAgentOptions::substrate_setup`]),
+    /// and it advertises the agents and the settings the guide writes
+    /// through. An older daemon omits the field, so nothing is offered.
+    pub async fn offers_substrate_setup(
+        &self,
+        options: &crate::new_agent_options::NewAgentOptions,
+    ) -> Result<bool, ClientError> {
+        if options.substrate_setup.is_none() || options.substrate.is_some() {
+            return Ok(false);
+        }
+        let capabilities = self.fresh_capabilities().await?;
+        Ok(
+            capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
+                && capabilities.supports(crate::daemon_protocol::CAP_SUBSTRATE_SETTINGS),
+        )
+    }
+
     /// Issue #1540 — [`Self::start_authoring_agent`] for a New agent form
     /// start: the same authoring start, gated the same way on a fresh
     /// handshake, which also decides the last-command marker exactly as

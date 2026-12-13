@@ -41,6 +41,7 @@ use super::*;
 use crate::daemon_client::{ClientError, GatedQuery};
 use crate::substrate::check::SubstrateTestReport;
 use crate::substrate::discovery::{KubeContexts, SubstrateDiscovery};
+use crate::daemon_protocol::RunsIn;
 use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
 
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
@@ -76,7 +77,7 @@ pub enum Press {
     /// The guide's previous step (Shift+Tab).
     Back,
     /// The default placement, on the guide's placement step (◀/▶).
-    Place(crate::daemon_protocol::RunsIn),
+    Place(RunsIn),
     /// In an edit: the next (`true`) or previous of what the deck found.
     Propose(bool),
     /// Finish the guide once the check passed.
@@ -106,8 +107,6 @@ pub(super) struct Guide {
     discovering: bool,
     /// Why discovery or the context listing did not answer.
     proposal_failed: Option<String>,
-    /// Which proposal ◀/▶ put in the edit last.
-    proposal_at: usize,
 }
 
 impl Guide {
@@ -119,7 +118,6 @@ impl Guide {
             discovery: None,
             discovering: false,
             proposal_failed: None,
-            proposal_at: 0,
         }
     }
 }
@@ -312,6 +310,11 @@ impl SubstrateForm {
         self.guide.is_some() && self.ready() && self.shown_rows().is_empty()
     }
 
+    /// PRD #2662 M5c: the last check passed, so the guide can finish.
+    fn check_passed(&self) -> bool {
+        self.report.as_ref().is_some_and(|report| report.ok)
+    }
+
     fn key_at(&self, index: usize) -> Option<&str> {
         self.settings
             .as_ref()
@@ -452,6 +455,92 @@ pub(super) fn open(ui: &mut UiState) {
     reload(&ui.substrate);
 }
 
+/// PRD #2662 M5c: open the form as the **Set up Substrate…** guide at its
+/// first step, for the deck the TUI is attached to, asking the deck for the
+/// kubeconfig's contexts to propose.
+pub(super) fn open_guide(ui: &mut UiState, from: GuideFrom) {
+    open(ui);
+    ui.substrate.guide = Some(Guide::new(from));
+    ask_contexts(&ui.substrate);
+}
+
+/// PRD #2662 M5c: ask the deck for the contexts of the kubeconfig its
+/// settings name (or its own lookup), for the Cluster step.
+fn ask_contexts(form: &SubstrateForm) {
+    form.send(|client| {
+        Box::pin(async move {
+            Answer::Contexts(bounded(SETTINGS_TIMEOUT, client.list_kube_contexts(None)).await)
+        })
+    });
+}
+
+/// PRD #2662 M5c: ask the deck what the cluster its settings reach exposes,
+/// for the Addresses step.
+fn ask_discovery(form: &mut SubstrateForm) {
+    let Some(guide) = form.guide.as_mut() else {
+        return;
+    };
+    if guide.discovering {
+        return;
+    }
+    guide.discovering = true;
+    guide.proposal_failed = None;
+    form.send(|client| {
+        Box::pin(async move {
+            Answer::Discovered(
+                bounded(
+                    crate::substrate::discovery::DISCOVERY_TIMEOUT + Duration::from_secs(5),
+                    client.discover_substrate(),
+                )
+                .await,
+            )
+        })
+    });
+}
+
+/// PRD #2662 M5c: leave the guide for where it was opened. What was saved
+/// stays saved. Back in New agent, the form asks the deck again what it
+/// offers, and, when the check `passed`, has **Substrate** chosen.
+fn leave_guide(ui: &mut UiState, passed: bool) {
+    let Some(guide) = ui.substrate.guide.take() else {
+        return;
+    };
+    let form = &mut ui.substrate;
+    form.editing = None;
+    form.refusal = None;
+    form.selected = 0;
+    form.scroll = 0;
+    match guide.from {
+        GuideFrom::Settings => {
+            // The settings form, as it was before `s`.
+            reload(form);
+        }
+        GuideFrom::NewAgent => {
+            form.generation += 1;
+            let Some(new_agent) = ui.new_pane_form.as_mut() else {
+                ui.mode = UiMode::Normal;
+                return;
+            };
+            new_agent.setup_chosen = false;
+            if passed {
+                new_agent
+                    .run_in_offered
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                new_agent
+                    .run_in_setup
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                new_agent.runs_in = crate::daemon_protocol::RunsIn::Substrate;
+                new_agent.runs_in_touched = true;
+            }
+            new_agent.focused = FormField::RunIn;
+            if let Some(new_agent) = ui.new_pane_form.as_ref() {
+                ask_whether_substrate_is_offered(ui, new_agent);
+            }
+            ui.mode = UiMode::NewPaneForm;
+        }
+    }
+}
+
 /// Apply every answer that arrived since the last frame.
 pub(super) fn drain(ui: &mut UiState) {
     let form = &mut ui.substrate;
@@ -471,6 +560,7 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.settings = Some(view);
                 form.status = Status::Ready;
                 form.view_round = round;
+                form.select_in_step();
             }
             Answer::Loaded {
                 result: Ok(GatedQuery::Unsupported),
@@ -519,6 +609,10 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.test_failed = None;
                 form.check_round += 1;
                 form.testing = false;
+                // PRD #2662 M5c: a new kubeconfig has other contexts.
+                if form.guide.is_some() && key == "kubeconfig" {
+                    ask_contexts(form);
+                }
             }
             Answer::Saved {
                 key,
@@ -581,6 +675,31 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.testing = false;
                 form.scroll = usize::MAX;
             }
+            // PRD #2662 M5c: the guide's proposals. A daemon without them
+            // (no `substrate-setup`) leaves the steps typed, saying nothing.
+            Answer::Contexts(result) => {
+                if let Some(guide) = form.guide.as_mut() {
+                    match result {
+                        Ok(GatedQuery::Answered(contexts)) => {
+                            guide.contexts = Some(contexts);
+                        }
+                        Ok(GatedQuery::Unsupported) => {}
+                        Err(why) => guide.proposal_failed = Some(why),
+                    }
+                }
+            }
+            Answer::Discovered(result) => {
+                if let Some(guide) = form.guide.as_mut() {
+                    guide.discovering = false;
+                    match result {
+                        Ok(GatedQuery::Answered(found)) => {
+                            guide.discovery = Some(found);
+                        }
+                        Ok(GatedQuery::Unsupported) => {}
+                        Err(why) => guide.proposal_failed = Some(why),
+                    }
+                }
+            }
         }
     }
 }
@@ -591,10 +710,18 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         open_quit_confirm(ui, false);
         return Action::Continue;
     }
+    let proposing = ui.substrate.guide.is_some()
+        && ui
+            .substrate
+            .selected_key()
+            .is_some_and(|key| !ui.substrate.proposals(key).is_empty());
     if let Some(buffer) = ui.substrate.editing.as_mut() {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         return match key.code {
             KeyCode::Esc => Action::Substrate(Press::Cancel),
+            // PRD #2662 M5c: step through what the deck found.
+            KeyCode::Left if proposing => Action::Substrate(Press::Propose(false)),
+            KeyCode::Right if proposing => Action::Substrate(Press::Propose(true)),
             KeyCode::Enter => Action::Substrate(Press::Save),
             KeyCode::PageUp => Action::Substrate(Press::PageUp),
             KeyCode::PageDown => Action::Substrate(Press::PageDown),
@@ -623,12 +750,28 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
             _ => Action::Continue,
         };
     }
+    let form = &ui.substrate;
     let press = match key.code {
         KeyCode::Esc | KeyCode::Char('q') => Press::Close,
         KeyCode::Down | KeyCode::Char('j') => Press::Down,
         KeyCode::Up | KeyCode::Char('k') => Press::Up,
         KeyCode::PageDown => Press::PageDown,
         KeyCode::PageUp => Press::PageUp,
+        // PRD #2662 M5c: the guide's own keys.
+        KeyCode::Tab if form.guide.is_some() => Press::Next,
+        KeyCode::BackTab if form.guide.is_some() => Press::Back,
+        KeyCode::Left if form.on_placement_step() => Press::Place(RunsIn::Local),
+        KeyCode::Right if form.on_placement_step() => Press::Place(RunsIn::Substrate),
+        KeyCode::Enter if form.on_placement_step() => Press::Next,
+        KeyCode::Enter if form.on_check_step() => {
+            if form.check_passed() {
+                Press::Finish
+            } else {
+                Press::Test
+            }
+        }
+        KeyCode::Char('w') if form.on_check_step() => Press::SaveWithoutTesting,
+        KeyCode::Char('s') if form.guide.is_none() && form.ready() => Press::Guide,
         KeyCode::Enter | KeyCode::Char('e') => Press::Edit,
         KeyCode::Char('t') => Press::Test,
         _ => return Action::Continue,
@@ -656,15 +799,22 @@ pub(super) fn paste(ui: &mut UiState, text: &str) {
 /// Do what `press` asks.
 pub(super) fn press(ui: &mut UiState, press: Press) {
     let form = &mut ui.substrate;
-    let rows = form.settings.as_ref().map_or(0, |view| view.entries.len());
+    let rows = form.shown_rows();
+    let at = rows.iter().position(|&i| i == form.selected);
     match press {
-        // Choosing a row brings it into view.
+        // Choosing a row brings it into view; in the guide, a row of the
+        // step shown.
         Press::Up if form.editing.is_none() => {
-            form.selected = form.selected.saturating_sub(1);
+            if let Some(&row) = at.and_then(|at| rows.get(at.saturating_sub(1))) {
+                form.selected = row;
+            }
             form.reveal_selected();
         }
         Press::Down if form.editing.is_none() => {
-            form.selected = (form.selected + 1).min(rows.saturating_sub(1));
+            let next = at.map_or(0, |at| (at + 1).min(rows.len().saturating_sub(1)));
+            if let Some(&row) = rows.get(next) {
+                form.selected = row;
+            }
             form.reveal_selected();
         }
         Press::Up | Press::Down => {}
@@ -676,7 +826,14 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
         Press::Edit => {
             // Not while a check runs: its report would be about the settings
             // before the edit (the desktop app disables Edit the same way).
-            if form.ready() && form.editing.is_none() && !form.testing {
+            // In the guide, only a row of the step shown, and not the
+            // placement, which ◀/▶ choose.
+            if form.ready()
+                && form.editing.is_none()
+                && !form.testing
+                && at.is_some()
+                && !form.on_placement_step()
+            {
                 // Start from the stored value; a default is not stored, so
                 // saving an untouched edit does not pin it.
                 let stored = form
@@ -701,21 +858,7 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             let Some(key) = form.selected_key().map(str::to_owned) else {
                 return;
             };
-            if form.saving {
-                return;
-            }
-            form.saving = true;
-            form.refusal = None;
-            form.save_round += 1;
-            let round = form.save_round;
-            form.send(move |client| {
-                Box::pin(async move {
-                    let result =
-                        crate::substrate::save_within(&client, &key, &value, SETTINGS_TIMEOUT)
-                            .await;
-                    Answer::Saved { round, key, result }
-                })
-            });
+            save(form, key, value);
         }
         // Not once the save is sent: the daemon may already have written it,
         // so the edit stays open, saving, until it answers.
@@ -742,13 +885,112 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                 });
             }
         }
+        // PRD #2662 M5c: leaving the guide goes back where it was opened.
+        Press::Close | Press::SaveWithoutTesting if form.guide.is_some() => {
+            if !form.saving {
+                leave_guide(ui, false);
+            }
+        }
+        Press::SaveWithoutTesting => {}
         Press::Close => {
             form.editing = None;
             form.refusal = None;
             form.generation += 1;
             ui.mode = UiMode::Normal;
         }
+        Press::Guide => {
+            if form.ready() && form.editing.is_none() && form.guide.is_none() {
+                form.guide = Some(Guide::new(GuideFrom::Settings));
+                form.saved = None;
+                form.refusal = None;
+                form.scroll = 0;
+                form.select_in_step();
+                ask_contexts(form);
+            }
+        }
+        Press::Next | Press::Back => {
+            if form.editing.is_some() || form.saving || form.testing {
+                return;
+            }
+            let count = form.step_count();
+            let Some(guide) = form.guide.as_mut() else {
+                return;
+            };
+            guide.step = if press == Press::Next {
+                (guide.step + 1).min(count.max(1))
+            } else {
+                guide.step.saturating_sub(1).max(1)
+            };
+            let step = guide.step;
+            form.saved = None;
+            form.refusal = None;
+            form.scroll = 0;
+            form.select_in_step();
+            // The Addresses step proposes what the cluster exposes, read
+            // with the Cluster step's answers.
+            if step == ADDRESSES_STEP {
+                ask_discovery(form);
+            }
+        }
+        Press::Place(place) => {
+            if form.on_placement_step() && form.ready() && !form.saving && !form.testing {
+                save(
+                    form,
+                    "default_runs_in".to_string(),
+                    crate::substrate::settings::runs_in_word(place).to_string(),
+                );
+            }
+        }
+        Press::Propose(forward) => {
+            let Some(key) = form.selected_key().map(str::to_owned) else {
+                return;
+            };
+            let proposals = form.proposals(&key);
+            if proposals.is_empty() || form.saving {
+                return;
+            }
+            // The first press shows the first proposal; then each steps on.
+            let shown = form
+                .editing
+                .as_deref()
+                .and_then(|typed| proposals.iter().position(|p| p == typed));
+            let next = match shown {
+                None => 0,
+                Some(at) if forward => (at + 1) % proposals.len(),
+                Some(at) => (at + proposals.len() - 1) % proposals.len(),
+            };
+            form.editing = Some(proposals[next].clone());
+            form.refusal = None;
+        }
+        Press::Finish => {
+            if form.on_check_step() && form.check_passed() && !form.testing {
+                leave_guide(ui, true);
+            }
+        }
     }
+}
+
+/// The guide's Addresses step, as [`crate::substrate::settings::SETUP_STEPS`]
+/// numbers it.
+const ADDRESSES_STEP: u32 = 2;
+
+/// Send `value` for `key` through `SetSubstrateSetting`, unless a save is
+/// already on its way.
+fn save(form: &mut SubstrateForm, key: String, value: String) {
+    if form.saving {
+        return;
+    }
+    form.saving = true;
+    form.refusal = None;
+    form.save_round += 1;
+    let round = form.save_round;
+    form.send(move |client| {
+        Box::pin(async move {
+            let result =
+                crate::substrate::save_within(&client, &key, &value, SETTINGS_TIMEOUT).await;
+            Answer::Saved { round, key, result }
+        })
+    });
 }
 
 /// `text` wrapped to `width`, the first line after `first` and the rest after
@@ -825,16 +1067,35 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         (Status::Ready, Some(view)) => view,
     };
 
-    // The path on the label's line when both fit, otherwise on a line of its
-    // own, so a long home directory is shown whole rather than cut off.
-    let file_line = format!("  Settings file: {}", view.file);
-    if file_line.chars().count() <= width {
-        lines.push(Line::styled(file_line, text_dim()));
+    if let Some(guide) = &form.guide {
+        // PRD #2662 M5c: the step, in the daemon's words, and what it asks.
+        let info = view.steps.iter().find(|info| info.order == guide.step);
+        let title = info.map_or("", |info| info.title.as_str());
+        lines.push(Line::styled(
+            format!("  Step {} of {} · {title}", guide.step, view.steps.len()),
+            text_primary().add_modifier(Modifier::BOLD),
+        ));
+        if let Some(info) = info {
+            for line in wrapped("  ", "  ", &info.intro, width) {
+                lines.push(Line::styled(line, text_dim()));
+            }
+        }
+        lines.push(Line::from(""));
     } else {
-        lines.push(Line::styled("  Settings file:", text_dim()));
-        lines.push(Line::styled(format!("  {}", view.file), text_dim()));
+        // The path on the label's line when both fit, otherwise on a line of
+        // its own, so a long home directory is shown whole rather than cut off.
+        let file_line = format!("  Settings file: {}", view.file);
+        if file_line.chars().count() <= width {
+            lines.push(Line::styled(file_line, text_dim()));
+        } else {
+            lines.push(Line::styled("  Settings file:", text_dim()));
+            lines.push(Line::styled(format!("  {}", view.file), text_dim()));
+        }
+        lines.push(Line::from(""));
     }
-    lines.push(Line::from(""));
+    let shown = form.shown_rows();
+    let placement = form.on_placement_step();
+    let check_shown = form.guide.is_none() || form.on_check_step();
     // As wide as the longest value (or the edit in progress), up to what the
     // form has room for; a longer value is cut with an ellipsis, and editing
     // it shows it whole.
@@ -858,6 +1119,44 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         .max()
         .unwrap_or(0);
     let value_width = widest.min(room);
+    if placement {
+        // PRD #2662 M5c: the default placement is a choice, not a typed value.
+        let chosen = view
+            .entry("default_runs_in")
+            .and_then(|entry| entry.value.as_deref())
+            .and_then(|value| crate::substrate::settings::parse_runs_in(value).ok())
+            .unwrap_or_default();
+        let mut spans = vec![Span::styled("  New agents run on:  ", text_primary())];
+        for (i, (place, label)) in [
+            (RunsIn::Local, PLACE_LOCAL_LABEL),
+            (RunsIn::Substrate, PLACE_SUBSTRATE_LABEL),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let style = if place == chosen {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                text_primary()
+            };
+            spans.push(Span::styled(format!("[{label}]"), style));
+        }
+        lines.push(Line::from(spans));
+        lines.push(Line::from(""));
+        for line in wrapped(
+            "  ",
+            "  ",
+            &crate::substrate::settings::describe("default_runs_in"),
+            width,
+        ) {
+            lines.push(Line::styled(line, text_dim()));
+        }
+    }
+    let rows_at = lines.len() + 1;
+    if !shown.is_empty() && !placement {
     lines.push(Line::styled(
         format!(
             "   {:key_width$}  {:value_width$}  {}",
@@ -865,8 +1164,10 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         ),
         text_dim().add_modifier(Modifier::BOLD),
     ));
-    let rows_at = lines.len();
-    for (i, entry) in view.entries.iter().enumerate() {
+    for i in shown.iter().copied() {
+        let Some(entry) = view.entries.get(i) else {
+            continue;
+        };
         let selected = i == form.selected;
         let editing = selected.then_some(form.editing.as_ref()).flatten();
         let marker = if selected { " › " } else { "   " };
@@ -927,10 +1228,18 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         lines.push(Line::from(spans));
     }
     lines.push(Line::from(""));
-    if let Some(entry) = view.entries.get(form.selected) {
+    if let Some(entry) = view
+        .entries
+        .get(form.selected)
+        .filter(|_| shown.contains(&form.selected))
+    {
         for line in wrapped("  ", "  ", &entry.description, width) {
             lines.push(Line::styled(line, text_dim()));
         }
+    }
+    }
+    if let Some(guide) = &form.guide {
+        guide_proposals(&mut lines, form, guide, width);
     }
     for problem in &view.problems {
         for line in wrapped("  Problem: ", "           ", problem, width) {
@@ -950,6 +1259,28 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         ));
     }
 
+    if !check_shown {
+        return (lines, rows_at);
+    }
+    if form.guide.is_some() {
+        // PRD #2662 M5c: what the check will find missing, before it runs.
+        let unset: Vec<&str> = view
+            .entries
+            .iter()
+            .filter(|entry| entry.required && entry.source == SettingSource::Unset)
+            .map(|entry| entry.key.as_str())
+            .collect();
+        if !unset.is_empty() {
+            for line in wrapped(
+                "  ",
+                "  ",
+                &format!("Still unset: {}. Go back to set them, or save without testing.", unset.join(", ")),
+                width,
+            ) {
+                lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
+            }
+        }
+    }
     lines.push(Line::from(""));
     lines.push(Line::styled(
         "  Connection check",
@@ -1008,6 +1339,71 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     (lines, rows_at)
 }
 
+/// PRD #2662 M5c: the words of the placement step's two choices, as both
+/// clients show them.
+const PLACE_LOCAL_LABEL: &str = "This machine";
+const PLACE_SUBSTRATE_LABEL: &str = "Substrate";
+
+/// PRD #2662 M5c: what the deck found for the step shown: the kubeconfig's
+/// contexts on Cluster, the cluster's addresses on Addresses.
+fn guide_proposals(lines: &mut Vec<Line<'static>>, form: &SubstrateForm, guide: &Guide, width: usize) {
+    let mut say = |text: String, style: Style| {
+        for line in wrapped("  ", "  ", &text, width) {
+            lines.push(Line::styled(line, style));
+        }
+    };
+    let found = Style::default().fg(Color::Green);
+    if let Some(why) = &guide.proposal_failed {
+        say(format!("The deck could not propose values: {why}"), Style::default().fg(Color::Yellow));
+    }
+    match guide.step {
+        1 => {
+            if let Some(contexts) = &guide.contexts {
+                if contexts.contexts.is_empty() {
+                    say("The deck found no contexts in its kubeconfig; type one.".into(), text_dim());
+                } else {
+                    let current = contexts
+                        .current
+                        .as_deref()
+                        .map(|c| format!(" (current: {c})"))
+                        .unwrap_or_default();
+                    say(format!("Contexts on the deck's machine: {}{current}", contexts.contexts.join(", ")), found);
+                }
+                for problem in &contexts.problems {
+                    say(problem.clone(), Style::default().fg(Color::Yellow));
+                }
+            }
+        }
+        ADDRESSES_STEP => {
+            if guide.discovering {
+                say("Looking in the cluster for Substrate's addresses…".into(), text_dim());
+            } else if let Some(discovery) = &guide.discovery {
+                let mut parts = Vec::new();
+                if let Some(api) = &discovery.control_api {
+                    parts.push(format!("control_api {api}"));
+                }
+                if let Some(router) = &discovery.router {
+                    parts.push(format!("router {router}"));
+                }
+                if !parts.is_empty() {
+                    say(format!("Found in the cluster: {}", parts.join(", ")), found);
+                }
+                for note in &discovery.notes {
+                    say(note.clone(), text_dim());
+                }
+            }
+        }
+        _ => {}
+    }
+    if form.editing.is_some()
+        && form
+            .selected_key()
+            .is_some_and(|key| !form.proposals(key).is_empty())
+    {
+        say("◀/▶ put what the deck found into the edit.".into(), text_dim());
+    }
+}
+
 /// Draw the form over `area`; returns its buttons' click targets.
 pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec<(Action, Rect)> {
     let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(2));
@@ -1024,7 +1420,11 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
     frame.render_widget(Clear, popup_area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Substrate connection ")
+        .title(if form.guide.is_some() {
+            " Set up Substrate "
+        } else {
+            " Substrate connection "
+        })
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
@@ -1047,10 +1447,16 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
         "  Enter save · Ctrl+u clear · Esc cancel"
     } else if !ready {
         "  Esc close"
+    } else if form.on_check_step() {
+        "  t test · Enter finish once the check passes · w save without testing · Shift+Tab back · Esc leave"
+    } else if form.on_placement_step() {
+        "  ◀/▶ choose · Tab next · Shift+Tab back · Esc leave (what was saved stays)"
+    } else if form.guide.is_some() {
+        "  ↑/↓ select · Enter edit · Tab next · Shift+Tab back · Esc leave (what was saved stays)"
     } else if overflow > 0 {
-        "  ↑/↓ select · Enter edit · t test the connection · PgUp/PgDn scroll · Esc close"
+        "  ↑/↓ select · Enter edit · t test the connection · s set up · PgUp/PgDn scroll · Esc close"
     } else {
-        "  ↑/↓ select · Enter edit · t test the connection · Esc close"
+        "  ↑/↓ select · Enter edit · t test the connection · s set up · Esc close"
     };
     frame.render_widget(
         Paragraph::new(vec![
@@ -1084,6 +1490,69 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
             Action::Substrate(Press::Close),
             true,
         )]
+    } else if let Some(guide) = &form.guide {
+        // PRD #2662 M5c: the guide's buttons.
+        let idle = !form.testing && !form.saving;
+        let mut buttons = vec![Button::new(
+            "Back",
+            "Shift+Tab",
+            Action::Substrate(Press::Back),
+            idle && guide.step > 1,
+        )];
+        if form.on_check_step() {
+            buttons.push(Button::new(
+                "Test connection",
+                "t",
+                Action::Substrate(Press::Test),
+                idle,
+            ));
+            buttons.push(Button::new(
+                "Finish",
+                "Enter",
+                Action::Substrate(Press::Finish),
+                idle && form.check_passed(),
+            ));
+            buttons.push(Button::new(
+                "Save without testing",
+                "w",
+                Action::Substrate(Press::SaveWithoutTesting),
+                !form.saving,
+            ));
+        } else {
+            if form.on_placement_step() {
+                for (place, label) in [
+                    (RunsIn::Local, PLACE_LOCAL_LABEL),
+                    (RunsIn::Substrate, PLACE_SUBSTRATE_LABEL),
+                ] {
+                    buttons.push(Button::new(
+                        label,
+                        if place == RunsIn::Local { "◀" } else { "▶" },
+                        Action::Substrate(Press::Place(place)),
+                        idle,
+                    ));
+                }
+            } else {
+                buttons.push(Button::new(
+                    "Edit",
+                    "Enter",
+                    Action::Substrate(Press::Edit),
+                    idle,
+                ));
+            }
+            buttons.push(Button::new(
+                "Next",
+                "Tab",
+                Action::Substrate(Press::Next),
+                idle,
+            ));
+        }
+        buttons.push(Button::new(
+            "Leave",
+            "Esc",
+            Action::Substrate(Press::Close),
+            !form.saving,
+        ));
+        buttons
     } else {
         vec![
             Button::new(
@@ -1096,6 +1565,12 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
                 "Test connection",
                 "t",
                 Action::Substrate(Press::Test),
+                ready && !form.testing,
+            ),
+            Button::new(
+                "Set up…",
+                "s",
+                Action::Substrate(Press::Guide),
                 ready && !form.testing,
             ),
             Button::new("Close", "Esc", Action::Substrate(Press::Close), true),
