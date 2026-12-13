@@ -1458,30 +1458,126 @@ enum ConfigAction {
 /// file** (issue #328): a FIFO with no writer would otherwise block the CLI
 /// forever inside `open`, and a character device such as `/dev/zero` never
 /// ends. See [`read_task_input`].
+/// Issue #929 (review F7): whether the daemon advertises
+/// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`], so a
+/// delegate to it may start instances before it answers. `false` when the
+/// daemon does not say within two seconds: the delegate then keeps the
+/// ordinary wait and contract.
+#[tokio::main(flavor = "current_thread")]
+async fn daemon_starts_on_demand_instances() -> bool {
+    let client = DaemonClient::new(client_attach_socket_path());
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), client.capabilities()).await,
+        Ok(Ok(capabilities))
+            if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION)
+    )
+}
+
+/// Issue #929 (review F7): what a delegate to `roles` that got no answer
+/// prints, or `None` to stay silent and succeed. Against a daemon that does
+/// not start instances (`starts_instances` false) silence is an older daemon
+/// that does not answer this verb, and must stay a success (see the
+/// `NoReply` arm). Against one that does, the delegate is unconfirmed: it may
+/// have started instances and posted the task, so the message says not to send
+/// it again — a resend would start more instances — and how to see what was
+/// started.
+fn unanswered_delegate_message(starts_instances: bool, roles: &[String]) -> Option<String> {
+    if !starts_instances {
+        return None;
+    }
+    let bin = dot_agent_deck::platform::paths::binary_name();
+    Some(format!(
+        "Error: the daemon did not answer the delegate to {} within {} seconds, so whether it \
+         was delivered is unconfirmed. It may have started instances and posted the task \
+         already: do NOT send it again. Run `{bin} instance list` to see which instances are \
+         open and busy.",
+        roles.join(", "),
+        dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT.as_secs()
+    ))
+}
+
 /// Issue #929: the refusal for a dispatch that would open an `on_demand`
 /// orchestration against a daemon that does not advertise
 /// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`], or `None`
-/// when it may go ahead. The config is read from `dir`, else this process's
-/// directory, which is where the daemon resolves a dispatch with no `--dir`
-/// from. Only an on-demand target asks the daemon anything.
+/// when it may go ahead. With `--dir`, the config is read from `dir`, and only
+/// an on-demand target asks the daemon anything.
+///
+/// Review (PR #2778, F6): with no `--dir`, the daemon resolves the dispatch
+/// from the caller agent's registered directory, not from this process's,
+/// which differs once the caller has changed directories. So the daemon is
+/// asked first: one that supports on-demand orchestrations needs no check,
+/// and against one that does not, the config is read from the caller's
+/// registered directory ([`caller_registered_dir`]), falling back to this
+/// process's directory only when the daemon does not name it.
 fn on_demand_dispatch_refusal(
     dir: Option<&str>,
     shape: Option<&dot_agent_deck::event::DispatchShape>,
 ) -> Option<String> {
-    let dir = match dir {
-        Some(dir) => std::path::PathBuf::from(dir),
-        None => std::env::current_dir().ok()?,
+    let opens_on_demand = |dir: &std::path::Path| {
+        let config = dot_agent_deck::spawn::load_config_for_dir(dir);
+        dot_agent_deck::dispatch::dispatch_opens_on_demand(config.as_ref(), dir, shape)
     };
-    let config = dot_agent_deck::spawn::load_config_for_dir(&dir);
-    if !dot_agent_deck::dispatch::dispatch_opens_on_demand(config.as_ref(), &dir, shape) {
-        return None;
+    if let Some(dir) = dir {
+        let dir = std::path::PathBuf::from(dir);
+        if !opens_on_demand(&dir) {
+            return None;
+        }
+        return on_demand_capability_refusal();
     }
-    on_demand_capability_refusal()
+    match on_demand_capability_refusal_and_caller_dir() {
+        (None, _) => None,
+        (Some(refusal), registered) => {
+            let dir = registered.or_else(|| std::env::current_dir().ok())?;
+            opens_on_demand(&dir).then_some(refusal)
+        }
+    }
+}
+
+/// F6: the directory the daemon resolves this caller's dispatch from — its
+/// own agent record's `cwd` among `records`, found by this process's
+/// `DOT_AGENT_DECK_AGENT_ID` — or `None` when no record names it.
+fn caller_registered_dir(
+    records: &[dot_agent_deck::agent_pty::AgentRecord],
+    agent_id: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let agent_id = agent_id?;
+    records
+        .iter()
+        .find(|record| record.id == agent_id)
+        .and_then(|record| record.cwd.as_deref())
+        .map(std::path::PathBuf::from)
+}
+
+/// [`on_demand_capability_refusal`], and, when it refuses (an older daemon),
+/// the caller's registered directory as that daemon lists it.
+#[tokio::main(flavor = "current_thread")]
+async fn on_demand_capability_refusal_and_caller_dir()
+-> (Option<String>, Option<std::path::PathBuf>) {
+    let refusal = on_demand_capability_refusal_async().await;
+    if refusal.is_none() {
+        return (None, None);
+    }
+    let client = DaemonClient::new(client_attach_socket_path());
+    let records = tokio::time::timeout(std::time::Duration::from_secs(10), client.list_agents())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let agent_id = std::env::var(DOT_AGENT_DECK_AGENT_ID).ok();
+    (
+        refusal,
+        caller_registered_dir(&records, agent_id.as_deref()),
+    )
 }
 
 /// [`on_demand_dispatch_refusal`]'s question to the daemon, bounded.
 #[tokio::main(flavor = "current_thread")]
 async fn on_demand_capability_refusal() -> Option<String> {
+    on_demand_capability_refusal_async().await
+}
+
+/// [`on_demand_capability_refusal`], on the caller's runtime.
+async fn on_demand_capability_refusal_async() -> Option<String> {
     let client = DaemonClient::new(client_attach_socket_path());
     match tokio::time::timeout(std::time::Duration::from_secs(10), client.capabilities()).await {
         Ok(Ok(capabilities)) => capabilities
@@ -2529,7 +2625,17 @@ fn main() -> ExitCode {
             // real failure, the second has to stay a success or every delegate
             // against an older daemon reports a phantom error.
             use dot_agent_deck::hook::SocketReply;
-            let line = match dot_agent_deck::hook::send_and_await_reply(&json) {
+            // Issue #929 (review F7): a daemon that starts on-demand instances
+            // before it answers gets the longer wait, and its silence is
+            // reported; any other daemon keeps the 5 s wait and the silent
+            // success below.
+            let starts_instances = daemon_starts_on_demand_instances();
+            let reply = if starts_instances {
+                dot_agent_deck::hook::send_and_await_on_demand_delegate_reply(&json)
+            } else {
+                dot_agent_deck::hook::send_and_await_reply(&json)
+            };
+            let line = match reply {
                 SocketReply::Unreachable => {
                     eprintln!(
                         "Error: could not reach the dot-agent-deck daemon socket, so the \
@@ -2555,7 +2661,15 @@ fn main() -> ExitCode {
                 // double-dispatches the worker. Exit 0 with no output is the
                 // "do not resend" signal; the record of the broken write is
                 // the `warn!` `request_from_socket_at_detailed` logs.
-                SocketReply::NoReply => return ExitCode::SUCCESS,
+                SocketReply::NoReply => {
+                    return match unanswered_delegate_message(starts_instances, &signal_roles) {
+                        Some(message) => {
+                            eprintln!("{message}");
+                            ExitCode::FAILURE
+                        }
+                        None => ExitCode::SUCCESS,
+                    };
+                }
                 SocketReply::Line(line) => line,
             };
             let Some(resp) = parse_delegate_reply(&line) else {
@@ -5658,6 +5772,49 @@ mod tests {
     use super::*;
     use clap::Parser;
     use dot_agent_deck::bounded_read::MAX_TASK_BYTES;
+
+    /// Review (PR #2778, F7): an unanswered delegate stays a silent success
+    /// against a daemon that does not start on-demand instances, and is
+    /// reported as unconfirmed, with "do not send it again", against one that
+    /// does.
+    #[test]
+    fn an_unanswered_delegate_is_unconfirmed_only_where_instances_start() {
+        let roles = vec!["reviewer".to_string()];
+        assert_eq!(unanswered_delegate_message(false, &roles), None);
+        let message = unanswered_delegate_message(true, &roles).expect("reported");
+        assert!(
+            message.contains("unconfirmed")
+                && message.contains("do NOT send it again")
+                && message.contains("instance list")
+                && message.contains("reviewer"),
+            "{message}"
+        );
+        assert!(
+            dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT
+                > dot_agent_deck::hook::DELEGATE_REPLY_TIMEOUT
+        );
+    }
+
+    /// Review (PR #2778, F6): against a daemon without on-demand support, a
+    /// dispatch with no `--dir` is checked against the directory the daemon
+    /// resolves it from — the caller agent's registered `cwd` — not this
+    /// process's directory; a caller the daemon does not list gives `None`,
+    /// for the process's directory to stand in.
+    #[test]
+    fn the_dispatch_preflight_reads_the_callers_registered_directory() {
+        let records: Vec<dot_agent_deck::agent_pty::AgentRecord> =
+            serde_json::from_value(serde_json::json!([
+                {"id": "7", "cwd": "/elsewhere"},
+                {"id": "9", "cwd": "/project"},
+            ]))
+            .unwrap();
+        assert_eq!(
+            caller_registered_dir(&records, Some("9")),
+            Some(std::path::PathBuf::from("/project"))
+        );
+        assert_eq!(caller_registered_dir(&records, Some("8")), None);
+        assert_eq!(caller_registered_dir(&records, None), None);
+    }
 
     // --- PRD #220: the dispatch shape selector's parsing ---
 

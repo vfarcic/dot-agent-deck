@@ -3404,6 +3404,25 @@ pub fn send_and_await_reply(json: &str) -> SocketReply {
     request_from_socket_inner(json, Some(DELEGATE_REPLY_TIMEOUT))
 }
 
+/// Issue #929 (review on PR #2778, F7): the budget for a `delegate`'s reply
+/// from a daemon that advertises
+/// [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`]. Such a daemon
+/// starts an on-demand instance for each worker role a delegate names before
+/// it answers — a number written to disk and an agent spawned and registered
+/// per role — and then waits for the posts as before
+/// ([`crate::state::handle_attested_delegate`]), so [`DELEGATE_REPLY_TIMEOUT`]
+/// can run out on a healthy daemon. 60 s covers several starts on a loaded
+/// machine. A delegate that still gets no answer is reported as unconfirmed,
+/// not as a success: the daemon is known to answer this verb, so silence is
+/// not an older daemon's.
+pub const ON_DEMAND_DELEGATE_REPLY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60);
+
+/// [`send_and_await_reply`], bounded by [`ON_DEMAND_DELEGATE_REPLY_TIMEOUT`].
+pub fn send_and_await_on_demand_delegate_reply(json: &str) -> SocketReply {
+    request_from_socket_inner(json, Some(ON_DEMAND_DELEGATE_REPLY_TIMEOUT))
+}
+
 /// Issue #868: `pane restart`'s own CLI round-trip budget —
 /// [`DELEGATE_REPLY_TIMEOUT`] (5s) is smaller than what the respawn spends
 /// inside the daemon on a HEALTHY one (`AGENT_TERMINATE_GRACE` +

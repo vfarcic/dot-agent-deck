@@ -43,6 +43,8 @@ The deck tells the orchestrator how the mode works, so you give it requests as y
 
 Each worker's report names its instance and says that it stays open until closed, with the commands to send it a follow-up or close it. An idle instance costs memory, not provider requests.
 
+A delegate that starts instances waits up to 60 seconds for the deck's answer. If none comes, it fails with a message that the delivery is unconfirmed and not to send the delegate again, since a resend starts more instances. `instance list` then shows what was started. When one of several roles in a delegate fails to start, the other targets still receive the task, and the reply names the role that did not start and why.
+
 Within the orchestration, only the orchestrator closes instances: its workers cannot, the deck never closes one on its own, and `instance list` and `instance close` are refused from any pane but the orchestrator's. You can close one yourself ([Seeing and closing instances yourself](#seeing-and-closing-instances-yourself)). `instance` commands in an orchestration without `on_demand = true` are refused too, because its workers are addressed by role name.
 
 ## Instances sharing one working tree
@@ -65,7 +67,7 @@ When the orchestrator's conversation is compacted or cleared, the instructions t
 
 When the deck's daemon restarts, every instance that was open comes back under its name, as other agents come back ([Interrupted Work](interrupted-work.md)), whether or not it had a task in progress. Until they are back, `instance list` and `instance close` keep asking for up to a minute before they answer, the instructions sent after a compaction say the list may be incomplete and name the instances still coming back, and a new instance does not take the name of one coming back. Numbering continues across the restart: when you closed `reviewer-2` before it, the next instance of `reviewer` is `reviewer-3`, not a second `reviewer-2`.
 
-A follow-up that names an instance still coming back waits a moment for it. If the instance is not back by then, the delegate is refused with nothing sent, and the message says to send it again in a few seconds. This works the same whether you use the TUI or the desktop app.
+A follow-up that names an instance still coming back waits a moment for it. If the instance is not back by then, the delegate is refused with nothing sent, and the message says to send it again in a few seconds. This works the same whether you use the desktop app or the TUI.
 
 If the deck cannot save an instance's number (a full disk, or a state folder it cannot write to), it does not start that instance. The delegate's answer names the file and the error, so a later restart never gives that name to a different worker.
 
