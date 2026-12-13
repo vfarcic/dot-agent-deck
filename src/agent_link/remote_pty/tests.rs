@@ -2095,7 +2095,10 @@ fn host_010_a_hook_tagged_with_an_older_generation_is_dropped() {
             answered
         });
         if answered {
-            return None;
+            // A successful relay ends with the same reply as a dropped
+            // hook. The fake daemon queues its receipt before closing, so
+            // a fast successful completion still has a received event.
+            return got.try_recv().ok();
         }
         Some(
             got.recv_timeout(Duration::from_secs(10))
