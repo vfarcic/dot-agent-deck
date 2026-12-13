@@ -1183,23 +1183,33 @@ pub(crate) fn group_memory(leader: u32) -> Look {
 /// answered (`listed`) and the `errno` read right after it (cleared before
 /// it).
 ///
-/// A positive count is a listing. libproc answers a failed listing with 0
-/// and the reason in `errno`. Zero with `errno` still 0 is taken as a
-/// failed listing as well: the watch runs while git's own process is not
-/// yet reaped, and by XNU's source the kernel's listing walks exited,
-/// unreaped processes too and matches them by their group id, so a listing
-/// of git's group that worked has git in it. Taking an empty listing for an
+/// A positive count smaller than the buffer is a listing. libproc answers
+/// a failed listing with 0 and the reason in `errno`. Zero with `errno`
+/// still 0 is taken as a failed listing as well: the watch runs while git's
+/// own process is not yet reaped, and by XNU's source the kernel keeps an
+/// exited process in its group until it is reaped and lists such processes
+/// too, so an empty answer is treated as accounting that is not available
+/// rather than as a group with nothing in it. Taking an empty listing for an
 /// answer would leave out every process git started, which is the case the
-/// watch exists for (audit A28-1, review R28-1).
+/// watch exists for (audit A28-1, review R28-1, audit A29-1).
+///
+/// A count that fills the whole buffer is taken as a failed listing too: the
+/// kernel stops listing when the buffer is full, so members past it may have
+/// been left out, and counting fewer processes than the group has would let
+/// git past the setting unseen.
 #[cfg(any(test, target_os = "macos"))]
 fn group_listing(listed: i32, errno: i32, pids: &[i32]) -> Result<Vec<u32>, String> {
     let why = match usize::try_from(listed) {
-        Ok(listed) if listed > 0 => {
-            return Ok(pids[..listed.min(pids.len())]
+        Ok(listed) if listed > 0 && listed < pids.len() => {
+            return Ok(pids[..listed]
                 .iter()
                 .filter_map(|p| u32::try_from(*p).ok().filter(|p| *p > 0))
                 .collect());
         }
+        Ok(_) if listed > 0 => format!(
+            "its buffer of {} is full, so some processes may be missing",
+            pids.len()
+        ),
         Ok(_) if errno == 0 => "it listed no process, not even git itself".to_string(),
         _ => std::io::Error::from_raw_os_error(errno).to_string(),
     };
@@ -1938,16 +1948,25 @@ mod tests {
         assert!(unlisted.contains("no listing"), "{unlisted}");
     }
 
-    /// Scenario: macOS answers how many processes are in git's group with a count and an error code. A count of zero is how a failed listing comes back, with the error code set (audit A28-1, review R28-1), and git's own process, which the watch has not yet reaped, is in its group by XNU's source, so zero with no error code is taken as a failed listing too. Only a positive count is a listing, and a negative one fails as well.
+    /// Scenario: macOS answers how many processes are in git's group with a count and an error code. A count of zero is how a failed listing comes back, with the error code set (audit A28-1, review R28-1), and git's own process, which stays unreaped while the watch runs, is in its group by XNU's source, so zero with no error code is taken as a failed listing too. A positive count below the buffer's size is a listing (its zero entries dropped), while a count that fills the buffer, which may have left members out, and a negative count fail as well.
     #[spec("substrate/work/002")]
     #[test]
     fn work_002_a_listing_of_gits_group_that_lists_nothing_fails_the_look() {
         // EPERM and ENOMEM have these numbers on Linux, macOS and Windows.
         const EPERM: i32 = 1;
         const ENOMEM: i32 = 12;
-        let pids = [7, 8, 9, 0];
+        let pids = [7, 8, 9, 0, 0];
         assert_eq!(group_listing(2, 0, &pids), Ok(vec![7, 8]));
         assert_eq!(group_listing(3, EPERM, &pids), Ok(vec![7, 8, 9]));
+        // The fourth entry is inside the count and is 0, so it is dropped.
+        assert_eq!(group_listing(4, 0, &pids), Ok(vec![7, 8, 9]));
+        // A count that fills the buffer, or names more than it holds, may
+        // have left members out.
+        for full in [5, 6] {
+            let full = group_listing(full, 0, &pids).unwrap_err();
+            assert!(full.contains("could not be listed"), "{full}");
+            assert!(full.contains("buffer of 5 is full"), "{full}");
+        }
         let denied = group_listing(0, EPERM, &pids).unwrap_err();
         assert!(denied.contains("could not be listed"), "{denied}");
         assert!(
