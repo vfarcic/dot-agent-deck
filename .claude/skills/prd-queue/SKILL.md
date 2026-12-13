@@ -554,9 +554,13 @@ lifecycle, and it covers what /prd-full does not.
   reports the outcome with its evidence (commit SHAs, file:line, PR numbers),
   so the code reading stays out of your context. The same worker runs Step 2's
   Fit check ("Fit") and reports each correction and product decision it finds.
-  Apply them as prd-start's "Apply the Fit update" says, and read the PRD
-  again, BEFORE you build your test plan; a product decision follows that
-  Fit section's rule for a run with nobody to ask. Fully landed or obsolete:
+  Treat its report as candidates: check the commits, files or PRs each one
+  cites before you act on it, and leave the issue unchanged for any claim you
+  cannot confirm. Apply the confirmed corrections as prd-start's "Apply the
+  Fit update" says, and read the PRD again, BEFORE you build your test plan. A
+  product decision follows that Fit section's rule for a run with nobody to
+  ask; pass it, with its reason and the comment's link, to the role that
+  writes the PR, and check that it heads the PR body before you report. Fully landed or obsolete:
   close it with that evidence and delegate no implementation. /prd-close asks
   for a yes/no before closing; under dispatch nobody is there to answer, so
   the worker's evidence IS that answer, and you do not wait for one. A PRD
