@@ -23,6 +23,7 @@ describe("the automatic restore's later sentences", () => {
   it("copies each Rust constant word for word", () => {
     for (const name of [
       "AUTO_RESTORE_COMMAND_PROMPT", "AUTO_RESTORE_OLD_PROCESS_UNKNOWN", "AUTO_RESTORE_PENDING", "AUTO_RESTORE_ALREADY_BACK",
+      "AUTO_RESTORE_NO_LONGER_LISTED",
     ]) {
       expect(rustString(name), `src/interrupted_work.rs defines ${name}`).toBeDefined();
       expect((words as unknown as Record<string, string>)[name], name).toBe(rustString(name));
@@ -39,5 +40,19 @@ describe("the automatic restore's later sentences", () => {
     expect(words.autoOutcomeDetail(outcomes, "r/prompted")).toBe(`${words.AUTO_RESTORE_OUTCOME_NOT_RESTORED} ${words.AUTO_RESTORE_COMMAND_PROMPT}`);
     expect(words.autoOutcomeDetail(outcomes, "r/legacy")).toBe(`${words.AUTO_RESTORE_OUTCOME_NOT_RESTORED} ${words.AUTO_RESTORE_OLD_PROCESS_UNKNOWN}`);
     expect(words.restoreRefusalSentence("command-prompt")).toContain("gives it a task");
+  });
+
+  /** Scenario: a team member the automatic restore left because its item was no longer listed (issue #2780) reads in the restart notice and an item's details with the sentence saying why and what to do, not the lookup error "No interrupted item has that id, name or branch". */
+  it("explains a member whose item left the list before the restore came to it", () => {
+    const outcomes = [{ attempt: "r/coder", name: "coder", outcome: "not_restored", reason: "no-longer-listed", message: "ignored" }];
+    expect(words.autoOutcomeReason(outcomes[0])).toBe(words.AUTO_RESTORE_NO_LONGER_LISTED);
+    expect(words.autoOutcomeDetail(outcomes, "r/coder")).toBe(`${words.AUTO_RESTORE_OUTCOME_NOT_RESTORED} ${words.AUTO_RESTORE_NO_LONGER_LISTED}`);
+    expect(words.AUTO_RESTORE_NO_LONGER_LISTED).not.toContain(words.REFUSED_NOT_LISTED);
+  });
+
+  /** Scenario: a dismissal the daemon refuses because it is still bringing that item back after its restart (issue #2780) says so, for Dismiss and for Dismiss all. */
+  it("says a dismissal waits for the agents the deck is bringing back", () => {
+    const refused = { dismissed: [], refused: [{ id: "w-team", refusal: { reason: "being-restored", message: "ignored" } }] };
+    expect(words.dismissMessage(refused)).toBe(words.REFUSED_BEING_RESTORED);
   });
 });

@@ -2648,6 +2648,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the restore itself starting the agent, a role's seat, or more interrupted agents than one start brings back (`MAX_AUTO_RESTORE`).
 - **Platform coverage:** mac+linux.
 
+##### journal/restore/287 — A dismissal or reclaim sent while the restart's restore brings a team back does not drop the team.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-plan-committed` pause between the plan being published and the first start; L1 over a real work journal with a set automatic-restore status (`src/interrupted_work_daemon_tests.rs`); L1 over the status alone (`src/auto_restore.rs`, `tests`); L1 TUI overlay through the interrupted-work seam (`tests/render_interrupted_work.rs`); desktop vitest for the copied sentences (`desktop/src/lib/autoRestoreSentences.test.ts`, `desktop/src/lib/interruptedWork.test.ts`).
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
+- **Asserts:** with the restore's plan claiming both members and neither started, a person's `interrupted dismiss <id>`, `dismiss --all --yes` and `reclaim <id> --dry-run` are each refused with `Refused: the deck is bringing this item's agents back after its restart. …` (issue #2780: the dismissal went through and the restore then left every member out as "No interrupted item has that id, name or branch"); the orchestrator and the worker then each come back once in their conversations with one restart note, in the team, and the item leaves the list. In the daemon unit tests a dismissal by id or with all leaves only the claimed item, dismisses the rest, and dismisses it too once the restore has an outcome for its agent; and a reclaim, dry run or not, of a clean deck-owned worktree that holds the folder of another item's claimed agent is refused the same way and removes nothing. While planning every item and folder is held, without waiting for the plan, unless the start's switch was not on (off, or a config it could not read), whose plan brings nothing back and which holds nothing; and nothing is once the restore settled, held or was switched off. A member the restore left because its item was no longer listed reads `no-longer-listed`, with the sentence saying why and what to do, in both clients. The TUI's overlay shows the refusal for `d` and for `D` then `y`.
+- **Does not assert:** a dismissal sent to a live daemon while its plan is still being made; a request in the moment before the daemon starts its restore; which client sent the second dismissal in the issue's journal; the desktop's dialog drawing the refusal (it shows the daemon's refusal through the desktop copy of `refusal_sentence`, checked by the vitest).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/288 — A restored agent keeps the authoring kind it was started as.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`); L1 over the launch record's serde (`src/launch_records.rs`, `an_authoring_kind_is_an_additive_field`).
+- **Agent:** synthetic resumable Claude panes started with `start-agent` as a `dispatcher`, a `schedule` agent, an `add-deck` agent and a plain agent; a synthetic single-agent unit the dispatcher dispatches; no credentials.
+- **Asserts:** before the restart `list-fleet-views` lists the dispatcher and does not list its unit's pane under `unowned_agents` (the control); after a SIGTERM and an automatic-restore restart, once the restore settled, `list-fleet-views` lists the restored dispatcher's new pane and still does not count the restored unit's pane as unowned (issue #2781: `dispatchers` was empty and every restored pane, the dispatcher's included, was under `unowned_agents`), and `list-agents` reports each restored agent with the kind it was started as (`dispatcher`, `schedule`, `add-deck`) and the plain agent with none. The launch record keeps the kind as an additive field: written for every kind, absent when there is none, and read as none from a record written before it existed, from `null` and from a kind this build does not know.
+- **Does not assert:** a start over, which begins a new conversation that never saw the authoring seed and so comes back with no kind, as a respawn does; a restore by a person's `interrupted restore` (it starts through the same restore path as the automatic one); a pane started by a daemon from before this field, whose launch record holds no kind to restore (it comes back with none); the desktop's Fleet view drawing (it reads the same `list-fleet-views`); the TUI's card, which reads the same `list-agents` record.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
@@ -2756,7 +2772,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's dismissal succeeds; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's dismissal succeeds, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -2764,7 +2780,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -4395,6 +4411,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Agent:** none; Python parent exits naturally on a fixture sentinel, with Claude-shaped subagent/Stop hooks.
 - **Asserts:** a visible background subagent clears after the parent exits without SessionEnd; subscribers receive an explicit-zero aggregate with a higher revision and the departed agent's identity. A successor in the same pane holds its own subagent, including after replaying the departed clear through the client fold.
 - **Does not assert:** retirement without valid command samples (013), real agent behavior, desktop rendering.
+- **Found and fixed (issue #2779, 2026-12-12):** red under load at its first barrier, a required `ShellIdle` after the SessionStart: the monitor broadcasts one only when its first reading of the pane comes after the SessionStart, so a reading taken first (the hook's delivery being the slower) left it waiting forever. Nothing the test asserts depends on that reading, so the barrier is gone; the visible `Background: 1 subagent` line is its precondition.
 - **Platform coverage:** mac+linux.
 
 ##### status/background/015 — Retirement cannot claim a generation on a client unaware of its marker (#1678).
@@ -4655,6 +4672,14 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** a live Codex (`status/waiting/024`), the scan's link checks (`status/waiting/025`).
 - **Verified load-bearing:** red (the card reads Idle) with the background record fed the collapsed display set instead of the raw sessions.
 - **Platform coverage:** mac+linux+windows.
+
+##### status/waiting/029 — A helper sampled before the agent's conversation started is not that conversation's work, so it cannot make the card read Waiting (issue #2779).
+- **Layer:** L1 unit (`src/state.rs`, fast tier) and L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1).
+- **Agent:** none; for L2 a daemon-owned Python parent with a real detached Bash session and OpenCode-plugin-shaped payloads through the real `hook --agent opencode` CLI.
+- **Asserts:** L1: a session the monitor first sampled before the conversation started, and that reaches the card's record only inside its first turn, is dated from its first sample (`since_ms`), so the turn's end leaves it counted and not awaited; without the monitor's time the same record awaits it (the old behaviour); a session first sampled inside a later turn is awaited; a first-sampled time later than the record's own never moves it later. L2: a detached helper started and sampled while the pane has no conversation, then a conversation whose one turn starts nothing and ends: the snapshot reads Idle with `awaited` 0, the helper dated (`since_ms`) before the conversation's start (the premise, so a first sample that landed late fails the test rather than passing it), and the card `Idle` with `Background: 1 command`, never Waiting.
+- **Does not assert:** a live OpenCode or a real MCP server (`status/waiting/009` covers a live OpenCode's own command), which helpers an agent starts lazily inside a turn (those count as the turn's), the desktop. The defect was in the deck's dating of a session, so it does not depend on the OpenCode version; the reported shape (an MCP server leading its own session below `opencode serve --stdio`) was seen on 2.2.7, and `status/waiting/009` passed on 2.2.7 with the fix (2026-12-12). OpenCode 2.4.5 was not measured.
+- **Verified load-bearing:** the L2 test read Waiting (`awaited` 1, `since_ms` equal to the conversation's start) before the fix.
+- **Platform coverage:** mac+linux (L2); mac+linux+windows (L1).
 
 ### Agent protocol
 

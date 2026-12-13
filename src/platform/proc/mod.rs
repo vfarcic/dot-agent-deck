@@ -181,6 +181,43 @@ pub(crate) fn checked_target_pid(pid: u32) -> std::io::Result<u32> {
     Ok(pid)
 }
 
+/// Issue #2779: a process-table sample with the wall-clock time (epoch ms)
+/// its process rows were read, when the sampler knows it. The daemon's
+/// shell-activity monitor dates a session the sample shows for the first time
+/// from that time: the rows are read first and the command lines after them,
+/// which can take much longer, so the time the result is collected is later
+/// than what it describes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampledTable {
+    /// The sampled process table.
+    pub table: Vec<ProcessInfo>,
+    /// When the rows were read, or `None` when the sampler does not say (the
+    /// monitor then uses the time the sample was started).
+    pub rows_read_ms: Option<i64>,
+}
+
+impl From<Vec<ProcessInfo>> for SampledTable {
+    fn from(table: Vec<ProcessInfo>) -> Self {
+        Self {
+            table,
+            rows_read_ms: None,
+        }
+    }
+}
+
+/// Issue #2779: [`process_table_async`] with the time its process rows were
+/// read ([`SampledTable::rows_read_ms`]).
+pub async fn process_table_async_timed(roots: &[i32]) -> Option<SampledTable> {
+    #[cfg(unix)]
+    {
+        unix::process_table_async_timed(roots).await
+    }
+    #[cfg(windows)]
+    {
+        process_table_async(roots).await.map(SampledTable::from)
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub use unix::LinuxProcView;
 #[cfg(unix)]

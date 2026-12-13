@@ -9196,6 +9196,10 @@ async fn handle_connection(
                         authored,
                     )
                 }),
+                // Issue #1496 / #2781: the kind of an accepted authoring
+                // start, pinned at the spawn so its launch record keeps it
+                // and a restore brings the pane back as the same kind.
+                authoring_kind: authoring_kind.or(client_seeded_kind),
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.
@@ -9220,12 +9224,9 @@ async fn handle_connection(
             drop(prepared_dir);
             match spawned {
                 Ok(id) => {
-                    // Issue #1496: the start is accepted, so the record says
-                    // what kind of authoring agent it is, before the seed below
-                    // is posted.
-                    if let Some(kind) = authoring_kind.or(client_seeded_kind) {
-                        let _ = registry.set_authoring_kind(&id, kind);
-                    }
+                    // Issue #1496: the record already says what kind of
+                    // authoring agent this is (`SpawnOptions::authoring_kind`
+                    // above), before the seed below is posted.
                     // PRD #1666 S5: the seed — the client's, or the authoring
                     // seed composed for this kind — is the pane's first inbox
                     // message, for EVERY agent type, posted now and bound to the
