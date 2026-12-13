@@ -415,13 +415,13 @@ Say what was removed without asking, grouped by kind, each directory with the si
 
 After a release, move the agent CLIs that do not update themselves (Codex, Pi, OpenCode 2.x) to their latest releases, so the box's real-agent tests run against what users install (issue #2806). Claude Code updates itself and is left alone. This runs here, not on a schedule, because the box almost always has agents running and the updater skips any agent it finds running: right after a release, when the maintainer often upgrades the deck on the box and its agents are stopped, is the likeliest quiet moment. [`docs/develop/box-agent-updates.md`](../../../docs/develop/box-agent-updates.md) says what the updater does.
 
-**Run the installed updater by its path, under a deadline, into a result file of this release's own.** The path is the one `scripts/box/bootstrap.sh` installs, so a different `dad-agent-update` earlier on `PATH` is never run. `timeout` sends `TERM` first, which makes the updater put back an OpenCode it had moved aside, and kills it only a minute later. The result file holds this run's output and exit status alone, so the report never picks up an earlier run's lines from the shared log:
+**Run the installed updater by its path, under a deadline, into a result file of this release's own.** The path is the one `scripts/box/bootstrap.sh` installs, so a different `dad-agent-update` earlier on `PATH` is never run. `timeout` sends `TERM` first, which makes the updater put back an OpenCode it had moved aside, and kills it only 25 minutes later: the updater acts on `TERM` only once a running install has returned, and each install has its own 20-minute limit plus a minute's grace, so the restore runs before any kill. The result file holds this run's output and exit status alone, so the report never picks up an earlier run's lines from the shared log:
 
 ```bash
 U="$HOME/.local/bin/dad-agent-update"
 R="$HOME/.local/state/dad-agent-update-v<X.Y.Z>.txt"
 [ -x "$U" ] || { echo "dad-agent-update is not installed here; skipping"; exit 0; }
-{ timeout --kill-after=60 2h "$U"; echo "exit=$?"; } > "$R" 2>&1; cat "$R"
+{ timeout --kill-after=25m 2h "$U"; echo "exit=$?"; } > "$R" 2>&1; cat "$R"
 ```
 
 **Where it runs depends on whether the user is upgrading the deck on this machine**, so ask rather than guess when that is unclear:
@@ -431,7 +431,7 @@ R="$HOME/.local/state/dad-agent-update-v<X.Y.Z>.txt"
 
 How to read the result:
 
-- **`exit=0`** is a finished run; **`exit=124`** or **`exit=137`** means the deadline stopped it, and **`exit=143`** that it was stopped some other way: report which. A run that found another one holding its lock prints `another run holds … nothing done` and upgraded nothing.
+- **`exit=0`** is a finished run; **`exit=124`** means the deadline stopped it, and **`exit=143`** that it was stopped some other way: report which. **`exit=137`** means it was killed outright, which can leave OpenCode's install moved aside as `node_modules.dad-agent-update-prev`: before any OpenCode session starts again (before the deck starts, in the hand-off), run the block once more, since a later run puts a copy left aside back once no install is busy in that prefix, and report what it says. A run that found another one holding its lock prints `another run holds … nothing done` and upgraded nothing.
 - **It decides per agent**: an agent with any process running is skipped and keeps its version until the next release's run, and the others are upgraded. So run it whether or not some agents are open. Do not stop an agent to make room for it.
 - **Report one line per agent**: `upgraded <old> -> <new>`, `<version> is current`, or `skipped, busy` with the version that is waiting.
 - **Report every `WARNING` line with its text, and do not assume the agent is intact.** Most say what happened: `restored <version>` means the old install is back; `skipped` means nothing was installed. Two need attention before sessions of that agent are started again: `could NOT restore` (OpenCode's install is missing; the line names where its copy was moved) and `now <version>` after a failed upgrade, or a `--version` that reports something else (the install changed and may not run). Name the agent and the line, and leave the repair to the user rather than retrying blindly.
