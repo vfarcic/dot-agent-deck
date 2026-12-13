@@ -318,9 +318,10 @@ impl SubstrateForm {
     }
 
     /// PRD #2662 M5c: the settings form can open the guide: the daemon
-    /// numbers its steps (one older than the guide serves none).
+    /// numbers its steps (one older than the guide serves none), and no
+    /// check is running, as the Set up… button shows (fix round 2, R2-4).
     fn can_open_guide(&self) -> bool {
-        self.guide.is_none() && self.ready() && self.step_count() > 0
+        self.guide.is_none() && self.ready() && self.step_count() > 0 && !self.testing
     }
 
     /// PRD #2662 M5c: the guide is on the step that asks where new agents run.
@@ -1199,7 +1200,10 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             .and_then(|entry| entry.value.as_deref())
             .and_then(|value| crate::substrate::settings::parse_runs_in(value).ok())
             .unwrap_or_default();
-        let mut spans = vec![Span::styled("  New agents run on:  ", text_primary())];
+        let mut spans = vec![Span::styled(
+            "  New agent starts them on:  ",
+            text_primary(),
+        )];
         for (i, (place, label)) in [
             (RunsIn::Local, PLACE_LOCAL_LABEL),
             (RunsIn::Substrate, PLACE_SUBSTRATE_LABEL),
@@ -1368,12 +1372,16 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         for line in wrapped(
             "  ",
             "  ",
-            &format!("The check did not finish: {why}"),
+            &format!("The check did not finish: {}", escape_control_and_bidi(why)),
             width,
         ) {
             lines.push(Line::styled(line, Style::default().fg(Color::Red)));
         }
     } else if let Some(report) = &form.report {
+        // PRD #2662 M5c fix round 2 (A2): the report quotes the kubeconfig
+        // and the cluster, so its text is escaped before it reaches the
+        // terminal, as the CLI's rendering escapes it.
+        let report = &report.for_display();
         for piece in &report.pieces {
             let mark = crate::substrate::piece_mark(piece.state);
             let style = match piece.state {
@@ -2118,6 +2126,71 @@ mod tests {
         assert_eq!(ui.substrate.scroll, 3 + 2 + 1 - 4);
     }
 
+    /// PRD #2662 M5c fix round 2 (A2): the check's report quotes the
+    /// kubeconfig's context, so a hostile one reaches the TUI's report view
+    /// escaped, as does the reason a check did not finish.
+    #[test]
+    fn the_check_report_s_text_is_escaped_in_the_tui() {
+        use crate::substrate::check::{CheckPiece, PieceId, PieceState};
+        let mut form = ready_form();
+        form.report = Some(SubstrateTestReport::from_pieces(
+            "a".into(),
+            vec![CheckPiece {
+                id: PieceId::Kubeconfig,
+                state: PieceState::Fail,
+                message: "context evil\u{1b}]52;c;REVB\u{7}ctx".into(),
+                remedy: Some("fix \u{202e}it".into()),
+                missing: vec![],
+            }],
+        ));
+        let (lines, _) = body_lines_with_rows(&form, 400);
+        let text: String = lines.iter().map(|line| line.to_string() + "\n").collect();
+        assert!(
+            !text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n')
+                    || crate::untrusted_text::is_bidi_format_char(c)),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("context evil\\u{1b}]52;c;REVB\\u{7}ctx"),
+            "{text}"
+        );
+        assert!(text.contains("fix \\u{202e}it"), "{text}");
+
+        form.report = None;
+        form.test_failed = Some("the daemon said \u{1b}[2J".into());
+        let (lines, _) = body_lines_with_rows(&form, 400);
+        let text: String = lines.iter().map(|line| line.to_string() + "\n").collect();
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(text.contains("the daemon said \\u{1b}[2J"), "{text}");
+    }
+
+    /// PRD #2662 M5c fix round 2 (R2-4): `s` opens no guide while the
+    /// settings form's check runs, as its Set up… button is disabled then;
+    /// the guide would otherwise open locked until that check answered.
+    #[test]
+    fn s_opens_no_guide_while_a_check_runs() {
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        ui.substrate.testing = true;
+        let s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+        assert!(
+            matches!(handle_key(s, &mut ui), Action::Continue),
+            "s must not open the guide while a check runs"
+        );
+        press(&mut ui, Press::Guide);
+        assert!(ui.substrate.guide.is_none());
+        ui.substrate.testing = false;
+        assert!(matches!(
+            handle_key(s, &mut ui),
+            Action::Substrate(Press::Guide)
+        ));
+    }
+
     fn tested(ok: bool) -> SubstrateTestReport {
         SubstrateTestReport::from_pieces(
             "a".into(),
@@ -2443,7 +2516,7 @@ mod tests {
         let placement = guide_text(&guide_at(6));
         insta::assert_snapshot!("setup_guide_placement", placement);
         assert!(
-            placement.contains("New agents run on:  [This machine] [Substrate]"),
+            placement.contains("New agent starts them on:  [This machine] [Substrate]"),
             "{placement}"
         );
         assert!(

@@ -118,8 +118,10 @@ pub fn network_resolved(view: &SubstrateSettingsView) -> Vec<String> {
     super::egress::deck_list(&settings)
 }
 
-/// The report as `substrate test` prints it.
+/// The report as `substrate test` prints it, its text escaped for the
+/// terminal ([`SubstrateTestReport::for_display`]).
 pub fn render_report(report: &SubstrateTestReport) -> String {
+    let report = report.for_display();
     let mut text = String::new();
     for piece in &report.pieces {
         let mark = super::piece_mark(piece.state);
@@ -661,6 +663,39 @@ async fn setup_proposals(
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// PRD #2662 M5c fix round 2 (A2): `substrate test`'s rendering (which
+    /// the setup guide prints after its last step) escapes what a kubeconfig
+    /// put in the report, and `--json` keeps the report as it was sent.
+    #[test]
+    fn the_rendered_report_escapes_a_hostile_context() {
+        use super::super::check::{CheckPiece, PieceId, PieceState};
+        let report = SubstrateTestReport::from_pieces(
+            "ns".into(),
+            vec![CheckPiece {
+                id: PieceId::Kubeconfig,
+                state: PieceState::Pass,
+                message: "Using /k, context evil\u{1b}]52;c;REVB\u{7}ctx, with a token.".into(),
+                remedy: Some("look \u{202e}here".into()),
+                missing: vec![],
+            }],
+        );
+        let text = render_report(&report);
+        assert!(
+            !text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n')
+                    || crate::untrusted_text::is_bidi_format_char(c)),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("context evil\\u{1b}]52;c;REVB\\u{7}ctx"),
+            "{text}"
+        );
+        assert!(text.contains("look \\u{202e}here"), "{text}");
+        let sent: SubstrateTestReport = serde_json::from_str(&json(&report)).unwrap();
+        assert_eq!(sent, report, "--json keeps the daemon's report");
+    }
 
     /// Scenario: `dot-agent-deck pane work <pane>` for an agent whose work was saved two minutes ago and whose last save failed, and for one with nothing saved yet. The first prints when and where it was saved, each ref with its commit, and why the last save failed; the second says nothing is saved yet.
     #[spec("substrate/work/002")]

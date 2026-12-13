@@ -34,9 +34,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Cloud, PlugZap } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
-import { onSubstrateTest } from "../lib/settingsRequests";
 import type { SubstrateApi, SubstrateEntry, SubstrateReport, SubstrateSettingsView, SubstrateSetupStepInfo } from "../lib/substrate";
-import { PLACEMENT_CHOICES, registerGuidePlacement, type Placement } from "../lib/substrateSetup";
+import { PLACEMENT_CHOICES, registerGuidePlacement, registerGuideTest, type Placement } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 /** How the guide ended: Finish after a passing check, Save without testing, or Leave. */
@@ -69,6 +68,13 @@ const reasonOf = (error: unknown) => (error instanceof Error ? error.message : S
 /** A placement said while the guide cannot show it being chosen. */
 const PLACEMENT_NOT_SHOWN = "The Set up Substrate guide has no Where agents run step to show this choice on, so nothing was chosen.";
 const GUIDE_STILL_READING = "The Set up Substrate guide is still reading the deck's settings, so nothing was chosen. Say it again in a moment.";
+/** A placement asked for while Next saves a step's answers (fix round 2, R2-2). */
+const PLACEMENT_WHILE_SAVING = "The Set up Substrate guide is still saving this step's answers, so nothing was chosen. Say it again once they are saved.";
+/** Why the guide did not run the connection check (fix round 2, R2-1 and V1). */
+const CHECK_STILL_READING = "The Set up Substrate guide is still reading the deck's settings, so the check did not run. Say it again in a moment.";
+const CHECK_NOT_SHOWN = "The Set up Substrate guide has no Test connection step to show the check on, so it did not run.";
+const CHECK_WHILE_SAVING = "The Set up Substrate guide is still saving this step's answers, so the check did not run: it would test the settings before them. Say it again once they are saved.";
+const CHECK_ALREADY_RUNNING = "The connection check is already running in the Set up Substrate guide.";
 
 /** A daemon too old to number the guide's steps cannot be guided through. */
 const NO_STEPS = "This deck's daemon does not describe the guide's steps: it is older than this app. Edit the settings in Settings → Substrate, or restart the daemon on this version (dot-agent-deck daemon restart).";
@@ -97,8 +103,18 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const [notes, setNotes] = useState<string[]>([]);
   const [check, setCheck] = useState<Check>({ state: "idle" });
   const [passed, setPassed] = useState(false);
-  /** Counts the checks run and the saves sent, so a check that answers after a later save is dropped. */
+  /** Counts the checks run and the saves sent and answered, so a check that answers after a later save is dropped. */
   const checkRound = useRef(0);
+  /** The round of the check running, if one is. */
+  const running = useRef<number | undefined>(undefined);
+  /** Whether Next is saving a step's answers. Read by voice, which can arrive between renders. */
+  const busy = useRef(false);
+  /** How many placement choices are being saved; Next stays available, the check waits for them. */
+  const placing = useRef(0);
+  const setBusy = useCallback((value: boolean) => {
+    busy.current = value;
+    setSaving(value);
+  }, []);
   const mounted = useRef(true);
   // Set on every mount: StrictMode's rehearsal unmount would otherwise leave it false and drop every answer.
   useEffect(() => {
@@ -109,15 +125,18 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const leave = useCallback(() => onClose("left"), [onClose]);
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, leave);
 
-  const show = useCallback((view: SubstrateSettingsView) => {
+  /** Show `view`; `saved` names the key a save just stored, whose field takes the stored value. */
+  const show = useCallback((view: SubstrateSettingsView, saved?: string) => {
     setLoaded({ state: "ready", view });
     const values: Record<string, string> = {};
     for (const entry of view.entries) values[entry.key] = initialValue(entry);
+    const before = initial.current;
     initial.current = values;
     setDrafts((current) => {
       const next = { ...values };
-      // A field the person typed into and the deck has not saved keeps the typing.
-      for (const [key, value] of Object.entries(current)) if (value !== (initial.current[key] ?? "") && view.entries.find((e) => e.key === key)?.source !== "set") next[key] = value;
+      // A field the person typed into and the deck has not saved keeps the
+      // typing, whether or not the deck held a value for it (fix round 2, R2-2).
+      for (const [key, value] of Object.entries(current)) if (key !== saved && value !== (before[key] ?? "")) next[key] = value;
       return next;
     });
   }, []);
@@ -234,25 +253,33 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const save = useCallback(async (key: string, value: string): Promise<string | undefined> => {
     // A check ran against the settings before this save: its report, and a
     // check still running, no longer say whether these connect.
-    checkRound.current += 1;
-    setCheck({ state: "idle" });
-    setPassed(false);
+    const stale = () => {
+      checkRound.current += 1;
+      running.current = undefined;
+      setCheck({ state: "idle" });
+      setPassed(false);
+    };
+    stale();
     try {
       const reply = await api.set(deckId, key, value);
       if (reply.state === "answered") {
-        if (mounted.current) show(reply.answer);
+        if (mounted.current) show(reply.answer, key);
         return undefined;
       }
       return reply.message;
     } catch (error) {
       return reasonOf(error);
+    } finally {
+      // A check begun while this save was outstanding may have read the
+      // settings before it (fix round 2, V1).
+      if (mounted.current) stale();
     }
   }, [api, deckId, show]);
 
   const next = async () => {
-    if (loaded.state !== "ready" || !step || saving) return;
+    if (loaded.state !== "ready" || !step || busy.current) return;
     setRefusal(undefined);
-    setSaving(true);
+    setBusy(true);
     for (const entry of entriesOf(loaded.view, step.order)) {
       if (entry.key === PLACEMENT_KEY) continue;
       const value = (drafts[entry.key] ?? "").trim();
@@ -262,12 +289,12 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       const refused = await save(entry.key, value);
       if (!mounted.current) return;
       if (refused !== undefined) {
-        setSaving(false);
+        setBusy(false);
         setRefusal(`${entry.key}: ${refused}`);
         return;
       }
     }
-    setSaving(false);
+    setBusy(false);
     setIndex((current) => Math.min(current + 1, steps.length - 1));
   };
 
@@ -280,11 +307,14 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const placementStep = loaded.state === "ready" ? steps.findIndex((candidate) => entriesOf(loaded.view, candidate.order).some((entry) => entry.key === PLACEMENT_KEY)) : -1;
   const choosePlacement = useCallback((place: Placement): string | undefined => {
     if (!ready) return GUIDE_STILL_READING;
+    if (busy.current) return PLACEMENT_WHILE_SAVING;
     if (placementStep < 0) return PLACEMENT_NOT_SHOWN;
     // Said on another step, the guide first moves to the one that shows the choice.
     setIndex(placementStep);
     setRefusal(undefined);
+    placing.current += 1;
     void save(PLACEMENT_KEY, place).then((refused) => {
+      placing.current -= 1;
       if (refused !== undefined && mounted.current) setRefusal(`${PLACEMENT_KEY}: ${refused}`);
     });
     return undefined;
@@ -294,9 +324,13 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
 
   const runCheck = useCallback(() => {
     const round = ++checkRound.current;
+    running.current = round;
     setCheck({ state: "running" });
     setPassed(false);
-    const current = () => mounted.current && round === checkRound.current;
+    const current = () => {
+      if (running.current === round) running.current = undefined;
+      return mounted.current && round === checkRound.current;
+    };
     api.test(deckId).then(
       (reply) => {
         if (!current()) return;
@@ -314,15 +348,20 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   }, [api, deckId]);
   // Test connection, by its button or by voice, runs the check here. Said on
   // another step, the guide first moves to Test connection, where the report
-  // shows; with no steps to show it on, the guide's own message says why and
-  // nothing runs.
+  // shows. It answers why not while the guide is still reading, has no such
+  // step, is saving answers the check would not see, or is already checking.
   const lastStep = steps.length - 1;
-  useEffect(() => onSubstrateTest(() => {
-    if (lastStep < 0) return;
+  const testHere = useCallback((): string | undefined => {
+    if (loaded.state === "loading") return CHECK_STILL_READING;
+    if (!ready || lastStep < 0) return CHECK_NOT_SHOWN;
+    if (busy.current || placing.current > 0) return CHECK_WHILE_SAVING;
+    if (running.current !== undefined) return CHECK_ALREADY_RUNNING;
     setIndex(lastStep);
     setRefusal(undefined);
     runCheck();
-  }), [lastStep, runCheck]);
+    return undefined;
+  }, [loaded.state, ready, lastStep, runCheck]);
+  useEffect(() => registerGuideTest(testHere), [testHere]);
 
   /** The scrolling body, back at its top on each new step. */
   const body = useRef<HTMLDivElement>(null);
@@ -450,7 +489,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                     </p>
                   )}
                   <div className="substrate-check-head">
-                    <button type="button" className="button secondary" disabled={check.state === "running"} onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({})}>
+                    <button type="button" className="button secondary" disabled={check.state === "running" || saving} onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused: setRefusal })}>
                       <PlugZap size={13} aria-hidden="true" />
                       {check.state === "running" ? "Testing…" : "Test connection"}
                     </button>

@@ -391,7 +391,7 @@ fn setup_011_the_tui_guide_saves_each_step_and_finishes_back_in_new_agent() {
     deck.wait_for_string("Step 5 of 7");
     deck.send_keys(b"\t");
     deck.wait_for_string("Step 6 of 7");
-    deck.wait_for_string("New agents run on:");
+    deck.wait_for_string("New agent starts them on:");
     deck.send_keys(b"\x1b[C");
     wait_saved(&deck, "default_runs_in", "substrate");
 
@@ -501,7 +501,7 @@ fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
     );
 }
 
-/// Scenario: Run the CLI's setup guide against a sandboxed daemon whose saved kubeconfig names a context carrying a synthetic OSC 52 clipboard sequence, pressing Enter to keep it and then typing a second kubeconfig on a second run. The context names reach the terminal with their control characters escaped, never as raw bytes, and the contexts are listed again, from the kubeconfig typed at the first prompt, before the context prompt.
+/// Scenario: Run the CLI's setup guide against a sandboxed daemon whose saved kubeconfig names a context carrying a synthetic OSC 52 clipboard sequence, pressing Enter to keep it and then typing a second kubeconfig on a second run. The context names reach the terminal with their control characters escaped, never as raw bytes, and the contexts are listed again, from the kubeconfig typed at the first prompt, before the context prompt. A third run puts the hostile kubeconfig back and presses Enter through every prompt and the connection check, whose report names the context escaped too.
 #[spec("substrate/setup/019")]
 #[test]
 fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig() {
@@ -571,6 +571,32 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
     assert!(
         listed.contains("typed.yaml: typed-ctx") && !listed.contains("evil"),
         "the context prompt did not list the typed kubeconfig's contexts:\n{out:?}"
+    );
+
+    // Back on the hostile kubeconfig, Enter through every prompt and the
+    // connection check: the check's Kubeconfig line quotes the context the
+    // kubeconfig makes current, and it too is escaped (fix round 2, A2).
+    let (_, out, err) = run(format!("{}\n", hostile.display()));
+    assert!(out.contains("Saved kubeconfig."), "{out:?}\n{err:?}");
+    let (code, out, err) = run("\n".repeat(64));
+    assert!(
+        out.contains("Kubeconfig:"),
+        "the guide did not run the connection check:\nstdout:\n{out:?}\nstderr:\n{err:?}"
+    );
+    assert_ne!(
+        code, 0,
+        "the check cannot reach 127.0.0.1:1, so it does not pass:\n{out:?}"
+    );
+    assert!(
+        !out.contains('\u{1b}')
+            && !out.contains('\u{7}')
+            && !err.contains('\u{1b}')
+            && !err.contains('\u{7}'),
+        "the connection check printed a context name as raw control bytes:\n{out:?}\n{err:?}"
+    );
+    assert!(
+        out.contains("context evil\\u{1b}]52;c;"),
+        "the check names the context, escaped:\n{out:?}"
     );
 }
 

@@ -22231,8 +22231,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/setup/019 — The CLI guide escapes kubeconfig context names and re-reads a typed kubeconfig.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_setup.rs`), over a real sandboxed daemon.
 - **Agent:** none; synthetic kubeconfigs, one whose context name and current context carry a harmless OSC 52 clipboard sentinel.
-- **Asserts:** the guide's output carries no raw ESC or BEL from the kubeconfig, shows the context name with its control characters escaped, and, after a kubeconfig is typed at the first prompt, lists that kubeconfig's contexts before the context prompt.
-- **Does not assert:** the TUI or the desktop app's rendering of such names, or a real cluster.
+- **Asserts:** the guide's output carries no raw ESC or BEL from the kubeconfig, shows the context name with its control characters escaped, and, after a kubeconfig is typed at the first prompt, lists that kubeconfig's contexts before the context prompt; and that a run pressing Enter through every prompt and the connection check prints the check's report, which names the context, with no raw ESC or BEL either (fix round 2, A2).
+- **Does not assert:** the TUI or the desktop app's rendering of such names (their report rendering goes through the same `SubstrateTestReport::for_display`, covered by unit tests), or a real cluster.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/setup/020 — The daemon runs at most two address lookups at once.

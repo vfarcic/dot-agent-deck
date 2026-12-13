@@ -206,6 +206,146 @@ describe("the Set up Substrate guide by voice off its step (PRD #2662 M5c review
   });
 });
 
+describe("the Set up Substrate guide while it saves or reads (PRD #2662 M5c fix round 2)", () => {
+  /** `api` with its next save held until the returned `release` is called. */
+  const holdNextSave = (api: ReturnType<typeof fixtureSubstrateApi>) => {
+    const send = api.set.bind(api);
+    let release = () => {};
+    const gate = new Promise<void>((done) => { release = done; });
+    const set = vi.spyOn(api, "set").mockImplementationOnce(async (...args) => {
+      await gate;
+      return send(...args);
+    });
+    return { set, release: () => release() };
+  };
+
+  /// Scenario: With the cluster's kubeconfig saved as an old one, type a new kubeconfig on Cluster and press Next, and while that save is still outstanding say "test the Substrate connection". Voice says the guide is still saving and the check does not run against the old kubeconfig; once the save lands, Finish stays disabled because nothing has tested the new one.
+  it("substrate/setup/002: voice's check is refused while Next is saving, so no old report enables Finish", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass" });
+    api.kubeContexts = undefined;
+    api.discover = undefined;
+    await api.set(DECK, "kubeconfig", "/cluster-OLD/config");
+    await api.set(DECK, "context", "fixture-context");
+    const held = holdNextSave(api);
+    const test = vi.spyOn(api, "test");
+    const reportRefused = vi.fn();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    fireEvent.change(screen.getByRole("textbox", { name: "kubeconfig" }), { target: { value: "/cluster-NEW/config" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(held.set).toHaveBeenCalledWith(DECK, "kubeconfig", "/cluster-NEW/config"));
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused }); });
+    expect(reportRefused).toHaveBeenCalledWith(expect.stringMatching(/still saving/));
+    expect(test).not.toHaveBeenCalled();
+    expect(stepTitle()).toBe("Cluster");
+    await act(async () => { held.release(); await Promise.resolve(); });
+    await waitFor(() => expect(stepTitle()).toBe("Addresses"));
+    expect((await saved(api, "kubeconfig"))?.value).toBe("/cluster-NEW/config");
+    await nextUntil("Test connection");
+    expect(screen.queryByTestId("substrate-setup-report")).toBeNull();
+    expect(screen.getByRole("button", { name: "Finish" })).toBeDisabled();
+  });
+
+  /// Scenario: Say "test the Substrate connection" while the guide is still reading the deck's settings, and again on a deck whose daemon describes no guide steps. Each time voice says why nothing ran, and no check is sent.
+  it("substrate/setup/002: voice's check says why it did not run while loading or with no steps", async () => {
+    const reading = fixtureSubstrateApi({ checkReport: "router-pass" });
+    let answer: (value: Awaited<ReturnType<typeof reading.settings>>) => void = () => {};
+    const shown = await reading.settings(DECK);
+    vi.spyOn(reading, "settings").mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    const test = vi.spyOn(reading, "test");
+    const reportRefused = vi.fn();
+    render(<SubstrateSetupGuide api={reading} deckId={DECK} onClose={vi.fn()} />);
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused }); });
+    expect(reportRefused).toHaveBeenLastCalledWith(expect.stringMatching(/still reading/));
+    await act(async () => { answer(shown); await Promise.resolve(); });
+    cleanup();
+
+    const stepless = fixtureSubstrateApi({ checkReport: "router-pass" });
+    const plain = await stepless.settings(DECK);
+    if (plain.state === "answered") delete plain.answer.steps;
+    vi.spyOn(stepless, "settings").mockResolvedValue(plain);
+    const testStepless = vi.spyOn(stepless, "test");
+    render(<SubstrateSetupGuide api={stepless} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByRole("alert");
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused }); });
+    expect(reportRefused).toHaveBeenLastCalledWith(expect.stringMatching(/no Test connection step/));
+    expect(test).not.toHaveBeenCalled();
+    expect(testStepless).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Start the check by voice, and say "test the Substrate connection" again while it is still running. The second request is not sent to the deck; voice says the check is already running.
+  it("substrate/setup/002: a second spoken check while one runs is not sent", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass" });
+    const answer = await api.test(DECK);
+    let resolve: (value: typeof answer) => void = () => {};
+    const test = vi.spyOn(api, "test").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const reportRefused = vi.fn();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused }); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled());
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused }); });
+    expect(reportRefused).toHaveBeenCalledWith(expect.stringMatching(/already running/));
+    expect(test).toHaveBeenCalledTimes(1);
+    await act(async () => { resolve(answer); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Finish" })).toBeEnabled());
+  });
+
+  /// Scenario: With a kubeconfig already saved, type a different one on Cluster without pressing Next, then say "choose Substrate". The guide moves to Where agents run and saves Substrate there; going Back to Cluster still shows the typed kubeconfig, not the saved one.
+  it("substrate/setup/002: a spoken placement keeps typing on another step", async () => {
+    const api = fixtureSubstrateApi();
+    api.kubeContexts = undefined;
+    await api.set(DECK, "kubeconfig", "/saved/config");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "kubeconfig" })).toHaveValue("/saved/config"));
+    fireEvent.change(screen.getByRole("textbox", { name: "kubeconfig" }), { target: { value: "/typed/config" } });
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement }, { commandText: "Substrate" }); });
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Substrate" })).toHaveAttribute("aria-pressed", "true"));
+    expect((await saved(api, "default_runs_in"))?.value).toBe("substrate");
+    for (let at = 0; at < 5; at += 1) fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(stepTitle()).toBe("Cluster"));
+    expect(screen.getByRole("textbox", { name: "kubeconfig" })).toHaveValue("/typed/config");
+    expect((await saved(api, "kubeconfig"))?.value).toBe("/saved/config");
+  });
+
+  /// Scenario: Say "choose Substrate" and, while the deck is still saving that choice, say "test the Substrate connection". Voice says the guide is still saving and no check is sent.
+  it("substrate/setup/002: voice's check waits for a placement still being saved", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass", heldSaves: new Set(["default_runs_in"]) });
+    const test = vi.spyOn(api, "test");
+    const reportRefused = vi.fn();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement }, { commandText: "Substrate" }); });
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused }); });
+    expect(reportRefused).toHaveBeenCalledWith(expect.stringMatching(/still saving/));
+    expect(test).not.toHaveBeenCalled();
+    expect(stepTitle()).toBe("Where agents run");
+  });
+
+  /// Scenario: Press Next on Cluster and, while its save is still outstanding, say "choose Substrate". Voice says the guide is still saving and nothing is chosen; once the save lands the guide moves on to Addresses as Next asked.
+  it("substrate/setup/002: a spoken placement is refused while Next is saving", async () => {
+    const api = fixtureSubstrateApi();
+    api.kubeContexts = undefined;
+    api.discover = undefined;
+    const held = holdNextSave(api);
+    const reportRefused = vi.fn();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    fireEvent.change(screen.getByRole("textbox", { name: "kubeconfig" }), { target: { value: "/new/config" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(held.set).toHaveBeenCalledWith(DECK, "kubeconfig", "/new/config"));
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement, reportRefused }, { commandText: "Substrate" }); });
+    expect(reportRefused).toHaveBeenCalledWith(expect.stringMatching(/still saving/));
+    await act(async () => { held.release(); await Promise.resolve(); });
+    await waitFor(() => expect(stepTitle()).toBe("Addresses"));
+    expect((await saved(api, "default_runs_in"))?.source).not.toBe("set");
+  });
+});
+
 describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)", () => {
   /// Scenario: The deck fails to list the kubeconfig's contexts. The Cluster step shows the deck's reason in an alert instead of silently offering no contexts.
   it("substrate/setup/002: shows why the kubeconfig's contexts could not be listed", async () => {

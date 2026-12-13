@@ -1223,7 +1223,7 @@ enum SubstrateAction {
     },
     /// Set the deck up for Substrate step by step, prompting on the terminal:
     /// the cluster, Substrate's addresses, the atespace, the image, the
-    /// credential Secrets, where new agents run by default, and the
+    /// credential Secrets, where New agent starts agents by default, and the
     /// connection check. Each answer is saved as it is given. Refused from
     /// an agent's pane.
     Setup,

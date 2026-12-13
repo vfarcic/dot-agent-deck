@@ -74,6 +74,9 @@ pub(crate) struct SubstrateReportDto {
 
 impl From<&SubstrateTestReport> for SubstrateReportDto {
     fn from(report: &SubstrateTestReport) -> Self {
+        // PRD #2662 M5c fix round 2 (A2): the same escaping the CLI and the
+        // TUI show the report with, then the message bound.
+        let report = &report.for_display();
         let pieces = report
             .pieces
             .iter()
@@ -468,9 +471,46 @@ mod tests {
             ]
         );
         assert_eq!(dto.pieces[0].remedy.as_deref(), Some("Set it."));
-        // `safe_message` drops the bell a daemon's message carried (it keeps
-        // a line break or a tab).
-        assert_eq!(dto.pieces[0].message, "settings said so");
+        // The bell a daemon's message carried is shown escaped, as the CLI
+        // and the TUI show it (PRD #2662 M5c fix round 2, A2).
+        assert_eq!(dto.pieces[0].message, "settings said\\u{7} so");
+    }
+
+    /// PRD #2662 M5c fix round 2 (A2): the report's sentences quote a
+    /// kubeconfig, so the webview gets them with their control and bidi
+    /// characters escaped, by the same function the CLI and the TUI use.
+    #[test]
+    fn the_report_quoting_a_hostile_kubeconfig_is_escaped() {
+        let hostile = "Using /k/config, context x\u{1b}]52;c;aGk=\u{7}\u{202e}y, with a token.";
+        let report = SubstrateTestReport::from_pieces(
+            "ns\u{1b}[2J".into(),
+            vec![CheckPiece {
+                id: PieceId::Kubeconfig,
+                state: PieceState::Pass,
+                message: hostile.into(),
+                remedy: Some("fix\u{1b}[31m it".into()),
+                missing: vec![],
+            }],
+        );
+        let dto = SubstrateReportDto::from(&report);
+        for text in [
+            dto.atespace.as_str(),
+            dto.pieces[0].message.as_str(),
+            dto.pieces[0].remedy.as_deref().unwrap_or_default(),
+        ] {
+            assert!(
+                !text
+                    .chars()
+                    .any(|c| c.is_control()
+                        || dot_agent_deck::untrusted_text::is_bidi_format_char(c)),
+                "{text:?}"
+            );
+        }
+        assert!(
+            dto.pieces[0]
+                .message
+                .contains("x\\u{1b}]52;c;aGk=\\u{7}\\u{202e}y")
+        );
     }
 
     #[test]

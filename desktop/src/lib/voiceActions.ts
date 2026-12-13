@@ -5,7 +5,7 @@ import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
 import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
-import { substrateGuideOpen, PLACEMENT_NOT_HEARD, placementOf, type Placement } from "./substrateSetup";
+import { substrateGuideOpen, PLACEMENT_NOT_HEARD, placementOf, testInGuide, type Placement } from "./substrateSetup";
 
 /**
  * PRD #802 M2 — the frontend action registry, and the app's one dispatch seam
@@ -1514,12 +1514,17 @@ export const VOICE_ACTIONS = {
     label: "Test the Substrate connection",
     voice: true,
     needs: ["openOverlay"],
-    run: (context: Partial<Pick<VoiceActionContext, "openOverlay">>) => {
-      requestSubstrateTest();
+    run: (context: Partial<Pick<VoiceActionContext, "openOverlay" | "reportRefused">>) => {
       /* PRD #2662 M5c — an open Set up Substrate guide runs the check
          itself, moving to its last step where the report shows, so Settings
-         is not opened under it. */
-      if (substrateGuideOpen()) return;
+         is not opened under it; it says why not while it is still reading,
+         has no such step, is saving, or is already checking (fix round 2). */
+      if (substrateGuideOpen()) {
+        const refused = testInGuide();
+        if (refused !== undefined) context.reportRefused?.(refused);
+        return;
+      }
+      requestSubstrateTest();
       if (context.openOverlay) {
         requestSettingsSection("substrate");
         context.openOverlay("settings");

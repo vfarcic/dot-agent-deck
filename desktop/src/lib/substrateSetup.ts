@@ -60,6 +60,32 @@ export function chooseGuidePlacement(place: Placement): string | undefined {
   return chooser(place);
 }
 
+type Tester = () => string | undefined;
+let tester: Tester | undefined;
+
+/**
+ * PRD #2662 M5c fix round 2 (R2-1) — the open guide's side of the connection
+ * check: `test_substrate_connection` and the guide's Test connection button
+ * run the check there, and the guide answers why not when it cannot (still
+ * reading, no such step, saving, a check already running). Answers the
+ * unregister.
+ */
+export function registerGuideTest(run: Tester): () => void {
+  tester = run;
+  return () => {
+    if (tester === run) tester = undefined;
+  };
+}
+
+/** Run the check in the open guide; answers why not, or `undefined` once it runs. */
+export function testInGuide(): string | undefined {
+  if (!tester) return GUIDE_NOT_OPEN_FOR_CHECK;
+  return tester();
+}
+
+/** `testInGuide` with no guide open. */
+export const GUIDE_NOT_OPEN_FOR_CHECK = "The Set up Substrate guide is not open, so the check did not run.";
+
 /**
  * PRD #2662 M5c review R1-1 — a surface that opens the guide on the deck it
  * shows: New agent (on the deck chosen in it) and Settings → Substrate (on

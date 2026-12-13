@@ -248,6 +248,33 @@ impl SubstrateTestReport {
     pub fn piece(&self, id: PieceId) -> Option<&CheckPiece> {
         self.pieces.iter().find(|p| p.id == id)
     }
+
+    /// PRD #2662 M5c fix round 2 (A2): the report as a person is shown it,
+    /// with the control and bidi characters in its text escaped
+    /// ([`crate::untrusted_text::escape_control_and_bidi`]). Its sentences
+    /// quote a kubeconfig's context and file names, a cluster's and a
+    /// server's own words, so a hostile kubeconfig could otherwise drive the
+    /// terminal that shows them. The CLI's rendering, the TUI's report view
+    /// and the desktop's report all go through this; `--json` keeps the
+    /// report as the daemon sent it.
+    pub fn for_display(&self) -> Self {
+        use crate::untrusted_text::escape_control_and_bidi as escape;
+        Self {
+            ok: self.ok,
+            atespace: escape(&self.atespace),
+            pieces: self
+                .pieces
+                .iter()
+                .map(|piece| CheckPiece {
+                    id: piece.id,
+                    state: piece.state,
+                    message: escape(&piece.message),
+                    remedy: piece.remedy.as_deref().map(escape),
+                    missing: piece.missing.iter().map(|key| escape(key)).collect(),
+                })
+                .collect(),
+        }
+    }
 }
 
 const SET: &str = "dot-agent-deck substrate set";
