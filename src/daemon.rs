@@ -5269,7 +5269,7 @@ async fn run_shell_activity_monitor(
 ) {
     run_shell_activity_monitor_with(pty_registry, state, event_tx, |roots| {
         let roots = roots.to_vec();
-        async move { crate::platform::proc::process_table_async(&roots).await }
+        async move { crate::platform::proc::process_table_async_timed(&roots).await }
     })
     .await
 }
@@ -5572,14 +5572,16 @@ impl SamplingHealth {
 /// It receives the tick's **roots** — the candidate panes' shell pids — because
 /// which command lines the sample reads is derived from them (issue #862); see
 /// [`AgentPtyRegistry::shell_activity_roots`].
-async fn run_shell_activity_monitor_with<S, F>(
+async fn run_shell_activity_monitor_with<S, F, T>(
     pty_registry: Arc<AgentPtyRegistry>,
     state: SharedState,
     event_tx: broadcast::Sender<BroadcastMsg>,
     sample: S,
 ) where
     S: Fn(&[i32]) -> F,
-    F: std::future::Future<Output = Option<Vec<crate::platform::proc::ProcessInfo>>>,
+    F: std::future::Future<Output = Option<T>>,
+    // Issue #2779: a bare table, or one with the time its rows were read.
+    T: Into<crate::platform::proc::SampledTable>,
 {
     let mut last_known: std::collections::HashMap<ShellActivityKey, ShellActivityReading> =
         std::collections::HashMap::new();
@@ -5688,13 +5690,16 @@ async fn run_shell_activity_monitor_with<S, F>(
             }
         }
 
-        // Issue #2779: when the sample this tick classifies was started (epoch
-        // ms), so a session it shows for the first time is dated from then:
-        // its rows were read after that, but the result can be collected much
-        // later (a slow command-line read, or a sample retained across ticks),
-        // and dating it from the collection could put a helper that predates a
-        // conversation inside that conversation's first turn.
-        let mut sample_started_ms = chrono::Utc::now().timestamp_millis();
+        // Issue #2779: when the sample this tick classifies read its process
+        // rows (epoch ms), so a session it shows for the first time is dated
+        // from then. The result can be collected much later (a slow
+        // command-line read, or a sample retained across ticks), and dating
+        // it from the collection could put a helper that predates a
+        // conversation inside that conversation's first turn; dating it from
+        // the sample's start could put a command a turn started while the rows
+        // were being read before that turn. A sampler that does not say when
+        // it read its rows is dated from the sample's start.
+        let mut rows_read_ms = chrono::Utc::now().timestamp_millis();
         let snapshot = if candidates.is_empty() {
             // No pane, so no sample — and an empty reading rather than a
             // skipped tick, because "there are no panes" is a fact we just
@@ -5749,13 +5754,19 @@ async fn run_shell_activity_monitor_with<S, F>(
                 }
             };
             match tokio::time::timeout(SAMPLE_TIMEOUT, pending.as_mut()).await {
-                Ok(Some(table)) => {
+                Ok(Some(sampled)) => {
+                    let crate::platform::proc::SampledTable {
+                        table,
+                        rows_read_ms: read_at,
+                    } = sampled.into();
                     // See `MAX_TABLE_AGE`: a sample that answered this late
                     // describes a machine that has since moved on. No opinion.
                     let age = started.elapsed();
-                    sample_started_ms = chrono::Utc::now()
-                        .timestamp_millis()
-                        .saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX));
+                    rows_read_ms = read_at.unwrap_or_else(|| {
+                        chrono::Utc::now()
+                            .timestamp_millis()
+                            .saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX))
+                    });
                     if age > MAX_TABLE_AGE {
                         health.record_trouble(SamplingTrouble::StaleTable { age });
                         continue;
@@ -5865,9 +5876,9 @@ async fn run_shell_activity_monitor_with<S, F>(
             let sessions_changed = previous.is_none_or(|seen| seen.sessions != sessions);
             let previously_ended = previous.is_some_and(|seen| seen.turn_ended);
             // Issue #2779: each session keeps the time this spawn's samples
-            // first showed it, whether or not it was recorded then: the start
-            // of the sample that first showed it.
-            let sampled_at = sample_started_ms;
+            // first showed it, whether or not it was recorded then: when the
+            // sample that first showed it read its rows.
+            let sampled_at = rows_read_ms;
             let first_sampled: std::collections::HashMap<i32, i64> = sessions
                 .sessions
                 .iter()
@@ -14060,7 +14071,7 @@ mod hook_ingestion_tests {
                     let samples = samples.clone();
                     async move {
                         samples.fetch_add(1, AtomicOrdering::SeqCst);
-                        None
+                        None::<Vec<crate::platform::proc::ProcessInfo>>
                     }
                 })
                 .await
@@ -14160,7 +14171,7 @@ mod hook_ingestion_tests {
                     // case above this sample FINISHES, so nothing is retained
                     // and the only thing standing between it and a fresh fork
                     // on the very next tick is the hold-off.
-                    async { None }
+                    async { None::<Vec<crate::platform::proc::ProcessInfo>> }
                 })
                 .await
             }
@@ -14950,18 +14961,20 @@ mod hook_ingestion_tests {
                     run_shell_activity_monitor_with(registry, state, event_tx, move |_roots| {
                         let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
                         let _ = started_tx.send(());
-                        let table = (mode == "failure-backoff" && first).then(|| {
-                            pids.iter()
-                                .map(|&pid| crate::platform::proc::ProcessInfo {
-                                    pid,
-                                    ppid: 1,
-                                    session_id: pid,
-                                    has_controlling_tty: true,
-                                    session_leader: true,
-                                    command_line: crate::platform::proc::CommandLine::NotSampled,
-                                })
-                                .collect()
-                        });
+                        let table: Option<Vec<crate::platform::proc::ProcessInfo>> =
+                            (mode == "failure-backoff" && first).then(|| {
+                                pids.iter()
+                                    .map(|&pid| crate::platform::proc::ProcessInfo {
+                                        pid,
+                                        ppid: 1,
+                                        session_id: pid,
+                                        has_controlling_tty: true,
+                                        session_leader: true,
+                                        command_line:
+                                            crate::platform::proc::CommandLine::NotSampled,
+                                    })
+                                    .collect()
+                            });
                         async move { table }
                     })
                     .await;
@@ -15132,7 +15145,7 @@ mod hook_ingestion_tests {
                 registry.clone(),
                 state.clone(),
                 event_tx.clone(),
-                |_roots| async { None },
+                |_roots| async { None::<Vec<crate::platform::proc::ProcessInfo>> },
             ));
             for _ in 0..8 {
                 tokio::time::advance(POLL_INTERVAL).await;
