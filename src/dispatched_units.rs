@@ -610,6 +610,28 @@ impl DispatchedUnits {
         }
     }
 
+    /// PRD #1590: [`Self::settle_follow_up`] on behalf of an answer from
+    /// `(pane_id, agent_id)`, only while that generation is still the unit's
+    /// terminal. Checked under this lock, which a respawn's rebind also takes,
+    /// so a generation replaced meanwhile settles nothing for its successor.
+    /// Answers whether it settled.
+    #[must_use]
+    pub fn settle_follow_up_answered_by(
+        &mut self,
+        id: &str,
+        message_id: &str,
+        (pane_id, agent_id): (&str, &str),
+    ) -> bool {
+        let Some(unit) = self.get_mut(id) else {
+            return false;
+        };
+        if unit.kind.terminal() != (pane_id, agent_id) {
+            return false;
+        }
+        unit.pending_follow_ups.retain(|m| m != message_id);
+        true
+    }
+
     /// PRD #1589 D5: the generation `old_agent_id` in `pane_id` was replaced
     /// in place by `new_agent_id` (a respawn). A unit bound to the old
     /// generation — a single unit that IS it, or an orchestration whose
@@ -1031,7 +1053,11 @@ mod tests {
         assert!(units.admit_follow_up(&id, "m-refused"));
         units.settle_follow_up(&id, "m-refused");
         assert_eq!(units.get(&id).unwrap().pending_follow_ups, ["m-b"]);
-        units.settle_follow_up(&id, "m-b");
+        // An answer from a generation that is no longer the unit's terminal
+        // settles nothing.
+        assert!(!units.settle_follow_up_answered_by(&id, "m-b", ("unit-pane", "old-agent")));
+        assert!(!units.get(&id).unwrap().is_reported());
+        assert!(units.settle_follow_up_answered_by(&id, "m-b", ("unit-pane", "unit-agent")));
         assert!(units.get(&id).unwrap().is_reported());
         assert_eq!(units.get(&id).unwrap().completed_at_ms, Some(7));
     }

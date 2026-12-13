@@ -99,8 +99,12 @@ pub struct ReplyRoute {
     pub recipient_pane: String,
     pub recipient_agent: String,
     pub to: ReplyTo,
-    /// Answers taken so far.
+    /// Answers taken so far, counting one whose post is still in flight:
+    /// what the [`MAX_ANSWERS_PER_ROUTE`] bound reads.
     pub answers: u32,
+    /// Answers the inbox took. Only a route with one may be dropped to make
+    /// room: an answer still in flight may yet be refused.
+    pub accepted: u32,
 }
 
 /// The routes answers take, newest last, at most [`MAX_REPLY_ROUTES`].
@@ -128,12 +132,12 @@ impl ReplyRoutes {
     #[must_use]
     pub fn admit(&mut self, route: ReplyRoute) -> bool {
         self.routes.retain(|r| r.message_id != route.message_id);
-        if self.routes.iter().filter(|r| r.answers == 0).count() >= MAX_REPLY_ROUTES {
+        if self.routes.iter().filter(|r| r.accepted == 0).count() >= MAX_REPLY_ROUTES {
             return false;
         }
         self.routes.push_back(route);
         while self.routes.len() > MAX_REPLY_ROUTES {
-            let Some(at) = self.routes.iter().position(|r| r.answers > 0) else {
+            let Some(at) = self.routes.iter().position(|r| r.accepted > 0) else {
                 break;
             };
             self.routes.remove(at);
@@ -141,13 +145,21 @@ impl ReplyRoutes {
         true
     }
 
-    /// Drop the routes of units `live` says have ended: nothing can answer
-    /// them, and nothing is held open on a unit that is gone.
-    pub fn retain_units(&mut self, live: impl Fn(&str) -> bool) {
-        self.routes.retain(|r| {
-            let ReplyTo::Dispatcher { unit_id, .. } = &r.to;
-            live(unit_id)
-        });
+    /// Every route as `(message id, unit id, recipient pane, recipient
+    /// agent)`, for [`prune_unanswerable`] to judge without holding this lock.
+    pub fn snapshot(&self) -> Vec<(String, String, String, String)> {
+        self.routes
+            .iter()
+            .map(|r| {
+                let ReplyTo::Dispatcher { unit_id, .. } = &r.to;
+                (
+                    r.message_id.clone(),
+                    unit_id.clone(),
+                    r.recipient_pane.clone(),
+                    r.recipient_agent.clone(),
+                )
+            })
+            .collect()
     }
 
     /// Forget the route of `message_id`, as a refused post does.
@@ -184,6 +196,13 @@ impl ReplyRoutes {
         }
         route.answers += 1;
         Ok((route.clone(), route.answers))
+    }
+
+    /// The inbox took an answer [`Self::take_answer`] counted.
+    pub fn accept_answer(&mut self, message_id: &str) {
+        if let Some(route) = self.routes.iter_mut().find(|r| r.message_id == message_id) {
+            route.accepted += 1;
+        }
     }
 
     /// Give back an answer [`Self::take_answer`] counted whose post was refused.
@@ -447,14 +466,7 @@ pub fn send_follow_up(
             ),
         );
     }
-    let live_units: std::collections::HashSet<String> = registry
-        .dispatched_units()
-        .live()
-        .map(|u| u.id.clone())
-        .collect();
-    registry
-        .reply_routes()
-        .retain_units(|id| live_units.contains(id));
+    prune_unanswerable(registry);
     let admitted = registry.reply_routes().admit(ReplyRoute {
         message_id: message_id.to_string(),
         recipient_pane: target_pane.clone(),
@@ -466,6 +478,7 @@ pub fn send_follow_up(
             unit_name: unit.name.clone(),
         },
         answers: 0,
+        accepted: 0,
     });
     if !admitted {
         registry
@@ -474,9 +487,9 @@ pub fn send_follow_up(
         return refused(
             AddressRefusalReason::InboxRefused,
             format!(
-                "refused: the deck is holding {MAX_REPLY_ROUTES} follow-ups no unit has answered \
-                 yet, the most it keeps; nothing was sent. Wait for answers, or close units you \
-                 no longer need."
+                "refused: the deck is holding {MAX_REPLY_ROUTES} follow-ups that dispatched units \
+                 (any dispatcher's) have not answered yet, the most it keeps; nothing was sent. \
+                 Try again once units have answered."
             ),
         );
     }
@@ -517,6 +530,76 @@ pub fn send_follow_up(
             )
         }
     }
+}
+
+/// Drop the routes nothing can answer any more: those of a unit that ended or
+/// whose agents have all exited, and those whose recipient generation has
+/// left its pane. Judged from a snapshot taken first and removed by exact
+/// message id, so a route admitted meanwhile is never among them. A follow-up
+/// held open on a unit stays pending: whether its work reached the unit
+/// before it was lost is not known, so only `close --force` overrides it.
+fn prune_unanswerable(registry: &AgentPtyRegistry) {
+    let routes = registry.reply_routes().snapshot();
+    if routes.is_empty() {
+        return;
+    }
+    let mut obsolete: Vec<String> = {
+        let units = registry.dispatched_units();
+        routes
+            .iter()
+            .filter(|(_, unit_id, _, _)| {
+                units
+                    .get(unit_id)
+                    .is_none_or(|unit| unit.state == UnitState::Exited)
+            })
+            .map(|(message_id, ..)| message_id.clone())
+            .collect()
+    };
+    obsolete.extend(
+        routes
+            .iter()
+            .filter(|(_, _, pane, agent)| {
+                registry.pane_current_agent_id(pane).as_deref() != Some(agent.as_str())
+            })
+            .map(|(message_id, ..)| message_id.clone()),
+    );
+    if obsolete.is_empty() {
+        return;
+    }
+    let mut store = registry.reply_routes();
+    for message_id in obsolete {
+        store.remove(&message_id);
+    }
+}
+
+/// The dispatcher that sent follow-up `message_id` has left its pane: the
+/// unit has answered, only nobody is left to read it. Settled on behalf of
+/// the answering generation, and only while it is still the unit's terminal,
+/// so a replaced one is answered `superseded` and settles nothing. The route
+/// goes too: nothing can be delivered on it again.
+fn sender_gone(
+    registry: &AgentPtyRegistry,
+    (caller_pane, caller_agent): (&str, &str),
+    unit_id: &str,
+    message_id: &str,
+) -> AddressedMessageReport {
+    let settled = registry.dispatched_units().settle_follow_up_answered_by(
+        unit_id,
+        message_id,
+        (caller_pane, caller_agent),
+    );
+    if !settled {
+        registry.reply_routes().untake_answer(message_id);
+        return crate::orchestrator_address::superseded();
+    }
+    registry.reply_routes().remove(message_id);
+    refused(
+        AddressRefusalReason::SenderGone,
+        "refused: the agent that sent this follow-up is no longer in its pane, so nothing would \
+         read the answer; nothing was sent, and the deck counts the follow-up as answered. \
+         Report what matters through `work-done --done` instead."
+            .to_string(),
+    )
 }
 
 /// Deliver `body` as the answer `caller` gives to the message `message_id`.
@@ -581,20 +664,11 @@ pub fn answer(
         unit_id,
         unit_name,
     } = &route.to;
-    if registry.pane_current_agent_id(pane_id).as_deref() != Some(agent_id.as_str()) {
-        registry.reply_routes().untake_answer(message_id);
-        // The unit has answered; only nobody is left to read it. Held open,
-        // the follow-up would keep the unit unreported for good.
-        registry
-            .dispatched_units()
-            .settle_follow_up(unit_id, message_id);
-        return refused(
-            AddressRefusalReason::SenderGone,
-            "refused: the agent that sent this follow-up is no longer in its pane, so nothing \
-             would read the answer; nothing was sent, and the deck counts the follow-up as \
-             answered. Report what matters through `work-done --done` instead."
-                .to_string(),
-        );
+    let dispatcher_holds =
+        || registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id.as_str());
+    let answerer = (caller_pane.as_str(), caller_agent.as_str());
+    if !dispatcher_holds() {
+        return sender_gone(registry, answerer, unit_id, message_id);
     }
     let content = answer_content(unit_name, message_id, number, body);
     // The answering generation is checked again under the inbox's lock, right
@@ -609,11 +683,13 @@ pub fn answer(
         &answerer_holds,
     ) {
         Ok(id) => {
+            registry.reply_routes().accept_answer(message_id);
             // This answer settles its own follow-up and no other: one still
-            // pending keeps the unit unreported.
-            registry
+            // pending keeps the unit unreported. A generation replaced since
+            // the answer went in settles nothing for its successor.
+            let _settled = registry
                 .dispatched_units()
-                .settle_follow_up(unit_id, message_id);
+                .settle_follow_up_answered_by(unit_id, message_id, answerer);
             let folder = registry
                 .agent_record_any(agent_id)
                 .and_then(|record| record.cwd)
@@ -630,6 +706,8 @@ pub fn answer(
             registry.reply_routes().untake_answer(message_id);
             crate::orchestrator_address::superseded()
         }
+        // The dispatcher left while the answer was being saved.
+        Err(_) if !dispatcher_holds() => sender_gone(registry, answerer, unit_id, message_id),
         Err(error) => {
             registry.reply_routes().untake_answer(message_id);
             refused(
@@ -656,6 +734,7 @@ mod tests {
                 unit_name: "fix-auth".to_string(),
             },
             answers: 0,
+            accepted: 0,
         }
     }
 
@@ -665,6 +744,7 @@ mod tests {
 
     fn answered(routes: &mut ReplyRoutes, id: &str) {
         routes.take_answer(id, "unit-pane", "unit-agent").unwrap();
+        routes.accept_answer(id);
     }
 
     #[test]
@@ -731,7 +811,14 @@ mod tests {
         assert!(!routes.admit(route("m-over")));
         assert_eq!(routes.len(), MAX_REPLY_ROUTES);
         assert!(routes.get("m-over").is_none());
-        answered(&mut routes, "m-0");
+        // An answer still in flight does not make its route droppable: the
+        // inbox may yet refuse it.
+        routes
+            .take_answer("m-0", "unit-pane", "unit-agent")
+            .unwrap();
+        assert!(!routes.admit(route("m-over")));
+        assert!(routes.get("m-0").is_some());
+        routes.accept_answer("m-0");
         answered(&mut routes, "m-5");
         // Two are answered now: the next two go in, each displacing the
         // oldest answered route, and never an unanswered one.
@@ -748,16 +835,6 @@ mod tests {
         // A refused post's route is removed.
         assert!(routes.remove("m-new-2").is_some());
         assert_eq!(routes.len(), MAX_REPLY_ROUTES - 1);
-    }
-
-    #[test]
-    fn the_routes_of_ended_units_are_dropped() {
-        let mut routes = ReplyRoutes::default();
-        admitted(&mut routes, "m-1");
-        routes.retain_units(|id| id == "u-1");
-        assert!(routes.get("m-1").is_some());
-        routes.retain_units(|_| false);
-        assert!(routes.is_empty());
     }
 
     #[test]
