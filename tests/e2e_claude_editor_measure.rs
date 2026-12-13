@@ -7,8 +7,8 @@
 //!
 //! Each test runs `tests/support/claude_editor_measure.py` in a pane of the
 //! deck's TUI harness, with the harness's own HOME and work directory, never
-//! the host's. The recorder launches the `claude` the harness's `PATH`
-//! resolves on its own PTY, sets the
+//! the host's. The recorder launches the installed `claude` selected before
+//! the deck adds its launch wrappers to `PATH`, on its own PTY, sets the
 //! user's editor to a stand-in that logs its argv, environment and export and
 //! then keeps or rewrites the file, and drives Ctrl+G and the other keys. No
 //! prompt is submitted; a private UserPromptSubmit hook blocks any that is,
@@ -65,7 +65,15 @@ fn measure(mode: &str, wait: Duration) -> Option<Capture> {
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     let script = root.join("claude_editor_measure.py");
     std::fs::write(&script, include_str!("support/claude_editor_measure.py")).unwrap();
-    let command = format!("exec python3 {} {mode} {}", quote(&script), quote(&output));
+    // The deck prepends its own launch wrappers to a pane's PATH. Pass the
+    // selected executable explicitly so the recorder measures and hashes
+    // Claude itself, preserving assert_recorded's path and digest checks.
+    let command = format!(
+        "exec python3 {} {mode} {} {}",
+        quote(&script),
+        quote(&output),
+        quote(&claude.executable)
+    );
     let deck = common::TuiDeck::builder()
         .with_env("PATH", claude.path.clone())
         .with_env(
@@ -130,7 +138,7 @@ fn count(modes: &Value, wanted: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Scenario: On the installed Claude Code, type a draft and press Ctrl+G five times with the user's editor set in VISUAL to a logging stand-in that rewrites the file, then once with the stand-in exiting 37; launch again with only EDITOR set, and twice with neither, the stand-in installed as vi and nano and then as code, vi and nano. Each invocation's argv, export path and contents, and the bracketed-paste mode writes Claude makes around it, are recorded.
+/// Scenario: On the installed Claude Code, type a draft and press Ctrl+G five times with the user's editor set in VISUAL to a logging stand-in that rewrites the file, then once with the stand-in exiting 37; launch again with only EDITOR set, and twice with neither, the stand-in installed as vi and nano and then as code, vi and nano. Each invocation's argv, export path (in the per-user claude or claude-host temp directory) and contents, and the bracketed-paste mode writes Claude makes around it, are recorded.
 #[spec("inbox/probe/088")]
 #[test]
 fn probe_088_live_claude_editor_export_selection_and_paste_toggles() {
@@ -153,8 +161,8 @@ fn editor_export_selection_and_paste_toggles() {
         );
         let rule = &row["export_rule"];
         assert_eq!(rule["last_argument"], true, "trial {trial}: {rule}");
-        assert_eq!(
-            rule["under_tmpdir_claude_uid"], true,
+        assert!(
+            rule["under_tmpdir_claude_uid"] == true || rule["under_tmpdir_claude_host_uid"] == true,
             "trial {trial}: {rule}"
         );
         assert_eq!(row["export_had_draft"], row["draft"], "trial {trial}");

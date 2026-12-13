@@ -260,13 +260,15 @@ class Recorder:
         return [m.group(0).decode() for m in MODE_RE.finditer(bytes(data))]
 
     def export_rule(self, row):
-        """Claude's export: `<TMPDIR>/claude-<uid>/...`, the editor's last argument."""
+        """Claude's export: a per-user claude or claude-host temp directory, last argument."""
         start = row['start']
         tmpdir = start['tmpdir'] or '/tmp'
         root = Path(tmpdir).resolve() / f'claude-{os.getuid()}'
+        host_root = Path(tmpdir).resolve() / f'claude-host-{os.getuid()}'
         path = Path(start['path'])
         return {'last_argument': start['argv'][-1] == start['path'],
                 'under_tmpdir_claude_uid': str(path.resolve()).startswith(str(root) + os.sep),
+                'under_tmpdir_claude_host_uid': str(path.resolve()).startswith(str(host_root) + os.sep),
                 'tmpdir': tmpdir, 'root': str(root), 'path': start['path']}
 
     # ---- modes -------------------------------------------------------
@@ -506,9 +508,10 @@ def main():
     home = Path(os.environ['HOME']).resolve()
     assert home.name == 'home' and home.parent == Path.cwd().resolve(), 'requires TuiDeck private HOME'
     assert Path(os.environ['DOT_AGENT_DECK_ATTACH_SOCKET']).parent == home.parent, 'requires private endpoint'
-    binary = Path(shutil.which('claude')).resolve(strict=True)
-    # Whichever Claude Code `claude` resolves to (issue #2146): its release
-    # and SHA-256 are recorded, and the run fails if it changes meanwhile.
+    # The Rust harness selects the installed executable before the deck
+    # prepends its launch wrappers to PATH. Measure that file, not a wrapper.
+    binary = Path(sys.argv[3]).resolve(strict=True)
+    # Its release and SHA-256 are recorded, and the run fails if it changes.
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     release = subprocess.check_output([str(binary), '--version'], text=True).split()[0]
     out.mkdir(mode=0o700)
