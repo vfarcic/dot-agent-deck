@@ -187,7 +187,7 @@ fn question_live_003_claude_keyboard_deny_refuses_late_answer() {
 }
 
 /// Scenario: Codex on a cheap model asks to run a command outside its read-only sandbox, then a two-question Plan form.
-/// On a verified version the client answers; on a newer minor it is refused and the keyboard completes both prompts, creating the sentinel and reporting the choices.
+/// Verify the Plan indicator and cwd in the footer, whether on one row or two; on a verified version the client answers, while on a newer minor it is refused and the keyboard completes both prompts, creating the sentinel and reporting the choices.
 #[spec("question/live/004")]
 #[test]
 fn question_live_004_codex_permission_and_whole_form_by_keys() {
@@ -286,16 +286,21 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
     let mut plan_mode = false;
     while std::time::Instant::now() < mode_deadline {
         // The slash-menu description also says "Plan mode". Require the
-        // actual footer, and retry if Codex has not finished its turn yet.
+        // actual footer below the composer, allowing the mode and cwd to
+        // occupy separate rows. Retry if Codex has not finished its turn yet.
         if deck.snapshot_grid().contains("Ask Codex to do anything") {
             deck.send_keys(b"/plan");
         }
         deck.send_keys(b"\r");
         if deck.wait_for_grid_predicate_within(std::time::Duration::from_secs(2), |grid| {
-            grid.lines().any(|line| {
-                line.contains(deck.workdir().to_string_lossy().as_ref())
-                    && line.contains("Plan mode")
-            })
+            let footer = grid
+                .lines()
+                .skip_while(|line| !line.contains("› Ask Codex to do anything"))
+                .collect::<Vec<_>>();
+            footer.iter().any(|line| line.contains("Plan mode"))
+                && footer
+                    .iter()
+                    .any(|line| line.contains(deck.workdir().to_string_lossy().as_ref()))
         }) {
             plan_mode = true;
             break;
