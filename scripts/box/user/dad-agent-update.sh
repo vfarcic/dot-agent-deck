@@ -142,27 +142,44 @@ NPM_WRITERS=' install i in isntall add ci clean-install install-test it install-
 # Whether the argv in "$@" is an npm whose command writes a package tree.
 npm_writes() {
   local -a rest=()
-  local a0=${1:-} a1=${2:-} w cmd= i
+  local a0=${1:-} a1=${2:-} w cmd= i maybe=
   if [[ $a0 == *' '* ]]; then
-    read -ra rest <<< "$a0"           # npm's rewritten title, all in argv[0]
-    [ ${#rest[@]} -gt 0 ] && [ "${rest[0]##*/}" = npm ] || return 1
-  elif [ "${a0##*/}" = npm ]; then
-    rest=("$@")
-  elif [[ ${a0##*/} == node* ]] && [ "${a1##*/}" = npm-cli.js ]; then
-    rest=("${@:2}")
+    # npm's rewritten title, all in argv[0]: `npm <command> <args>`, its
+    # options already dropped, so the command is the word after npm.
+    read -ra rest <<< "$a0"
+    [ ${#rest[@]} -gt 1 ] && [ "${rest[0]##*/}" = npm ] || return 1
+    cmd=${rest[1]} i=1
   else
-    return 1
+    if [ "${a0##*/}" = npm ]; then
+      rest=("$@")
+    elif [[ ${a0##*/} == node* ]] && [ "${a1##*/}" = npm-cli.js ]; then
+      rest=("${@:2}")
+    else
+      return 1
+    fi
+    # The raw argv: the command is the first word after npm's leading
+    # options. An option known to take a value takes the next word with it;
+    # one known to take none does not; any other option may take one, so the
+    # word after it is only possibly the command: a writer there counts, and
+    # anything else is passed over as the option's value.
+    for ((i = 1; i < ${#rest[@]}; i++)); do
+      w=${rest[i]}
+      case "$w" in
+        --prefix|-C|--registry|--userconfig|--globalconfig|--cache|--workspace|-w|--loglevel|--location|--tag|--omit|--include|--before|--script-shell|--node-options)
+          i=$((i + 1)); maybe= ;;
+        -g|--global|-f|--force|-y|--yes|-s|--silent|-q|--quiet|-d|-dd|-ddd|--verbose|--json|--dry-run|--offline|--prefer-offline|--prefer-online|--ignore-scripts|--legacy-peer-deps|--foreground-scripts|--no-*|--save*|-S|-D|-E|-O|-B|*=*)
+          maybe= ;;
+        -*) maybe=1 ;;
+        *)
+          if [ -n "$maybe" ]; then
+            case "$NPM_WRITERS" in *" $w "*) return 0 ;; esac
+            maybe=
+            continue
+          fi
+          cmd=$w; break ;;
+      esac
+    done
   fi
-  # The command is the first word after npm's leading options; an option of
-  # npm's that takes a value takes the next word with it.
-  for ((i = 1; i < ${#rest[@]}; i++)); do
-    w=${rest[i]}
-    case "$w" in
-      --prefix|-C|--registry|--userconfig|--globalconfig|--cache|--workspace|-w|--loglevel|--location|--tag|--omit|--include|--before|--script-shell|--node-options) i=$((i + 1)) ;;
-      -*) ;;
-      *) cmd=$w; break ;;
-    esac
-  done
   [ -n "$cmd" ] || return 1
   case "$NPM_WRITERS" in *" $cmd "*) return 0 ;; esac
   if [ "$cmd" = audit ]; then
@@ -182,6 +199,13 @@ busy_pids() {
   local -A exes=()
   while read -r p exe; do exes[${p##*/}]=$exe; done \
     < <(find "$PROC"/[0-9]*/exe -maxdepth 0 -printf '%h %l\n' 2>/dev/null)
+  # find exits non-zero whenever one link is unreadable (another user's
+  # process), so its status says nothing. A table with executable links and
+  # nothing collected from it means the collection itself failed: our own
+  # process's link, for one, is always readable. Fail, and the caller defers.
+  if [ ${#exes[@]} -eq 0 ]; then
+    for p in "$PROC"/[0-9]*; do [ -L "$p/exe" ] && return 1; done
+  fi
   for p in "$PROC"/[0-9]*; do
     pid=${p##*/}
     [ "$pid" = "$$" ] && continue

@@ -165,6 +165,14 @@ unfake 112
 fake 116 /usr/bin/npm npm /tmp npm --prefix /x install
 OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 116:"
 unfake 116
+# An option of unknown arity before the command: its value is not the command.
+fake 132 /usr/bin/npm npm /tmp npm --fetch-retries 5 install @x/y
+OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 132:"
+unfake 132
+# ... and one whose value is itself a writer's name is taken as busy.
+fake 133 /usr/bin/npm npm /tmp npm --some-flag install view
+OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 133:"
+unfake 133
 fake 113 /usr/bin/node node /tmp "npm audit"
 fake 114 /usr/bin/claude claude /tmp claude -p "run npm install in the repo"
 fake 115 /usr/bin/node node /tmp npm view @x/y version
@@ -173,6 +181,20 @@ fake 118 /usr/bin/node node /tmp "npm run update"
 fake 119 /usr/bin/npm npm /tmp npm --registry https://registry.example view install
 OUT=$("$U" --dry-run); check not-npm-writer "sa-codex: would upgrade 0.169.0 -> 0.177.4"
 unfake 113; unfake 114; unfake 115; unfake 117; unfake 118; unfake 119
+
+# A scan whose executable collection fails defers: a native agent known only
+# by its executable must not be replaced under it, nor its backup restored.
+mkdir -p "$W/failfind"; printf '#!/bin/sh\nexit 1\n' > "$W/failfind/find"; chmod +x "$W/failfind/find"
+fake 134 "$W/sa-codex/lib/node_modules/@standin/codex/bin/cli.sh" x /tmp x
+OUT=$(PATH="$W/failfind:$PATH" "$U")
+check scan-failed "WARNING sa-codex: 0.169.0 -> 0.177.4 skipped, could not scan for running processes"
+mv "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"
+mkdir -p "$W/sa-oc/node_modules/@standin/cli"
+OUT=$(PATH="$W/failfind:$PATH" "$U")
+check scan-failed "WARNING sa-oc: could not scan for running processes; $W/sa-oc/node_modules.dad-agent-update-prev waits"
+[ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && [ -d "$W/sa-oc/node_modules/@standin/cli" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [scan-failed]: a tree was touched"; }
+rm -rf "$W/sa-oc/node_modules"; mv "$W/sa-oc/node_modules.dad-agent-update-prev" "$W/sa-oc/node_modules"
+unfake 134; nocalls scan-failed
 
 # A bare `node` (one argument) earlier in the table does not stop the scan
 # from finding a running agent after it.
