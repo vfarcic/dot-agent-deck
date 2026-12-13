@@ -6054,7 +6054,7 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Layer:** L1 (the real `run_hook_loop_with_limits` driven against a real Unix hook socket in-process, with a 60s predecessor wait so the result does not depend on load; no PTY, no deck binary, no agent).
 - **Agent:** none (raw OpenCode `session_start` and `quota_blocked` lines, one per connection).
 - **Asserts:** a control session whose two events are written the ordinary way ends Blocked with both applied in order; then, for a second session, a `session_start` connection is accepted ahead of a `quota_blocked` connection but writes its line only after the `quota_blocked` has been sent and the daemon given a second to apply it. The card must read Blocked, the session's applied events must be `session_start` then `quota_blocked`, and the `quota_blocked` must not have been applied during that second. A third session repeats the reordering with the earlier connection sending an `inbox_announce` first and its `session_start` after it on the same connection, as a `SessionStart` hook with an inbox waiter does; the announce must keep the connection's place, with the same three assertions. Before the fix the later connection's task applied its event first and the `session_start` then reset the card to Idle, the symptom in `status/blocked/019`'s quarantine.
-- **Does not assert:** the ordering of events of different sessions and panes, which do not wait for each other (`hook_event_order` unit tests); the production predecessor wait (2s), which `hooks/ingest/010` exercises at a smaller value; ordering of `DaemonMessage` lines such as `question`, which take no part.
+- **Does not assert:** the ordering of events of different sessions and panes, which do not wait for each other (`hook_event_order` unit tests); the production predecessor wait (2s), which `hooks/ingest/010` exercises at a smaller value; ordering of `DaemonMessage` lines, which take no part except a `question` (`hooks/ingest/012`).
 - **Platform coverage:** mac+linux (Unix-domain socket).
 
 ##### hooks/ingest/010 — A connection that never writes holds later events back only for the predecessor wait (issue #1664).
@@ -6069,6 +6069,13 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Agent:** none (synthetic `inbox_announce` and raw event lines).
 - **Asserts:** a genuine `session_start` is applied within 10s, far short of the predecessor wait, when it is accepted behind an open connection whose `inbox_announce` names a pane the daemon never spawned; the same behind an announce presenting a well-formed token the daemon never minted, and an outside agent's event behind that refused announce is applied too, so the refused announce gave up its place; control: a genuine session's `session_start` written late on the earlier connection is still applied ahead of its `quota_blocked`.
 - **Does not assert:** a refused or unattested raw event taking no place ahead of a genuine one, and an attested announce holding back only its own pane, which the `hook_event_order` unit tests cover with paused time; a silent connection, which still holds a genuine event for up to the predecessor wait (`hooks/ingest/010`).
+- **Platform coverage:** mac+linux (Unix-domain socket).
+
+##### hooks/ingest/012 — A held question waits for the prompt its pane sent before it (issue #2795).
+- **Layer:** L1 (as `hooks/ingest/009`, with one `/bin/sh` agent spawned in the registry so its lines carry an attested token, and the 60s predecessor wait).
+- **Agent:** none (synthetic Claude Code `session_start` and `thinking` lines and a held `question` carrying a `PermissionRequest`).
+- **Asserts:** with a pane's `UserPromptSubmit` (`thinking` with a prompt) on a connection accepted ahead of its held question, but written a second after the question, the producer is told the question is `held`, both are applied, and the question is still the pane's pending one; a `waiting_for_input` (what Claude Code's `Notification` hook reports) of the pane sent while the question is still held is applied within 10s, so the question's turn covered its apply and not its hold. Before the fix the question was applied first and the prompt then cleared it (pending `None`), the failure `control-plane/refuse/001` showed under load.
+- **Does not assert:** that a refused question gives up its place, which the `hook_event_order` unit tests cover; an event's restore-warning file I/O no longer holding back the events and questions behind it.
 - **Platform coverage:** mac+linux (Unix-domain socket).
 
 #### hooks/install
@@ -9115,6 +9122,29 @@ without depending on the config struct API.
 - **Asserts:** `close <unit>` exits 1 and its output names `dot-agent-deck interrupted list`; `close <unit> --json` exits 1 with a report carrying `unknown-unit` and the same hint.
 - **Does not assert:** `close --unit-id` with a pre-restart id (its own message, `dispatched_units` unit tests).
 - **Platform coverage:** mac+linux.
+
+#### dispatch/follow-up
+
+##### dispatch/follow-up/001 — A dispatcher follows up with its single unit by dispatch name, the unit answers with `inbox reply`, and the answer reaches the dispatcher framed as a report (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_001_single_unit_follow_up_and_answer_round_trip`): a `TuiDeck` whose New Agent form opens the dispatcher and a sibling, then the real `dispatch`, `work-done`, `inbox send --unit`, `inbox reply` and `close` CLIs run with each pane's own minted identity.
+- **Agent:** none. Identity-recording Python stand-ins that emit a synthetic Claude Code `SessionStart` and exec `cat`.
+- **Asserts:** a sibling dispatcher's `inbox send --unit` is refused `not dispatched by this agent` and an unknown name is refused, each delivering nothing; the dispatcher's follow-up exits 0 naming the unit, and the unit's inbox holds the sentinel after a preface that names the dispatcher, says the text is never the user's approval, and gives `inbox reply <id> --text`; `close` then refuses the reported unit as `not-reported`; an answer from the sibling is refused; the unit's answer exits 0 and reaches the dispatcher's inbox under `the dispatch of` with `ANSWER_OPENING`, and not the sibling's; `close` then succeeds, and a later follow-up is refused `already ended`.
+- **Does not assert:** a daemon without `unit-follow-up` (`daemon_client` withholds the fields, unit-tested), the answer bound and route store (`unit_follow_up::tests`), or a real agent reading either message (`dispatch/follow-up/003`).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/002 — A follow-up to a dispatched team reaches its orchestrator, never its worker, and the orchestrator's answer reaches the dispatcher (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_002_team_follow_up_reaches_the_orchestrator`).
+- **Agent:** none; the same identity-recording stand-ins as two roles of an approved project orchestration.
+- **Asserts:** `inbox send --unit` exits 0 and names `the orchestrator of` the team; the sentinel reaches the orchestrator's inbox and not the worker's; the worker's `inbox reply` is refused; the orchestrator's answer reaches the dispatcher's inbox.
+- **Does not assert:** an orchestrator that has left its pane (`NoLiveOrchestrator`, refused by the same check a single unit's gone agent meets).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/003 — A real interactive Haiku dispatcher follows up with its reported unit, the real unit answers with `inbox reply`, and the dispatcher relays the answer (PRD #1590).
+- **Layer:** L2 PTY-attached real-agent, lane 2, local only (`tests/e2e_dispatcher_mode.rs`, `follow_up_003_real_dispatcher_follows_up_and_relays_the_units_answer`). Shares the genuine dispatch and return setup with `dispatch/return/006` and `dispatch/close-verb/008` (`real_single_dispatch_round_trip`).
+- **Agent:** real interactive Claude Code on Haiku for dispatcher and unit, with imported credentials, pre-seeded project trust and allowed Bash/Read/Write tools; no print mode.
+- **Asserts:** after the unit's completion is acknowledged by the dispatcher, a directive makes the dispatcher run `inbox send --unit` itself, naming a committed fixture file but not the token it holds; the dispatcher's inbox then holds an acknowledged, UNTRUSTED message from the dispatch of the unit opening with `ANSWER_OPENING` and carrying that token, which only the unit could have read; the dispatcher's pane shows the follow-up command and relays the token.
+- **Does not assert:** the refusals (`dispatch/follow-up/001`), a team unit (`dispatch/follow-up/002`), or agents other than Claude Code; the follow-up and its answer travel through the inbox every agent integration serves.
+- **Platform coverage:** mac+linux; credentialed tests run on the developer's machine and nowhere in CI.
 
 #### dispatch/single
 
@@ -17311,6 +17341,7 @@ The desktop half of answering by voice. These tests live in the desktop crate (`
 - **Agent:** real interactive Haiku Claude Code.
 - **Asserts:** the whole two-question form, multi-select sizes, appended free-text and keyboard-only options, one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
 - **Does not assert:** free-text dictation or keyboard form navigation.
+- **Quarantined** (`#[ignore = "quarantined: vfarcic, #2805"]`): Claude Code 2.1.346 draws its form's free-text option as "Type something else" and no "Chat about this", while the deck's table still lists "Type something." and "Chat about this" (verified on 2.1.289); #2805 updates the table and lifts this, with the body unchanged.
 - **Platform coverage:** mac+linux.
 
 ##### question/live/003 — Keyboard denial clears a held Claude question and rejects a late answer.

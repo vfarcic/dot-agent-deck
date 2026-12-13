@@ -4756,7 +4756,9 @@ impl DaemonClient {
     /// message went nowhere can say so; one told nothing would believe it
     /// arrived. An address that names one agent (issue #2053) also needs
     /// [`crate::daemon_protocol::CAP_ADDRESSED_MESSAGE_AGENT`]: a daemon
-    /// without it would drop the `name` / `pane` and resolve the rest.
+    /// without it would drop the `name` / `pane` and resolve the rest. A
+    /// follow-up to a unit, or an answer to one (PRD #1590), needs
+    /// [`crate::daemon_protocol::CAP_UNIT_FOLLOW_UP`] for the same reason.
     pub async fn addressed_message(
         &self,
         address: crate::orchestrator_address::MessageAddress,
@@ -4790,6 +4792,8 @@ impl DaemonClient {
             || !capabilities.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
             || (address.names_an_agent()
                 && !capabilities.supports(crate::daemon_protocol::CAP_ADDRESSED_MESSAGE_AGENT))
+            || (address.uses_unit_follow_up()
+                && !capabilities.supports(crate::daemon_protocol::CAP_UNIT_FOLLOW_UP))
         {
             return Err(CloseAgentsError::TooOld {
                 daemon_version: hello.daemon_version.or(hello.build_version),
@@ -8312,6 +8316,41 @@ mod tests {
                 },
                 crate::orchestrator_address::MessageAddress {
                     pane: Some("p-1".to_string()),
+                    ..Default::default()
+                },
+            ] {
+                addressed_message_withheld_inner(advertised, address).await;
+            }
+        });
+    }
+
+    /// PRD #1590 — a follow-up to a unit (`--unit`) or an answer to one
+    /// (`inbox reply`) goes only to a daemon that advertises `unit-follow-up`:
+    /// one without it would drop the field and refuse a lone address as
+    /// empty, so it is the same hard error, with nothing sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_follow_up_or_answer_is_withheld_from_a_daemon_without_the_fields() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build older-daemon runtime");
+        runtime.block_on(async {
+            let advertised = Some(
+                &[
+                    crate::daemon_protocol::CAP_ADDRESSED_MESSAGE,
+                    crate::daemon_protocol::CAP_ADDRESSED_MESSAGE_AGENT,
+                    crate::daemon_protocol::CAP_HELLO_FOLLOW_ON,
+                ][..],
+            );
+            for address in [
+                crate::orchestrator_address::MessageAddress {
+                    unit: Some("fix-auth".to_string()),
+                    ..Default::default()
+                },
+                crate::orchestrator_address::MessageAddress {
+                    reply_to: Some("m-k3xzq2ab-0011223344556677".to_string()),
                     ..Default::default()
                 },
             ] {

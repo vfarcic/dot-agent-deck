@@ -762,6 +762,27 @@ fn tmpfs_work_dirs_are_refused_with_an_injected_mount_table() {
     }
 }
 
+/// The deadline the stand-in tests give [`agent::run_claude`].
+#[cfg(unix)]
+const STAND_IN_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// How long a stand-in's descendant runs if nothing kills it. Far past
+/// [`stand_in_bound`], so an implementation that waits for it fails by
+/// seconds, and finite, so that implementation cannot hang the suite.
+#[cfg(unix)]
+const STAND_IN_RUNS: &str = "5";
+
+/// The most a timed-out run may take: the deadline, one poll, the group's
+/// grace after the kill and the pipes' grace after that, which is the most
+/// `run_claude` waits by design, plus a second for spawning the stand-in and
+/// scheduling on a loaded runner. The bound was 450ms, below that design
+/// maximum, and a macOS run took 616ms on correct code (main's run
+/// 49137439296, attempt 1).
+#[cfg(unix)]
+fn stand_in_bound() -> Duration {
+    STAND_IN_TIMEOUT + agent::POLL + agent::KILL_GRACE * 2 + Duration::from_secs(1)
+}
+
 #[cfg(unix)]
 fn stand_in(script: &str) -> (tempfile::TempDir, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
@@ -777,7 +798,7 @@ fn stand_in(script: &str) -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn timeout_bounds_exit_after_stdout_closes() {
     // The stand-in self-terminates so the broken implementation cannot hang the suite.
-    let (tmp, path) = stand_in("exec 1>&-\n/bin/sleep 0.6");
+    let (tmp, path) = stand_in(&format!("exec 1>&-\n/bin/sleep {STAND_IN_RUNS}"));
     let started = Instant::now();
     let r = agent::run_claude(
         &path,
@@ -786,7 +807,7 @@ fn timeout_bounds_exit_after_stdout_closes() {
         agent::Auth::OAuth,
         "stand-in",
         "fixture",
-        Duration::from_millis(50),
+        STAND_IN_TIMEOUT,
     );
     assert!(
         r.error.as_deref().is_some_and(|e| e.contains("timed out")),
@@ -795,7 +816,7 @@ fn timeout_bounds_exit_after_stdout_closes() {
         started.elapsed()
     );
     assert!(
-        started.elapsed() < Duration::from_millis(450),
+        started.elapsed() < stand_in_bound(),
         "exit/pipe collection exceeded deadline: {:?}",
         started.elapsed()
     );
@@ -805,7 +826,7 @@ fn timeout_bounds_exit_after_stdout_closes() {
 #[cfg(unix)]
 #[test]
 fn timeout_bounds_pipe_collection_with_a_live_descendant() {
-    let (tmp, path) = stand_in("/bin/sleep 0.6 &\nexit 0");
+    let (tmp, path) = stand_in(&format!("/bin/sleep {STAND_IN_RUNS} &\nexit 0"));
     let started = Instant::now();
     let r = agent::run_claude(
         &path,
@@ -814,7 +835,7 @@ fn timeout_bounds_pipe_collection_with_a_live_descendant() {
         agent::Auth::OAuth,
         "stand-in",
         "fixture",
-        Duration::from_millis(50),
+        STAND_IN_TIMEOUT,
     );
     assert!(
         r.error.as_deref().is_some_and(|e| e.contains("timed out")),
@@ -822,7 +843,7 @@ fn timeout_bounds_pipe_collection_with_a_live_descendant() {
         r.error
     );
     assert!(
-        started.elapsed() < Duration::from_millis(450),
+        started.elapsed() < stand_in_bound(),
         "descendant pipe exceeded deadline: {:?}",
         started.elapsed()
     );
