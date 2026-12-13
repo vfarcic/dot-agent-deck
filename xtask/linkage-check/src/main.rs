@@ -271,6 +271,12 @@ mod release_version_lookup;
 /// release has gone out wrong.
 #[cfg(test)]
 mod release_workflow_wiring;
+/// Issue #2790: which Renovate updates automerge and which wait for a person
+/// depends on the order of `renovate.json`'s packageRules, since later rules
+/// override earlier ones. Tests only — the config validator accepts any order,
+/// so this replays the rules over a table of updates and checks each outcome.
+#[cfg(test)]
+mod renovate_automerge_lanes;
 /// PR #1488: lock file maintenance automerges only through Renovate's own
 /// all-checks merge (`platformAutomerge: false`), because the jobs that reject
 /// a bad lock refresh are unrequired. Tests only — the config validator accepts
