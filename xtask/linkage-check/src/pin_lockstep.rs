@@ -258,6 +258,11 @@ fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateMana
         "renovate.json must carry exactly {expected} customManager(s) reading {dep_name} \
          from the devbox datasource (issues #1319, #1478, #2800)"
     );
+    for manager in &managers {
+        if let Err(why) = reads_versions_as_devbox_does(manager) {
+            panic!("the {dep_name} customManager: {why}");
+        }
+    }
     managers
         .into_iter()
         .map(|manager| {
@@ -290,6 +295,44 @@ fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateMana
             }
         })
         .collect()
+}
+
+/// A devbox-datasource customManager must read its bare `X.Y.Z` as the exact
+/// version, as the devbox manager reads devbox.json's half of the same pin:
+/// it sets no `versioningTemplate`, inheriting the datasource's `devbox`
+/// versioning, or sets `devbox` itself. An override such as `cargo` reads
+/// `0.9.151` as the range `^0.9.151` (issue #2566), which leaves the extracted
+/// sites and the group unchanged while the two halves no longer mean the same
+/// version, so neither the site comparisons nor the grouping replay sees it.
+fn reads_versions_as_devbox_does(manager: &serde_json::Value) -> Result<(), String> {
+    match manager.get("versioningTemplate") {
+        None => Ok(()),
+        Some(v) if v == "devbox" => Ok(()),
+        Some(other) => Err(format!(
+            "sets `versioningTemplate: {other}`, so it does not read its pin as the exact \
+             version devbox.json's half is read as; drop the override to inherit the devbox \
+             datasource's `devbox` versioning (issues #2566, #2800)"
+        )),
+    }
+}
+
+/// Scenario: A devbox-datasource manager that inherits or names `devbox`
+/// versioning passes, and one overridden to `cargo` or `semver` is refused,
+/// so a versioning regression cannot hide behind unchanged sites.
+#[test]
+fn a_devbox_manager_with_another_versioning_is_refused() {
+    let with = |v: serde_json::Value| -> serde_json::Value {
+        let mut m =
+            serde_json::json!({"datasourceTemplate": "devbox", "depNameTemplate": "cargo-nextest"});
+        if !v.is_null() {
+            m["versioningTemplate"] = v;
+        }
+        m
+    };
+    assert!(reads_versions_as_devbox_does(&with(serde_json::Value::Null)).is_ok());
+    assert!(reads_versions_as_devbox_does(&with("devbox".into())).is_ok());
+    assert!(reads_versions_as_devbox_does(&with("cargo".into())).is_err());
+    assert!(reads_versions_as_devbox_does(&with("semver".into())).is_err());
 }
 
 /// What `managers` extract under `root`, as `<file>:<line> <version>` — the
