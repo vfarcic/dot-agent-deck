@@ -588,7 +588,18 @@ fn sender_gone(
         message_id,
         (caller_pane, caller_agent),
     );
-    if !settled {
+    // The terminal binding can still name an agent that has exited or been
+    // lifted out for a respawn, so its hold on the pane is checked after the
+    // settle: a generation that held it then settled legitimately, and one
+    // that did not gets its follow-up put back (Qodo on PR #2786). An agent
+    // id never holds a pane again once it has left it.
+    let still_holds = registry.pane_current_agent_id(caller_pane).as_deref() == Some(caller_agent);
+    if !settled || !still_holds {
+        if settled {
+            registry
+                .dispatched_units()
+                .restore_follow_up(unit_id, message_id);
+        }
         registry.reply_routes().untake_answer(message_id);
         return crate::orchestrator_address::superseded();
     }
@@ -685,11 +696,14 @@ pub fn answer(
         Ok(id) => {
             registry.reply_routes().accept_answer(message_id);
             // This answer settles its own follow-up and no other: one still
-            // pending keeps the unit unreported. A generation replaced since
-            // the answer went in settles nothing for its successor.
-            let _settled = registry
+            // pending keeps the unit unreported. Unconditionally: the post's
+            // final check proved, under the inbox's lock, that the generation
+            // the follow-up went to still held its pane when the answer went
+            // in, so it was answered, whatever replaced that generation since
+            // (Qodo on PR #2786).
+            registry
                 .dispatched_units()
-                .settle_follow_up_answered_by(unit_id, message_id, answerer);
+                .settle_follow_up(unit_id, message_id);
             let folder = registry
                 .agent_record_any(agent_id)
                 .and_then(|record| record.cwd)

@@ -610,6 +610,18 @@ impl DispatchedUnits {
         }
     }
 
+    /// PRD #1590: put back follow-up `message_id` that
+    /// [`Self::settle_follow_up_answered_by`] settled for an answerer found
+    /// not to hold its pane after all. Whatever the unit's state, while it is
+    /// live: the follow-up was never answered.
+    pub fn restore_follow_up(&mut self, id: &str, message_id: &str) {
+        if let Some(unit) = self.get_mut(id)
+            && !unit.pending_follow_ups.iter().any(|m| m == message_id)
+        {
+            unit.pending_follow_ups.push(message_id.to_string());
+        }
+    }
+
     /// PRD #1590: [`Self::settle_follow_up`] on behalf of an answer from
     /// `(pane_id, agent_id)`, only while that generation is still the unit's
     /// terminal. Checked under this lock, which a respawn's rebind also takes,
@@ -1059,6 +1071,12 @@ mod tests {
         assert!(!units.get(&id).unwrap().is_reported());
         assert!(units.settle_follow_up_answered_by(&id, "m-b", ("unit-pane", "unit-agent")));
         assert!(units.get(&id).unwrap().is_reported());
+        // An answerer found gone after settling gets its follow-up put back,
+        // once, whatever the unit's state.
+        units.restore_follow_up(&id, "m-b");
+        units.restore_follow_up(&id, "m-b");
+        assert_eq!(units.get(&id).unwrap().pending_follow_ups, ["m-b"]);
+        units.settle_follow_up(&id, "m-b");
         assert_eq!(units.get(&id).unwrap().completed_at_ms, Some(7));
     }
 
