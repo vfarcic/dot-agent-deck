@@ -139,25 +139,35 @@ installer_arg() {
 # npm commands that write a package tree, with their aliases ("audit fix" is
 # checked on its own: plain audit writes nothing).
 NPM_WRITERS=' install i in isntall add ci clean-install install-test it install-ci-test cit update up upgrade uninstall un remove rm r unlink rebuild rb prune dedupe ddp link ln '
-# Whether the argv in "$@" is an npm that writes a package tree.
+# Whether the argv in "$@" is an npm whose command writes a package tree.
 npm_writes() {
   local -a rest=()
-  local b=${1##*/} w prev=
-  if [[ $1 == *' '* ]]; then
-    read -ra rest <<< "$1"            # npm's rewritten title, all in argv[0]
-    [ "${rest[0]##*/}" = npm ] || return 1
-  elif [ "$b" = npm ]; then
+  local a0=${1:-} a1=${2:-} w cmd= i
+  if [[ $a0 == *' '* ]]; then
+    read -ra rest <<< "$a0"           # npm's rewritten title, all in argv[0]
+    [ ${#rest[@]} -gt 0 ] && [ "${rest[0]##*/}" = npm ] || return 1
+  elif [ "${a0##*/}" = npm ]; then
     rest=("$@")
-  elif [[ $b == node* ]] && [ "${2##*/}" = npm-cli.js ]; then
+  elif [[ ${a0##*/} == node* ]] && [ "${a1##*/}" = npm-cli.js ]; then
     rest=("${@:2}")
   else
     return 1
   fi
-  for w in "${rest[@]:1}"; do
-    case "$NPM_WRITERS" in *" $w "*) return 0 ;; esac
-    [ "$prev" = audit ] && [ "$w" = fix ] && return 0
-    prev=$w
+  # The command is the first word after npm's leading options; an option of
+  # npm's that takes a value takes the next word with it.
+  for ((i = 1; i < ${#rest[@]}; i++)); do
+    w=${rest[i]}
+    case "$w" in
+      --prefix|-C|--registry|--userconfig|--globalconfig|--cache|--workspace|-w|--loglevel|--location|--tag|--omit|--include|--before|--script-shell|--node-options) i=$((i + 1)) ;;
+      -*) ;;
+      *) cmd=$w; break ;;
+    esac
   done
+  [ -n "$cmd" ] || return 1
+  case "$NPM_WRITERS" in *" $cmd "*) return 0 ;; esac
+  if [ "$cmd" = audit ]; then
+    for w in "${rest[@]:i+1}"; do [ "$w" = fix ] && return 0; done
+  fi
   return 1
 }
 
@@ -196,6 +206,15 @@ busy_pids() {
 
 # A semver version: X.Y.Z with an optional prerelease.
 SEMVER='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+
+# busy_pids, sorted and comma-joined into $pids. Fails (and the caller defers)
+# when the scan itself fails, so a broken scan never reads as "nothing busy".
+busy_list() {
+  local raw
+  raw=$(busy_pids "$@") || return 1
+  pids=$(printf '%s
+' "$raw" | sed '/^$/d' | sort -un | paste -sd, -)
+}
 
 # The newest release npm offers for $pkg: its `latest` tag, or with a major
 # given, the newest release in that major (a range, so no prerelease).
@@ -294,7 +313,10 @@ update() {
   if [ -n "$lp" ] && [ -d "$lp/$MOVED" ]; then
     # Another installer (bootstrap, install-pinned-opencode) may be rebuilding
     # node_modules right now: touch nothing until it is done.
-    pids=$(busy_pids "$lp/node_modules/$pkg" "$lp" "$name" | sort -un | paste -sd, -)
+    if ! busy_list "$lp/node_modules/$pkg" "$lp" "$name"; then
+      say "WARNING $name: could not scan for running processes; $lp/$MOVED waits for the next run"
+      return
+    fi
     if [ -n "$pids" ]; then
       say "$name: $lp/$MOVED left by a stopped run waits, busy (pid $pids); next run tries again"
       return
@@ -350,7 +372,10 @@ update() {
     return
   fi
 
-  pids=$(busy_pids "$pkgdir" "$prefix" "$name" | sort -un | paste -sd, -)
+  if ! busy_list "$pkgdir" "$prefix" "$name"; then
+    say "WARNING $name: $have -> $latest skipped, could not scan for running processes; next run tries again"
+    return
+  fi
   if [ -n "$pids" ]; then
     say "$name: $have -> $latest skipped, busy (pid $pids: the agent running, or an install in progress); next run tries again"
     return

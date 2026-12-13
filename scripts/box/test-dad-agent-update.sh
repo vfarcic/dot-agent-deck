@@ -161,11 +161,25 @@ unfake 111
 fake 112 /usr/bin/npm npm /tmp /usr/bin/npm uninstall left-pad
 OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 112:"
 unfake 112
+# The command is npm's first word after its options, not any later word.
+fake 116 /usr/bin/npm npm /tmp npm --prefix /x install
+OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 116:"
+unfake 116
 fake 113 /usr/bin/node node /tmp "npm audit"
 fake 114 /usr/bin/claude claude /tmp claude -p "run npm install in the repo"
 fake 115 /usr/bin/node node /tmp npm view @x/y version
+fake 117 /usr/bin/node node /tmp "npm view install version"
+fake 118 /usr/bin/node node /tmp "npm run update"
+fake 119 /usr/bin/npm npm /tmp npm --registry https://registry.example view install
 OUT=$("$U" --dry-run); check not-npm-writer "sa-codex: would upgrade 0.169.0 -> 0.177.4"
-unfake 113; unfake 114; unfake 115
+unfake 113; unfake 114; unfake 115; unfake 117; unfake 118; unfake 119
+
+# A bare `node` (one argument) earlier in the table does not stop the scan
+# from finding a running agent after it.
+fake 130 /usr/bin/node node /tmp node
+fake 131 /nonexistent sa-codex /tmp sa-codex
+OUT=$("$U" --dry-run); check bare-node "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 131:"
+unfake 130; unfake 131
 nocalls busy
 
 chmod a-w "$W/sa-pi/lib/node_modules"
