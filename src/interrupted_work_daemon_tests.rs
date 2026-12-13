@@ -258,6 +258,242 @@ fn dismiss_writes_closed_dismissed_on_every_work_of_the_item_and_hides_it() {
     });
 }
 
+/// Scenario: issue #2780. While the restart's restore runs and has not yet
+/// handled an agent it claimed, a dismissal of that agent's item, by id or
+/// with all, is refused `being-restored` and writes nothing for it, while the
+/// other items are dismissed; once the restore handled the agent, its item
+/// can be dismissed.
+#[spec::spec("journal/restore/287")]
+#[test]
+fn journal_restore_287_a_dismissal_leaves_what_the_restart_restore_is_bringing_back() {
+    use crate::interrupted_work::{
+        AutoRestoreOutcome, AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus,
+    };
+    rt().block_on(async {
+        let state = crate::test_temp::tempdir().unwrap();
+        let registry = registry_with_journal(state.path(), JournalOptions::default());
+        let (unit_root, _) = unit(&registry, "agent/dispatch-x", None);
+        let pane = interrupted_work(&registry, 3, Launch::Pane, None, None, None);
+        let claimed = AttemptId::new(RUN, 3).unwrap().to_string();
+        let mut status = AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Running,
+            claimed: vec![claimed.clone()],
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+        };
+        registry
+            .auto_restore()
+            .set_status_for_test(status.clone(), Vec::new());
+
+        let by_id = dismiss(&registry, vec![pane.to_string()], false, false).await;
+        assert!(by_id.dismissed.is_empty(), "{by_id:?}");
+        assert_eq!(by_id.refused.len(), 1, "{by_id:?}");
+        assert_eq!(by_id.refused[0].id, pane.to_string());
+        assert_eq!(
+            by_id.refused[0].refusal.reason,
+            RefusalReason::BeingRestored
+        );
+        assert_eq!(
+            by_id.refused[0].refusal.message,
+            crate::interrupted_work::REFUSED_BEING_RESTORED
+        );
+        let all = dismiss(&registry, Vec::new(), true, false).await;
+        assert_eq!(
+            all.dismissed.iter().map(|d| &d.id).collect::<Vec<_>>(),
+            vec![&unit_root.to_string()],
+            "{all:?}"
+        );
+        assert_eq!(all.refused.len(), 1, "{all:?}");
+        assert_eq!(all.refused[0].refusal.reason, RefusalReason::BeingRestored);
+        assert!(closes(&registry).iter().all(|(work, _)| *work != pane));
+        assert_eq!(
+            listed(&registry)
+                .await
+                .items
+                .iter()
+                .map(|i| &i.id)
+                .collect::<Vec<_>>(),
+            vec![&pane]
+        );
+
+        status.outcomes.push(AutoRestoreOutcome {
+            attempt: claimed,
+            name: None,
+            outcome: AutoRestoreOutcomeKind::NotRestored,
+            reason: None,
+            message: None,
+            successor_agent: None,
+            saved_task_held: false,
+        });
+        registry
+            .auto_restore()
+            .set_status_for_test(status, Vec::new());
+        let after = dismiss(&registry, vec![pane.to_string()], false, false).await;
+        assert_eq!(after.dismissed.len(), 1, "{after:?}");
+        assert!(listed(&registry).await.items.is_empty());
+    });
+}
+
+/// Scenario: PR #2785 review of issue #2780. A clean, deck-owned worktree's
+/// unit is not being brought back, but another item's agent the restart's
+/// restore claimed runs in a folder inside that worktree: a reclaim of the
+/// unit, dry run or not, is refused `being-restored` and the worktree stays,
+/// until the restore has an outcome for that agent.
+#[spec::spec("journal/restore/287")]
+#[test]
+fn journal_restore_287_a_reclaim_leaves_a_worktree_the_restart_restore_starts_an_agent_in() {
+    use crate::interrupted_work::{
+        AutoRestoreOutcome, AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus,
+    };
+    rt().block_on(async {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let root_dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let (_repo, wt) = repo_with_worktree(&root_dir);
+        let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
+        let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
+        mark_naming(&wt, &root);
+        let inside = wt.join("sub");
+        std::fs::create_dir(&inside).unwrap();
+        interrupted_work(&registry, 3, Launch::Pane, None, None, Some(&inside));
+        let claimed = AttemptId::new(RUN, 3).unwrap().to_string();
+        let mut status = AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Running,
+            claimed: vec![claimed.clone()],
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+        };
+        let folders = vec![(claimed.clone(), std::fs::canonicalize(&inside).unwrap())];
+        registry
+            .auto_restore()
+            .set_status_for_test(status.clone(), folders.clone());
+        let reason = |o: &ReclaimOutcome| o.refusal.as_ref().map(|r| r.reason);
+        for dry_run in [true, false] {
+            let outcome = reclaim(&registry, root.to_string(), dry_run, false).await;
+            assert_eq!(
+                reason(&outcome),
+                Some(RefusalReason::BeingRestored),
+                "{outcome:?}"
+            );
+            assert!(wt.is_dir(), "the worktree stays");
+        }
+        assert!(closes(&registry).is_empty());
+
+        status.outcomes.push(AutoRestoreOutcome {
+            attempt: claimed,
+            name: None,
+            outcome: AutoRestoreOutcomeKind::NotRestored,
+            reason: None,
+            message: None,
+            successor_agent: None,
+            saved_task_held: false,
+        });
+        registry.auto_restore().set_status_for_test(status, folders);
+        let dry = reclaim(&registry, root.to_string(), true, false).await;
+        assert_eq!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
+    });
+}
+
+/// Scenario: PR #2785 review. Another item's agent the restart's restore
+/// claimed was started in a folder reached through a symlink inside a clean,
+/// deck-owned worktree that leads out of it: a reclaim of the worktree is
+/// refused `being-restored`, and the worktree and its symlink stay, so the
+/// agent can still reach its folder; so is a reclaim when the folder was
+/// recorded as an alias outside the worktree that leads to that symlink.
+/// Once the restore settled, the worktree can be reclaimed.
+#[spec::spec("journal/restore/287")]
+#[test]
+fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_through() {
+    use crate::interrupted_work::{AutoRestorePhase, AutoRestoreStatus};
+    rt().block_on(async {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let root_dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let (_repo, wt) = repo_with_worktree(&root_dir);
+        let outside = root_dir.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let link = wt.join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // Tracked, so the worktree is clean and otherwise reclaimable.
+        for args in [&["add", "link"][..], &["commit", "-qm", "link"][..]] {
+            let out = crate::git_env::fixture_git(&wt, &root_dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
+        let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
+        mark_naming(&wt, &root);
+        interrupted_work(&registry, 3, Launch::Pane, None, None, Some(&link));
+        let claimed = AttemptId::new(RUN, 3).unwrap().to_string();
+        let status = AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Running,
+            claimed: vec![claimed.clone()],
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+        };
+        let folders = crate::auto_restore::reached_through(&link)
+            .into_iter()
+            .map(|entry| (claimed.clone(), entry))
+            .collect();
+        registry
+            .auto_restore()
+            .set_status_for_test(status.clone(), folders);
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
+        assert_eq!(
+            outcome.refusal.as_ref().map(|r| r.reason),
+            Some(RefusalReason::BeingRestored),
+            "{outcome:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link).is_ok(),
+            "the symlink stays"
+        );
+        assert!(closes(&registry).is_empty());
+
+        // An alias outside the worktree that leads to the symlink inside
+        // it: the worktree is still a directory reopening the folder visits.
+        let alias = root_dir.join("alias");
+        std::os::unix::fs::symlink(&link, &alias).unwrap();
+        let through = crate::auto_restore::reached_through(&alias);
+        assert!(through.contains(&wt), "{through:?}");
+        assert!(through.contains(&outside), "{through:?}");
+        let folders = through
+            .into_iter()
+            .map(|entry| (claimed.clone(), entry))
+            .collect();
+        registry
+            .auto_restore()
+            .set_status_for_test(status.clone(), folders);
+        let outcome = reclaim(&registry, root.to_string(), true, false).await;
+        assert_eq!(
+            outcome.refusal.as_ref().map(|r| r.reason),
+            Some(RefusalReason::BeingRestored),
+            "through an alias: {outcome:?}"
+        );
+
+        // Control: with nothing pending the same worktree is reclaimable.
+        let mut settled = status;
+        settled.phase = AutoRestorePhase::Settled;
+        registry
+            .auto_restore()
+            .set_status_for_test(settled, Vec::new());
+        let dry = reclaim(&registry, root.to_string(), true, false).await;
+        assert_eq!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
+    });
+}
+
 #[test]
 fn dismiss_all_hides_every_item_and_a_bad_or_agent_request_writes_nothing() {
     rt().block_on(async {
