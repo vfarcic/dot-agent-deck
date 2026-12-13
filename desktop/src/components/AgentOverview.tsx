@@ -1,5 +1,5 @@
 import { Children, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
+import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, GripVertical, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
@@ -39,6 +39,7 @@ import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED, shownInterruptedDialog, type InterruptedDialogControls } from "../lib/interruptedWork";
 import { agentKey as deckAgentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
+import { arrangeDecks, currentDeckOrder, moveDeckInOrder, setDeckOrder, useDeckOrder, withNewDecks, type DeckMove } from "../lib/deckOrder";
 import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_COVERED, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, endedRoleOfCard, endedRolesOf } from "../lib/endedRoles";
@@ -904,6 +905,11 @@ export const DASHBOARD_COVERED = "Something is open over the dashboard, so it wa
 /** Nothing to scroll: every daemon and agent fits in the window. */
 const DASHBOARD_FITS = "The whole dashboard is already on screen, so there is nothing to scroll.";
 
+/* Issue #2801 — why a daemon was not moved, in the user's terms. */
+export const DECK_MOVE_UNNAMED = "Say which daemon to move.";
+export const DECK_MOVE_NOT_SHOWN = "That daemon is not on the dashboard, so nothing was moved.";
+export const DECK_MOVE_ALONE = "There is only one daemon on the dashboard, so there is nothing to move it past.";
+
 /**
  * Issue #2306 — where the dashboard's own smooth scroll is heading, by region:
  * the position it started from and the one it was sent to.
@@ -1361,7 +1367,21 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    */
   const filter = useDashboardFilter();
   const filtering = dashboardFilterActive(filter);
-  const decks = useMemo(() => fleet.map((deck, at): FleetDeck => {
+  /*
+    Issue #2801 — the decks in the order the user arranged them, not the order
+    their snapshots arrived in (see `lib/deckOrder.ts` for why the two differ,
+    and why the fleet itself is left alone). A deck shown for the first time
+    is written into the saved order, last, so where it sits no longer depends
+    on when its daemon answers.
+  */
+  const deckOrder = useDeckOrder();
+  const arrangedFleet = useMemo(() => arrangeDecks(fleet, (deck) => deck.connection.deckId, deckOrder), [deckOrder, fleet]);
+  useEffect(() => {
+    const order = currentDeckOrder();
+    const recorded = withNewDecks(order, arrangedFleet.map((deck) => deck.connection.deckId));
+    if (recorded !== order) setDeckOrder(recorded);
+  }, [arrangedFleet]);
+  const decks = useMemo(() => arrangedFleet.map((deck, at): FleetDeck => {
     const deckAgents = deck.agents.map(toOverviewAgent);
     const groups = withEndedRoles(groupAgents(deckAgents), deck.endedRoles);
     const matchingAgents = filtering ? filterDashboardAgents(deckAgents, filter, overviewFilterFacts) : deckAgents;
@@ -1384,7 +1404,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       counts: countByStatus(deckAgents),
       connected: deck.connection.status === "connected",
     };
-  }), [filter, filtering, fleet]);
+  }), [arrangedFleet, filter, filtering]);
   /**
    * The fleet aggregate, over CONNECTED decks only (PRD #742 M4).
    *
@@ -1572,6 +1592,34 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     return undefined;
   }, [decks]);
   const closeHostMetrics = useCallback((deckId: string) => setHostOpen((open) => (open === deckId ? undefined : open)), []);
+  /*
+    Issue #2801 — move a daemon's section: its ⋯ menu's Move up and Move down,
+    the arrow keys on its drag handle, a drag's drop and the spoken
+    `move_deck_up` / `move_deck_down`, all through one registry member. The
+    move is among the decks shown, and is saved.
+  */
+  const moveDeck = useCallback((deckId: string | undefined, move: DeckMove): string | undefined => {
+    if (deckId === undefined) return DECK_MOVE_UNNAMED;
+    const deck = decks.find((candidate) => candidate.snapshot.connection.deckId === deckId);
+    if (!deck) return DECK_MOVE_NOT_SHOWN;
+    const shown = decks.flatMap((candidate) => (candidate.snapshot.connection.deckId === undefined ? [] : [candidate.snapshot.connection.deckId]));
+    if (shown.length < 2) return DECK_MOVE_ALONE;
+    const next = moveDeckInOrder(currentDeckOrder(), shown, deckId, move);
+    if (next === undefined) {
+      if (move === "up") return `${deckName(deck.snapshot.connection)} is already at the top of the dashboard.`;
+      if (move === "down") return `${deckName(deck.snapshot.connection)} is already at the bottom of the dashboard.`;
+      return undefined;
+    }
+    setDeckOrder(next);
+    return undefined;
+  }, [decks]);
+  /* Issue #2801 — the daemon being dragged by its handle, and where it would land. */
+  const [draggingDeck, setDraggingDeck] = useState<string | undefined>();
+  const [deckDrop, setDeckDrop] = useState<{ deckId: string; half: "before" | "after" } | undefined>();
+  const endDeckDrag = useCallback(() => {
+    setDraggingDeck(undefined);
+    setDeckDrop(undefined);
+  }, []);
   /*
     PRD #1790 stage 2 — each deck's interrupted work: its banner while its
     daemon lists any, and the "Interrupted work" dialog, whose state the
@@ -1836,6 +1884,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       /* PR #1672 — a daemon's Host figures, served always: Rust offers the
          row only while the New agent dialog is closed. */
       showHostMetrics,
+      /* Issue #2801 — moving a daemon's section, served always: Rust offers
+         the rows only while the New agent dialog is closed. */
+      moveDeck,
       /* And its close, published only while a popover is open, so
          `closeTopmost` reads its presence the way it reads `closeNewAgent`'s. */
       ...(hostOpen !== undefined ? { closeHostMetrics: () => setHostOpen(undefined) } : {}),
@@ -2166,17 +2217,58 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      actions, opening the editor bound to that daemon, while it shows cards
      (read-only, with the reason, on a daemon whose release cannot edit them).
      Later items join this list. */
+  /* Issue #2801 — the decks shown, by id, in the dashboard's order: what Move up and Move down move among. */
+  const movableDeckIds = useMemo(() => decks.flatMap((deck) => (deck.snapshot.connection.deckId === undefined ? [] : [deck.snapshot.connection.deckId])), [decks]);
+  const deckMoveContext = useMemo(() => ({ moveDeck }), [moveDeck]);
   const deckMoreItems = (deck: FleetDeck): MoreMenuItem[] | undefined => {
     const deckId = deck.snapshot.connection.deckId;
-    if (!cards.shown || deckId === undefined || !cardActionsEditor.offeredFor(deckId)) return undefined;
-    const editor = { ...cardActionsEditor.controls, reportRefused: cards.clickControls.reportRefused };
-    return [{
-      key: "card-actions",
-      label: "Card actions",
-      testId: "daemon-card-actions",
-      title: "Add, change, hide or remove the actions this daemon's agents offer on their cards",
-      onSelect: () => VOICE_ACTIONS.openCardActionsEditor.run(editor, deckId),
-    }];
+    if (deckId === undefined) return undefined;
+    const items: MoreMenuItem[] = [];
+    if (cards.shown && cardActionsEditor.offeredFor(deckId)) {
+      const editor = { ...cardActionsEditor.controls, reportRefused: cards.clickControls.reportRefused };
+      items.push({
+        key: "card-actions",
+        label: "Card actions",
+        testId: "daemon-card-actions",
+        title: "Add, change, hide or remove the actions this daemon's agents offer on their cards",
+        onSelect: () => VOICE_ACTIONS.openCardActionsEditor.run(editor, deckId),
+      });
+    }
+    /* Issue #2801 — this daemon's place on the dashboard, with more than one daemon shown. */
+    const at = movableDeckIds.indexOf(deckId);
+    if (at >= 0 && movableDeckIds.length > 1) {
+      items.push(
+        { key: "move-up", label: "Move up", testId: "daemon-move-up", title: "Move this daemon one place up the dashboard", disabled: at === 0, onSelect: () => VOICE_ACTIONS.moveDeckUp.run(deckMoveContext, { preselectDeckId: deckId }) },
+        { key: "move-down", label: "Move down", testId: "daemon-move-down", title: "Move this daemon one place down the dashboard", disabled: at === movableDeckIds.length - 1, onSelect: () => VOICE_ACTIONS.moveDeckDown.run(deckMoveContext, { preselectDeckId: deckId }) },
+      );
+    }
+    return items.length ? items : undefined;
+  };
+  /*
+    Issue #2801 — dragging a daemon by its handle. A drop lands the dragged
+    daemon before or after the one it is over, by which half the pointer is
+    in; the arrow keys on a focused handle move it one place.
+  */
+  const deckMoveFor = (deck: FleetDeck): DeckMoveControls | undefined => {
+    const deckId = deck.snapshot.connection.deckId;
+    if (deckId === undefined || movableDeckIds.length < 2 || !movableDeckIds.includes(deckId)) return undefined;
+    const dropping = draggingDeck !== undefined && draggingDeck !== deckId;
+    return {
+      onMoveUp: () => VOICE_ACTIONS.moveDeckUp.run(deckMoveContext, { preselectDeckId: deckId }),
+      onMoveDown: () => VOICE_ACTIONS.moveDeckDown.run(deckMoveContext, { preselectDeckId: deckId }),
+      onDragStart: () => setDraggingDeck(deckId),
+      onDragEnd: endDeckDrag,
+      dragged: draggingDeck === deckId,
+      dropMark: dropping && deckDrop?.deckId === deckId ? deckDrop.half : undefined,
+      onDragOverHalf: dropping ? (half) => setDeckDrop((current) => (current?.deckId === deckId && current.half === half ? current : { deckId, half })) : undefined,
+      onDragLeave: dropping ? () => setDeckDrop((current) => (current?.deckId === deckId ? undefined : current)) : undefined,
+      onDrop: dropping ? (half) => {
+        const others = movableDeckIds.filter((id) => id !== draggingDeck);
+        const to = others.indexOf(deckId) + (half === "after" ? 1 : 0);
+        VOICE_ACTIONS.placeDeck.run(deckMoveContext, draggingDeck, to);
+        endDeckDrag();
+      } : undefined,
+    };
   };
   const needYouCountId = useId();
   /* Issue #1965 — the exited role a card is for, from its own deck's reply: the Card tab says why in full. */
@@ -2796,6 +2888,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               onCloseHost={() => { if (deck.snapshot.connection.deckId !== undefined) closeHostMetrics(deck.snapshot.connection.deckId); }}
               interruptedBanner={interruptedBannerFor(deck)}
               moreItems={deckMoreItems(deck)}
+              move={deckMoveFor(deck)}
             />
           ))}
           {openAddDeck && (
@@ -2935,7 +3028,40 @@ function startErrorKey(deckId: string | undefined): string {
   return deckId ?? "";
 }
 
-function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems }: {
+/**
+ * Issue #2801 — what a daemon's section needs to be moved: one place by the
+ * arrow keys on its drag handle, and anywhere by dragging the handle onto
+ * another section. Absent while fewer than two daemons are shown.
+ */
+interface DeckMoveControls {
+  /** Move this daemon one place up or down. */
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  /** Whether this is the daemon being dragged. */
+  dragged: boolean;
+  /** Where the dragged daemon would land beside this one, while it is over it. */
+  dropMark?: "before" | "after";
+  /** Present while ANOTHER daemon is being dragged: this section takes the drop. */
+  onDragOverHalf?: (half: "before" | "after") => void;
+  /** The pointer left this section: its drop mark goes, so no line is left where a drop would do nothing. */
+  onDragLeave?: () => void;
+  onDrop?: (half: "before" | "after") => void;
+}
+
+/** Which half of `element` the pointer at `clientY` is over: a drop there lands before or after it. */
+function dropHalf(element: HTMLElement, clientY: number): "before" | "after" {
+  const box = element.getBoundingClientRect();
+  return clientY < box.top + box.height / 2 ? "before" : "after";
+}
+
+/** The `dataTransfer` type a dragged daemon handle carries, so a drop of anything else is not taken for one. */
+const DECK_DRAG_TYPE = "application/x-dot-agent-deck-deck";
+
+function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems, move }: {
+  /** Issue #2801 — moving this daemon's section; absent while it is the only one. */
+  move?: DeckMoveControls;
   /** PRD #1790 stage 2 — this deck's interrupted work banner, while its daemon lists any. */
   interruptedBanner?: ReactNode;
   /** PR #2491 decision 2026-11-25 — the items of this daemon's ⋯ menu; no menu while it has none. */
@@ -2985,6 +3111,8 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
   const upgradeInNote = connection.status === "error" && connection.daemonDetected === true && connection.deckKind === "remote";
   const socketPath = connection.socketPath;
   const titleId = useId();
+  const sectionRef = useRef<HTMLElement>(null);
+  const handleRef = useRef<HTMLButtonElement>(null);
   const daemonMessage = connection.message ? displayText(connection.message, DISPLAY_LIMITS.message) : undefined;
   /**
    * Whether the connection message says anything the lamp beside it does not
@@ -3042,8 +3170,28 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
   const daemonIdentityTitle = daemonFacts.length ? displayTitle(daemonFacts.join(" · ")) : undefined;
   return (
     <section
-      className={deck.connected ? "daemon-group" : "daemon-group is-degraded"}
+      ref={sectionRef}
+      className={[deck.connected ? "daemon-group" : "daemon-group is-degraded", move?.dragged ? "is-dragged" : "", move?.dropMark ? `drop-${move.dropMark}` : ""].filter(Boolean).join(" ")}
       data-testid="daemon-group"
+      data-drop={move?.dropMark}
+      onDragOver={move?.onDragOverHalf ? (event) => {
+        if (!event.dataTransfer.types.includes(DECK_DRAG_TYPE)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        move.onDragOverHalf?.(dropHalf(event.currentTarget, event.clientY));
+      } : undefined}
+      onDragLeave={move?.onDragLeave ? (event) => {
+        // A move between this section's own children fires a leave too; only
+        // a pointer that went somewhere outside it clears the mark.
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        move.onDragLeave?.();
+      } : undefined}
+      onDrop={move?.onDrop ? (event) => {
+        if (!event.dataTransfer.types.includes(DECK_DRAG_TYPE)) return;
+        event.preventDefault();
+        move.onDrop?.(dropHalf(event.currentTarget, event.clientY));
+      } : undefined}
       /*
         The deck's KEY, so a test asserting which section it found cannot be
         fooled by two decks that describe identically (PRD #742 M5). The name a
@@ -3060,6 +3208,36 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
           name, the Host button, the pips and the buttons for the row's width.
         */}
         <div className="daemon-group-header-row">
+        {move && (
+          <button
+            type="button"
+            ref={handleRef}
+            className="daemon-drag-handle"
+            data-testid="daemon-drag-handle"
+            draggable
+            aria-label={`Move ${deckName(connection)}`}
+            aria-keyshortcuts="ArrowUp ArrowDown"
+            title="Drag to move this daemon up or down the dashboard, or press the up and down arrow keys"
+            onDragStart={(event) => {
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData(DECK_DRAG_TYPE, connection.deckId ?? "");
+              if (sectionRef.current) event.dataTransfer.setDragImage(sectionRef.current, 16, 16);
+              move.onDragStart();
+            }}
+            onDragEnd={move.onDragEnd}
+            onKeyDown={(event) => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+              event.preventDefault();
+              if (event.key === "ArrowUp") move.onMoveUp();
+              else move.onMoveDown();
+              /* The section moves in the page, which can take focus with it: keep it on the handle. */
+              requestAnimationFrame(() => handleRef.current?.focus());
+            }}
+          >
+            <GripVertical size={14} aria-hidden="true" />
+          </button>
+        )}
         <span className={`connection-lamp connection-${connection.status}`} aria-hidden="true" />
         <div className="daemon-identity">
           {/*

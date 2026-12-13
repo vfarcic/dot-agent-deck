@@ -1360,6 +1360,15 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    row centred in it, so a deck with nothing to say is exactly as tall as it was. */
 .daemon-group-header { min-height: 50px; padding: 9px 13px; display: flex; flex-direction: column; justify-content: center; gap: 4px; border-bottom: 1px solid var(--line); background: var(--paper-strong); border-radius: var(--radius) var(--radius) 0 0; }
 .daemon-group-header-row { display: flex; align-items: center; gap: 11px; }
+/* Issue #2801: the handle a daemon's section is dragged by, at the start of its
+   header. It is a button, so it takes focus and the arrow keys move the deck. */
+.daemon-drag-handle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 24px; margin-left: -6px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--faint); cursor: grab; }
+.daemon-drag-handle:hover { color: var(--ink); background: var(--line); }
+.daemon-drag-handle:active { cursor: grabbing; }
+/* The daemon being dragged, and the edge a drop would land on. */
+.daemon-group.is-dragged { opacity: .55; }
+.daemon-group.drop-before { box-shadow: 0 -3px 0 0 var(--focus-ring); }
+.daemon-group.drop-after { box-shadow: 0 3px 0 0 var(--focus-ring); }
 /* One line, not two: the socket filename that used to sit under the name is
    gone from the layout and lives on the name's own `title` — it contained the
    very uid it was meant to keep out of a screenshot and said nothing a reader
