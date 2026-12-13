@@ -374,6 +374,7 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-work",
     "substrate-work-not-saved",
     "substrate-close-unsaved",
+    "substrate-close-unsaved-mixed",
 ];
 
 /// Every sandbox path in a rendered page, from its root to the end of its
@@ -4599,6 +4600,217 @@ fn docs_screenshot_substrate_close_unsaved() {
     capture(&deck, "substrate-close-unsaved", |grid| {
         grid.contains("The agent's work since") && grid.contains("Stop anyway")
     });
+}
+
+/// What [`StopStub`] does with one `stop-agent` the TUI sends.
+enum StubStop {
+    /// Never answer it, nor pass it on: the TUI's wait for the stop runs
+    /// out, which is the failure the scene shows beside the question.
+    Hold,
+    /// Run this first, then pass the stop on to the daemon.
+    Before(Box<dyn Fn() + Send + Sync>),
+}
+
+/// PRD #2662 M5b: the screenshot fixture's stand-in between a TUI and its
+/// daemon, for the one scene in which a role's stop fails for a reason other
+/// than its work. It listens on a socket of its own beside the deck's, which a
+/// second TUI is launched against, and passes every connection through to the
+/// daemon's attach socket unchanged except a `stop-agent` for an agent `stops`
+/// names. The daemon keeps its own socket (it would shut down if that were
+/// taken from it), and nothing of the stub is in the deck: what the TUI and
+/// the daemon do is theirs.
+struct StopStub {
+    socket: PathBuf,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StopStub {
+    fn start(deck: &TuiDeck, stops: Vec<(String, StubStop)>) -> Self {
+        let daemon = deck.attach_socket_path().to_path_buf();
+        let socket = daemon.with_file_name("attach-stub.sock");
+        let listener =
+            std::os::unix::net::UnixListener::bind(&socket).expect("bind the stub's socket");
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+            .expect("make the stub's socket owner-only");
+        listener.set_nonblocking(true).expect("nonblocking stub");
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stops = std::sync::Arc::new(stops);
+        let (finished, to) = (done.clone(), daemon);
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("the stub's runtime");
+            runtime.block_on(async move {
+                let listener =
+                    tokio::net::UnixListener::from_std(listener).expect("the stub's listener");
+                while !finished.load(std::sync::atomic::Ordering::SeqCst) {
+                    let accepted =
+                        tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+                    if let Ok(Ok((client, _))) = accepted {
+                        tokio::spawn(stub_relay(client, to.clone(), stops.clone()));
+                    }
+                }
+            });
+            runtime.shutdown_background();
+        });
+        Self {
+            socket,
+            done,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for StopStub {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// One connection through [`StopStub`]: the daemon's bytes go back as they
+/// come, and the client's frames go on one at a time, each request read for
+/// whether it is a `stop-agent` the stub stands in for.
+async fn stub_relay(
+    client: tokio::net::UnixStream,
+    daemon: PathBuf,
+    stops: std::sync::Arc<Vec<(String, StubStop)>>,
+) {
+    use dot_agent_deck::daemon_protocol::{KIND_REQ, read_frame, write_frame};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let Ok(upstream) = tokio::net::UnixStream::connect(&daemon).await else {
+        return;
+    };
+    let (mut from_client, mut to_client) = client.into_split();
+    let (mut from_daemon, mut to_daemon) = upstream.into_split();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let holding = held.clone();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 64 << 10];
+        while let Ok(n) = from_daemon.read(&mut buf).await {
+            if n == 0 || to_client.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+        // A held stop's client waits on: it is the TUI's own wait that ends.
+        if holding.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    });
+    while let Ok(Some((kind, payload))) = read_frame(&mut from_client).await {
+        if kind == KIND_REQ
+            && let Ok(request) = serde_json::from_slice::<serde_json::Value>(&payload)
+            && request["op"] == "stop-agent"
+            && let Some((_, stop)) = stops
+                .iter()
+                .find(|(agent, _)| request["id"].as_str() == Some(agent.as_str()))
+        {
+            match stop {
+                StubStop::Hold => {
+                    held.store(true, std::sync::atomic::Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                }
+                StubStop::Before(first) => first(),
+            }
+        }
+        if write_frame(&mut to_daemon, kind, &payload).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// The checkout of the docs project in `role`'s direct test host, once the
+/// deck has made it.
+fn substrate_team_checkout(deck: &TuiDeck, role: &str) -> PathBuf {
+    let work = substrate_team_host(deck, role).join("work");
+    let found = || {
+        std::fs::read_dir(&work).ok().and_then(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.join(".git").exists())
+        })
+    };
+    assert!(
+        common::wait_until(Duration::from_secs(60), || found().is_some()),
+        "{role}'s checkout under {}",
+        work.display()
+    );
+    found().expect("the checkout")
+}
+
+/// Scenario: Start the team on a committed project, with the coder and the
+/// reviewer each in a checkout of it in Substrate, attach a second TUI to the
+/// deck, and in it press Ctrl+W on the team's tab and choose Close. Every
+/// role's work is saved first; then the reviewer's checkout breaks before its
+/// stop, so its stop is refused for its work, and the orchestrator's stop
+/// never answers (the fixture's stand-in between that TUI and the daemon).
+/// Capture the dialog asking about the reviewer's work with Stop anyway, and
+/// the status line saying a role could not be stopped and why.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_close_unsaved_mixed() {
+    html_dir();
+    let deck = substrate_team_on(
+        |builder| builder,
+        |deck| substrate_commit_project(&deck.workdir().join(DOCS_PROJECT_DIR)),
+    );
+    for (role, _, _, _) in SUBSTRATE_TEAM_ROLES {
+        substrate_team_working(&deck, role);
+    }
+    substrate_team_checkout(&deck, "coder");
+    let reviewer = substrate_team_checkout(&deck, "reviewer");
+    let id = |role: &str| wait_for_record(&deck, role, |_| true).id;
+    let stub = StopStub::start(
+        &deck,
+        vec![
+            (id("orchestrator"), StubStop::Hold),
+            (
+                id("reviewer"),
+                StubStop::Before(Box::new(move || {
+                    std::fs::rename(reviewer.join(".git"), reviewer.join(".git-moved"))
+                        .expect("break the reviewer's checkout");
+                })),
+            ),
+        ],
+    );
+    let attach = stub.socket.to_string_lossy().into_owned();
+    let hooks = deck.hook_socket_path().to_string_lossy().into_owned();
+    let client = launch_fixture_with("docs-screenshots", |builder| {
+        builder
+            .with_launch_subdir(DOCS_PROJECT_DIR)
+            .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", attach)
+            .with_env("DOT_AGENT_DECK_SOCKET", hooks)
+    });
+    client.wait_until_grid("the team's cards", |grid| {
+        SUBSTRATE_TEAM_ROLES
+            .iter()
+            .all(|(role, _, _, _)| grid.contains(&format!("· {role}")))
+    });
+    if substrate_mode(&client.snapshot_grid(), "TYPING") {
+        client.send_keys(b"\x04");
+        client.wait_until_grid("the dashboard has the keyboard", |grid| {
+            substrate_mode(grid, "COMMAND")
+        });
+    }
+    client.send_keys(b"\x17");
+    client.wait_for_string("Close this tab and all its agents?");
+    client.send_keys(b"j\r");
+    let mixed = |grid: &str| grid.contains("Stop anyway") && grid.contains("could not be stopped");
+    assert!(
+        client.wait_for_grid_predicate_within(Duration::from_secs(120), mixed),
+        "the close did not come back with the question and the failure:\n{}",
+        client.snapshot_grid()
+    );
+    capture(&client, "substrate-close-unsaved-mixed", mixed);
+    drop(client);
+    drop(stub);
 }
 
 /// Start the form's agent and give it a task, so its card reads Thinking.

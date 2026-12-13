@@ -454,7 +454,7 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-close-unsaved-mixed",
         description: "Closing a whole team when one role's work did not come back and another role's stop failed otherwise: the question about the work, with the other failure on the error line.",
-        clients: &[Client::Desktop],
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "substrate-close-unsaved-cards",
