@@ -591,8 +591,11 @@ impl AutoRestore {
 /// PR #2785 review: every directory reopening `cwd` looks a name up in,
 /// as a component-by-component resolution visits them, symlink targets
 /// expanded where they are met (an alias outside a worktree leading to a
-/// symlink inside it included), plus the folder it resolves to; each is
-/// canonical, being reached through no symlink. A reclaim of a worktree
+/// symlink inside it included), plus the folder it resolves to. Each is
+/// canonicalized as it is recorded: reached through no symlink, it can
+/// still be spelled in another case than its canonical form on a
+/// case-insensitive volume, which a reclaim's canonical worktree would not
+/// match (PR #2785 review). A reclaim of a worktree
 /// holding any of them would leave the agent no way back to its folder.
 /// Resolution stops at the first entry it cannot read or that is not a
 /// directory, keeping what it visited. Blocking.
@@ -613,8 +616,9 @@ pub(crate) fn reached_through(cwd: &Path) -> Vec<PathBuf> {
     }
     let mut visited: Vec<PathBuf> = Vec::new();
     let mut visit = |dir: &Path| {
-        if !visited.iter().any(|seen| seen == dir) {
-            visited.push(dir.to_path_buf());
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !visited.contains(&dir) {
+            visited.push(dir);
         }
     };
     let Some(root) = cwd.ancestors().last().filter(|_| cwd.has_root()) else {
