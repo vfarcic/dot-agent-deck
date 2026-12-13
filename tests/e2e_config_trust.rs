@@ -472,18 +472,43 @@ fn role_record(attach: &Path, role: &str) -> Option<AgentRecord> {
 /// can still be answered "no worker pane … is registered", which a runner with
 /// stalled I/O hit (issue #2816).
 fn registered_for_routing(attach: &Path, roles: &[&str]) -> bool {
-    let registered = common::attach_request_on(
-        attach,
-        &dot_agent_deck::daemon_protocol::AttachRequest::ListAgents,
-    )
-    .ok()
-    .and_then(|resp| resp.orchestration_roles)
-    .unwrap_or_default();
+    let Ok(registered) = routing_registrations(attach) else {
+        return false;
+    };
     roles.iter().all(|role| {
         registered
             .iter()
             .any(|r| r.orchestration == ORCH && r.role == *role)
     })
+}
+
+/// The daemon's orchestration role registrations, or why they could not be
+/// read: a failed request must not read as "nothing registered".
+fn routing_registrations(
+    attach: &Path,
+) -> Result<Vec<dot_agent_deck::state::OrchestrationRoleRecord>, String> {
+    let resp = common::attach_request_on(
+        attach,
+        &dot_agent_deck::daemon_protocol::AttachRequest::ListAgents,
+    )
+    .map_err(|e| format!("ListAgents failed: {e}"))?;
+    resp.orchestration_roles
+        .ok_or_else(|| "ListAgents answered without `orchestration_roles`".to_string())
+}
+
+/// For a failed precondition: what the daemon had registered for routing, as
+/// `(orchestration, role, pane)`, or why it could not be read.
+fn describe_routing(attach: &Path) -> String {
+    match routing_registrations(attach) {
+        Ok(roles) => format!(
+            "{:?}",
+            roles
+                .iter()
+                .map(|r| (&r.orchestration, &r.role, &r.pane_id))
+                .collect::<Vec<_>>()
+        ),
+        Err(e) => e,
+    }
 }
 
 /// Whether the daemon holds no orchestration role right now. Read it only after
@@ -1649,7 +1674,12 @@ fn open_approved_orchestration() -> (TuiDeck, String, String) {
     });
     assert!(
         up,
-        "precondition: the approved orchestration opens with both roles registered, no prompt.\nGrid:\n{}",
+        "precondition: the approved orchestration opens with both roles registered, no prompt.\nRoles on the daemon: {:?}\nRegistered for routing: {}\nGrid:\n{}",
+        role_records(&attach)
+            .iter()
+            .map(|r| &r.tab_membership)
+            .collect::<Vec<_>>(),
+        describe_routing(&attach),
         deck.snapshot_grid()
     );
     let orchestrator = role_record(&attach, "orchestrator")
@@ -1798,7 +1828,12 @@ fn respawn_004_delegate_to_a_non_clear_role_refuses_after_a_prompt_only_change()
     });
     assert!(
         up,
-        "precondition: the approved orchestration opens with its reviewer registered, no prompt.\nGrid:\n{}",
+        "precondition: the approved orchestration opens with its reviewer registered, no prompt.\nRoles on the daemon: {:?}\nRegistered for routing: {}\nGrid:\n{}",
+        role_records(&attach)
+            .iter()
+            .map(|r| &r.tab_membership)
+            .collect::<Vec<_>>(),
+        describe_routing(&attach),
         deck.snapshot_grid()
     );
     let orchestrator = role_record(&attach, "orchestrator")
