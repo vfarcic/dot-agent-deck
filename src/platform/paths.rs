@@ -2403,7 +2403,7 @@ const FALLBACK_HOOK_ENDPOINT_FILE: &str = "hook.sock";
 
 /// File name of the streaming-attach endpoint inside [`fallback_endpoint_dir`].
 #[cfg(unix)]
-const FALLBACK_ATTACH_ENDPOINT_FILE: &str = "attach.sock";
+pub(crate) const FALLBACK_ATTACH_ENDPOINT_FILE: &str = "attach.sock";
 
 /// The private directory the Unix endpoints fall back into when
 /// `XDG_RUNTIME_DIR` is unset — an ordinary ssh session or a container

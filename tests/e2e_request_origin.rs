@@ -35,7 +35,11 @@ static PROBE: Mutex<Option<Arc<Probe>>> = Mutex::new(None);
 
 fn blocked_parent(_: u32) -> Option<u32> {
     let probe = PROBE.lock().unwrap().as_ref().unwrap().clone();
-    if let Some(entered) = probe.entered.lock().unwrap().take() {
+    // Taken in its own statement, so the `entered` lock is released before
+    // this call blocks: every accepted connection runs a lookup (PRD #1886),
+    // and the others must not wait on this one's lock.
+    let entered = probe.entered.lock().unwrap().take();
+    if let Some(entered) = entered {
         let mut state = probe.state.lock().unwrap();
         state.entered = true;
         probe.changed.notify_all();
@@ -56,7 +60,7 @@ async fn request(stream: &mut IpcStream, body: Value) -> Value {
     serde_json::from_slice(&body).unwrap()
 }
 
-/// Scenario: On a single-worker attach server, a person's identity-free Dismiss request pauses inside its process-table lookup. A second client must receive its Hello reply while that lookup is still blocked; the same request with an immediate lookup is the control.
+/// Scenario: On a single-worker attach server, a person's connection pauses inside the process-table lookup that places it when it is accepted (PRD #1886), with an identity-free Dismiss request queued behind it. A second client, connecting once that lookup is blocked, must receive its Hello reply while the lookup is still blocked; the same request with an immediate lookup is the control.
 #[spec("journal/restore/216")]
 #[tokio::test(flavor = "current_thread")]
 async fn journal_restore_216_a_blocked_origin_lookup_does_not_stall_another_client() {
@@ -83,7 +87,6 @@ async fn journal_restore_216_a_blocked_origin_lookup_does_not_stall_another_clie
         let (events, _) = tokio::sync::broadcast::channel(16);
         let server = tokio::spawn(serve_attach(listener, registry.clone(), events));
         let mut guarded = IpcStream::connect(&endpoint).await.unwrap();
-        let mut other = IpcStream::connect(&endpoint).await.unwrap();
         let watchdog = blocked.then(|| {
             let probe = probe.clone();
             std::thread::spawn(move || {
@@ -117,6 +120,10 @@ async fn journal_restore_216_a_blocked_origin_lookup_does_not_stall_another_clie
                 .expect("the guarded request must enter its origin check")
                 .expect("the handler reached its ancestry lookup");
         }
+        // PRD #1886: a connection is placed when it is accepted, so the second
+        // client connects only once the guarded one's lookup is the one that
+        // blocked, rather than racing it to the first lookup.
+        let mut other = IpcStream::connect(&endpoint).await.unwrap();
         let hello = request(
             &mut other,
             json!({"op":"hello", "client_version":PROTOCOL_VERSION}),

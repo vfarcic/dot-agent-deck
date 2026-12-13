@@ -130,6 +130,12 @@ impl VoiceHold {
         self.session.stop()
     }
 
+    /// Issue #2740 — a fresh capture boundary ([`CaptureSession::boundary`]).
+    /// Keeps the inhibit: voice stays on, and the device stays open.
+    pub fn boundary(&self) -> bool {
+        self.session.boundary()
+    }
+
     /// Record what the transcription made of the utterance.
     pub fn settle(&self, heard: bool) -> CaptureStatus {
         self.session.settle(heard)

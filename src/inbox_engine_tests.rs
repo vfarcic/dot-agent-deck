@@ -896,7 +896,16 @@ async fn boundary_017_the_probe_reads_only_clap_and_is_bounded() {
         path
     };
     let exact = "error: unexpected argument '--adapter-integration' found";
+    // The bound the held and hung CLIs are measured against.
     let deadline = Duration::from_millis(500);
+    // The bound for a CLI that answers at once, which these cases classify by
+    // its answer rather than by the deadline. A probe that runs out of time
+    // also says `Unknown`, so a slow start reads a refusal as unknown and makes
+    // a near miss pass for the wrong reason. A freshly written script's first
+    // exec can be slow: on a loaded macOS box (2026-12-09, with XprotectService
+    // and syspolicyd busy) the `refused` case came back `Unknown` at 500 ms in
+    // a `cargo test-fast` run and again at 5 s run alone, and passed at 30 s.
+    let classify = Duration::from_secs(30);
     for (name, body) in [
         (
             "loose",
@@ -927,7 +936,7 @@ async fn boundary_017_the_probe_reads_only_clap_and_is_bounded() {
         ),
     ] {
         let cli = stand_in(name, &body);
-        assert_eq!(probe_cli(&cli, deadline), ProbeVerdict::Unknown, "{name}");
+        assert_eq!(probe_cli(&cli, classify), ProbeVerdict::Unknown, "{name}");
     }
     let refused = stand_in(
         "refused",
@@ -935,7 +944,7 @@ async fn boundary_017_the_probe_reads_only_clap_and_is_bounded() {
             "echo \"{exact}\" >&2\necho >&2\necho \"Usage: dot-agent-deck inbox wait --agent <AGENT>\" >&2\nexit 2"
         ),
     );
-    assert_eq!(probe_cli(&refused, deadline), ProbeVerdict::CliTooOld);
+    assert_eq!(probe_cli(&refused, classify), ProbeVerdict::CliTooOld);
 
     let chatty = stand_in(
         "chatty",

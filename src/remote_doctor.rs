@@ -1374,7 +1374,7 @@ const SOCKS_REPLY_KILL_AFTER_SECS: u8 = 1;
 /// listener is the tunnel rather than merely present. Writing those three
 /// bytes is the one thing this module sends rather than reads; it is scoped to
 /// ports the user declared to be SOCKS (see [`ForwardProbe`]) and recorded as
-/// a deliberate decision in `prds/345-remote-doctor.md`.
+/// a deliberate decision in `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/345-remote-doctor.md`.
 ///
 /// Three properties of the command matter and are easy to lose in an edit:
 ///

@@ -3856,6 +3856,42 @@ pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
     send_gated(&question, &mutation, confirms_fleet_view)
 }
 
+/// Issue #1784: whether a capabilities answer confirms
+/// [`crate::event::DELEGATE_ADDENDUM`], by equality. A refusal of the question
+/// comes back with its code and message.
+pub fn confirms_delegate_addendum(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.delegate_addendum == Some(crate::event::DELEGATE_ADDENDUM) {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
+/// Issue #1784: send an addendum, only on a connection whose capabilities
+/// answer named [`crate::event::DELEGATE_ADDENDUM`]. A daemon that predates
+/// the verb answers the question without it, or not at all, so it is never
+/// sent the addendum and cannot read it as a fresh task.
+pub fn send_delegate_addendum(signal: &crate::event::DelegateAddendumSignal) -> Gated {
+    let question =
+        crate::event::DaemonMessage::HookCapabilities(crate::event::HookCapabilitiesRequest {
+            pane_id: signal.pane_id.clone(),
+            token: signal.token.clone(),
+        });
+    let mutation = crate::event::DaemonMessage::DelegateAddendum(signal.clone());
+    let (Ok(question), Ok(mutation)) = (
+        serde_json::to_string(&question),
+        serde_json::to_string(&mutation),
+    ) else {
+        return Gated::NotConfirmed {
+            refusal: None,
+            why: "the request could not be encoded",
+        };
+    };
+    send_gated(&question, &mutation, confirms_delegate_addendum)
+}
+
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook
 /// socket at all: no daemon is running.
 pub const GATED_NO_DAEMON: &str = "no daemon answered";
@@ -9287,7 +9323,8 @@ mod opencode_child_permission_tests {
     }
 
     /// The root's turn starts, a child session goes active, and the root's
-    /// turn ends with the child still running.
+    /// turn ends with the child still running, so the card reads Waiting
+    /// (issue #2690).
     fn root_ended_with_child_running(state: &mut AppState) {
         send(state, serde_json::json!({"event": "session.created"}));
         send(
@@ -9302,7 +9339,7 @@ mod opencode_child_permission_tests {
             state,
             serde_json::json!({"event": "session.status", "status": "idle"}),
         );
-        assert_eq!(card(state), (SessionStatus::Idle, 1), "precondition");
+        assert_eq!(card(state), (SessionStatus::Waiting, 1), "precondition");
     }
 
     fn ask(subagent: Option<&str>) -> serde_json::Value {
@@ -9323,10 +9360,11 @@ mod opencode_child_permission_tests {
 
     /// Scenario: after the root's turn ended, a running child session asks for
     /// permission and the user answers it. The card shows Needs Input and then
-    /// Idle again, the background subagent stays shown, and the root's turn is
-    /// not restarted: a later child report still leaves the card Idle.
+    /// Waiting again, the background subagent stays shown, and the root's turn
+    /// is not restarted: a later child report still leaves the card Waiting,
+    /// and the child's stop returns it to Idle.
     #[test]
-    fn opencode_child_permission_reply_after_the_turn_ended_returns_the_card_to_idle() {
+    fn opencode_child_permission_reply_after_the_turn_ended_returns_the_card_to_waiting() {
         let (mut state, _ownership) = daemon();
         root_ended_with_child_running(&mut state);
         send(&mut state, ask(Some("child")));
@@ -9334,12 +9372,12 @@ mod opencode_child_permission_tests {
         send(&mut state, reply(Some("child")));
         assert_eq!(
             card(&state),
-            (SessionStatus::Idle, 1),
+            (SessionStatus::Waiting, 1),
             "the answer ends the subagent's wait without restarting the root's turn"
         );
         // A reply with no wait outstanding changes nothing.
         send(&mut state, reply(Some("child")));
-        assert_eq!(card(&state), (SessionStatus::Idle, 1));
+        assert_eq!(card(&state), (SessionStatus::Waiting, 1));
         send(
             &mut state,
             serde_json::json!({"event": "subagent.stop", "subagent_id": "child"}),
@@ -9423,7 +9461,8 @@ mod opencode_child_permission_tests {
     /// Scenario (Qodo / Greptile on PR #1688): after the root's turn ended,
     /// child A asks for permission and child B, which never asked, then
     /// finishes a tool call. A's prompt is still unanswered, so the card stays
-    /// on Needs Input; A's own tool end (the control) then releases it to Idle.
+    /// on Needs Input; A's own tool end (the control) then releases it to
+    /// Waiting, since A still runs from the turn that ended.
     #[test]
     fn opencode_child_permission_another_childs_tool_end_keeps_the_prompt() {
         let (mut state, _ownership) = daemon();
@@ -9446,7 +9485,7 @@ mod opencode_child_permission_tests {
         send(&mut state, tool_end("child"));
         assert_eq!(
             card(&state),
-            (SessionStatus::Idle, 2),
+            (SessionStatus::Waiting, 2),
             "the asking child's own tool end releases its share"
         );
     }
@@ -9502,7 +9541,7 @@ mod opencode_child_permission_tests {
             "the second oversized child's prompt is still open"
         );
         send(&mut state, reply(Some(&second)));
-        assert_eq!(card(&state), (SessionStatus::Idle, 1));
+        assert_eq!(card(&state), (SessionStatus::Waiting, 1));
     }
 
     /// Scenario (audit AU-7, the mixed-version pairing): during the root's

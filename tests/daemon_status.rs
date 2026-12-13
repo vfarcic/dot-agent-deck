@@ -147,23 +147,60 @@ struct CliStatusResult {
 /// against `attach_socket`, exactly as a caller on the host would —
 /// `DOT_AGENT_DECK_ATTACH_SOCKET` is the only thing that redirects it away
 /// from the real per-user daemon (`config::attach_socket_path`).
+///
+/// PRD #1886: the daemon here runs in this test process, and every process
+/// below a daemon is one of its panes to the caller walk
+/// (`request_origin::place_with`), so a CLI spawned as this process's child
+/// would be answered as an agent. A caller on the host is not the daemon's
+/// descendant, so the CLI runs under a subshell whose parent exits first,
+/// which leaves it outside this process's tree; its output and exit code come
+/// back through files.
 #[cfg(unix)]
 async fn run_daemon_status_cli(attach_socket: &Path, json: bool) -> CliStatusResult {
+    use std::os::unix::process::ExitStatusExt;
     let attach_socket = attach_socket.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"));
-        cmd.arg("daemon").arg("status");
+        let dir = common::harness_tempdir().expect("scratch dir for the detached CLI");
+        let (out, err, code) = (
+            dir.path().join("stdout"),
+            dir.path().join("stderr"),
+            dir.path().join("code"),
+        );
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg(
+                r#"( "$@" >"$CLI_OUT" 2>"$CLI_ERR" </dev/null; echo $? >"$CLI_CODE.tmp"; mv "$CLI_CODE.tmp" "$CLI_CODE" ) &"#,
+            )
+            .arg("sh")
+            .arg(env!("CARGO_BIN_EXE_dot-agent-deck"))
+            .arg("daemon")
+            .arg("status");
         if json {
             cmd.arg("--json");
         }
-        cmd.env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach_socket);
-        let output = cmd
-            .output()
+        cmd.env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach_socket)
+            .env("CLI_OUT", &out)
+            .env("CLI_ERR", &err)
+            .env("CLI_CODE", &code);
+        let launcher = cmd
+            .status()
             .expect("run the real `dot-agent-deck daemon status` CLI as a subprocess");
+        assert!(launcher.success(), "the detaching shell failed: {launcher:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let exit = loop {
+            if let Ok(text) = std::fs::read_to_string(&code) {
+                break text.trim().parse::<i32>().expect("the CLI's exit code");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the detached `daemon status` CLI never finished"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
         CliStatusResult {
-            status: output.status,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            status: std::process::ExitStatus::from_raw(exit << 8),
+            stdout: std::fs::read_to_string(&out).unwrap_or_default(),
+            stderr: std::fs::read_to_string(&err).unwrap_or_default(),
         }
     })
     .await

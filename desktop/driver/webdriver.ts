@@ -160,6 +160,16 @@ export class Session {
     await this.perform([{ type: "key", id: "keyboard", actions: [...down, ...up] }]);
   }
 
+  /**
+   * `text` as W3C key actions to whatever has focus, without focusing anything
+   * first as `type` does: the way to show that keystrokes reach the element the
+   * app itself left focused (reported 2026-12-07, Add a deck's pane).
+   */
+  async keys(text: string): Promise<void> {
+    const actions = [...text].flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]);
+    await this.perform([{ type: "key", id: "keyboard", actions }]);
+  }
+
   /** Issue #1403 — a real left-button click at a viewport point, as W3C pointer actions. */
   async clickAt(point: { x: number; y: number }): Promise<void> {
     await this.perform([

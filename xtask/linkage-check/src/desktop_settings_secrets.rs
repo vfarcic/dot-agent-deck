@@ -725,15 +725,12 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 38] = [
 /// exists to force: the guard reddened on the merge that brought #827's pin and
 /// #819's deletion together, which is the mechanism working rather than failing.
 ///
-/// Issue #824 retired the role order (`ORCHESTRATION_STORAGE_KEY`, and the
-/// pre-#1045 `LEGACY_WORKFLOW_STORAGE_KEY`): nothing reads or writes either any
-/// more, and both stay pinned only because `App.tsx`'s one-shot startup cleanup
-/// removes them, and a `removeItem` names a key like any other access. Delete
-/// both entries with that cleanup. The agent profiles key
-/// (`LEGACY_PROFILES_KEY`, in `src/lib/roleCommands.ts`) is read only by the
-/// role-commands editor's migration banner and removed only by its Forget; the
-/// app no longer writes it. Delete it with the banner.
-const PINNED_STORAGE_KEYS: [(&str, &str, bool); 9] = [
+/// The role order (`ORCHESTRATION_STORAGE_KEY`, `LEGACY_WORKFLOW_STORAGE_KEY`)
+/// and the agent profiles key (`LEGACY_PROFILES_KEY`) left this pin with the
+/// code that last named them: the startup cleanup and the Agent Profiles
+/// migration banner, removed with the Orchestrations and Agent Profiles
+/// screens (issues #1311, #1312).
+const PINNED_STORAGE_KEYS: [(&str, &str, bool); 6] = [
     (
         "FIXTURE_SETTINGS_KEY",
         "dot-agent-deck.desktop-settings",
@@ -742,22 +739,6 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 9] = [
     (
         "OVERVIEW_COLUMNS_STORAGE_KEY",
         "dot-agent-deck.desktop.overview-columns.v1",
-        true,
-    ),
-    (
-        "ORCHESTRATION_STORAGE_KEY",
-        "dot-agent-deck.desktop.orchestration-preview.v1",
-        true,
-    ),
-    (
-        "LEGACY_WORKFLOW_STORAGE_KEY",
-        "dot-agent-deck.desktop.workflow-preview.v1",
-        true,
-    ),
-    // Issue #824: read only by the migration banner, removed by its Forget.
-    (
-        "LEGACY_PROFILES_KEY",
-        "dot-agent-deck.desktop.agent-profiles.v1",
         true,
     ),
     // Issue #1496 — `sessionStorage`, not `localStorage`: the dashboard

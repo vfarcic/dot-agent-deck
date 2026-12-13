@@ -8,9 +8,9 @@ user-invocable: true
 
 ## Instructions
 
-You are helping create a Product Requirements Document (PRD) for a new feature. **In this repository the PRD is its GitHub issue**: the issue body is the project management document — milestone tracking and the plan, written as what changes for the user rather than where in the code — and its comments are the record of progress and decisions. Nothing is written under `prds/` and nothing is committed (issue #1591).
+You are helping create a Product Requirements Document (PRD) for a new feature. **In this repository the PRD is its GitHub issue**: the issue body is the project management document — milestone tracking and the plan, written as what changes for the user rather than where in the code — and its comments are the record of progress and decisions. Nothing is written to the repository and nothing is committed (issue #1591).
 
-The layout of an issue PRD — what goes in the body, what goes in comments, how to edit the body without losing someone else's edit — is in [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md); read it before writing the body. Older PRDs that already have a `prds/<n>-*.md` file keep it; this skill never creates one.
+The layout of an issue PRD — what goes in the body, what goes in comments, how to edit the body without losing someone else's edit — is in [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md); read it before writing the body.
 
 ## Process
 
@@ -164,5 +164,5 @@ prd-start [issue-id]
 ## Important Notes
 
 - **No commit, no branch, no PR**: the PRD is the issue body, so creating one touches nothing in the repository. That is the point of issue #1591 — `main` is protected (CLAUDE.md rule 8), and a commit to a planning document used to cost a branch, a PR, CI and an approval.
-- **The trade-off is review**: a `prds/` file reached `main` through a reviewed PR, and an issue body does not. CLAUDE.md rule 13 records the choice.
+- **The trade-off is review**: a plan committed to the repository reaches `main` through a reviewed PR, and an issue body does not. CLAUDE.md rule 13 records the choice.
 - **Issue reference**: commits that implement the PRD reference `prd-[issue-id]` and the PR says `Closes #[issue-id]` (or `Refs #[issue-id]` when it ships only part of it).

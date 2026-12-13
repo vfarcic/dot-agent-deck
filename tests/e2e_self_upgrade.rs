@@ -109,11 +109,22 @@ fn wait_for_file(path: &Path, want: &[u8], timeout: Duration) -> bool {
 /// The TUI as a copy at `exe`, against `server`, isolated by [`sandbox_env`]
 /// under `sandbox`.
 fn deck(server: &FakeReleases, exe: &Path, sandbox: &Path, extra: &[(&str, &str)]) -> TuiDeck {
+    deck_as(server, exe, sandbox, extra, OLD_VERSION)
+}
+
+/// [`deck`] as a copy that reports `running_version`.
+fn deck_as(
+    server: &FakeReleases,
+    exe: &Path,
+    sandbox: &Path,
+    extra: &[(&str, &str)],
+    running_version: &str,
+) -> TuiDeck {
     let mut builder = TuiDeck::builder().with_pty_size(200, 50);
     for (key, value) in sandbox_env(sandbox) {
         builder = builder.with_env(key, value);
     }
-    for (key, value) in server.env(exe, OLD_VERSION) {
+    for (key, value) in server.env(exe, running_version) {
         builder = builder.with_env(key, value);
     }
     for (key, value) in extra {
@@ -125,6 +136,17 @@ fn deck(server: &FakeReleases, exe: &Path, sandbox: &Path, extra: &[(&str, &str)
 /// Run `dot-agent-deck upgrade <args>` against `server`, as a copy at `exe`,
 /// with `home` as its HOME and isolated by [`sandbox_env`] under it.
 fn run_upgrade(server: &FakeReleases, exe: &Path, home: &Path, args: &[&str]) -> Output {
+    run_upgrade_as(server, exe, home, args, OLD_VERSION)
+}
+
+/// [`run_upgrade`] as a copy that reports `running_version`.
+fn run_upgrade_as(
+    server: &FakeReleases,
+    exe: &Path,
+    home: &Path,
+    args: &[&str],
+    running_version: &str,
+) -> Output {
     let mut command = Command::new(bin());
     command.arg("upgrade").args(args).env_clear();
     command.envs(sandbox_env(home));
@@ -134,7 +156,7 @@ fn run_upgrade(server: &FakeReleases, exe: &Path, home: &Path, args: &[&str]) ->
         .env("DOT_AGENT_DECK_STATE_DIR", home.join("state"))
         .env("DOT_AGENT_DECK_SOCKET", home.join("hook.sock"))
         .env("DOT_AGENT_DECK_ATTACH_SOCKET", home.join("attach.sock"));
-    for (key, value) in server.env(exe, OLD_VERSION) {
+    for (key, value) in server.env(exe, running_version) {
         command.env(key, value);
     }
     command.output().expect("run dot-agent-deck upgrade")
@@ -962,6 +984,125 @@ fn cli_upgrade_012_a_collector_in_a_read_only_folder_is_staged_with_its_command(
     );
 }
 
+/// Scenario: Run `dot-agent-deck upgrade --yes` as a copy that already runs the latest release, in a writable folder that also holds an old release `dot-agent-deck-collector` (left behind by an upgrade from a deck without the collector step, or by a collector step that failed). The collector is offered on its own and replaced with the served one after checking it, and the CLI is left as it is.
+#[spec("upgrade/cli-upgrade/013")]
+#[test]
+fn cli_upgrade_013_a_collector_behind_a_current_cli_is_offered_and_upgraded() {
+    let Some((server, collector)) = release_with_collector() else {
+        return;
+    };
+    let dir = common::harness_tempdir().expect("tempdir");
+    let exe = writable_install(dir.path());
+    let cli = std::fs::read(&exe).unwrap();
+    let beside = exe.with_file_name("dot-agent-deck-collector");
+    old_collector(&beside);
+
+    let out = run_upgrade_as(&server, &exe, dir.path(), &["--yes"], RELEASE);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(
+        std::fs::read(&beside).unwrap(),
+        collector,
+        "the collector behind the current CLI must be upgraded\n{stdout}"
+    );
+    assert_eq!(
+        std::fs::read(&exe).unwrap(),
+        cli,
+        "the current CLI is left as it is"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "Resource collector (dot-agent-deck-collector): update available: v{RELEASE} (current: v{OLD_VERSION})"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "Upgrade the resource collector (dot-agent-deck-collector) to v{RELEASE}? yes (--yes)"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "Upgraded the resource collector at {} from v{OLD_VERSION} to v{RELEASE}.",
+            beside.display()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("Upgrading does not restart the daemon"),
+        "the daemon's binary does not move\n{stdout}"
+    );
+}
+
+/// Scenario: Run `dot-agent-deck upgrade --yes` as an old copy beside an old release collector, against a release whose collector download does not match its `checksums.txt`. The CLI is upgraded, the collector stays as it was, and the output says to fix the reason and upgrade again rather than to replace it by hand. Run `upgrade --yes` again, now as the current copy, against a release whose collector matches: the collector is offered on its own and upgraded.
+#[spec("upgrade/cli-upgrade/014")]
+#[test]
+fn cli_upgrade_014_a_collector_step_that_failed_is_retried_by_the_next_upgrade() {
+    let Some(collector_name) = collector_asset() else {
+        println!("SKIP: the collector ships for Linux only");
+        return;
+    };
+    let dir = common::harness_tempdir().expect("tempdir");
+    let exe = writable_install(dir.path());
+    let beside = exe.with_file_name("dot-agent-deck-collector");
+    let old = old_collector(&beside);
+
+    let asset = release_script(RELEASE);
+    let collector = collector_script(RELEASE);
+    let mismatched = FakeReleases::start_with(
+        RELEASE,
+        asset.clone(),
+        vec![(collector_name.to_string(), collector.clone())],
+        format!(
+            "{}  {}\n{}  {collector_name}\n",
+            sha256_hex(&asset),
+            cli_asset(),
+            "0".repeat(64)
+        ),
+    );
+    let out = run_upgrade(&mismatched, &exe, dir.path(), &["--yes"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success(),
+        "a failed collector step fails the run\n{stdout}"
+    );
+    assert_eq!(
+        std::fs::read(&exe).unwrap(),
+        asset,
+        "the CLI is upgraded\n{stdout}"
+    );
+    assert_eq!(std::fs::read(&beside).unwrap(), old, "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "The resource collector at {} was not upgraded and stays on v{OLD_VERSION}:",
+            beside.display()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Fix the reason and upgrade again"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Replace it by hand"), "{stdout}");
+
+    let Some((server, collector)) = release_with_collector() else {
+        return;
+    };
+    let out = run_upgrade_as(&server, &exe, dir.path(), &["--yes"], RELEASE);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert_eq!(std::fs::read(&beside).unwrap(), collector, "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "Upgraded the resource collector at {} from v{OLD_VERSION} to v{RELEASE}.",
+            beside.display()
+        )),
+        "{stdout}"
+    );
+}
+
 /// Scenario: Start the TUI as an old copy in a writable folder that also holds an old release collector, with a stand-in `systemctl` reporting the collector's service running it. The dialog's plan says the collector moves too; choosing Upgrade replaces the CLI and the collector with the served release, and the dialog says the collector was upgraded and its service restarted.
 #[spec("upgrade/tui-upgrade/004")]
 #[test]
@@ -997,5 +1138,48 @@ fn tui_upgrade_004_the_dialog_upgrades_the_collector_beside_the_cli() {
         ran.iter()
             .any(|line| line == &format!("--user try-restart {COLLECTOR_SERVICE}")),
         "{ran:?}"
+    );
+}
+
+/// Scenario: Start the TUI as a copy that already runs the latest release, in a writable folder that also holds an old release collector. The footer's badge names the collector, the release and its old version; `u` opens the dialog with the collector's own plan and question; choosing Upgrade replaces the collector with the served one, leaves the CLI as it is, and the dialog says the collector was upgraded without asking to restart the TUI.
+#[spec("upgrade/tui-upgrade/006")]
+#[test]
+fn tui_upgrade_006_the_badge_offers_a_collector_behind_a_current_cli() {
+    let Some((server, collector)) = release_with_collector() else {
+        return;
+    };
+    let dir = common::harness_tempdir().expect("tempdir");
+    let exe = writable_install(dir.path());
+    let cli = std::fs::read(&exe).unwrap();
+    let beside = exe.with_file_name("dot-agent-deck-collector");
+    old_collector(&beside);
+
+    let deck = deck_as(&server, &exe, dir.path(), &[], RELEASE);
+    deck.wait_for_string(&format!(
+        "Resource collector (dot-agent-deck-collector): update available: v{RELEASE} (current: v{OLD_VERSION}) · u to upgrade"
+    ));
+    deck.send_keys(b"u");
+    deck.wait_for_string(&format!(
+        "Upgrade the resource collector (dot-agent-deck-collector) to v{RELEASE}?"
+    ));
+    deck.send_keys(b"\x1b[B");
+    deck.wait_for_string("> Upgrade");
+    deck.send_keys(b"\r");
+    assert!(
+        wait_for_file(&beside, &collector, Duration::from_secs(60)),
+        "the confirmed upgrade must replace {} with the served collector\n{}",
+        beside.display(),
+        deck.snapshot_grid()
+    );
+    deck.wait_for_string("Upgraded the resource collector");
+    assert_eq!(
+        std::fs::read(&exe).unwrap(),
+        cli,
+        "the current CLI is left as it is"
+    );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("Quit the TUI and start it again"),
+        "the TUI's own copy did not change\n{grid}"
     );
 }

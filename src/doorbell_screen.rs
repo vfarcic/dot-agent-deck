@@ -608,6 +608,44 @@ pub fn codex_status_line(grid: &Grid) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
+/// Issue #2385: how far above the composer's prompt row [`turn_running`]
+/// looks for the block its hint sits in.
+const TURN_HINT_ROWS: u16 = 16;
+
+/// Issue #2385: whether `grid` shows a turn still running: the parenthesised
+/// `(… esc to interrupt)` Claude Code and Codex draw on their spinner line, in
+/// the block of rows drawn right above the composer `profile` finds (its
+/// spinner, and a task list under it), not in the transcript above that
+/// block's first blank row, where an agent's own text could say it. `false`
+/// with no composer. A ring past the busy bound waits while it shows: the
+/// card's busy status went unrefreshed, but the screen says the agent is
+/// still working.
+pub fn turn_running(profile: &ScreenProfile, grid: &Grid) -> bool {
+    let Some(composer) = (profile.composer)(grid) else {
+        return false;
+    };
+    let rule = |text: &str| !text.trim().is_empty() && text.trim().chars().all(|c| c == '─');
+    let mut in_block = false;
+    for row in (composer.prompt_row.saturating_sub(TURN_HINT_ROWS)..composer.prompt_row).rev() {
+        let text = grid.row_text(row);
+        if text.trim().is_empty() || (!in_block && rule(&text)) {
+            if in_block {
+                return false;
+            }
+            continue;
+        }
+        in_block = true;
+        let text = text.to_lowercase();
+        if let Some(at) = text.find("esc to interrupt")
+            && text[..at].contains('(')
+            && text[at..].contains(')')
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Codex's dialogs (update, folder trust, hooks review, measured): a bold
 /// title at row 1, column 2, and a highlighted choice — `›` at column 0,
 /// bold and inverse, then `N.` — drawn to the right edge. Text that merely
@@ -867,7 +905,13 @@ const CLAUDE_LIST_INDENT: usize = 4;
 ///   midpoint (the quota warning at 80 and 120 columns): it ends exactly
 ///   [`CLAUDE_NOTICE_RIGHT_INSET`] cells short of the right edge, starts right
 ///   of [`CLAUDE_LIST_INDENT`], and stands alone, the row above it blank,
-///   where a list's last row has the rest of the list above it.
+///   where a list's last row has the rest of the list above it, or
+/// - starts at column 0 and stands alone, the row above it blank: the notice
+///   Claude Code 2.1.339 draws there after Esc interrupts a turn (`∷
+///   Interrupted · What should Claude do instead?`, measured 2026-12-08 at
+///   50×180 in truecolor dark, issue #2385). No row a suggestion list drew
+///   in the recorded menus has that shape: accepting it changes no decision
+///   in the recorded corpus's ledger (`inbox/doorbell/036`).
 ///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
@@ -900,7 +944,7 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
     let alone = row
         .checked_sub(1)
         .is_some_and(|above| grid.row_extent(above) == 0);
-    inset && first > CLAUDE_LIST_INDENT && alone
+    alone && ((inset && first > CLAUDE_LIST_INDENT) || first == 0)
 }
 
 /// The ready screen: the composer framed by two full-width rules with a

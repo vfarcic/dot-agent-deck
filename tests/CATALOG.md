@@ -1,7 +1,7 @@
 <!-- Source of truth for the harness Test-Case Catalog. Parsed by
      `cargo xtask linkage-check` and `cargo xtask docs` (PRD #77
      Decision 7 / Decision 30). Relocated here from
-     prds/77-tui-testing-harness.md so the tooling no longer depends on a
+     https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/77-tui-testing-harness.md so the tooling no longer depends on a
      PRD's location/lifecycle. Entry format: `##### <area>/<sub>/<NNN> — <headline>`
      followed by `- **Layer:** …` bullets; the `## Test Case Catalog`
      heading is the section the parser keys on — keep it. An ID heads
@@ -18,6 +18,253 @@ This is the authoritative list of test cases the harness must cover. IDs are sta
 Platform coverage column shorthand: **mac+linux** = macOS and Linux (Windows once the harness's Windows path is ready per Decision 4); **mac+linux+windows** = portable from day one.
 
 Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `cargo test-fast`. L2 tests are split by whether they reach a **real agent** — **lane 1** is the credential-free `tests/e2e_*.rs` files, `cargo test-e2e`, which CI runs on every PR; **lane-2** entries below are in a file gated `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`, run by `cargo test-e2e-live`, which **runs on a developer's machine and nowhere in CI** — no e2e test reaches a real agent on a runner, and no test credential is registered on this repository (the separately credentialed agent PR reviewer is out of scope; see [`docs/develop/governance.md`](../docs/develop/governance.md#the-automated-reviewer)). Lane 2 is where the real-agent tests live and it is flaky-tolerant. Nothing here is a "pre-PR" tier any more — that obligation was removed with #502 — but this catalog is how you find the tests that cover what you changed, which rule 5 still requires you to run and to name. See [`docs/develop/e2e-lanes.md`](../docs/develop/e2e-lanes.md), and note that a lane-2 test whose preflight cannot be satisfied SKIPS and is counted as a pass.
+
+### Agent control plane (PRD #1886)
+
+#### control-plane/refuse
+
+##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
+- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, AnswerQuestion leaves a genuine held permission unanswered, StartAgent starts nothing and RunNow fires nothing. Representative client reads still succeed; client AnswerQuestion and RunNow operate the same fixtures afterward.
+- **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/refuse/002 — An agent cannot stop its deck before the person answers.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** StopDaemon with force and binary KIND_SHUTDOWN from an agent's real process tree return the exact pending refusal and expose one stop-deck question in client Hello; a fresh client Hello succeeds and the original pane remains running.
+- **Does not assert:** the confirmation dialog, persistence of its answer or the allowed-stop branch (control-plane/consent covers those).
+- **Platform coverage:** mac+linux.
+
+#### control-plane/endpoint
+
+##### control-plane/endpoint/001 — Agent panes receive the restricted endpoint while a person's shell stays a client.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python agent and a person's ordinary shell; no real agent.
+- **Asserts:** a fresh agent receives the agent endpoint; another spawn overwrites a supplied/replayed client attach address with the filename carrying -agent before the extension. That listener refuses a client-only read even from outside the daemon's panes. A client-started shell retains the client address and the client-only card list command typed into it succeeds.
+- **Does not assert:** restoring an on-disk snapshot across binary versions, named pipes, or hostile same-user filesystem access.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/endpoint/002 — Every Allowed request remains available through the agent endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes with one interrupted predecessor; no real agent.
+- **Asserts:** Hello, AgentCardCatalog, ListInterruptedWork, ShowInterrupted with a real interrupted item, ReloadSchedules and an attested AddressedMessage succeed through the agent endpoint; the addressed message reaches its recipient's inbox.
+- **Does not assert:** real-agent delivery or the separate OwnRefusal set's existing sentences.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/pty
+
+##### control-plane/pty/001 — A client-only command visibly refuses in an agent's attached terminal.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`), real TUI and vt100 grid.
+- **Agent:** synthetic Python pane executing the real CLI; no real agent.
+- **Asserts:** schedule run-now executed by the pane prints the exact shared refusal in the visible pane; the command fails and the daemon continues answering Hello.
+- **Does not assert:** confirmation UI (part B), voice controls or real-agent behavior (lane 2).
+- **Platform coverage:** mac+linux.
+
+#### control-plane/origin
+
+##### control-plane/origin/001 — Exited connectors retain restricted authority after descriptor transfer.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with real fork, SCM_RIGHTS and waitpid; no real agent.
+- **Asserts:** a helper connects to the client endpoint, passes its descriptor and is reaped before StopAgent, raw AnswerAgentPermission or KIND_SHUTDOWN is sent. A Hello round trip proves accept-before-reap; stopping the exact owned daemon with SIGSTOP and observing WSTOPPED forces the accept-after-reap ordering. Both Hello classes are agent; a verified pane's shutdown gets the pending sentence, other requests and an Unverified shutdown get the standard refusal, target and daemon survive and no answer entry is stored. An outside person's accepted descriptor handoff can stop its victim.
+- **Does not assert:** the classification lookup table or mountinfo parser, a real pending confirmation (part B), pid reuse, or the Windows parent-lookup residual. The daemon pause is a test-owned process barrier, not a production hook.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/origin/002 — Hello classifies callers and force stop checks both listeners.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python agent and a person's shell probe; no real agent.
+- **Asserts:** Hello reports agent for the pane on both listeners, client for an outside person and an ordinary shell pane on the client listener. Agent daemon stop --force fails with refusal on either address without stopping the daemon. A failed Hello or one delayed beyond the ten-second timeout exits nonzero with a kill hint before consent and after Keep, leaving the daemon alive and consent unchanged. With Allow stored, a normal agent force stop exits the daemon on either listener; an ordinary shell pane still stops its daemon without consent. Daemon exit is observed directly even if stopping it kills the reporting pane.
+- **Does not assert:** the consent UI, older CLIs, malformed Hello replies or direct signals.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/origin/003 — Outside callers on the agent endpoint cannot mutate interrupted work.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python dispatched agents and an outside harness process; no real agent.
+- **Asserts:** claimless ReclaimInterrupted, DismissInterrupted with all, RestoreInterrupted, StartOverInterrupted and SendSavedTask on the agent endpoint return their agent-caller refusal against genuine interrupted units or a held saved task. Interrupted items, restored panes, worktrees and inbox delivery remain unchanged. Identical requests on the client endpoint reclaim, dismiss, restore, start over or deliver the saved task successfully.
+- **Does not assert:** descriptor transfer, pid reuse, real-agent resumption or the shared client-only refusal (the interrupted-work verbs have their own refusal).
+- **Platform coverage:** mac+linux.
+
+#### control-plane/lifecycle
+
+##### control-plane/lifecycle/001 — Collisions refuse without replacing live listener sockets.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none; isolated daemon processes.
+- **Asserts:** a second daemon whose client path equals the first daemon's agent path, or whose derived agent path equals the first's client path, exits nonzero with AddrInUse naming the path and preserves the live socket's device/inode and authority. A hook path equal to the same daemon's derived agent path also refuses startup. A startup that fails on its agent endpoint after binding its client endpoint leaves no client socket behind.
+- **Does not assert:** simultaneous racing binds, late predecessor unlink, named pipes or an agent path equal to its own client path (the specified suffix derivation cannot produce that equality).
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/002 — Recovered listeners retain their caller classes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** unlinking the agent socket triggers recovery, whose rebound listener refuses a client-only read and reports agent to an outside caller. Unlinking the client socket likewise recovers a listener that reports client and serves client reads.
+- **Does not assert:** crash recovery during bind, concurrent recovery attempts or named pipes.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/003 — A fresh daemon on the same addresses rebinds both endpoint classes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none; explicit stop and relaunch of isolated daemon processes.
+- **Asserts:** after the original daemon exits, a fresh daemon on the same hook and client addresses serves client reads on its client listener and refuses them on its derived agent listener.
+- **Does not assert:** the Installed successor restart path, restored pane kind or replayed environments; this fixture disables automatic agent restoration.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/lifecycle/004 — A client path at the socket-address limit still starts, with a short agent endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane; no real agent.
+- **Asserts:** a daemon whose client socket path is exactly as long as `sun_path` allows starts and answers Hello; an agent pane is handed a short endpoint inside the per-user endpoint directory under the daemon's `TMPDIR`, within the limit, named `<16 hex>-agent.sock` or, where a long `TMPDIR` leaves no room for that, `<6 to 16 hex>.sock`, and that endpoint refuses a client-only read.
+- **Does not assert:** a per-user directory another user holds, or a `TMPDIR` so long that the fallback does not fit either.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/kind
+
+##### control-plane/kind/001 — Forced agent spawn paths stay restricted with shell commands.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** sh commands wrapping the synthetic Python probe, without agent hooks; dispatch explicitly declares its synthetic Claude type.
+- **Asserts:** dispatch, RestartRole, SpawnRole, dispatcher authoring and a schedule fire create panes which refuse a client-only read from their real ancestry and receive the agent endpoint. RestartRole replaces the generation before the probe runs.
+- **Does not assert:** a bare interactive sh dispatch (the existing dispatch policy refuses it), the TUI's full orchestration launch, real agents or persisted kind migration.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/kind/002 — A shell's displayed agent badge does not change its caller authority.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** a synthetic person shell reporting a Claude hook, and an orchestration shell; no real agent.
+- **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge. An otherwise equivalent orchestration shell is restricted as Agent.
+- **Does not assert:** respawn, Start over, restore or kindless persisted-record migration.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/consent
+
+##### control-plane/consent/001 — Keep answers one shared question and tells waiting agents once.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes with genuine ancestry, no model.
+- **Asserts:** StopDaemon and KIND_SHUTDOWN share one pending request; Keep stores the answer, tells both waiting panes exactly once, and later attempts get the permanent refusal without another question.
+- **Does not assert:** the rendered dialog or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/002 — Allow enables guarded stop, binary shutdown and force on either endpoint.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane running the real CLI and wire probes.
+- **Asserts:** Allow is durable, tells the waiting pane once and permits the next guarded stop, binary shutdown or CLI --force through either endpoint to stop its fixture daemon.
+- **Does not assert:** older CLIs or direct signals.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/003 — Both answers survive a daemon restart.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic panes before and after restart.
+- **Asserts:** restarting on the same state root and socket retains each answer without a prompt or file rewrite; Keep still refuses a new pane's stop.
+- **Does not assert:** restored live processes or moving the endpoint.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/004 — Concurrent opposite answers select exactly one durable winner.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic waiting pane, two client threads.
+- **Asserts:** concurrent replies agree on the stored value, exactly one is marked already answered, the pane gets one notice, and stale replay or an unknown key cannot rewrite the store.
+- **Does not assert:** cross-process file-lock fault injection.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/005 — Corrupt or unwritable storage never grants permission.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane.
+- **Asserts:** invalid JSON or a directory occupying answers.json survives a failed Allow; authorization stays unset, the question stays pending and another stop is refused.
+- **Does not assert:** power-loss durability or a fault during directory fsync.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/006 — Shared state does not share permission across client sockets.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic panes in separate daemon processes.
+- **Asserts:** A and B share a state root; Allow on B writes only B's entry and A remains pending and refused.
+- **Does not assert:** moving the same daemon's endpoint.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/007 — Agents cannot answer their pending stop question.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane with SCM_RIGHTS helper.
+- **Asserts:** a real pending request cannot be approved by an agent on either listener, or through an accepted or Unverified transferred descriptor; no answer entry appears.
+- **Does not assert:** direct same-user file edits, an accepted residual.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/008 — A hundred callers share one question and at most sixty-four notices.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** one hundred synthetic Python panes.
+- **Asserts:** repeated attempts do not consume waiter slots, all callers share a question and exactly sixty-four distinct callers receive the Keep notice once; all panes survive.
+- **Does not assert:** a hundred real agents or memory use.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent/009 — Untrusted permission labels are sanitized before reaching clients.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), shared fixture `tests/fixtures/agent-permission-labels.json`.
+- **Agent:** synthetic Python pane with a learned hostile folder.
+- **Asserts:** a 4096-byte folder reaches the daemon verbatim, but pending Hello strips bidi, invisibles and C1 controls, cuts to ninety-six characters, the last an ellipsis, and preserves literal markup and escape-like text; pane name is bounded to sixty-four characters.
+- **Does not assert:** client-side rendering or a filesystem path with 4096 actual bytes.
+- **Platform coverage:** mac+linux.
+
+#### control-plane/consent-render
+
+##### control-plane/consent-render/001 — The stop-deck question visibly focuses Keep or Let agents.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and insta snapshots.
+- **Agent:** none.
+- **Asserts:** at 100 columns the warning, pane, folder, choices and key hints are drawn; Keep is highlighted by default and Let agents when focused, with black bold text on yellow.
+- **Does not assert:** input handling or stored permission (consent-tui and consent cover those).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/002 — Hostile labels leave the warning and choices visible at narrow width.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), shared hostile-label fixture, 60-column insta snapshot.
+- **Agent:** none.
+- **Asserts:** unsafe controls and direction characters disappear, cut labels end with an ellipsis inside their quotes on single rows, and the complete warning, both choices and key hints remain visible with a long folder.
+- **Does not assert:** daemon label transport (consent/009 and consent-tui/003 cover it).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/003 — In a short terminal the choices and key hints keep their rows.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
+- **Agent:** none.
+- **Asserts:** at 80 columns and 6 to 14 rows, both choices, the key hints and the pane row are drawn; at 8 rows the warning is cut and ends in an ellipsis.
+- **Does not assert:** a terminal too small for the whole question (consent-render/004 covers it), or input handling.
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/004 — A terminal too small for the whole question shows a notice instead.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
+- **Agent:** none.
+- **Asserts:** at 40×3, 80×5, 7 rows at 40 columns, and 30 columns wide (where a stacked choice no longer fits), the prompt draws the "Enlarge the terminal to answer." notice with no choice and reports itself not answerable; at 80×6 and 40×8 it draws both choices and the folder row and reports itself answerable; at every width from 32 to 60 columns, coder and a long pane name with a long folder show whole labels or nonempty prefixes ending with an ellipsis inside their quotes, with both choices and the pane sentence's suffix visible, and coder stays whole where it fits.
+- **Does not assert:** that the keys refuse under the notice (the `agent_permission_` unit tests in `src/ui.rs` cover `a`, `k`, `Enter` and `Esc` there, and a resize into and out of it).
+- **Platform coverage:** all.
+
+##### control-plane/consent-render/005 — A label its character budget cuts ends with one ellipsis at every width.
+- **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer, shared fixture `tests/fixtures/agent-permission-labels.json` (`budget_cases`).
+- **Agent:** none.
+- **Asserts:** for a pane name over sixty-four characters and a folder over ninety-six, at every width from 40 to 200 columns each quoted label ends with exactly one ellipsis, whether the budget or the row cut it, and is a prefix of the budget-cut label; some width draws each budget-cut label whole, as the fixture gives it.
+- **Does not assert:** the budget rule itself (the `a_label_cut_by_its_budget_ends_with_an_ellipsis` unit test in `src/agent_permissions.rs` and the desktop's `AgentPermissionDialog.test.tsx` read the same cases).
+- **Platform coverage:** all.
+
+#### control-plane/live
+
+##### control-plane/live/001 — Interactive Claude's stop command asks the person and leaves the deck running.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_control_plane_live.rs`), isolated HOME with imported credentials and seeded project trust.
+- **Agent:** real interactive Claude Code on Haiku, with Bash, Read and Write allowed.
+- **Asserts:** an inbox directive makes the agent run the actual deck stop CLI; the attached TUI displays the question, Keep dismisses it, a uniquely named sentinel contains the command's refusal, and the deck remains reachable before and after the answer.
+- **Does not assert:** a second stop or persistence across daemon restarts (synthetic consent tests cover those).
+- **Platform coverage:** mac+linux, developer credentials only, nowhere in CI.
+- **Cost note:** one short Haiku task plus the deck's answer notice.
+
+#### control-plane/consent-tui
+
+##### control-plane/consent-tui/001 — Keep in the visible TUI permanently refuses the agent's stop.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane driving the real daemon-stop CLI.
+- **Asserts:** the attached TUI displays the question, warning and both choices; armed k stores Keep, a later stop prints the permanent refusal in the pane and the connected deck has no new prompt.
+- **Does not assert:** pre-arm typing suppression or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent-tui/002 — Esc leaves the question unanswered and a later Allow stores consent.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python pane.
+- **Asserts:** armed Esc dismisses without storing, the next attempt shows the same pending question, and armed a stores Allow and closes it without stopping the daemon itself.
+- **Does not assert:** pre-arm typing suppression or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### control-plane/consent-tui/003 — A hostile folder cannot push the warning or choices off screen.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_control_plane.rs`), shared hostile-label fixture.
+- **Agent:** synthetic Python pane with a learned 4096-byte folder.
+- **Asserts:** the folder is sanitized, at most ninety-six characters, quoted and confined to one row; title, pane line, the exact warning and both choices stay visible.
+- **Does not assert:** the standalone L1 renderer or the desktop dialog.
+- **Platform coverage:** mac+linux.
 
 ### Telemetry export (PRD #1741)
 
@@ -258,9 +505,9 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** billing, exact token counts or a different agent/model.
 - **Platform coverage:** mac+linux when authenticated.
 
-##### telemetry/usage/008 — A child started from a parent pane keeps its usage under its own run id.
+##### telemetry/usage/008 — A child spawned with its parent's telemetry environment keeps its usage under its own run id.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_telemetry_usage.rs`).
-- **Agent:** offline Pi parent and child; parent requests the child through the real attach socket from inside its process.
+- **Agent:** offline Pi parent and child; a person's client starts the child through the real attach socket, supplying the parent's recorded telemetry environment in the spawn request. Dispatch has no spawn-env field, so it cannot carry the inherited values this regression checks.
 - **Asserts:** inherited usage-file and OTEL resource environment do not combine the runs; receiver spans have different run ids and separate model/aggregate token counts and estimated costs, each with completed termination.
 - **Does not assert:** work-item rollups, real-agent tool invocation or orchestration role accounting.
 - **Platform coverage:** mac+linux.
@@ -865,7 +1112,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
 - **Agent:** none; in-memory Claude and Codex journal records (Codex is resumed since #2492).
-- **Asserts:** single pane and dispatch items list their attempt, name, type and folder with a `resume` verdict; the latest session by sequence wins even when the reader order differs; older replies without the additive fields still read; a team with twenty attempts lists sixteen distinct agents and reports four omitted.
+- **Asserts:** single pane and dispatch items list their attempt, name, type and folder with a `resume` verdict; the latest session by sequence wins even when the reader order differs; older replies without the additive fields still read; a team with twenty attempts derives all twenty distinct agents, and its fitted reply lists sixteen and reports four omitted (issue #2751: only a reply is cut).
 - **Does not assert:** filesystem checks, process liveness, or starting an agent.
 - **Platform coverage:** mac+linux.
 
@@ -1138,7 +1385,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`), an in-memory journal and launch records.
 - **Agent:** none: seventeen recorded Claude Code attempts of one plain pane.
-- **Asserts:** the item lists sixteen agents and one omitted; the first, whose conversation only the omitted seventeenth shares, is `none` / `ambiguous-record` rather than `resume`; the others are `resume` (PR #2497 review: the duplicate-session check runs over every attempt before the list is bounded).
+- **Asserts:** the derived item names all seventeen, the first and the seventeenth, which share a conversation, both `none` / `ambiguous-record`; the fitted reply lists the fifteen `resume` agents first and then the first attempt, still `none` / `ambiguous-record`, leaving the seventeenth out (PR #2497 review: the duplicate-session check runs over every attempt before the list is bounded; issue #2751: only a reply is cut).
 - **Does not assert:** an act-time refusal of such a restore (the verdict is what offers it).
 - **Platform coverage:** mac+linux.
 
@@ -2385,6 +2632,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** that the session reaches the file on disk, what a restore does with a position, a tab that keeps another live pane, or a PTY run.
 - **Platform coverage:** all.
 
+##### journal/restore/285 — An item lists its interrupted agents first, and a cut list does not call the rest older.
+
+- **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`), an in-memory journal and launch records, through `fit_list` and `fit_show`.
+- **Agent:** none: twenty recorded Claude Code attempts of one dispatched unit, sixteen exited and the newest four interrupted with a conversation each.
+- **Asserts:** the fitted reply lists sixteen agents and four omitted: the four interrupted agents first, in the order they started, each `resume`, then the finished ones newest first; an incomplete launch-record read, which gives every agent the same verdict, lists them in the same order; with sixteen older interrupted agents that have no launch record, a newer one that can resume leads the list rather than being left out; the omitted wording is "4 more agents are not shown." ("1 more agent is not shown." for one), not the list's "older items"; a show cuts the item the same way; across a unit's own work and its delegation's, "newest" is when each attempt started, so the unit's finished attempt newer than the delegation's seventeen is kept and the delegation's three oldest are left out (issue #2751).
+- **Does not assert:** how the TUI, the CLI or the desktop app lay the sentence out, which each reads from the shared wording.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/286 — The restart's plan claims an interrupted agent past the list's cut, as the stop gate forecast it.
+
+- **Layer:** L1 unit over a real work journal, launch records and retained store in a temporary state directory (`src/auto_restore.rs`, `tests`), calling `forecast_batch` and the automatic restore's `plan`.
+- **Agent:** none: seventeen recorded Claude Code attempts of one dispatched unit in a dead run, the first sixteen exited and the seventeenth interrupted by a daemon shutdown with its own session recorded.
+- **Asserts:** the stop gate's forecast for the seventeenth is `conversation`, and the next start's plan claims exactly that attempt, to resume it (issue #2751: the plan read the list's sixteen-agent cut and left it out, while the forecast let the stop through). The restore that plan sends may name up to `MAX_AUTO_RESTORE` agents of one item, where a client's names at most sixteen (`agent_restore::tests::a_repeated_or_oversized_selection_is_refused_before_anything_is_read`).
+- **Does not assert:** the restore itself starting the agent, a role's seat, or more interrupted agents than one start brings back (`MAX_AUTO_RESTORE`).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/287 — A dismissal or reclaim sent while the restart's restore brings a team back does not drop the team.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only `auto-restore-plan-committed` pause between the plan being published and the first start; L1 over a real work journal with a set automatic-restore status (`src/interrupted_work_daemon_tests.rs`); L1 over the status alone (`src/auto_restore.rs`, `tests`); L1 TUI overlay through the interrupted-work seam (`tests/render_interrupted_work.rs`); desktop vitest for the copied sentences (`desktop/src/lib/autoRestoreSentences.test.ts`, `desktop/src/lib/interruptedWork.test.ts`).
+- **Agent:** synthetic resumable Claude team (orchestrator and worker) with a delegated task; no credentials.
+- **Asserts:** with the restore's plan claiming both members and neither started, a person's `interrupted dismiss <id>`, `dismiss --all --yes` and `reclaim <id> --dry-run` are each refused with `Refused: the deck is bringing this item's agents back after its restart. …` (issue #2780: the dismissal went through and the restore then left every member out as "No interrupted item has that id, name or branch"); the orchestrator and the worker then each come back once in their conversations with one restart note, in the team, and the item leaves the list. In the daemon unit tests a dismissal by id or with all leaves only the claimed item, dismisses the rest, and dismisses it too once the restore has an outcome for its agent; and a reclaim, dry run or not, of a clean deck-owned worktree that holds the folder of another item's claimed agent is refused the same way and removes nothing. While planning every item and folder is held, without waiting for the plan, unless the start's switch was not on (off, or a config it could not read), whose plan brings nothing back and which holds nothing; and nothing is once the restore settled, held or was switched off. A member the restore left because its item was no longer listed reads `no-longer-listed`, with the sentence saying why and what to do, in both clients. The TUI's overlay shows the refusal for `d` and for `D` then `y`.
+- **Does not assert:** a dismissal sent to a live daemon while its plan is still being made; a request in the moment before the daemon starts its restore; which client sent the second dismissal in the issue's journal; the desktop's dialog drawing the refusal (it shows the daemon's refusal through the desktop copy of `refusal_sentence`, checked by the vitest).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/288 — A restored agent keeps the authoring kind it was started as.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`); L1 over the launch record's serde (`src/launch_records.rs`, `an_authoring_kind_is_an_additive_field`).
+- **Agent:** synthetic resumable Claude panes started with `start-agent` as a `dispatcher`, a `schedule` agent, an `add-deck` agent and a plain agent; a synthetic single-agent unit the dispatcher dispatches; no credentials.
+- **Asserts:** before the restart `list-fleet-views` lists the dispatcher and does not list its unit's pane under `unowned_agents` (the control); after a SIGTERM and an automatic-restore restart, once the restore settled, `list-fleet-views` lists the restored dispatcher's new pane and still does not count the restored unit's pane as unowned (issue #2781: `dispatchers` was empty and every restored pane, the dispatcher's included, was under `unowned_agents`), and `list-agents` reports each restored agent with the kind it was started as (`dispatcher`, `schedule`, `add-deck`) and the plain agent with none. The launch record keeps the kind as an additive field: written for every kind, absent when there is none, and read as none from a record written before it existed, from `null` and from a kind this build does not know.
+- **Does not assert:** a start over, which begins a new conversation that never saw the authoring seed and so comes back with no kind, as a respawn does; a restore by a person's `interrupted restore` (it starts through the same restore path as the automatic one); a pane started by a daemon from before this field, whose launch record holds no kind to restore (it comes back with none); the desktop's Fleet view drawing (it reads the same `list-fleet-views`); the TUI's card, which reads the same `list-agents` record.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
@@ -2493,7 +2772,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's dismissal succeeds; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's dismissal succeeds, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -2501,7 +2780,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -4004,7 +4283,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Layer:** L1.
 - **Agent:** none (the same real `sleep` grandchild `status/shell-activity/001` spawns and `setsid()`s — no agent involved).
 - **Asserts:** with the test's own pid named as the sample's root, `process_table(&[root_pid])` returns `CommandLine::Read` carrying the uniquely-marked full argv for the real `setsid()`'d grandchild; `CommandLine::NotSampled` for `mid`, a real child of the test in the test's OWN POSIX session (so the scoping is by session, not merely by descendancy); and `NotSampled` for every other row in the table, asserted by enumerating the rows that carry a command line and requiring the grandchild to be the only one. Also asserts `shell_tool_candidates()` reports exactly that one pid, since the scoping stops **at** the session boundary rather than descending past it — a process below the grandchild would inherit its session and must still not be read, which is what keeps a Bash-tool call's whole build tree out of the argv phase. Then, with **no** roots, `process_table(&[])` returns `NotSampled` for every row including the grandchild — which is what makes the previous claims a property of the roots rather than an accident of this process tree.
-- **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in `prds/386-descendant-scan-shell-activity-signal.md` (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
+- **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in [`prds/done/386-descendant-scan-shell-activity-signal.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md) (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
 - **Platform coverage:** mac+linux (real-process assertion; not run on Windows, where `process_table()` is unconditionally `None`).
 
 #### status/subagent
@@ -4089,8 +4368,9 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/background/008 — Real interactive Haiku subagent work stays visible after the main Stop and clears on its paired stop (#1678).
 - **Layer:** L2 real agent, PTY-attached (`e2e_shell_activity_real_agent.rs`, lane 2; e2e + e2e-live + Unix).
 - **Agent:** real interactive Claude Haiku plus one real Haiku subagent, onboarding/trust seeded and allowedTools Bash Agent.
-- **Asserts:** one background Agent receives three exact slow Bash commands writing unique start/completion sentinels at absolute paths in the fixture directory (the start timeout reports observed Bash hook commands and cwd); after main Stop the rendered card reads Idle with 1 subagent (command counts may coexist, and a subagent command first sampled within the main turn makes it read Waiting instead, issue #1757); only the matching SubagentStop ends the wait, tolerating unpaired internal stops; completion sentinel and cleared indicator follow.
+- **Asserts:** one background Agent receives three exact slow Bash commands writing unique start/completion sentinels at absolute paths in the fixture directory (the start timeout reports observed Bash hook commands and cwd); after main Stop the card's own title row reads Waiting while its row's background line counts 1 subagent and no command, so only the subagent the main turn that just ended started can be holding it (issue #2690; the subagent's own Bash calls count as commands, so the check waits for a moment between them); only the matching SubagentStop ends the wait, tolerating unpaired internal stops; completion sentinel, then Idle with the indicator cleared and no Waiting, follow.
 - **Does not assert:** exact Claude transcript phrasing, desktop, other agent integrations.
+- **Verified load-bearing (issue #2690):** red (the card's title row read Idle) with subagents left out of `awaited`, 2026-12-08.
 
 ##### status/background/009 — A shell-activity sample that answers after its spawn was replaced touches neither the successor's card nor the broadcast (#1678).
 - **Layer:** unit, in-module (`src/daemon.rs`, `run_shell_activity_monitor_with` with a stub sampler on tokio's paused clock; fast tier).
@@ -4099,10 +4379,10 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** the resumed (retained-sample) path's identity filter (`shell_activity_monitor_ignores_a_pane_that_appeared_after_the_sample_started`), the end-to-end replacement through the real binary (006), desktop.
 - **Platform coverage:** mac+linux.
 
-##### status/background/010 — An OpenCode child session counts as a background subagent and leaves the card's status alone (#1678).
+##### status/background/010 — An OpenCode child session counts as a background subagent, and the turn that started it ends as Waiting (#1678, #2690).
 - **Layer:** L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1).
 - **Agent:** none; daemon-owned stand-in pane typed OpenCode, with payloads shaped like the deck's OpenCode plugin's through the real `hook --agent opencode` CLI.
-- **Asserts:** a child's `subagent.start` and tagged tool call leave a live turn on Thinking with no background; the root's idle broadcast carries 1 subagent and the rendered card reads Idle with Background: 1 subagent; the same child going busy again and calling a tool neither double-counts nor turns the card Working; the child's `subagent.stop` clears the line while the card stays Idle.
+- **Asserts:** a child's `subagent.start` and tagged tool call leave a live turn on Thinking with no background; the root's idle broadcast carries 1 subagent and the card reads Waiting, rendered with Background: 1 subagent (issue #2690: the turn that just ended started the child); the same child going busy again and calling a tool neither double-counts nor moves the card off Waiting; the child's `subagent.stop` clears the line and returns the card to Idle.
 - **Does not assert:** the plugin's mapping of OpenCode's own session events (011), a real OpenCode run, desktop.
 
 ##### status/background/011 — The OpenCode plugin pairs a child session's lifecycle into one subagent start and stop (#1678).
@@ -4131,6 +4411,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Agent:** none; Python parent exits naturally on a fixture sentinel, with Claude-shaped subagent/Stop hooks.
 - **Asserts:** a visible background subagent clears after the parent exits without SessionEnd; subscribers receive an explicit-zero aggregate with a higher revision and the departed agent's identity. A successor in the same pane holds its own subagent, including after replaying the departed clear through the client fold.
 - **Does not assert:** retirement without valid command samples (013), real agent behavior, desktop rendering.
+- **Found and fixed (issue #2779, 2026-12-12):** red under load at its first barrier, a required `ShellIdle` after the SessionStart: the monitor broadcasts one only when its first reading of the pane comes after the SessionStart, so a reading taken first (the hook's delivery being the slower) left it waiting forever. Nothing the test asserts depends on that reading, so the barrier is gone; the visible `Background: 1 subagent` line is its precondition.
 - **Platform coverage:** mac+linux.
 
 ##### status/background/015 — Retirement cannot claim a generation on a client unaware of its marker (#1678).
@@ -4172,13 +4453,14 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 
 #### status/waiting
 
-##### status/waiting/001 — Only a command started in the turn that just ended counts as awaited, and that card reads Waiting (issue #1757).
+##### status/waiting/001 — Only a command or subagent started in the turn that just ended counts as awaited, and that card reads Waiting (issues #1757, #2690).
 - **Layer:** L1 unit (`src/state.rs`, fast tier).
 - **Agent:** none; Claude-shaped turn reports and command samples fed to one pane's background record at fixed times, and to a daemon-owned `AppState` with an ownership stub.
-- **Asserts:** in a pane's first turn every sampled command counts; a command first sampled during an earlier turn does not; a command first sampled after Stop but at or after the turn's start does; only an ended turn followed by a new one moves the turn's start (a tool call inside the turn, a repeated Idle and a subagent's events do not); a subagent alone is never awaited. The daemon's card reads Waiting with `awaited` 1, returns to Idle when a sample shows the command gone, moves to Thinking on a new turn, and reads Idle with its background line when the command is carried over into a later turn's end. Issue #2505: two turns Claude Code opens with a `<task-notification>` prompt and ends while the command still runs keep the card Waiting (`awaited` 1), and the command's exit returns it to Idle; a typed prompt's turn, and a deck message's turn carrying the daemon's deck-message marker over a `<task-notification>` prompt, start a new chain, so the same carried-over command reads Idle with its background line. Issue #2542 (`status_waiting_001_an_opencode_turn_it_started_itself_continues_the_chain`): on a daemon-owned OpenCode pane, two prompt-less busy reports carrying the hook CLI's harness-turn mark, each ended while the command still runs, keep the card Waiting (`awaited` 1); the same prompt-less report without the mark starts a new chain, so the carried-over command reads Idle with its background line.
+- **Asserts:** in a pane's first turn every sampled command counts; a command first sampled during an earlier turn does not; a command first sampled after Stop but at or after the turn's start does; only an ended turn followed by a new one moves the turn's start (a tool call inside the turn, a repeated Idle and a subagent's events do not); a subagent started in the turn that just ended is awaited, and is no longer once a later turn ends; one whose start is applied after the Idle, also in the Idle's millisecond, is not, and in a turn that starts and ends in one millisecond the order events are applied in decides (issue #2690). The daemon's card reads Waiting with `awaited` 1, returns to Idle when a sample shows the command gone, moves to Thinking on a new turn, and reads Idle with its background line when the command is carried over into a later turn's end. Issue #2505: two turns Claude Code opens with a `<task-notification>` prompt and ends while the command still runs keep the card Waiting (`awaited` 1), and the command's exit returns it to Idle; a typed prompt's turn, and a deck message's turn carrying the daemon's deck-message marker over a `<task-notification>` prompt, start a new chain, so the same carried-over command reads Idle with its background line. Issue #2542 (`status_waiting_001_an_opencode_turn_it_started_itself_continues_the_chain`): on a daemon-owned OpenCode pane, two prompt-less busy reports carrying the hook CLI's harness-turn mark, each ended while the command still runs, keep the card Waiting (`awaited` 1); the same prompt-less report without the mark starts a new chain, so the carried-over command reads Idle with its background line. Issue #2690 (`status_waiting_001_daemon_card_waits_on_this_turns_subagents`): on daemon-owned Claude Code, Codex and OpenCode panes, a turn that starts two subagents and ends while they run reads Waiting (`subagents` 2, `awaited` 2); one stopping, followed on Claude Code by a `<task-notification>` turn and on OpenCode by a harness-marked turn, keeps it Waiting; the last stopping returns it to Idle with no background; a subagent started in one turn and still running when a later typed turn ends reads Idle with `subagents` 1, `awaited` 0.
 - **Does not assert:** the shell-activity monitor's sampling (`status/background/006`), a client's fold (002), rendering (004), the plugin or hook CLI setting the mark (`status/waiting/007`, and the plugin's own `opencode_v2_marks_a_turn_it_started_itself`).
 - **Verified load-bearing (issue #2505):** red (Idle where Waiting is expected) with the harness-turn check on the turn-start stamp removed, and red on the deck-message control with the deck-message exclusion removed.
 - **Verified load-bearing (issue #2542):** the OpenCode case red (Idle where Waiting is expected) with the harness-turn mark's check removed from `opens_harness_turn`.
+- **Verified load-bearing (issue #2690):** the subagent case red (Idle where Waiting is expected, on its first agent) before `aggregate` counted this turn's subagents in `awaited`.
 - **Platform coverage:** mac+linux+windows.
 
 ##### status/waiting/002 — A client folds Idle plus an awaited command into Waiting, and back to Idle when a newer aggregate clears it (issue #1757).
@@ -4390,6 +4672,14 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** a live Codex (`status/waiting/024`), the scan's link checks (`status/waiting/025`).
 - **Verified load-bearing:** red (the card reads Idle) with the background record fed the collapsed display set instead of the raw sessions.
 - **Platform coverage:** mac+linux+windows.
+
+##### status/waiting/029 — A helper sampled before the agent's conversation started is not that conversation's work, so it cannot make the card read Waiting (issue #2779).
+- **Layer:** L1 unit (`src/state.rs`, fast tier) and L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1).
+- **Agent:** none; for L2 a daemon-owned Python parent with a real detached Bash session and OpenCode-plugin-shaped payloads through the real `hook --agent opencode` CLI.
+- **Asserts:** L1: a session the monitor first sampled before the conversation started, and that reaches the card's record only inside its first turn, is dated from its first sample (`since_ms`), so the turn's end leaves it counted and not awaited; without the monitor's time the same record awaits it (the old behaviour); a session first sampled inside a later turn is awaited; a first-sampled time later than the record's own never moves it later. L2: a detached helper started and sampled while the pane has no conversation, then a conversation whose one turn starts nothing and ends: the snapshot reads Idle with `awaited` 0, the helper dated (`since_ms`) before the conversation's start (the premise, so a first sample that landed late fails the test rather than passing it), and the card `Idle` with `Background: 1 command`, never Waiting.
+- **Does not assert:** a live OpenCode or a real MCP server (`status/waiting/009` covers a live OpenCode's own command), which helpers an agent starts lazily inside a turn (those count as the turn's), the desktop. The defect was in the deck's dating of a session, so it does not depend on the OpenCode version; the reported shape (an MCP server leading its own session below `opencode serve --stdio`) was seen on 2.2.7, and `status/waiting/009` passed on 2.2.7 with the fix (2026-12-12). OpenCode 2.4.5 was not measured.
+- **Verified load-bearing:** the L2 test read Waiting (`awaited` 1, `since_ms` equal to the conversation's start) before the fix.
+- **Platform coverage:** mac+linux (L2); mac+linux+windows (L1).
 
 ### Agent protocol
 
@@ -6639,7 +6929,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Asserts (reattach and rename):** with event subscriptions held, automatic reattachment itself drops the old terminal, discards buffered input and exits pane-input mode with the single notice, without its per-pane gone sentence or successor output. A unit case with a placeholder from a process the stream never named supplies that attachment's reattach-loss signal: the rendered notice explains its loss without waiting for another stream open, keeps the successor card, and still names the lost agent once after the held placeholder is settled. A held original terminal transport lets stale rename reach its refusal before the drop; after release, the notice names the last confirmed label, the old card disappears and the successor keeps its name and receives no input. Same-process rename remains the control.
 - **Asserts (bound actions):** stale stop, rename, post, inbox Retry, answer, orchestrator-context record, resize with a recycled viewer token, attach, hydration attach and orchestration-launch start/rollback send the restarted daemon nothing and fail with the shared gone sentence. Bound handles recheck on later actions, Hello and action share a connection, and both orchestration-close roles stay bound. Missing daemon identities fail closed, including two unnamed processes; current-process actions remain controls. A close (`Ctrl+W`) of an attached pane or a detached card whose daemon was replaced by one on the next attach protocol completes in the TUI, says the agent could not be checked or stopped, and sends the replacement nothing past its `Hello` (`handshake_013_a_pane_whose_daemon_changed_protocol_closes_here`).
 - **Asserts (stream and entry identity):** cards carry the process of the stream that painted them; another process's frame, placeholder or resync cannot repaint them. A queued orchestration surface retains its originating process. Fallback subscribe-then-list refuses a listing from another named process, including when the stream's process was unnamed. Detached-card post reaches its own process, mid-hydration restart is reported visibly and refused rename restores its confirmed name.
-- **Asserts (desktop):** pending Stop/orchestration confirmations, rename, inbox actions and voice targets retain the listed incarnation. A stale terminal open transfers no PTY output or keyboard input; the terminal says not attached. Terminal sessions, replay, listeners, geometry and held records distinguish process incarnations. Detaching an agent preserves a successor's same-id sessions. Reading obtains a live session and spoken turn across a process or generation replacement, with a same-process refresh control. Real orchestration launch callers and the mocked-Tauri voice-answer command refuse a restart between preparation/listing and action.
+- **Asserts (desktop):** pending Stop/orchestration confirmations and voice targets retain the listed incarnation. A stale terminal open transfers no PTY output or keyboard input; the terminal says not attached. Terminal sessions, replay, listeners, geometry and held records distinguish process incarnations. Detaching an agent preserves a successor's same-id sessions. Reading obtains a live session and spoken turn across a process or generation replacement, with a same-process refresh control. Real orchestration launch callers and the mocked-Tauri voice-answer command refuse a restart between preparation/listing and action.
 - **Asserts (identity source):** the daemon's no-randomness fallback names the kernel boot id, pid and start tick, and differs when any of those components differs.
 - **Does not assert:** the terminal-attach command's incarnation forwarding, the voice reading start's row check (its settings gate precedes it), or the shown-terminal hook's incarnation key; arbitrary OS randomness collisions or a whole pid-space reuse within one clock tick; whether a replacement killed a detached child process; or compatibility with a previous-release binary.
 - **Platform coverage:** mac+linux.
@@ -6822,7 +7112,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 
 ### Render contract (PRD #84)
 
-The rendering-contract reproducers for the PRD #84 (`prds/done/84-rendering-layer-rework.md`)
+The rendering-contract reproducers for the PRD #84 ([`prds/done/84-rendering-layer-rework.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/84-rendering-layer-rework.md))
 rework: one reproducer per known render-path defect, each the RED side of a TDD chain that
 goes GREEN at M4 (layout-driven PTY resize) or M5 (1:1 `TerminalWidget`). They target the
 `src/terminal_widget.rs` `min(area, screen)` col clamp + cursor-anchored row window (removed
@@ -7238,6 +7528,13 @@ without depending on the config struct API.
 - **Does not assert:** a real second uid (the bind supplies the ownership); an older build's client against the relocated daemon (PR #1349 recorded a manual run with v0.42.0, through #1211's alias, which #1213 has since removed); the desktop app's lazy-spawn, which does not relocate; macOS, where the per-user `$TMPDIR` is not world-writable and the squat is not reachable. **Skips** (prints `SKIP:` and returns) where `bwrap` is missing or cannot create its namespace, which includes CI runners that restrict unprivileged user namespaces.
 - **Platform coverage:** linux (bubblewrap).
 
+##### error/socket/015 — A client socket path at the address limit still starts a deck when the per-uid directory is taken: its short agent endpoint goes into the deck's relocated directory.
+- **Layer:** L2 (headless: the real `dot-agent-deck daemon serve` inside a bubblewrap mount namespace, driven from the test process over its explicit client endpoint — no PTY).
+- **Agent:** none (an `sh` stand-in pane that writes the `DOT_AGENT_DECK_ATTACH_SOCKET` it was handed to a file).
+- **Asserts:** with a root-owned directory read-only-bound over `<isolated TMPDIR>/dot-agent-deck-<uid>` (so it reads as another user's), explicit hook and client overrides, and a client path in a directory of the test's own exactly 107 bytes long (so its `-agent` sibling would not fit), the daemon starts and answers a `Hello` on the client endpoint; an agent pane it spawns is handed an agent endpoint inside `<TMPDIR>/dot-agent-deck-<uid>.<16 hex>`, at most 107 bytes long; that endpoint answers `ListOutcomes` with the agent set's refusal (`CLIENT_ONLY_REFUSED_FROM_AGENT`), so it is the agent listener; nothing is created inside the taken name. PR #2733 review (Qodo, inline 4840424281): before the fix the agent endpoint's short fallback went into the taken directory, the agent bind failed and the deck exited.
+- **Does not assert:** a real second uid (the bind supplies the ownership); recovery or a restarted daemon on the relocated agent path (the daemon carries the path it resolved at startup to both, which `control-plane/lifecycle/002` and `003` cover on an unrelocated deck); macOS, where the per-user `$TMPDIR` is not world-writable and the squat is not reachable. **Skips** (prints `SKIP:` and returns) where `bwrap` is missing or cannot create its namespace.
+- **Platform coverage:** linux (bubblewrap).
+
 #### error/config
 
 ##### error/config/001 — `.dot-agent-deck.toml` with an invalid regex makes the new-pane form refuse the mode and surface a status-line message.
@@ -7497,12 +7794,12 @@ without depending on the config struct API.
 - **Does not assert:** what the orchestrator's pane shows for the refusal; the TUI opening the successor's pane itself (the test sends the `StartAgent` a TUI would send).
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `python3` stand-in roles).
 
-##### orchestration/delegate/052 — An addendum sent with `delegate --supersede` to a `clear = true` worker that is working on a task restarts the worker, and the new agent gets the addendum without the original task; a `clear = false` worker keeps its agent, and the addendum replaces the original task (issue #1784; PRD #1666 part 3).
-- **Layer:** fast integration (`tests/delegate_respawn_recovery.rs`; the real `handle_delegate_with_state` against an in-process daemon whose roles were started through the real `StartAgent`, and the worker's tasks fetched and acknowledged from its inbox as an agent's component does).
+##### orchestration/delegate/052 — `delegate --addendum` to a `clear = true` worker that is working on a task reaches the agent that is working on it, which keeps running and still owes exactly one `work-done`; an addendum sent with `delegate --supersede` instead restarts that worker, and a `clear = false` worker keeps its agent while the addendum replaces the original task (issue #1784; PRD #1666 part 3).
+- **Layer:** fast integration (`tests/delegate_respawn_recovery.rs`; the real `handle_delegate_with_state` and `handle_delegate_addendum` against an in-process daemon whose roles were started through the real `StartAgent`, and the worker's tasks fetched and acknowledged from its inbox as an agent's component does).
 - **Agent:** none: `cat` stand-ins for both roles, because what is under test is which agent the daemon hands the addendum to, not what an agent does with it.
-- **Asserts:** for a `clear = true` `coder`: the original task is dispatched and taken, so the worker owes a `work-done`; a plain delegate of the addendum is refused with `coder` in `busy`; the `--supersede` delegate is dispatched; the addendum is taken by a different agent than the one that took the original task, that agent is no longer running, and both the delivered text and `worker-task-coder.md` carry the addendum without the original task; after one `work-done`, a plain delegate is not refused as busy. Control: the same steps on a `clear = false` `coder` hand the addendum to the agent that took the original task, which is still running, and after one `work-done` a plain delegate is not refused as busy, because `--supersede` ended the original task and its debt (PRD #1666 part 3, round 5, plan D8; before it, the worker owed a `work-done` for each task, PR #1785 review).
-- **Why it exists:** issue #1784. Confirmed red when written to assert what the user wanted (`left: "4"`, `right: "3"`: the agent that was working was replaced), and green with the same assertions on `clear = false`, so the restart comes from `clear = true` and not from `--supersede`. It pins `--supersede`'s meaning, which the issue keeps and the orchestrator's instructions warn about; an addendum that keeps a `clear = true` worker's agent needs its own path, which is scheduled after PRD #1666.
-- **Does not assert:** a real agent losing its conversation (a `cat` has none; the agent being replaced is what loses it); the orchestrator's instructions (`orchestrator_context` unit tests cover those); a `--supersede` before the worker took its task.
+- **Asserts:** `--addendum` first, on a `clear = true` `coder`: the original task is dispatched and taken; the addendum is accepted, posted to `coder` for the original task's id; it is taken by the agent that took the original task, which is still running; the text it is handed carries the addendum and the task's id; `worker-task-coder.md` still holds the original task; a plain delegate is then refused as busy with exactly one `work-done` outstanding, and the original task is the worker's one open task; the worker's report names the original task, and after that one report a plain delegate is delivered and not refused as busy. Then `--supersede`, for a `clear = true` `coder`: a plain delegate of the addendum is refused with `coder` in `busy`; the `--supersede` delegate is dispatched; the addendum is taken by a different agent than the one that took the original task, that agent is no longer running, and both the delivered text and `worker-task-coder.md` carry the addendum without the original task; after one `work-done`, a plain delegate is not refused as busy. Control: the same `--supersede` steps on a `clear = false` `coder` hand the addendum to the agent that took the original task, which is still running, and after one `work-done` a plain delegate is not refused as busy, because `--supersede` ended the original task and its debt (PRD #1666 part 3, round 5, plan D8; before it, the worker owed a `work-done` for each task, PR #1785 review).
+- **Why it exists:** issue #1784. The `--supersede` half was confirmed red when written to assert what the user wanted (`left: "4"`, `right: "3"`: the agent that was working was replaced), and green with the same assertions on `clear = false`, so the restart comes from `clear = true` and not from `--supersede`; it pins `--supersede`'s meaning, which the issue keeps. The `--addendum` half was confirmed red against a handler that refused every addendum ("the addendum must be accepted for a worker that owes a work-done"), before the verb was built.
+- **Does not assert:** a real agent losing or keeping its conversation (a `cat` has none; `orchestration/delegate/live/001` drives a real agent); the CLI's exit code and messages (`orchestration/delegate/054`); the orchestrator's instructions (`orchestrator_context` unit tests cover those); a `--supersede` or `--addendum` before the worker took its task; the addendum's undelivered notices.
 - **Platform coverage:** mac+linux (unix-only PTYs).
 
 ##### orchestration/delegate/053 — With two tabs of one orchestration running in the same daemon and folder, each with a worker named `coder`, each orchestrator's real `delegate --to coder` names the pane and task id of its OWN coder, and the task reaches only that coder (issue #545).
@@ -7513,7 +7810,24 @@ without depending on the config struct API.
 - **Does not assert:** a real agent reading the line (lane 2's `orchestration/route/001` drives real orchestrators through the same CLI); the cause of the cross-routing the issue observed, which this test could not reproduce; the `Delegated` wording beyond the fenced pane and task (`delegate_verdict` unit tests in `src/main.rs`); an older daemon, which names no pane (unit-tested there too).
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `python3` stand-in).
 
+##### orchestration/delegate/054 — The orchestrator's real `delegate --addendum` reaches the `clear = true` worker that is working on its task without restarting it, names the task it adds to, and the same agent fetches the addendum; once the task is reported, a second addendum is refused with nothing sent, and `--addendum --supersede` is rejected (issue #1784).
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_route.rs`; the real binary's isolated daemon, the team started through the real `StartAgent`, the task delegated through the hook socket and the addendum through the REAL `dot-agent-deck delegate --addendum` CLI run as the orchestrator's pane with its capability token, so the CLI's capability question and the daemon's answer are both exercised).
+- **Agent:** none: the routing stand-ins, which fetch their mail with the in-pane `inbox fetch` when the doorbell rings.
+- **Asserts:** the `clear = true` delegate starts the task's worker, which fetches the task; `delegate --addendum` exits 0 and prints `Addendum …` and `adding to task <task-id>`; no further agent takes the worker's pane within 500 ms; the worker then holds two messages, and the same agent fetches the addendum, framed as from the orchestrator, carrying the addendum text and `work-done --task-id <task-id>`; after the worker reports the task, a second `--addendum` exits non-zero saying `nothing to add to`, and the worker holds no new message; `--addendum --supersede` exits non-zero with clap's `cannot be used with`.
+- **Why it exists:** CLAUDE.md rule 4's PTY-attached test for `delegate --addendum`, through the binary a user runs: the in-process `orchestration/delegate/052` calls the daemon's handler directly.
+- **Does not assert:** a daemon older than the verb (the CLI's `this daemon cannot take addenda` path is unit-tested in `src/main.rs`; the PR's `cross-version` job pairs the CLIs and daemons); a real agent acting on the addendum (`orchestration/delegate/055`); the addendum's undelivered notices.
+- **Platform coverage:** mac+linux (unix-only PTY/UDS).
+
+##### orchestration/delegate/055 — A real interactive Claude Haiku worker in a `clear = true` role, PTY-attached in the deck, takes a task, then an addendum sent through the orchestrator's real `delegate --addendum`, does both with the same agent, and sends one `work-done` that the orchestrator receives as the task's one report (issue #1784).
+- **Layer:** L2 real-agent, lane 2 (`tests/e2e_delegate_respawn_readiness.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`; the real binary's isolated daemon and TUI, the worker started through the real `StartAgent`, the orchestrator a scripted stand-in that runs the real `delegate` and `delegate --addendum` CLIs).
+- **Agent:** Claude Code on `claude-haiku-4-5-20251001` with `--allowedTools Bash Read Write`, interactive in its pane, seeded with onboarding and folder trust; the orchestrator is a shell stand-in, because the question is what the worker does with an addendum, not how an orchestrator decides to send one.
+- **Asserts:** the task creates sentinel `addendum-1784-first-5b0e2c.txt` and tells the worker to wait for more without running `work-done`; the addendum, sent while it waits, exits 0 and creates `addendum-1784-second-5b0e2c.txt`; the worker's pane holds the same agent id before and after the addendum (no restart); the orchestrator's inbox holds exactly one `completed task <task-id>` report, and no second one arrives within 5 s.
+- **Why it exists:** CLAUDE.md rule 4's real-scenario test for `delegate --addendum`: a live agent keeping its conversation across an addendum is what the feature is for, and `cat` stand-ins (`orchestration/delegate/052`, `/054`) have no conversation to keep.
+- **Does not assert:** an orchestrator agent choosing `--addendum` from its instructions (the instructions' text is unit-tested in `src/orchestrator_context.rs`); Codex, OpenCode, Pi, Devin or Antigravity workers, which take an addendum through the same inbox path as a task; what the report says beyond its task id.
+- **Platform coverage:** mac+linux (unix-only PTY/UDS), on a developer machine with Claude Code credentials; runs nowhere in CI (CLAUDE.md rule 5). Run with `cargo test-e2e-live delegate_055`.
+
 #### orchestration/work-done
+
 
 ##### orchestration/work-done/001 — A `work-done` from a worker with NO outstanding delegation is reported to the orchestrator as unsolicited, and does not overwrite the last commissioned report (issue #448).
 - **Layer:** fast integration (real `handle_work_done` against daemon-owned PTYs; `cat` stand-ins, no LLM and no `e2e` feature gate).
@@ -8704,6 +9018,7 @@ without depending on the config struct API.
 #### dispatch/close-verb
 
 ##### dispatch/close-verb/001 — A completed single unit closes from its dispatcher's environment; its worktree is removed and its branch kept.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python dispatchers. A dispatcher closes its own completed unit through the agent endpoint while another dispatcher's unit stays live.
 - **Layer:** L2 synthetic, lane 1, real CLI/daemon with an attached `TuiDeck` (`tests/e2e_close_verb.rs`).
 - **Agent:** none — identity-recording probes that emit a synthetic `SessionStart` and exec `cat`, using their own minted pane capabilities under the default provenance policy.
 - **Asserts:** attested `work-done --done` is posted to the caller's inbox; `close <name>` exits 0 and says `closed`; the unit disappears from `ListAgents`, its clean worktree is removed before the reply, its branch remains and the dispatcher remains registered.
@@ -8722,6 +9037,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux.
 
 ##### dispatch/close-verb/004 — A sibling dispatcher cannot close another dispatcher's unit, including with force.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. Another dispatcher's unit remains refused; a claimless close from genuine agent ancestry on either endpoint uses CLOSE_REFUSED_NO_CLAIM_FROM_AGENT with NotAttested and preserves the named live pane.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_close_verb.rs`).
 - **Agent:** none — distinct live caller panes with their own minted agent identities and tokens.
 - **Asserts:** the sibling's requests exit 1 with JSON `refused` / `not-your-unit`; the unit and both dispatchers remain registered.
@@ -8856,6 +9172,7 @@ without depending on the config struct API.
 #### orchestration/roles
 
 ##### orchestration/roles/001 — Discover orchestrators and workers across folders through the roles CLI.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. On both endpoints raw ListAgents omits a random secret from an ended role's screen and serializes only allowlisted response and record keys, while the person's listing carries the secret and live prompt. Text and JSON roles retain agent names, the folder field used by tag-release cleanup, and orchestration_roles used by daemon stop's #770 read.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_001_lists_seats_and_filters`).
 - **Agent:** none; identity-recording Python probes emit synthetic Claude SessionStart hooks and wait in cat.
 - **Asserts:** text headers and seat markers, standalone dashes, JSON keys and values, folder filtering and its intersection with the orchestration name across two same-named teams in distinct folders.
@@ -8901,6 +9218,7 @@ without depending on the config struct API.
 - **Does not assert:** agent model parity, reply delivery or concurrent real-agent routing isolation.
 
 ##### orchestration/address/006 — `--name` and `--pane` reach one of two standalone agents in a folder; the reply names its sender.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real inbox send CLI, launched as the pane's descendant on each attach endpoint, resolves a standalone recipient by its folder and delivers the message.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_inbox_send_by_name.rs`, `orchestration_address_006_name_and_pane_reach_one_of_two_standalone_agents`).
 - **Agent:** none; identity-recording Python probes that emit a synthetic Claude SessionStart hook and wait in cat.
 - **Asserts:** with a caller, `dispatcher` and `observability` open as standalone agents in one folder, `inbox send --folder` is refused as ambiguous, naming both panes and `--name`; `--folder … --name dispatcher` and `--pane <observability>` each deliver to that agent alone; an unknown `--name` is refused and delivers nothing; `roles --json --name dispatcher` lists only the dispatcher; the reply command the deck wrote into the dispatcher's message carries `--name=caller`, and running it from the dispatcher's pane delivers to the caller alone.
@@ -9421,7 +9739,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/setup/001 — Remote setup starts a local add-deck agent in HOME.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_add_deck.rs`).
 - **Agent:** synthetic inbox-reading command; no credential.
-- **Asserts:** `remote setup --command` succeeds against a sandbox daemon, reports where the started agent can be found, creates one pane with `authoring_kind: add-deck` in HOME despite invocation elsewhere, and posts one remote-add briefing.
+- **Asserts:** `remote setup --command` succeeds against a sandbox daemon, reports where the started agent can be found, creates one pane with `authoring_kind: add-deck` in HOME despite invocation elsewhere, and posts one remote-add briefing; run again with `sh -c 'sleep 1; exit 3'`, an agent the daemon accepts and that then exits, it fails, says on stderr that the agent stopped as soon as it started and names the command, does not point at the dashboard, and leaves only the first agent running (reported 2026-12-07).
 - **Does not assert:** default-command fallback or real remote installation.
 - **Platform coverage:** mac+linux.
 
@@ -9844,6 +10162,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the one-hour floor itself (`upgrade/upgrade-dialog/016`), a real suspend and resume.
 - **Platform coverage:** mac+linux.
 
+##### upgrade/tui-upgrade/006 — The badge offers a collector behind a current CLI, and the dialog upgrades it alone.
+- **Layer:** L2 (lane 1, real TUI under portable-pty as a copy reporting the release, fake release server serving both release scripts, an old collector script beside the running copy).
+- **Agent:** none.
+- **Asserts:** the footer shows `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1) · u to upgrade`; `u` opens the dialog asking `Upgrade the resource collector (dot-agent-deck-collector) to v<release>?`; after Down + Enter the collector file becomes the served collector, the dialog shows `Upgraded the resource collector`, the CLI is unchanged, and no `Quit the TUI and start it again` line appears (issue #2465).
+- **Does not assert:** the service restart (`upgrade/tui-upgrade/004`), the badge clearing after the next check, the desktop app (`local_upgrade_019`–`020`).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
 #### upgrade/cli-upgrade
 
 ##### upgrade/cli-upgrade/001 — `upgrade --check` prints the plan and changes nothing.
@@ -9928,6 +10253,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** exit 0; the collector is unchanged; `Downloaded and checked v<release> of the resource collector at <path>, which you cannot write to.`; a `sudo install -m 0755 … <path>` line with its `sha256sum -c -` check; and that a running collector keeps its old version until restarted once installed (issue #2064).
 - **Does not assert:** the desktop app's password prompt, which installs the CLI and leaves the same command for the collector. Prints `SKIP:` when run as root, which can write the folder.
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/013 — A collector behind a CLI that is already current is offered on its own and upgraded.
+- **Layer:** L2 (lane 1, real subprocess as a copy reporting the release, fake release server serving both release scripts under one `checksums.txt`, an old collector script beside the CLI).
+- **Agent:** none.
+- **Asserts:** exit 0; the collector is the served collector byte for byte and the CLI is unchanged; the plan's headline `Resource collector (dot-agent-deck-collector): update available: v<release> (current: v0.0.1)`, the question `Upgrade the resource collector (dot-agent-deck-collector) to v<release>? yes (--yes)`, `Upgraded the resource collector at <path> from v0.0.1 to v<release>.`, and no line about the daemon (issue #2465).
+- **Does not assert:** the staged (read-only folder) form and which plans `offer` leaves alone (`self_upgrade::collector` unit test `collector_010`), the service restart (`upgrade/cli-upgrade/009`, same code).
+- **Platform coverage:** linux (prints `SKIP:` on macOS).
+
+##### upgrade/cli-upgrade/014 — A collector step that failed is retried by the next upgrade.
+- **Layer:** L2 (lane 1, two real subprocesses: the first as an old copy against a release whose collector does not match its `checksums.txt`, the second as the current copy against one whose collector matches).
+- **Agent:** none.
+- **Asserts:** the first run exits non-zero, upgrades the CLI, leaves the collector byte for byte, says `The resource collector at <path> was not upgraded and stays on v0.0.1:` and `Fix the reason and upgrade again`, and never `Replace it by hand`; the second run exits 0, replaces the collector with the served one and says `Upgraded the resource collector at <path> from v0.0.1 to v<release>.` (issue #2465).
+- **Does not assert:** the TUI and desktop clients' retry (`upgrade/tui-upgrade/006`, desktop `local_upgrade_019`), other failure reasons (core unit tests).
 - **Platform coverage:** linux (prints `SKIP:` on macOS).
 
 ### Remote diagnostics (PRD #345)
@@ -10371,11 +10710,11 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 #### antigravity/live
 
-##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible Working and Idle status.
+##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible tool activity and Idle status.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
 - **Agent:** real interactive `agy`, default `gemini-4-hydrogen-low`, overridable with `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL`; availability probes that same model.
-- **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt and goes Working then Idle.
-- **Does not assert:** the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
+- **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt, a nonzero completed-tool count in its bottom border, and final Idle status.
+- **Does not assert:** catching a transient Working title between grid polls, the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
 
 ##### antigravity/live/002 — A real Antigravity worker receives a delegated task and reports completion.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
@@ -14071,6 +14410,14 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real agent (`inbox/claude/057`), the default bound, or a busy pane (the doorbell's own guards, `inbox/doorbell/002`).
 - **Platform coverage:** mac+linux.
 
+##### inbox/doorbell/067 — An agent whose busy status nothing has refreshed past the busy bound is rung for its waiting mail (issue #2385).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay; Fast (`src/doorbell.rs`, `src/state.rs`), which admission a tick rings on and the busy admission itself; Fast (`tests/doorbell_claude_notice.rs`), Claude Code's composer over recorded frames with the interrupt notice drawn in.
+- **Agent:** none (the e2e stand-in profile's Python editor reporting as `claude_code`; no agent executable or credential).
+- **Asserts:** with `DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS=1500`, two panes report Idle then Thinking with nothing armed and a task queued for each; the pane that then sends nothing gets the token-led line for its task, never the body, and nothing is typed into it within the bound of its last report (looked at on every 250 ms beat), while the pane that sends `tool_start` every 250 ms for twice the bound is not typed into and its task stays queued; once that pane falls silent it is rung too. In the fast tier: a tick rings on the idle admission when there is one, on the busy admission only once the busy bound has tripped, and on neither otherwise; the busy admission exists only while the agent's latest card reads Thinking, Working or Compacting, and a later status change voids the one a ring was decided on, as does a report from the agent that refreshes the busy card with its status unchanged (PR #2739 review). Over the same recorded composers, Claude Code's running-turn line (`… (esc to interrupt)`) drawn right above the composer, or above a task list over it, reads as a turn still running, which holds a ring past the busy bound (read at the tick once the bound has tripped), while the recorded screen without it, the words without parentheses in an agent's reply, and the line in the transcript above a blank row or near the top do not. Over the recorded Claude Code composers (2.1.310, 2.1.312 at 24×80 and 40×120), the notice Claude Code draws after Esc (`∷ Interrupted · What should Claude do instead?`), one run in one style at column 0 with a blank row above, leaves the empty composer ready, while the same notice under a list row, at column 1, 2 or 4, in two colours or with a column gap is refused; accepting it changes no decision in `inbox/doorbell/036`'s ledger. The lane-1 test was red without the fix (measured: no line within the wait, the task left queued).
+- **Test:** `doorbell_067_a_busy_status_nothing_refreshes_is_rung_past` in `tests/e2e_inbox_doorbell.rs`; `doorbell_067_the_interrupt_notice_leaves_the_composer_ready` and `doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound` in `tests/doorbell_claude_notice.rs`.
+- **Does not assert:** a real agent interrupted with Esc (`inbox/claude/059`); the default fifteen-minute bound; a dialog or a Blocked agent, which the busy bound never covers (`inbox/status/045`); that a turn still running behind a silent busy status is told apart on screen (the composer proof is what guards the write); the interrupt notice in other palettes or releases than the one measured (truecolor dark, 2.1.339).
+- **Platform coverage:** mac+linux.
+
 #### inbox/probe
 
 The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an agent's input box through the agent's own Ctrl+G, and holding what a user types while a check runs. It is built a commit at a time: the daemon feeds the output hook every byte an agent writes (inbox/probe/004), moves the input epoch at the PTY writer's enqueue and notes the output's queries into it (inbox/probe/001, 045, 060), and nothing in the daemon reads what the probe computes or calls the rest of it yet.
@@ -14220,14 +14567,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/probe/077 — Probe admission is one predicate every check write asks: it admits only a live, armable generation whose records, writer scope, hazard state, gate, ticket, strict ground, keymap, screen and query-wait estimate all allow it, refuses with the first conjunct that fails, and writes nothing.
 - **Layer:** Fast, pure. `src/composer_probe/admission.rs` (`tests`): `admission::admit` with constructed inputs, and `GenerationInput::admit_probe` over a real generation's records, ledger, `B`, hazard FIFO and redraw estimate (`src/composer_probe/epoch.rs`), with the writer thread's real tracker (`planner::PhysicalTracker`) for the boundary.
 - **Agent:** none (Codex's redraw timing for the estimate).
-- **Asserts:** with every conjunct met a first probe and a scheduled retry are admitted, one standing liability included; each conjunct alone refuses with its own reason: retirement, a permission short of `Armable`, each records hold (an incomplete record, a scope pending or open, each cap), an exhausted hazard state, an uncleared hazard FIFO, two standing liabilities, a closed gate or one holding a lapsed probe, a person's ticket, a stream inside a sequence or after a lone ESC, a held keymap, a screen that isn't the main composer and an estimate still ahead (an estimate reached, or none, is due); Claude's lapse retry is admitted only over its lapsed probe with that probe's byte the last thing in and `B` false, and the same `B` refuses no first probe; a lone ESC, where a doorbell line may start, gets no probe, and neither does the CSI it opens, until that CSI ends in ground; a saturated exemption ledger alone refuses nothing; a native Ctrl+G refuses through D5's quiet period and then leaves, and one latched behind a CPR refuses however long it waits, the read-only clear agreeing with the clearing one; a tool's helper deciding `Tool` refuses through the scope alone and an `Owned` `Armed` helper through its incomplete record alone; O5 alone and whole admission, before, at and after the estimate and at instants earlier than the generation has seen, leave every fact the generation keeps byte-identical; a retired generation and one with no records attached admit nothing.
+- **Asserts:** with every conjunct met a first probe and a scheduled retry are admitted, one standing liability included; each conjunct alone refuses with its own reason: retirement, a permission short of `Armable`, each records hold (an incomplete record, a scope pending or open, each cap), an exhausted hazard state, an uncleared hazard FIFO, two standing liabilities, a closed gate or one holding a lapsed probe, a person's ticket, a stream inside a sequence or after a lone ESC, a held keymap, a screen that isn't the main composer and an estimate still ahead (an estimate reached, or none, is due); Claude's lapse retry is admitted only over its lapsed probe with that probe's byte the last thing in and `B` false, and the same `B` refuses no first probe; a lone ESC, where a doorbell line may start, gets no probe while it could still start a sequence (the writer reads one that has stood alone for `LONE_ESCAPE_SETTLED` as ground, `inbox/probe/059`, issue #2385), and neither does the CSI it opens, until that CSI ends in ground; a saturated exemption ledger alone refuses nothing; a native Ctrl+G refuses through D5's quiet period and then leaves, and one latched behind a CPR refuses however long it waits, the read-only clear agreeing with the clearing one; a tool's helper deciding `Tool` refuses through the scope alone and an `Owned` `Armed` helper through its incomplete record alone; O5 alone and whole admission, before, at and after the estimate and at instants earlier than the generation has seen, leave every fact the generation keeps byte-identical; a retired generation and one with no records attached admit nothing.
 - **Does not assert:** the screen recognisers (Claude's positive main-composer identity and its negatives, Codex's placeholder gate) or the keymap reads, which are the caller's inputs here; that a real Codex's CPR waits end at its frame (P-WE, M-WE unverified); the tick's call sites and the gate's real state (Q35-20); exhausting the hazard state on a real generation (`inbox/probe/052` drives it; here it is a constructed input).
 - **Platform coverage:** all.
 
 ##### inbox/probe/078 — The arm page's count goes up only inside an admitted probe: the writer thread asks admission again in the section that publishes the liability and the probe's number, a refusal writes no byte, publishes nothing and closes no fence, a take-back takes the liability with the job, and the deck retries on its schedule.
 - **Layer:** Fast, pure. `src/composer_probe/probe.rs` (`tests`): `probe::start` over a real `JobClaim` and the real `observe::Seam` (its `admits`, `arm`, `disarm` and control verb) on a real generation's records with a recording page, a real fence gate, and the crate's own sources read for the call-site check; `probe::Schedule` with scripted instants.
 - **Agent:** none.
-- **Asserts:** an admitted probe's section publishes count and segment number in one publication, records the raise and starts the job; a second probe raises the count to 2 and a third is refused at the cap, publishing nothing; a scope a tool's helper opens between the scheduling check and the writer's section refuses the job there, and so does a stream the writer finds after a lone ESC: the claim ends refused, nothing is published, the count stays 0 and a fence composed after the arm stays open; a job taken back before the writer comes to it never asks the section, and a take-back landing after the section published lets the job go and the liability with it, the page back at 0; in the production sources the records' raise has one caller, the seam's own raise, which only the arm section (after it asks admission) and the `e2e` control verb call, and admission's predicate is reached only through the generation's read that the seam's check makes; the control verb keeps the segment number the page shows; failures wait 30 s, 2 min, 10 min and then 30 min, the third in a row marking the observer broken without stopping the waits, a person's op making a broken observer's next attempt due at once, a non-empty read waiting for the epoch to move or 30 minutes, an empty read clearing it all, and a wait past the clock's range never coming due.
+- **Asserts:** an admitted probe's section publishes count and segment number in one publication, records the raise and starts the job; a second probe raises the count to 2 and a third is refused at the cap, publishing nothing; a scope a tool's helper opens between the scheduling check and the writer's section refuses the job there, and so does a stream the writer finds after a lone ESC pressed just now: the claim ends refused, nothing is published, the count stays 0 and a fence composed after the arm stays open; a job taken back before the writer comes to it never asks the section, and a take-back landing after the section published lets the job go and the liability with it, the page back at 0; in the production sources the records' raise has one caller, the seam's own raise, which only the arm section (after it asks admission) and the `e2e` control verb call, and admission's predicate is reached only through the generation's read that the seam's check makes; the control verb keeps the segment number the page shows; failures wait 30 s, 2 min, 10 min and then 30 min, the third in a row marking the observer broken without stopping the waits, a person's op making a broken observer's next attempt due at once, a non-empty read waiting for the epoch to move or 30 minutes, an empty read clearing it all, and a wait past the clock's range never coming due.
 - **Does not assert:** the writer thread, the pane writer or the tick calling any of this (Q35-20), or where Q35-20 closes the fence relative to the probe's submission; the real arm page's seqlock (`inbox/probe/007`); a real helper reading what is published.
 - **Platform coverage:** all.
 
@@ -14771,7 +15118,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** Synthetic interface contracts, lane 1 (`tests/e2e_probe_admission.rs`, gated by `e2e`), public `GenerationInput`, `Seam` and `probe::start` interfaces with a recording page and a scripted byte sink; no daemon or PTY, so these are not PTY L2 coverage.
 - **Agent:** none; no credential.
-- **Asserts:** first probes, retries and lapse retries scheduled before a scope becomes Pending or Open refuse with no publication or scripted probe byte; an incomplete required owned invocation does the same until its matched helper-only completion is supplied. Pruning a non-required tool record after Survivors, missing report or Unarmed/SpawnFailed leaves its scope refusal; an identity-refused scan alone permits a probe. The writer's lone ESC, inside-sequence boundary and retired context refuse; O5 uses the estimate moved after scheduling, writes nothing while refusing and admits at its new deadline. Retirement before the arm leaves the page untouched. Retirement launched from the publication callback before its store must order after the arm's successful raise rather than make an already published arm refuse; a bounded channel wait permits retirement to block behind the transaction. Fresh-generation controls publish and write once.
+- **Asserts:** first probes, retries and lapse retries scheduled before a scope becomes Pending or Open refuse with no publication or scripted probe byte; an incomplete required owned invocation does the same until its matched helper-only completion is supplied. Pruning a non-required tool record after Survivors, missing report or Unarmed/SpawnFailed leaves its scope refusal; an identity-refused scan alone permits a probe. The writer's lone ESC pressed just now, inside-sequence boundary and retired context refuse, while a lone ESC that has stood alone for `LONE_ESCAPE_SETTLED` (10 s) admits the probe (issue #2385, Q35-16 as narrowed); O5 uses the estimate moved after scheduling, writes nothing while refusing and admits at its new deadline. Retirement before the arm leaves the page untouched. Retirement launched from the publication callback before its store must order after the arm's successful raise rather than make an already published arm refuse; a bounded channel wait permits retirement to block behind the transaction. Fresh-generation controls publish and write once.
 - **The writer's own facts (Q35-20d, coder, U3-03):** `probe_059_the_writer_asks_admission_with_the_facts_it_reads_itself` (fast, `src/agent_pty_segments.rs`): the arm section asks admission with its own boundary, the gate's fence, a person's ticket read under the gate's lock and the screen only while no output was taken since its frame, not with the scheduling-time ticket and screen. `probe_059_the_keymap_is_read_after_settlement_and_again_after_the_redraw_wait` (Q35-20dfix, R-D-U3-01, the audit's U3-6) runs the request's scheduling reads (`scheduling_reads`) with a stand-in observer: a pending permission settles before the first keymap read (which then reads settled; with nothing to settle the same read reads `Unmeasured`), and a pass refused only by the O5 estimate waits once and reads the keymap again, so a binding changed during the wait is what it asks with and answers. Since Q35-20f the binding changes while the request is in its sleep, not before it (one-thread runtime: the changer runs at the request's first yield after the ask, which is the wait), so a request that read the keymap again before sleeping fails it (hand mutant, killed). `probe_059_a_learned_profile_moves_no_marked_frame`: an unprofiled generation shows no Clean frame to mark, and a profiled one keeps its profile, so a learned profile never invalidates a marked frame (the Q35-20dfix audit's U3-4). `probe_059_the_keymap_is_read_after_settlement_and_after_the_redraw_wait` is now labelled a source-order check, not a behaviour check: the request hands the observer's settlement and keymap read to `scheduling_reads`. Neither runs `composer_probe` end to end; the keymap's re-check at settlement (O-20.7b) is not built and is on the activation list.
 - **A settlement in flight is waited for (Q116b):** `probe_059_a_requests_settlement_waits_for_the_one_in_flight` (fast, `src/daemon_composer_reader_tests.rs`, a bound deck with its release held back): the observer is parked inside its own settlement after computing `Armable`, holding the settle claim with the keymap evidence not yet set (the `cfg(test)` park's `SettleEvidence`), and a probe request's settlement (`Observer::settle`, the call the request makes before its keymap read) runs; the observer is let go only once the request waits for it (`SettleWaiting`). The request then reads `Armable` and an allowing keymap; before the fix it read `Unmeasured` with the permission still pending, the refusal `probe_029` caught on GitHub's runners. `probe_059_a_requests_settlement_waits_no_longer_than_its_bound`: with the observer never let go, the request's settlement gives up after `SETTLE_WAIT` with the permission pending. Neither drives `composer_probe` end to end; that the request wakes when the holder lets go rather than at its bound is not asserted (only its latency would show it). A settlement that starts after the request's own finished `Pending` and publishes before the request's final admission is not covered by the wait and is still refused and counted.
 - **The O5 wait's one bound (A-20d-8):** `probe_059_an_estimate_past_the_o5_bound_is_answered_without_a_wait` (fast, `src/agent_pty_segments.rs`): Claude Code's profile can't run its estimate past `O5_WAIT` (10 s) and Codex's can; a scheduling pass refused by an estimate past the bound is answered at once, asked once with no sleep. The decision to keep one constant rather than a bound per generation is written at `O5_WAIT`. It doesn't drive the doorbell tick, whose silence while a request is outstanding is the reason given there.
@@ -16068,6 +16415,16 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Platform coverage:** linux.
 - **Cost:** no model turns (the provider rejects each request).
 
+##### inbox/claude/059 — Live: a Claude Code whose deck-started turn was interrupted with Esc is still woken for the next message (issue #2385).
+- **Layer:** L2 lane 2 (`tests/e2e_inbox_claude_live.rs`), the real TUI in a PTY with the deck's editor helper installed into the pane (`support/claude_installed.rs`), so the deck checks the input box the Esc touched, its lazy-spawned daemon with `DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS=5000`, and the deck's log.
+- **Agent:** Claude Code (Haiku).
+- **Asserts:** a first posted task, handed over by Claude Code's own wake, starts a turn running `timeout 300 tail -f /dev/null` in the Bash tool (not a bare `sleep`, which Claude Code refuses to run in the foreground, so the Esc would land on the model's next step rather than a running tool); Esc written to the pane ends the turn (`esc to interrupt` leaves the screen), after which the card still reads Thinking or Working and no waiter is armed; a second posted sentinel-writing task is rung for by the doorbell once the bound passes and the lone Esc has stood alone long enough for the deck to check the box (the log names `doorbell rang`), Claude Code's prompt hook hands it over as delivery 1.1 in the transcript, Haiku writes the sentinel once, and the task is acknowledged after one hand-over and kept out of the user's prompt history. Before the fix the second task stayed queued beside an idle prompt with the card reading busy; with only the busy bound and the notice fixed, it still stayed queued, because the box check refused to start after the lone Esc (`OffGround(Escape)`).
+- **Test:** `claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message` in `tests/e2e_inbox_claude_live.rs`.
+- **Skips:** where the deck's Claude Code facts are not Go, or the installed release cannot be checked (`installed::checkable`).
+- **Does not assert:** the default fifteen-minute bound; an Esc on a turn the user typed, which an older waiter covers; a pane the deck cannot check, where the Esc holds the doorbell as typing does (measured before the helper was added to this test: `unchecked: NeedsFetch`); other agents; macOS. Measured 2026-12-08 with the bare `sleep` refused: three runs out of three, the deck rang and the hook handed the task over, but Haiku ran the rung line's `inbox fetch` instead (which then found nothing waiting) and never wrote the sentinel; the model's choice, not a deck hold. With the tool interrupted, and the second task saying it is new and wants no confirmation, Haiku still ran the fetch instead in three runs of five, read `No dot-agent-deck messages are waiting.` and stopped. Since `inbox fetch`'s empty answer points back at a `[dot-agent-deck message m-…]` block the prompt came with (`src/inbox_cli.rs`, `NOTHING_WAITING`), three runs of three passed (2026-12-08, Claude Code 2.1.339), and two of two after the PR #2739 review's fixes (about 21 s each, the check now due when the Esc has stood alone rather than on the 30 s failure retry).
+- **Platform coverage:** linux.
+- **Cost:** two cheap model turns.
+
 ##### inbox/claude/046 — Claude Code outside the deck's recorded process tree still takes and acknowledges its messages.
 - **Layer:** L2 real agent, lane 2 (PTY-attached).
 - **Agent:** Claude Code, Haiku.
@@ -17028,6 +17385,7 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 #### agent-report/cli
 
 ##### agent-report/cli/001 — An agent's published card is listed with what the deck computed.
+- **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. A real in-pane card publish --field uses the agent endpoint's catalog to publish a number rather than fallback text.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** two synthetic routing stand-ins; no real agent.
 - **Asserts:** with a user catalog adding an always-offered `explain` action, `card publish --file` from a pane (waiting status, a catalog and a custom field, a question, a custom action) exits 0 printing `Card published (revision N).`; `card list` shows the card with `report.source == "agent"`, reasons `["question","waiting"]`, the catalog field's resolved label/type/placement and the custom field's `custom`/`detail` defaults, the question's option actions with the deck-composed prompt, each action's `prompt_source` (`agent` for the deck-composed answer, which quotes the agent's question and label, and for an option's own prompt and the custom action, `catalog` for `explain`, null for `reply`), that user-configured `explain`, the custom action and the deck actions in the contract's order, `close-keep-worktree` omitted without a worktree, and `primary_action_id` on the first option; the second pane's card has `report: null`; `--json` prints the key and a higher revision.
@@ -17053,7 +17411,7 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 ##### agent-report/state/001 — An exited agent's card stays, stopped; a close removes it.
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** one synthetic routing stand-in whose process is killed outside the deck; no real agent.
-- **Asserts:** after the exit the card stays with `status: "stopped"`, `stopped` first among its needs-you reasons and the report kept; every prompt action is `enabled: false` with `agent_stopped` and `card act` on one exits 1 `[action_disabled]`; `card act --action close --confirm` prints `Closed <name>.`, the card leaves `card list`, an event subscriber that opted into card doorbells sees an `agent_card` doorbell with `agent_card_removed`, and a plain subscriber (an older client's, the TUI's) is sent none.
+- **Asserts:** after the exit the card stays with `status: "stopped"`, `needs_you: false` with no needs-you reasons although its report holds an unanswered question (issue #2717), and the report kept; every prompt action is `enabled: false` with `agent_stopped` and `card act` on one exits 1 `[action_disabled]`; `card act --action close --confirm` prints `Closed <name>.`, the card leaves `card list`, an event subscriber that opted into card doorbells sees an `agent_card` doorbell with `agent_card_removed`, and a plain subscriber (an older client's, the TUI's) is sent none.
 - **Does not assert:** the doorbell's timing bound or coalescing.
 - **Platform coverage:** mac+linux.
 
@@ -17067,14 +17425,14 @@ The TUI renders no cards in this slice (the desktop app does; `docs/desktop/agen
 ##### agent-report/state/003 — Opening an agent in the TUI deals with its report's needs-you (issue #2454).
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** one synthetic routing stand-in under the TUI's daemon; no real agent.
-- **Asserts:** a `done` report makes `card list` read `needs_you_reasons: ["done"]`; pressing `1` on the TUI's dashboard opens the agent's pane and the card then reads `needs_you: false` with the `done` report and its summary kept; a newer `waiting` report reads `["waiting"]` again.
+- **Asserts:** a `failed` report makes `card list` read `needs_you_reasons: ["failed"]`; pressing `1` on the TUI's dashboard opens the agent's pane and the card then reads `needs_you: false` with the `failed` report and its summary kept; a newer `waiting` report reads `["waiting"]` again.
 - **Does not assert:** the desktop's open (`desktop_agent_opened`, covered by the daemon unit test `agent_cards::tests::opening_the_agent_clears_its_report_reason` and the desktop's vitest), Enter on a selected card (the same `note_card_opened` call), or a daemon without the `agent-opened` capability (the client sends nothing; `cross-version` runs that pairing).
 - **Platform coverage:** mac+linux.
 
 ##### agent-report/state/004 — The agent's next turn deals with its report's needs-you (issue #2454).
 - **Layer:** L2 headless, lane 1 (`tests/e2e_agent_cards.rs`).
 - **Agent:** one synthetic routing stand-in whose hook events are posted by the test; no real agent.
-- **Asserts:** a `waiting` report published inside a turn that then ends reads `["waiting"]`; a `thinking` event starting the next turn makes it read `needs_you: false` with the report kept; a `done` published inside that running turn still reads `["done"]` after a `tool_start` in the same turn, with status `working`.
+- **Asserts:** a `waiting` report published inside a turn that then ends reads `["waiting"]`; a `thinking` event starting the next turn makes it read `needs_you: false` with the report kept; a `failed` published inside that running turn still reads `["failed"]` after a `tool_start` in the same turn, with status `working`; a `done` published after it reads `needs_you: false` with no reasons and the report kept (issue #2717).
 - **Does not assert:** a daemon-synthesized `ShellBusy` (unit test `state::tests::the_agent_starting_its_next_turn_deals_with_its_card_report`), or the live reasons, which no report clears (`agent_cards::tests::dealing_with_a_report_leaves_the_live_reasons`).
 - **Platform coverage:** mac+linux.
 
@@ -17254,7 +17612,7 @@ The desktop app's card actions editor (PRD #2374 decision 2026-11-24, issue #239
 - **Layer:** L2 PTY-attached, lane 2 (real agent) (`tests/e2e_agent_cards_live.rs`).
 - **Agent:** Claude Code (interactive Haiku; onboarding and trust seeded, `--allowedTools Bash Read Write`).
 - **Asserts:** told to publish a waiting card with a question that suggests the user catalog's `touch-sentinel` action, and a custom action of its own, the agent's card appears in `card list` with that report; pressing its own custom action delivers the agent's text framed as untrusted and the agent still creates the file that text names; `card act --action touch-sentinel` sends the prompt, the agent creates the uniquely named sentinel file, the action's `last_delivery` reaches `delivered`, the card's report turns `done`, and the attached TUI shows the sentinel's name in the agent's pane.
-- **Does not assert:** the desktop app's cards with a real agent (no native-driver test in this slice).
+- **Does not assert:** the desktop app's cards with a real agent (`desktop/agent-card-action/001` presses a real agent's card action in the window).
 - **Platform coverage:** mac+linux.
 
 ##### agent-report/live/002 — A real agent's reported pull request is checked by the deck.
@@ -19327,6 +19685,12 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Asserts:** the ⋯ button is named and titled, carries `aria-haspopup="menu"` and `aria-expanded`, and `aria-controls` names its menu while open; Enter, Space and ArrowDown open it on its first item and ArrowUp on its last; the menu is `role="menu"` with `menuitem` items and a `menuitemcheckbox` carrying `aria-checked`; ArrowDown and ArrowUp move and wrap, Home and End go to the ends; Escape closes it with focus back on ⋯, Tab closes it, and a press outside closes it; choosing an item closes the menu, returns focus to ⋯ and runs the item. In the browser the top bar's ⋯ is reached with Tab from the Filter box and each daemon's ⋯ with Tab after it, each menu opens with its first item focused and lies inside the window with no sideways scroll, Escape returns focus to its ⋯, and Enter on a daemon's Card actions opens the editor titled with that daemon's name, inside the window, with no Daemon picker (PR #2491 decision 2026-11-25).
 - **Does not assert:** a Tauri webview; screen reader output.
 
+##### desktop/agent-cards/146 — An open ⋯ menu is placed fixed at window coordinates, so a clipping section does not cut it off.
+- **Test:** vitest `desktop/agent-cards/146: …` in `desktop/src/components/MoreMenu.test.tsx`; in the real window, `desktop/agent-card-action/001` presses the item this used to hide.
+- **Layer:** the shared `MoreMenu` component (jsdom, with the button's and the menu's boxes measured by a stub).
+- **Asserts:** opened inside a box with `overflow: hidden`, the menu is `position: fixed` at the left and top the button and the menu's measured boxes give, not offset from the button; a scroll of the page moves it with the button, a scroll inside the menu does not place it again (which would reset a long menu's scroll), and a scroll that takes the button outside its clipping box closes it. Issue #2379: a Table row's menu in a deck section with one agent had its second item, the card's primary action, cut off at the section's foot.
+- **Does not assert:** real layout (jsdom measures nothing); a transformed ancestor, which would make `fixed` relative to it (no ⋯ menu has one when this was written).
+
 ##### desktop/agent-cards/111 — The top bar's ⋯ holds Needs you only, a chip turns it off, and the Cards toolbar row is gone.
 - **Test:** vitest `desktop/agent-cards/111: …` in `desktop/src/components/DashboardMoreMenus.test.tsx`; Playwright `desktop/agent-cards/111 — …` in `desktop/e2e/dashboard-more-menus.spec.ts` (375 and 1440 px), against `cards=tree`, chromium and webkit.
 - **Layer:** desktop overview (jsdom); real browser.
@@ -19411,10 +19775,10 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Asserts:** a Table row, a row's Show card, a card's body, its name, the card of an agent that needs you, Previous agent, Next agent, Next needing you (to an agent that needs you) and the `[`, `]` and `n` keys each open the pane on Terminal with no card shown, though the Card tab was shown before each move; the Card tab shown in one opening is not shown when the same agent is opened again. A row's primary action that asks first opens the pane on Terminal under its review with the exact text, and nothing is sent (PR #2491 decision 2026-11-26).
 - **Does not assert:** voice's openings (`094`), or the `+N` openings (`128`).
 
-##### desktop/agent-cards/125 — The Card tab is offered without the experimental flag; the other detail tabs stay behind it.
+##### desktop/agent-cards/125 — The Card tab is offered beside Terminal alone, with the experimental flag off or on.
 - **Test:** vitest `desktop/agent-cards/125: …` (two cases) in `desktop/src/AgentPaneCardTab.test.tsx`.
 - **Layer:** desktop shell (jsdom), real `DeckShell` with a stand-in terminal, the fixture's desktop features with and without `experimental`.
-- **Asserts:** with the flag off, the pane's tabs are exactly Terminal and Card, and Card shows the agent's card; with it on, Terminal, Card, Diff, Checks, Delegations and Artifacts, in that order; on a daemon that has listed no cards, only Terminal. The header has no Card button, keeps Previous agent, Next agent and Next needing you, and switching tabs changes nothing in `localStorage`, where the retired `dot-agent-deck.agent-pane.card-panel` key is never written (PR #2491 decision 2026-11-26).
+- **Asserts:** with the flag off, the pane's tabs are exactly Terminal and Card, and Card shows the agent's card; with it on, the same two; on a daemon that has listed no cards, only Terminal. The header has no Card button, keeps Previous agent, Next agent and Next needing you, and switching tabs changes nothing in `localStorage`, where the retired `dot-agent-deck.agent-pane.card-panel` key is never written (PR #2491 decision 2026-11-26).
 - **Does not assert:** the tab strip's look (`097`, the screenshot scenes).
 
 ##### desktop/agent-cards/126 — The Card tab carries a bell while the agent needs you.
@@ -19610,6 +19974,38 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the settings hook's own fallback to the disk deck list (`desktop/add-deck/006`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
+##### desktop/add-deck/010 — Add a deck opens the started agent's pane once it has stayed up.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; a stubbed runtime whose start answers with an agent id, and a fleet the test lists the agent in, with short settle and appearance bounds.
+- **Asserts:** after an accepted start of the default command, made without asking, the dialog stays open showing the command it started; once the fleet lists the agent, the dialog does not hand over at once, and then calls the shell's opener exactly once with the local deck and the started agent's id, never closing without it (reported 2026-12-07).
+- **Does not assert:** that the shell then opens the pane with the keyboard in its terminal (`desktop/add-deck/012` drives that in the real window), or the length of `ADD_DECK_SETTLE_MS`.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/add-deck/011 — An agent gone right after its start leaves Add a deck open saying so.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; as `desktop/add-deck/010`.
+- **Asserts:** an accepted start whose agent is listed and then dropped before it settled leaves the dialog open over the picker with an alert saying the agent stopped as soon as it started, naming the command and HOME, and neither opens a pane nor closes; an accepted agent that is never listed within the appearance bound does the same; a named voice request while the dialog waits is refused with `ADD_DECK_STARTING` and starts nothing; while it waits its button reads Close, and a local deck that turns disconnected (listing nothing) and comes back with the agent listed is not taken for the agent stopping: no alert and no pane while it is disconnected, past the settle bound, and the pane opens once it is back; a disconnect that outlasts the appearance bound ends the wait with the blocked message saying the daemon stopped answering and naming the command, with no picker, no pane and no close; an outage timed from the render that showed it ends the wait on the first watch turn after a clock jump past the bound, rather than starting the wait over; a daemon that turns incompatible (`error` with `daemonDetected`) ends it saying the app cannot use it, with the app's own sentence and the Dashboard named, not "stopped answering".
+- **Does not assert:** the agent's own output, which the dialog does not show; a real daemon (`desktop/add-deck/012`); a webview that throttles its timers.
+- **Platform coverage:** jsdom on Node.
+
+## Desktop agent permissions (webview)
+
+These Vitest contracts live outside the Rust `#[spec]` scanner and are named by their test titles in `desktop/src/lib/agent-permission-voice.test.ts`.
+
+##### desktop/control-plane/001 — Both stop-permission choices have callable voice actions.
+- **Layer:** Vitest contract (`desktop/src/lib/agent-permission-voice.test.ts`).
+- **Agent:** none.
+- **Asserts:** both design-named command rows exist, require a dialog and resolve to voice-enabled registry functions.
+- **Does not assert:** button dispatch, native model resolution or dialog rendering.
+- **Platform coverage:** desktop JavaScript runner.
+
+##### desktop/control-plane/002 — Bare stop and close cannot answer the permission question.
+- **Layer:** Vitest contract (`desktop/src/lib/agent-permission-voice.test.ts`).
+- **Agent:** none.
+- **Asserts:** each consent row carries a conjunctive object guard that bare stop and close do not satisfy, and its words name the deck and agents.
+- **Does not assert:** live model interpretation or native table parsing.
+- **Platform coverage:** desktop JavaScript runner.
+
 ## Desktop native driver scenarios
 
 These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[spec]` scanner, and run in CI's advisory `desktop-driver` job. `docs/develop/desktop-gui.md` ("The driver tier") describes the harness.
@@ -19622,6 +20018,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** both daemons give their agent the same id (required, not assumed); with All Decks selected the window shows two connected sections, each holding only its own deck's row, with both lamps connected and the deck counter at `2/2`; after the far daemon is stopped, its section stays, reads disconnected with a disconnected lamp and lists no agents, while the local deck keeps exactly its own row and its connected lamp, and the counter reads `1/2`.
 - **Does not assert:** three or more decks, a deck waiting to report, an unconfigured deck-list row, a deck coming back, New agent or a pane on the far deck, or a far deck on another machine; the far deck shares this machine's filesystem, so it says nothing about a window rendering a far host's paths.
 - **Platform coverage:** Linux WebKitGTK only. Needs a system `sshd` (`DAD_DRIVER_SSHD`) and `libnss_wrapper.so` (`DAD_DRIVER_NSS_WRAPPER`); the scenario fails naming whichever is missing.
+
+##### desktop/add-deck/012 — Add a deck in the real window: the agent's pane opens, or the dialog goes back to the picker saying why.
+
+- **Test:** `desktop/driver/add-deck.test.ts`, `add_deck_012_1` to `add_deck_012_5`.
+- **Layer:** native Tauri/WebKitGTK driver against a real `daemon serve` per case. Which agents count as installed is built per case: the inherited PATH minus every directory holding an agent binary, plus stand-in executables, and `~/.claude` in the sandbox HOME for Claude Code.
+- **Agent:** none; stand-ins named `devbox`, `deck-agent`, `claude` and `codex` that run `bash`. `add_deck_012_1`'s `devbox` sleeps a second and then fails without a devbox.json, standing in for the reporter's `devbox run agent` on a Mac, whose zsh login shell and devbox are slower to fail than this box's stub (a stub that fails within milliseconds is refused by the daemon itself, which the dialog already showed).
+- **Asserts:** in the reporter's configuration (`default_command = "devbox run agent"`, Claude Code and Codex installed), pressing the Dashboard's Add a deck starts the launcher, which the daemon accepts and which then dies in HOME; the dialog goes back to the picker saying the agent stopped and naming the command, with Codex offered, no pane open and nothing left running (reported 2026-12-07: the dialog had closed at once and no row or pane remained). With a working `default_command`, and with exactly one installed agent, the dialog starts it without asking and the started agent's pane opens with the keyboard in its terminal, the stand-in's output reaches that terminal, a command typed with nothing clicked first runs in it, the daemon runs exactly that one agent in HOME, and the Dashboard lists `add a deck` after the pane is closed; with two installed agents the picker starts nothing and pre-selects nothing, then with a remembered Codex pre-selects it and still starts nothing, and Start opens Codex's pane as above; with none installed the dialog stays open saying so, offers Other…, and starts nothing.
+- **Does not assert:** a real agent or a real devbox, macOS, the voice doors (`desktop/add-deck/003`), a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
+- **Platform coverage:** Linux WebKitGTK only.
 
 ## Desktop configuration generation scenarios
 
@@ -19668,6 +20073,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** the native child has nonzero dimensions matching the overlay frame; OCR of the composed X display inside that frame finds the real PR title; Back, Open in browser and Close are visible and usable; Close and Escape from both the toolbar and focused GitHub page remove the overlay and native view; the system-browser handoff receives the real PR URL. The same checks run from the agent pane and the overview row as a control.
 - **Does not assert:** macOS WKWebView or Windows WebView2 placement; GitHub login or cookie persistence; real-agent work. The system browser is replaced by a URL recorder, while the embedded GitHub page is real.
 - **Platform coverage:** Verified on Linux WebKitGTK only, under Xvfb at 96 DPI; macOS WKWebView is not covered and the reported macOS blank/unclosable page was not reproduced here. In addition to the driver tier's prerequisites, this local scenario needs authenticated `gh`, network access to GitHub and PR #1601, Tesseract (`DAD_DRIVER_TESSERACT` or PATH), `/usr/bin/python3` with PyGObject/Gdk 3, and `xdotool` (`DAD_DRIVER_XDOTOOL` or PATH). Nix WebKitGTK also needs its `glib-networking` modules supplied in `GIO_EXTRA_MODULES` for HTTPS. From the repository root, run `DAD_DRIVER_REAL_GITHUB=1 bash desktop/scripts/driver-test.sh` to build and run the driver suite including this scenario; use `--no-build` only with an existing driver-seam-enabled embedded bundle. Evidence, including passing runs, is saved under the gitignored `desktop/driver-results/pull-request-live-<pid>/`.
+
+##### desktop/agent-card-action/001 — A real agent's card action pressed in the window makes the agent act.
+
+- **Test:** `desktop/driver/agent-card.live.test.ts`, `agent_card_action_001`.
+- **Layer:** native Tauri/WebKitGTK driver with a real agent; local opt-in using `DAD_DRIVER_REAL_AGENT=1` (or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, which also turns a skip into a failure), skipped by default. Lane 2: nothing in CI runs it. With no usable login, an `ANTHROPIC_API_KEY` that this machine's `~/.claude.json` records as rejected is a skip, and `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` overrides that refusal, as the Rust harness's `check_claude_available` does.
+- **Agent:** interactive Claude Code on Haiku (`claude-haiku-4-5-20251001`, `--allowedTools Bash Read Write`), started from the window's New agent dialog with its first prompt on the command line; the sandbox HOME gets an access-only copy of the host login (or none, when `ANTHROPIC_API_KEY` authorises the run), onboarding and project trust seeded, and the deck's hooks from `hooks refresh`. The daemon, and so the agent, runs with an allowlisted environment (the sandbox's own variables, display, locale and certificate settings, plus `ANTHROPIC_API_KEY` only when it is the credential), not the developer's other variables.
+- **Asserts:** told to publish a waiting card suggesting the user catalog's `touch-sentinel` action, Haiku's card appears in `card list` with that action as its primary and the report as the agent's own; on the Dashboard's Table view, the agent row's ⋯ menu offers the primary action as "Touch sentinel"; pressing it opens a review showing exactly the action's prompt, and before Send there is no sentinel and no delivery of the action on the card; Send reports "Sent (message …)", Haiku creates the uniquely named sentinel file, the card's `recent_deliveries` holds exactly one delivery of the action, that message, `delivered`, with the reviewed text, and the agent's pane, which the action opened, shows the sentinel's name in its terminal.
+- **Does not assert:** the Cards view's own action buttons (PRD #2557 plans to remove the Cards view when Fleet graduates, issue #2608), the Card tab's icon actions, batch actions, voice, or any agent but Claude Code.
+- **Platform coverage:** Verified on Linux WebKitGTK only, under Xvfb at 96 DPI. From the repository root, run `DAD_DRIVER_REAL_AGENT=1 DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 bash desktop/scripts/driver-test.sh` to build and run the driver suite including this scenario; on a failure the harness keeps its evidence under the gitignored `desktop/driver-results/agent-card-action-001/`, scrubbed of the copied credential values (and, when an API key authorised the run, without its screenshot); the copied login is deleted from the sandbox whether the run passed or failed.
 
 ## Test Case Catalog (continued: tool-operation completion)
 
@@ -19903,6 +20317,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** personal guidance, which is deferred, or desktop rendering.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
+- **Agent:** none.
+- **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three; the text and JSON html prop do not advertise scripts, and both formats explain scripts do not run and warn against 100vh and height: 100% on html/body.
+- **Does not assert:** desktop rendering or a real agent designing a page.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/send
 
 ##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
@@ -19938,6 +20359,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
 - **Asserts:** after a version-one request, fleet send refuses Item with both catalog versions and stores nothing; after answering that request and asking for version two, the same composition is stored unchanged and ListFleetViews reports catalog_version two.
 - **Does not assert:** desktop Item rendering or the remaining Item property constraints.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/006 — HTML pages round-trip unchanged under catalog three with component-specific limits.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_006_html_page_round_trips_with_version_and_size_limits`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** catalog three stores an HtmlPage beside structured Item controls unchanged with catalog_version three; blank HTML and HTML past 128 KiB are refused with the component id and HTML reason, preserving the last good page; the size cap counts UTF-8 bytes and admits exactly the cap; negotiated versions one and two refuse HtmlPage with both versions named.
+- **Does not assert:** iframe isolation, page actions or real-agent delivery.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/refs
@@ -19988,6 +20416,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** how an already delivered request's text changes or desktop capability gating.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/request/005 — A catalog-three compose request makes free HTML design the default.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_005_v3_asks_for_free_design_by_default`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** one request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
+- **Does not assert:** an agent obeying the design instruction.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/typed
 
 ##### fleet-view/typed/001 — A filled PromptButton becomes one exact user turn.
@@ -20014,7 +20449,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/004 — A waiting press preserves a human draft.
 - **Layer:** L2 native composer, attach input, daemon and probe, lane 1 (`tests/e2e_typed_delivery.rs`).
 - **Agent:** synthetic Claude Code dispatcher.
-- **Asserts:** a draft stays visible and unmodified while Fleet says input_not_empty; clearing it releases the press as a separate exact turn and delivered state.
+- **Asserts:** a draft stays visible and unmodified while Fleet says input_not_empty: once the composer probe's check (Ctrl+G) of the box has run, nothing more is written, and nothing is pasted or submitted into the draft; clearing it releases the press as a separate exact turn and delivered state.
 - **Does not assert:** a real agent's editing bindings or desktop drawing.
 - **Platform coverage:** linux.
 
@@ -20121,6 +20556,27 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** that every write path records its stage (the e2e typed tests exercise those paths without a fault), or a fault on the PTY writer thread itself.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/typed/023 — Guard a working submitted-human-prompt case before a Fleet message.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message`).
+- **Agent:** synthetic Claude Code dispatcher with a real composer probe.
+- **Asserts:** an untouched composer receives a control message; after a human types and submits a prompt and the agent returns idle, the next Fleet message reaches the recipient as a distinct exact turn or falls back to its inbox within thirty seconds; no duplicate Fleet turn or merged human/Fleet turn occurs. A failure prints the screen, recipient turns, delivery and admission decisions to distinguish CannotCheck branches.
+- **Does not assert:** a reproduction of issue #2736 (this case is green), real Claude Code's composer, an arbitrary launcher or a production wait-time default.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/024 — A pane resize does not strand a subsequent Fleet message.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_024_a_resize_does_not_strand_a_fleet_message`).
+- **Agent:** synthetic Claude Code dispatcher with a real composer probe.
+- **Asserts:** after a human submits a prompt and the agent returns idle, a Fleet message sent immediately after a real PTY resize reaches the recipient as a separate exact turn or its inbox within thirty seconds. An independent pane without the resize is the control. Failure diagnostics include its receipt, screen, recipient turns and admission decisions. Reproduces #2736's visible wait with a transient screen refusal, followed by no scheduled retry.
+- **Does not assert:** that resizing caused the maintainer's occurrence of #2736, real Claude Code's response to resizing, or the desktop GUI generating a resize; the attach protocol sends it.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/025 — A press the deck cannot check reaches the agent's inbox after the bound.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`, `typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound`), plus fast unit cases of the bound's environment override and of the handoff's races (`src/typed_delivery.rs`, `src/typed_delivery_daemon.rs`, `src/fleet_view_store.rs`, `src/agent_cards.rs`, test names starting `typed_delivery_`).
+- **Agent:** synthetic Claude Code dispatcher started through a launcher that swaps its executable, so no composer probe binds.
+- **Asserts:** after a human types into the box and erases it, a Fleet message waits because the deck cannot check the box (the admission decision names `InputHold` and `CannotCheckInput`) and nothing is typed; once the daemon's `DOT_AGENT_DECK_TYPED_CANNOT_CHECK_INBOX_AFTER_MS` bound (2 s here, 120 s by default) has passed, and not before, the message is in the dispatcher's inbox exactly once and its Fleet record carries `route` `inbox` and `inbox_reason` `cannot_check_input` under the inbox message's id (polled, since the post lands before the record moves), never reading `delivered`, and `typed-press-status` for the press answers the inbox route, the same reason and that inbox message's id. In the unit cases: a positive millisecond value replaces the default and no value, zero or a non-number leaves it; the press is claimed before anything is posted, so a cancel that comes first means nothing is posted and a cancel after the claim is refused `not_waiting`, and a refused post fails the claimed press; a Fleet control whose dispatcher published a replacement view after admission fails `view_replaced` without a post, and the view comparison and post run in the Fleet store's turn, which a publication takes too; moving the Fleet record never creates a slot for a pane that holds none nor replaces a newer dispatcher's; and neither a Fleet listing nor a card's delivery states read the press as `delivered` while its records lag the typed store.
+- **Does not assert:** the production 120-second wait, the desktop's or CLI's wording of the inbox reason, a probe whose checks keep failing, or a real agent.
+- **Platform coverage:** linux.
+
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
 - **Agent:** synthetic Claude Code dispatcher.
@@ -20218,6 +20674,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; Antigravity's transcript file; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
+##### fleet-view/live/008 — A real Haiku dispatcher designs an HTML page and acknowledges a page-button press in its section.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): the new-pane form opens an interactive dispatcher with the real deck seed; the desktop's compose request negotiates catalog three, then the capability-gated typed press names the stored HtmlPage and its current view identity.
+- **Agent:** Claude Code Haiku (`claude-haiku-4-5-20251001`), with imported credentials, onboarding and fixture-folder trust seeded, and `--allowedTools Bash Read Write Edit MultiEdit`.
+- **Asserts:** without a repository guidance override or a supplied view schema, Haiku stores a catalog-three HtmlPage with the unique section, its pending visible status, and a declared button carrying the exact data-fleet-prompt. Pressing with the page's component id returns route typed; the delivery reads delivered and Claude's transcript contains the exact instruction plus the updated-view line as a user turn, without another inbox message. A newer catalog-three revision retains the section id, replaces the pending visible status with the requested acknowledgement in that section, and leaves the fixture sentinel file unchanged. Initial and updated HTML are printed for guidance diagnostics.
+- **Does not assert:** desktop iframe rendering or pointer interaction, model-selected layout beyond the declared section and button, partial section updates, or that the first fleet send succeeds.
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
 ## Desktop Fleet view (webview)
 
 The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 024 is in `desktop/src/lib/fleet-view-voice.test.ts`, 025–028 and 035 are in `desktop/src/components/AgentCardsVoice.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view src/components/AgentCardsVoice.test.tsx` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
@@ -20276,10 +20739,11 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** daemon acknowledgement, native Fleet-message restart refusal or standing preferences.
 - **Platform coverage:** browser-independent React behavior.
 
-##### desktop/fleet-view/024 — Message, reference opening and Item details have voice commands.
+##### desktop/fleet-view/024 — Frame controls have voice commands and dynamic page buttons have an explicit exemption.
 - **Layer:** desktop vitest (`desktop/src/lib/fleet-view-voice.test.ts`).
 - **Agent:** none.
 - **Asserts:** messageFleetDispatcher, restoreFleetMessage, dismissFleetMessageWarning, openFleetReference and toggleFleetItem are voice enabled without a no_voice exemption, each with one matching overview row in the embedded commands.toml; the message row accepts an optional `agent` target of kind `agent_ref` and exact dictated `text` of kind `reply_text`; restore and message warning dismissal accept only an optional agent target and no text to send.
+- **HTML page contract:** VOICE_ACTIONS.pressFleetPageAction exists with voice false and a written no_voice reason for dynamically named page controls; messageFleetDispatcher retains its voice command and sends exact text. The actual iframe and keyboard dispatch calls are exercised by desktop/fleet-view/038 and /037.
 - **Does not assert:** transcription or model command selection.
 - **Platform coverage:** browser-independent registry/table contract.
 
@@ -20369,6 +20833,89 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** model command selection or real inbox delivery.
 - **Platform coverage:** browser-independent React behavior.
 
+##### desktop/fleet-view/036 — The stored agent-designed HTML page sits inside the deck's frame.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** stored catalog-three HtmlPage fixture.
+- **Asserts:** an iframe renders the supplied page and CSS with allow-scripts and without allow-same-origin; the deck header and enabled message field remain outside the page; a publish with a new viewId, including the first page, replaces the surface while keeping the message textarea, dock, focus, selection and draft; replacing or removing a page clears its Sends to preview, including on restoration with the same component id; the frame prepares exact prompt hover text in srcdoc.
+- **Does not assert:** browser isolation enforcement, page layout or script execution in jsdom.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/037 — Enter sends a Fleet message and Shift+Enter inserts a line.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none.
+- **Asserts:** plain Enter prevents the textarea newline and sends the exact draft once through VOICE_ACTIONS.messageFleetDispatcher; Shift+Enter permits native newline behavior without sending; IME composition, keyCode 229, Enter immediately after compositionend and whitespace-only drafts send nothing; a subsequent physical Enter still sends the preserved IME draft; a placeholder or hint explains both shortcuts.
+- **Does not assert:** an operating system's IME implementation; jsdom does not insert native textarea text, so the Shift+Enter case models the permitted browser insertion with a change event.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/038 — An HTML page press shows exact text and delivery progress in the frame.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`).
+- **Agent:** none; the test dispatches the injected bridge's postMessage because jsdom does not execute srcdoc.
+- **Asserts:** a declared prompt button's hover matches its full text; a message from its iframe dispatches through VOICE_ACTIONS.pressFleetPageAction to sendFleetControl with the held dispatcher, view and revision; the frame immediately shows Sending and exact text, then the typed waiting reason or delivered state; a lost answer offers Check again, an unknown press offers a new press and dismissal, and neither checking nor dismissal resends.
+- **Does not assert:** a real browser executing the injected click listener, real delivery, open-URL actions or the later milestone that correlates an answering page update with a press.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/039 — The page frame's document carries the page, the theme, exact hover text and the CSP-hashed bridge.
+- **Layer:** desktop unit (`desktop/src/lib/fleetPage.test.ts`) and jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none; HTML fixtures.
+- **Asserts:** the srcdoc keeps the dispatcher's markup and CSS and adds the `deck-dark`/`deck-light` class, the `--deck-*` variables, each prompt button's exact text as its title and the bridge script once; both content security policies in `tauri.conf.json` name the bridge's SHA-256 and no `'unsafe-inline'` script source; the page's own policy is the first element of its head, names `FLEET_PAGE_BRIDGE_HASH` (which must equal the bridge's SHA-256) as its only script source and denies `connect-src`, `frame-src`, `child-src`, `object-src`, `base-uri` and `form-action`; only well-formed prompt, open, hover and height messages are acted on; a link opens only an absolute http(s) address with no credentials; HTML anchors, image-map areas and SVG href/xlink:href links prevent navigation and post string URLs for opening and hover; mailto, relative and javascript links reach the frame's refusal handler, visibly explain why nothing opened and leave messaging usable.
+- **Does not assert:** a real webview enforcing the policy or running the bridge (desktop/fleet-view/042 runs both engines).
+- **Platform coverage:** browser-independent.
+
+##### desktop/fleet-view/040 — Leaving the page clears its button preview.
+- **Layer:** desktop jsdom (`desktop/src/lib/fleetPage.test.ts`), exported bridge evaluated unchanged against an iframe document.
+- **Agent:** none; parent postMessage recorder and document focus stand-in.
+- **Asserts:** pointer leave without button focus, focusout to outside, and window blur post hover kind none; an old clicked button cannot revive the preview after its iframe loses focus and the pointer leaves.
+- **Does not assert:** operating-system focus transitions or browser CSP enforcement.
+- **Platform coverage:** browser-independent bridge event behavior.
+
+##### desktop/fleet-view/041 — Page actions keep waiting and unresolved receipts, and early refusals are visible.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Agent:** none; iframe bridge messages, pending send and typed-delivery listings.
+- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; A's failed, unconfirmed and view-replaced outcomes stay visible with their text when B is pending or the page revision advances, even when A and B have identical text but distinct request IDs; a still-sending or uncertain early refusal sends nothing further and appears in the dock, and leaves the dock once the earlier press's send answers or its unconfirmed press is cleared.
+- **Does not assert:** real dispatcher typing or browser script execution.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/042 — The page's own policy permits the bridge and blocks agent scripts and app resources.
+- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`), real production web bundle with no app CSP.
+- **Agent:** none; fixture listing, benign script markers and intercepted app-origin resources.
+- **Asserts:** the real bridge reports a non-minimum height and sends a button's exact prompt; agent inline and app-origin scripts and nested-frame scripts set no markers; app-origin script, iframe, image, stylesheet and fetch resources are not requested.
+- **Does not assert:** native Tauri IPC isolation or real agent delivery.
+- **Platform coverage:** Chromium and WebKit.
+
+##### desktop/fleet-view/043 — Oversized HTML is refused before parsing and the exact byte cap still renders.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`), listing normalization and real renderer.
+- **Agent:** none; multibyte HTML peer payload and DOMParser spy.
+- **Asserts:** HTML over 131072 UTF-8 bytes never reaches DOMParser, displays a frame-owned size explanation and keeps the message field usable; HTML exactly at the byte cap still parses and renders as an iframe.
+- **Does not assert:** daemon-side validation or browser allocation budgets.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/044 — Section links scroll inside the existing page.
+- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`) and bridge jsdom (`desktop/src/lib/fleetPage.test.ts`).
+- **Agent:** none; catalog-three HTML fixture and the real exported bridge.
+- **Asserts:** a percent-encoded fragment prevents default inherited-base navigation and scrolls the matching in-page element; in real browsers, a section beyond the iframe height cap scrolls into the frame viewport, the srcdoc document stays loaded and a button still reaches the dispatcher afterwards.
+- **Does not assert:** native Tauri navigation or every malformed fragment spelling.
+- **Platform coverage:** Chromium and WebKit; browser-independent bridge event behavior.
+
+##### desktop/fleet-view/045 — Restart warnings retry structured and HTML page presses explicitly.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Agent:** none; two daemon incarnations and stored waiting press/message listings.
+- **Asserts:** an unconfirmed press last seen waiting before a restart offers Press again when the republished structured or HTML page has a button with its exact text; retry uses the current source component and a fresh request ID; Send again retries the message separately; each warning clears after its explicit retry and nothing sends automatically.
+- **Does not assert:** a real daemon restart, browser script execution or real-agent delivery.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/046 — Kept page outcomes stay in a bounded dock area and never cover the page or the message box.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview; desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; a catalog-three HTML page and a dozen failed or unconfirmed page deliveries with long multiline prompts, plus a long waiting message.
+- **Asserts:** every kept outcome is drawn inside the dock's receipts area, which the stylesheet bounds to a share of the window with its own vertical scroll, and the message box and its field sit outside it; a long prompt (page outcome or message receipt) is clamped while its exact text stays in the DOM, in its title and focusable, and a short one is not clamped; in a 600px-tall browser window the receipts area stays within 20% of the window and scrolls, the message field stays in view, and the page's last button sits above the dock, its hover preview is drawn over the dock without moving the dock's top, and it takes a pointer press that reaches the dispatcher.
+- **Does not assert:** the hover and focus expansion of a clamped text, or the order of the receipts once scrolled.
+- **Platform coverage:** browser-independent React behavior; Chromium and WebKit for layout and hit testing.
+
+##### desktop/fleet-view/047 — A long page prompt is read whole, with the pointer and the keyboard, before a press.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`, real overview; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; a catalog-three HTML page whose button sends a prompt of 25 (jsdom) or 30 (browser) lines.
+- **Asserts:** the Sends to preview holds the whole prompt; it survives the pointer leaving the page for its grace period and for as long as the pointer is on it, and goes once the pointer leaves it or, having gone elsewhere, after the grace period; the frame tells the page when the focused button's preview has more than it shows, the preview says how to read the rest, and Page Down and Page Up then scroll the preview by most of what it shows instead of the view, heard only from the page's parent and only on the previewed button; the frame reads a button's place and a preview scroll only in bounds; in a 600px-tall browser window, with the button right above the dock, the preview never covers the button or moves the dock's top, the prompt's last line is reached by the wheel over the preview and by Page Down on the focused button without scrolling the view, reading sends nothing, and the button then takes a pointer press and an Enter that reach the dispatcher.
+- **Does not assert:** screen-reader output, a button whose place the page cannot report (an image map's area), or a preview kept in place while the view scrolls under it.
+- **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for layout, hit testing and keys.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

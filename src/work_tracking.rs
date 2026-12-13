@@ -132,6 +132,12 @@ pub struct LaunchDetails<'a> {
     /// The launch nonce a restore handed the spawn
     /// ([`crate::launch_records::LaunchRecord::launch_nonce`]).
     pub launch_nonce: Option<&'a str>,
+    /// PRD #1886: the pane's kind
+    /// ([`crate::launch_records::LaunchRecord::pane_kind`]).
+    pub pane_kind: Option<crate::control_plane::PaneKind>,
+    /// Issue #2781: the authoring kind the pane was started as
+    /// ([`crate::launch_records::LaunchRecord::authoring_kind`]).
+    pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 
 /// How a generation's end reads in the journal.
@@ -1094,6 +1100,8 @@ impl WorkTracker {
             launch_nonce: launch.launch_nonce.map(str::to_string),
             outside_launcher: held.get(agent_id).is_some_and(|&(_, outside)| outside),
             seat,
+            pane_kind: launch.pane_kind,
+            authoring_kind: launch.authoring_kind,
         };
         if let Err(error) = crate::launch_records::write(state_dir, &record) {
             tracing::warn!(

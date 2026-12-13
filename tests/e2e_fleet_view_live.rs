@@ -8,6 +8,8 @@
 //! to compose an Item following repository guidance with the real `fleet catalog`
 //! and `fleet send` commands, checks the Item's deck-checked issue reference,
 //! presses its PromptButton or sends a user message, each producing a new revision.
+//! Catalog three also exercises an agent-designed HTML page whose button is
+//! acknowledged in the same section of the next page.
 //!
 //! Lane 2: on the developer's own credentials, nowhere in CI (CLAUDE.md
 //! rule 5). The daemon is the harness's sandbox daemon, never the production
@@ -192,6 +194,38 @@ fn has_user_turn(deck: &TuiDeck, expected: &str) -> bool {
     })
 }
 
+/// Find the fixture's section or button without fixing attribute order or quote style.
+fn page_element<'a>(html: &'a str, tag: &str, id: &str) -> Option<(&'a str, &'a str)> {
+    let elements = regex::Regex::new(&format!(
+        r"(?is)<{tag}\b(?P<attributes>[^>]*)>(?P<body>.*?)</{tag}\s*>"
+    ))
+    .expect("fixture element pattern");
+    let id = regex::escape(id);
+    let identity = regex::Regex::new(&format!(
+        r#"(?:^|\s)id\s*=\s*(?:"{id}"|'{id}'|{id}(?:\s|$))"#
+    ))
+    .expect("fixture id pattern");
+    elements.captures_iter(html).find_map(|element| {
+        let attributes = element.name("attributes")?.as_str();
+        identity
+            .is_match(attributes)
+            .then(|| (attributes, element.name("body").unwrap().as_str()))
+    })
+}
+
+fn section_text(html: &str, id: &str) -> Option<String> {
+    let (_, body) = page_element(html, "section", id)?;
+    // Attribute values are not visible acknowledgements: the press itself
+    // already names the marker before the dispatcher acts on it.
+    let tags = regex::Regex::new(r"(?s)<[^>]*>").expect("fixture tag pattern");
+    Some(
+        tags.replace_all(body, " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
 /// `agent`'s pane as its own screen now reads.
 fn pane_screen(deck: &TuiDeck, agent: &str) -> String {
     let rows = std::num::NonZeroU16::new(60).expect("non-zero");
@@ -210,6 +244,13 @@ struct LiveFleet {
     sentinel_name: String,
     guidance_marker: String,
     guidance: String,
+}
+
+struct LiveDispatcher {
+    deck: TuiDeck,
+    _scratch: tempfile::TempDir,
+    agent: String,
+    pane: String,
 }
 
 #[derive(Clone, Copy)]
@@ -266,8 +307,12 @@ fn settle_dispatcher(deck: &TuiDeck, agent: &str, what: &str) {
     }
 }
 
-/// Open the real dispatcher and request its initial guided version-two Item.
-fn compose_live_fleet(launch: Launch) -> LiveFleet {
+/// Open the real interactive dispatcher with its seed and optional repository guidance.
+fn start_live_dispatcher(
+    launch: Launch,
+    sentinel_name: &str,
+    guidance: Option<&str>,
+) -> LiveDispatcher {
     let scratch = common::race_safe_tempdir();
     let launcher = claude_command();
     let lookup_bin = write_issue_lookup(scratch.path());
@@ -301,18 +346,14 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
     deck.wait_for_string("No active agents");
     common::commit_fixture_repo(deck.workdir());
 
-    let sentinel_name = unique_sentinel();
-    let guidance_marker = format!("guidance-{sentinel_name}");
-    let guidance = format!(
-        "Represent each issue as an Item with its DeckRef, a short summary, a recommendation \
-         and the decision's PromptButtons in actions. Include {guidance_marker} in the Item summary."
-    );
-    std::fs::write(
-        deck.workdir().join(".dot-agent-deck.toml"),
-        format!("[fleet_view]\nguidance = \"\"\"{guidance}\"\"\"\n"),
-    )
-    .expect("write repository fleet guidance before opening the dispatcher");
-    let sentinel = deck.workdir().join(&sentinel_name);
+    if let Some(guidance) = guidance {
+        std::fs::write(
+            deck.workdir().join(".dot-agent-deck.toml"),
+            format!("[fleet_view]\nguidance = \"\"\"{guidance}\"\"\"\n"),
+        )
+        .expect("write repository fleet guidance before opening the dispatcher");
+    }
+    let sentinel = deck.workdir().join(sentinel_name);
     std::fs::write(
         &sentinel,
         format!("Pending decision: decide whether to keep or delete {sentinel_name}.\n"),
@@ -394,6 +435,30 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
     // The deck lists this pane as a dispatcher with no view yet.
     let listed = dispatcher_entry(&deck, &pane).expect("listed above");
     assert!(listed.view.is_none(), "no view before one is asked for");
+
+    LiveDispatcher {
+        deck,
+        _scratch: scratch,
+        agent,
+        pane,
+    }
+}
+
+/// Open the real dispatcher and request its initial guided version-two Item.
+fn compose_live_fleet(launch: Launch) -> LiveFleet {
+    let sentinel_name = unique_sentinel();
+    let guidance_marker = format!("guidance-{sentinel_name}");
+    let guidance = format!(
+        "Represent each issue as an Item with its DeckRef, a short summary, a recommendation \
+         and the decision's PromptButtons in actions. Include {guidance_marker} in the Item summary."
+    );
+    let LiveDispatcher {
+        deck,
+        _scratch: scratch,
+        agent,
+        pane,
+    } = start_live_dispatcher(launch, &sentinel_name, Some(&guidance));
+    let sentinel = deck.workdir().join(&sentinel_name);
 
     // The user tells the dispatcher about its one pending decision.
     let directive = format!(
@@ -719,6 +784,201 @@ fn press_live_fleet(launch: Launch) {
         REPAINT_WAIT.as_secs(),
         dispatcher_entry(deck, pane),
         pane_screen(deck, agent)
+    );
+}
+
+/// Scenario: Open a real interactive Haiku dispatcher and ask Fleet for catalog three after giving it a uniquely named section and acknowledgement button to design in HTML.
+/// Press that page's exact instruction through the desktop's typed daemon seam; Claude's transcript must record the user turn, the delivery must read delivered, and a newer HTML page must visibly acknowledge the press in the same section.
+#[spec("fleet-view/live/008")]
+#[test]
+fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_press() {
+    skip_unless!(common::check_claude_available());
+    let sentinel_name = unique_sentinel();
+    let section_id = format!("sentinel-{sentinel_name}");
+    let button_id = format!("ack-{sentinel_name}");
+    let pending = format!("Awaiting acknowledgement {sentinel_name}");
+    let acknowledged = format!("Acknowledged {sentinel_name}");
+    let text = format!(
+        "Acknowledge section {section_id} by replacing its visible status with exactly: {acknowledged}"
+    );
+    // No repository override supplies an HTML schema or a ready-made view:
+    // the real compose request and catalog must teach the dispatcher those.
+    let fixture = start_live_dispatcher(Launch::Direct, &sentinel_name, None);
+    let LiveDispatcher {
+        deck, agent, pane, ..
+    } = &fixture;
+    let directive = format!(
+        "Your only pending user decision concerns the fixture file {sentinel_name}. \
+         Leave that file unchanged and do not dispatch work. Reply only ready now. \
+         Later the deck will ask you to compose a Fleet view: run the catalog command \
+         named in that request and design a small HTML page using its guidance. \
+         Include one section with id {section_id}, whose visible status is exactly \
+         {pending}. In that section include a button with id {button_id}, label \
+         Acknowledge, and data-fleet-prompt exactly equal to this instruction: {text}\n\
+         Do not acknowledge before that instruction arrives as a user turn. \
+         On that turn act on the instruction and follow the catalog's guidance \
+         about acknowledging the press in the page. Preserve the section id. \
+         If fleet send refuses a view, fix the stated problem and send it again."
+    );
+    let events = deck.subscribe_events();
+    deck.submit_claude_prompt(&events, agent, &directive, &sentinel_name);
+    settle_dispatcher(deck, agent, "the HTML page directive");
+
+    let response = inbox::attach(
+        deck,
+        json!({"op":"request-fleet-view", "dispatcher_pane_id":pane,
+            "force":false, "catalog_version":3}),
+    );
+    assert_eq!(response["ok"], true, "request catalog three: {response}");
+    assert_eq!(response["fleet_view_request"]["asked"], true, "{response}");
+    assert!(
+        common::wait_until(REQUEST_WAIT, || {
+            inbox_view::messages(deck.attach_socket_path(), pane)
+                .iter()
+                .any(|message| {
+                    matches!(&message.from, Sender::Deck { reason } if reason == REQUEST_REASON)
+                        && message.bind_agent.as_deref() == Some(agent.as_str())
+                        && message.state == StateName::Acknowledged
+                })
+        }),
+        "catalog-three compose request was not acknowledged.\nEntry: {:?}\nInbox: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        inbox_view::messages(deck.attach_socket_path(), pane),
+        pane_screen(deck, agent)
+    );
+    let composed_at = Instant::now();
+    assert!(
+        common::wait_until(VIEW_WAIT, || {
+            dispatcher_entry(deck, pane)
+                .and_then(|entry| entry.view)
+                .is_some_and(|view| {
+                    components(&view.messages).any(|component| component["component"] == "HtmlPage")
+                })
+        }),
+        "Haiku did not publish an HtmlPage for catalog three.\nEntry: {:?}\nInbox: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        inbox_view::messages(deck.attach_socket_path(), pane),
+        pane_screen(deck, agent)
+    );
+    settle_dispatcher(deck, agent, "the HTML composition");
+    let view = typed::current_view(deck, pane);
+    assert_eq!(view.catalog_version, 3, "{view:?}");
+    let page = components(&view.messages)
+        .find(|component| component["component"] == "HtmlPage")
+        .expect("the composed HTML page remains shown");
+    let page_id = page["id"].as_str().expect("HtmlPage id").to_owned();
+    let html = page["html"].as_str().expect("HtmlPage HTML");
+    eprintln!(
+        "fleet-view/live/008: initial page after {:?}: {html}\nDispatcher screen:\n{}",
+        composed_at.elapsed(),
+        pane_screen(deck, agent)
+    );
+    let (_, section) = page_element(html, "section", &section_id)
+        .unwrap_or_else(|| panic!("the HTML page must contain section {section_id}: {html}"));
+    let visible = section_text(html, &section_id).expect("section found above");
+    assert!(
+        visible.contains(&pending),
+        "initial visible status: {visible}\nHTML: {html}"
+    );
+    assert!(
+        !visible.contains(&acknowledged),
+        "no acknowledgement before pressing: {html}"
+    );
+    let (attributes, label) = page_element(section, "button", &button_id)
+        .unwrap_or_else(|| panic!("section {section_id} must declare button {button_id}: {html}"));
+    let exact_prompt = regex::Regex::new(&format!(
+        r#"(?:^|\s)data-fleet-prompt\s*=\s*(?:"{text}"|'{text}')"#,
+        text = regex::escape(&text)
+    ))
+    .expect("exact fixture prompt pattern");
+    assert!(
+        exact_prompt.is_match(attributes),
+        "button must declare the exact prompt {text:?}: {html}"
+    );
+    assert!(
+        !label.trim().is_empty(),
+        "the button must have a visible label: {html}"
+    );
+
+    let before_press = inbox_ids(deck, pane);
+    let request_id = format!("fleet-view-live-008-{sentinel_name}");
+    let result = typed::press(
+        deck,
+        TypedPressRequest {
+            request_id: request_id.clone(),
+            press: PressSource::FleetControl {
+                dispatcher_pane_id: pane.clone(),
+                revision: view.revision,
+                view_id: view.view_id.clone(),
+                // The desktop names the HtmlPage, not its inner button id.
+                source_component_id: page_id.clone(),
+                text: text.clone(),
+                values: Default::default(),
+            },
+        },
+        Route::Typed,
+        &text,
+    );
+    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
+    let expected_turn = format!(
+        "{text}\n{}",
+        dot_agent_deck::fleet_view_store::UPDATED_VIEW_LINE
+    );
+    assert!(
+        common::wait_until(DELIVERY_WAIT, || {
+            has_user_turn(deck, &expected_turn)
+                && dispatcher_entry(deck, pane).is_some_and(|entry| {
+                    entry.deliveries.iter().any(|delivery| {
+                        delivery.request_id == request_id
+                            && delivery.source_component_id == page_id
+                            && delivery.text == text
+                            && typed::delivered(delivery, delivery_id, Route::Typed)
+                    })
+                })
+        }),
+        "the HTML press must reach Haiku as the exact typed user turn and read delivered.\nEntry: {:?}\nUser turns: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        claude_user_turns(deck),
+        pane_screen(deck, agent)
+    );
+    assert_eq!(
+        inbox_ids(deck, pane),
+        before_press,
+        "a page press must not post inbox mail"
+    );
+    assert!(
+        common::wait_until(VIEW_WAIT, || {
+            dispatcher_entry(deck, pane)
+                .and_then(|entry| entry.view)
+                .is_some_and(|updated| {
+                    updated.revision > view.revision
+                        && updated.catalog_version == 3
+                        && components(&updated.messages).any(|component| {
+                            component["component"] == "HtmlPage"
+                                && component["html"]
+                                    .as_str()
+                                    .and_then(|html| section_text(html, &section_id))
+                                    .is_some_and(|visible| {
+                                        visible.contains(&acknowledged)
+                                            && !visible.contains(&pending)
+                                    })
+                        })
+                })
+        }),
+        "a newer catalog-three page must visibly acknowledge the press in section {section_id}.\nEntry: {:?}\nUser turns: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        claude_user_turns(deck),
+        pane_screen(deck, agent)
+    );
+    let updated = typed::current_view(deck, pane);
+    eprintln!(
+        "fleet-view/live/008: acknowledged revision {}: {}",
+        updated.revision, updated.messages
+    );
+    assert_eq!(
+        std::fs::read_to_string(deck.workdir().join(&sentinel_name)).expect("the sentinel remains"),
+        format!("Pending decision: decide whether to keep or delete {sentinel_name}.\n"),
+        "acknowledging the page must leave the fixture file unchanged"
     );
 }
 

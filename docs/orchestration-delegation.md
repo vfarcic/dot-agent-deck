@@ -17,7 +17,7 @@ These commands work only in a pane the deck started; anywhere else `delegate`, `
 
 | Command | Who runs it | What it does |
 |---|---|---|
-| `dot-agent-deck delegate --to <role> [--to <role> …] (--task <text> \| --task-file <path>) [--supersede]` | orchestrator | Sends a task to one or more workers. `--task-file` (at most 1 MiB; `-` reads stdin) is safest for text with quotes, `$` or newlines. `--supersede` sends even to a worker that still owes a `work-done`. |
+| `dot-agent-deck delegate --to <role> [--to <role> …] (--task <text> \| --task-file <path>) [--supersede \| --addendum]` | orchestrator | Sends a task to one or more workers. `--task-file` (at most 1 MiB; `-` reads stdin) is safest for text with quotes, `$` or newlines. `--supersede` sends even to a worker that still owes a `work-done`, replacing its task. `--addendum` adds to the task the worker is doing instead ([Adding to a task in progress](#adding-to-a-task-in-progress)). |
 | `dot-agent-deck work-done [--task-id <id>] (--task <text> \| --task-file <path>) [--done]` | worker, or orchestrator with `--done` | Reports the task `--task-id` names. Without `--task-id` or `--done`, the report is a note that completes no task. The orchestrator's `--done` marks the whole orchestration complete, which in a dispatched unit reports to the dispatcher ([Dispatcher Mode](dispatcher-mode.md)). |
 | `dot-agent-deck ack <message-id>` | worker or agent integration | Confirms a message. The integration normally does this itself; acknowledge one yourself only after taking it with `inbox fetch`. |
 | `dot-agent-deck inbox list [--all] [--json]` | agent | Lists its messages and their states; `--all` shows an orchestrator its whole orchestration. |
@@ -50,6 +50,7 @@ A worker that has been given a task is busy until it sends `work-done` for it, a
 When the earlier task is not coming back:
 
 - **`delegate --supersede`** ends the earlier task and queues the new one. A `clear = true` worker is restarted, losing its earlier work.
+- **`delegate --addendum`** is for the opposite case, when the earlier task is still wanted and only needs more: [Adding to a task in progress](#adding-to-a-task-in-progress).
 - **`pane restart <role>`** replaces the worker's agent and drops its task and pending [idle-worker reports](idle-workers-and-notifications.md).
 - **Wait.** Seven days after a task was sent, the deck stops counting it.
 
@@ -57,12 +58,24 @@ A report completes only the task it names, so a late report for a replaced task 
 
 ### Adding to a task in progress
 
-To give a worker a correction or a missing detail for the task it is doing:
+To give a worker a correction, an answer to its question or a missing detail for the task it is doing, the orchestrator sends an addendum:
 
-- **`clear = false`:** `delegate --supersede` reaches the running agent, which keeps its conversation and work. Say in the task that it adds to the current one; the worker owes one `work-done` for both.
-- **`clear = true`:** every delegate restarts the agent, `--supersede` included, so the worker loses its conversation. Wait for the `work-done` and delegate a follow-up that restates what the worker needs, or supersede with the whole task restated.
+```bash
+dot-agent-deck delegate --to coder --addendum --task-file '.dot-agent-deck/addendum.md'
+```
 
-The deck tells the orchestrator which workers start fresh for every task. If a role's work usually continues from one task to the next, such as a coder fixing review findings on its own change, set `clear = false` on it.
+The addendum reaches the agent that is working on the task, which keeps its conversation and its work, whatever the role's `clear` says. The worker reads it as a message from the orchestrator that names the task it adds to, and still sends one `work-done`, for the task and the addendum together. `delegate --addendum` prints `Addendum <id> sent to role <role> (pane <pane>), adding to task <task-id>.` for each worker it reached, and exits non-zero when it reached none.
+
+It is refused, and nothing is sent, when:
+
+- the worker owes no `work-done` for a task this orchestrator gave it: delegate the addition as a task of its own;
+- the agent that took the task has exited or been replaced: delegate the task again with the addition included;
+- the worker is already sending its report: delegate the addition as a new task once the report arrives;
+- the deck is older than `delegate --addendum`: the message says the daemon cannot take addenda. Wait for the `work-done` and delegate a follow-up.
+
+An addendum sent right after a `delegate` waits for that task to reach the worker, so it always arrives after the task. Both clients list it in the worker's messages like any other message, and the orchestrator is told if it does not reach the worker, or if the worker reports the task before taking it. Every agent the deck runs as a worker receives an addendum the way it receives a task; with OpenCode and Devin workers, the one report naming the task's id is not yet verified, as for any task. `--addendum` and `--supersede` cannot be combined: `--supersede` abandons the earlier task and replaces it, which restarts a `clear = true` worker.
+
+A follow-up after the `work-done` is a new task, not an addendum, and a `clear = true` worker starts it with a fresh agent. The deck tells the orchestrator which workers start fresh for every task, so it restates what such a worker needs. If a role's work usually continues from one task to the next, such as a coder fixing review findings on its own change, set `clear = false` on it.
 
 ### What `clear` does to delivery
 

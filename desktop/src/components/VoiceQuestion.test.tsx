@@ -701,7 +701,7 @@ describe("answering an agent's question by voice", () => {
 
   /**
    * Scenario (question/desktop/010, audit A7): the agent's pane is showing its
-   * Diff tab, so the prompt is not on screen. "Yes" is not offered to the
+   * Card tab, so the prompt is not on screen. "Yes" is not offered to the
    * question at all and goes on as an ordinary command. With the terminal
    * showing, "yes" starts the countdown; switching to another tab before it
    * ends calls it off and nothing is sent.

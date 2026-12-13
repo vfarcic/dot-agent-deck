@@ -124,6 +124,19 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // resolves no project, names no FORBIDDEN_SYMBOL or project-state literal,
     // and contains no `std::env::current_dir` — all zero for it.
     "agent_cards",
+    // PRD #1886 part B, argued rather than added quietly, on `agent_cards`'
+    // terms above. The desktop names the WIRE type `AgentPermissionState` (the
+    // deck's one-time "Let agents stop the deck?" question and its stored
+    // answer), which it passes to the webview as the daemon sent it, and the
+    // question's words (`TITLE`, `KEEP_LABEL`, `ALLOW_LABEL`) its test pins
+    // the webview's copy to, so both clients say the same thing (CLAUDE.md
+    // rule 22). The module also holds the daemon's answer store, which reads
+    // and writes `answers.json` under the DAEMON's state root (never a
+    // project's) and which the desktop does not call. Checked against this
+    // rule's lines: it resolves no project, names no FORBIDDEN_SYMBOL or
+    // project-state literal, and contains no `std::env::current_dir` — all
+    // zero for it.
+    "agent_permissions",
     "agent_pty",
     "agent_registry",
     // PRD #211, argued rather than added quietly, on the star reminder's

@@ -93,7 +93,8 @@ Rules:
 /// into independent units", "keep the number of units reasonable (2-6)", "NEVER
 /// do the work yourself") — that was cut: the deck does not own the user's
 /// workflow, and the last line actively forbade the pane from doing anything else
-/// the user asked. See the Design record in `prds/220-…md`.
+/// the user asked. See the Design record in
+/// `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/220-dispatcher-mode-worktree-dispatch.md`.
 ///
 /// The deck's command word is [`crate::platform::paths::binary_name`] (issue
 /// #1385); see the module doc.

@@ -1,4 +1,4 @@
-//! Unix filesystem security: `umask`/0o700/0o600 mode bits + socket
+//! Unix filesystem security: 0o700/0o600 mode bits + socket
 //! owner/mode/type verification. Behavior-preserving lift of the permission
 //! sites in `daemon.rs`, `daemon_attach.rs`, `remote.rs`, and `schedule_cli.rs`.
 
@@ -12,6 +12,372 @@ use std::sync::Mutex;
 /// still race with the swap-and-restore here — so don't treat this as a
 /// process-global umask guard.
 static UMASK_LOCK: Mutex<()> = Mutex::new(());
+
+/// Bind a listening socket at `endpoint` so that no other user can reach it
+/// before it is `0o600`, on the ordinary path **without changing the process
+/// umask** (issue #2734; the fallback below is the exception).
+///
+/// **Why not the umask any more.** The old shape, still below as
+/// [`with_socket_umask`], set the **process** umask to `0o177` around the bind.
+/// The daemon is multi-threaded, so a directory another thread created in that
+/// moment with an explicit `0o700` came out `0o600`, with no search bit, and
+/// the next open inside it failed with `EACCES`: the trust store's
+/// `project-trust` was measured doing exactly that (issue #2734).
+///
+/// **Linux** honours an `fchmod` on the socket descriptor before `bind(2)`: the
+/// kernel creates the inode with that mode less the umask. So the socket is
+/// created, given `0o600`, and bound directly at `endpoint` — the same address,
+/// the same errors (`EADDRINUSE` for a path in use, `InvalidInput` for one too
+/// long), and an inode that never exists at a wider mode.
+///
+/// **macOS** answers that `fchmod` with `EINVAL` and has no per-thread umask,
+/// so it binds inside a fresh staging directory next to `endpoint`, created at
+/// `0o700`: while the socket sits there at the ambient umask's mode no other
+/// user can traverse to it. The inode is then made `0o600` and hard-linked to
+/// `endpoint`, and the staging name and directory are removed. A socket is
+/// found by its inode, so the listener answers on `endpoint` from the moment
+/// the link exists, and the link exists only once the mode is already `0o600`.
+/// `link(2)` refuses an existing `endpoint` with `EEXIST`, which is returned as
+/// `EADDRINUSE`. The listener's own address stays the staging path, which no
+/// longer exists; nothing in the deck reads a Unix listener's address.
+///
+/// **The fallback, and what it keeps.** When neither route can be taken for a
+/// reason other than `endpoint` being in use — on Linux, the `fchmod` is
+/// refused; elsewhere, `endpoint` itself is too long for a socket address, the
+/// staging path is too long while `endpoint` is not (it adds a few bytes for an
+/// endpoint whose file name is under nine characters), `endpoint`'s directory
+/// lets another user rename entries in it (writable by group or other without
+/// the sticky bit), or the filesystem refuses a hard link — this binds at
+/// `endpoint` the old way, through [`with_socket_umask`], so such an endpoint
+/// binds exactly as it did before and keeps the old window. A process killed
+/// between the staging `mkdir` and its removal leaves an empty-or-socket `.s…`
+/// directory beside `endpoint`; nothing reads it, and it holds no secret.
+pub fn bind_owner_only(endpoint: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    bind_owner_only_observed(endpoint, &|_, _| {})
+}
+
+/// Which way [`bind_owner_only`] bound a socket; told to the test hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindRoute {
+    /// Linux: `fchmod` on the descriptor, then `bind(2)` at the endpoint.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Fchmod,
+    /// Bound in a staging directory and linked to the endpoint.
+    Staged,
+    /// The old process-wide umask flip around a bind at the endpoint.
+    Fallback,
+}
+
+/// [`bind_owner_only`], calling `inside` with the path bound and the route the
+/// moment the socket is bound — still inside whatever window that route has,
+/// before any later mode change or link. Production passes a no-op; the tests
+/// use it to hold the window open and to see which route ran.
+pub(crate) fn bind_owner_only_observed(
+    endpoint: &Path,
+    inside: &dyn Fn(&Path, BindRoute),
+) -> std::io::Result<std::os::unix::net::UnixListener> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(bound) = bind_with_fchmod(endpoint, inside) {
+            return bound;
+        }
+        bind_fallback(endpoint, inside)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        bind_staged_or_fallback(endpoint, inside)
+    }
+}
+
+/// The route every Unix target but Linux takes: staging, else the fallback.
+/// Compiled everywhere so Linux CI runs its tests too.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) fn bind_staged_or_fallback(
+    endpoint: &Path,
+    inside: &dyn Fn(&Path, BindRoute),
+) -> std::io::Result<std::os::unix::net::UnixListener> {
+    let bind = |path: &Path| {
+        let listener = bind_std(path)?;
+        inside(path, BindRoute::Staged);
+        Ok(listener)
+    };
+    match bind_via_staging(endpoint, &bind) {
+        Staged::Bound(bound) => Ok(bound),
+        Staged::InUse(error) => Err(error),
+        Staged::Unavailable => bind_fallback(endpoint, inside),
+    }
+}
+
+/// `std`'s bind, then `listen` again with a backlog of `-1`, which lets the
+/// kernel apply its configured limit, as mio does for the tokio listener this
+/// replaces; a second `listen` on a listening socket only updates the backlog.
+fn bind_std(path: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::fd::AsRawFd;
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    // SAFETY: `listener` owns the listening socket; `listen` takes no pointers.
+    if unsafe { libc::listen(listener.as_raw_fd(), -1) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(listener)
+}
+
+/// The old bind: at `endpoint`, under the process-wide `0o177` flip.
+fn bind_fallback(
+    endpoint: &Path,
+    inside: &dyn Fn(&Path, BindRoute),
+) -> std::io::Result<std::os::unix::net::UnixListener> {
+    with_socket_umask(|| {
+        let listener = bind_std(endpoint)?;
+        inside(endpoint, BindRoute::Fallback);
+        Ok(listener)
+    })
+}
+
+/// Linux: create the socket, `fchmod` it `0o600`, bind it at `endpoint` and
+/// listen. `None` means the `fchmod` was refused, so the caller takes the
+/// fallback; every other failure is the answer a direct bind would give.
+#[cfg(target_os = "linux")]
+fn bind_with_fchmod(
+    endpoint: &Path,
+    inside: &dyn Fn(&Path, BindRoute),
+) -> Option<std::io::Result<std::os::unix::net::UnixListener>> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let (addr, len) = match crate::platform::ipc::sockaddr_un(endpoint) {
+        Ok(addr) => addr,
+        Err(error) => return Some(Err(error)),
+    };
+    // SAFETY: `socket(2)` takes no pointers; the result is checked below and,
+    // when valid, owned by `fd` from here on, which closes it exactly once.
+    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if raw < 0 {
+        return Some(Err(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `raw` is a fresh, valid descriptor nothing else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: `fd` is the open socket; `fchmod` takes no pointers.
+    if unsafe { libc::fchmod(fd.as_raw_fd(), 0o600) } != 0 {
+        return None;
+    }
+    // SAFETY: `addr` is a valid `sockaddr_un` that outlives the call, and
+    // `len` is the size `sockaddr_un` computed for it.
+    let bound = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            std::ptr::addr_of!(addr).cast::<libc::sockaddr>(),
+            len,
+        )
+    };
+    if bound != 0 {
+        return Some(Err(std::io::Error::last_os_error()));
+    }
+    inside(endpoint, BindRoute::Fchmod);
+    // The kernel created the inode at `0o600` less the umask, which can only be
+    // narrower. Restate `0o600` before `listen`, so a umask that strips the
+    // owner's own bits never leaves a listening socket its owner cannot reach.
+    // Nothing can connect before `listen`, so no client sees the narrower mode.
+    if let Err(error) = set_endpoint_mode_owner_only(endpoint) {
+        return Some(Err(error));
+    }
+    // `-1` lets the kernel apply its configured `somaxconn`, as mio does for
+    // the tokio listener this replaces. On a failure the socket file is left
+    // in place, unlinked by no path that might since name something else; the
+    // caller's stale-endpoint handling removes it on the next start.
+    // SAFETY: `fd` is the bound socket; `listen` takes no pointers.
+    if unsafe { libc::listen(fd.as_raw_fd(), -1) } != 0 {
+        return Some(Err(std::io::Error::last_os_error()));
+    }
+    Some(Ok(std::os::unix::net::UnixListener::from(fd)))
+}
+
+/// What [`bind_via_staging`] came back with.
+enum Staged<T> {
+    /// Bound, `0o600`, and linked at the endpoint.
+    Bound(T),
+    /// The endpoint already exists: the `EADDRINUSE` a direct bind would give.
+    InUse(std::io::Error),
+    /// The staging route could not be taken; bind the old way.
+    Unavailable,
+}
+
+/// The staging half of [`bind_owner_only`]. Every step that fails for a reason
+/// other than the endpoint existing answers [`Staged::Unavailable`], so the
+/// fallback produces the error a direct bind would, at the endpoint the caller
+/// named, rather than one about a staging path the caller never saw.
+fn bind_via_staging<T>(endpoint: &Path, bind: &impl Fn(&Path) -> std::io::Result<T>) -> Staged<T> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    // `link(2)` does not apply the socket-address limit `bind(2)` does, so an
+    // endpoint too long to connect to would otherwise be published through a
+    // staging path short enough to bind. Leave it to the fallback, whose
+    // direct bind at `endpoint` refuses it exactly as before.
+    if endpoint.as_os_str().len() > max_socket_path_len() {
+        return Staged::Unavailable;
+    }
+    let parent = match endpoint.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(_) => Path::new("."),
+        None => return Staged::Unavailable,
+    };
+    // Everything below names the staging directory and its socket by path
+    // again after creating them. That is sound only when no other user can
+    // rename entries in `parent`: one who could would swap a symlink in and
+    // redirect the `chmod`s onto files this user owns. A parent writable by
+    // group or other is safe only with the sticky bit, which limits renaming
+    // an entry to its owner (as in `/tmp`); without it, take the fallback.
+    match std::fs::metadata(parent) {
+        Ok(meta) if meta.is_dir() && parent_keeps_entries_ours(meta.permissions().mode()) => {}
+        _ => return Staged::Unavailable,
+    }
+    let Some(dir) = (0..8).find_map(|attempt| {
+        let dir = parent.join(staging_name(attempt));
+        // `mkdir(2)` does not follow a symlink at its final component, and a
+        // name that already exists, planted or not, is skipped, so the
+        // directory used is always one this call created.
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .ok()
+            .map(|()| dir)
+    }) else {
+        return Staged::Unavailable;
+    };
+    let staging = Staging {
+        socket: dir.join("s"),
+        dir,
+    };
+    // Both mode changes below go through a descriptor on the staging directory,
+    // never through its path: the parent check above says nothing about the
+    // components above `parent`, and a path re-resolved through one another
+    // user can replace could point a `chmod` at any file this user owns. The
+    // descriptor is opened without following a link and must be a directory
+    // this user owns with no group or other bits, so the most a redirected
+    // open can reach is another private directory of ours, which gains
+    // nothing but its owner's own bits.
+    let Some(dir_fd) = open_private_dir(&staging.dir) else {
+        return Staged::Unavailable;
+    };
+    // `mkdir` applied the ambient umask, which can only have narrowed `0o700`;
+    // restate it so the owner can search the directory whatever the umask held.
+    if dir_fd
+        .set_permissions(std::fs::Permissions::from_mode(0o700))
+        .is_err()
+    {
+        return Staged::Unavailable;
+    }
+    let Ok(bound) = bind(&staging.socket) else {
+        return Staged::Unavailable;
+    };
+    if chmod_socket_in(&dir_fd, 0o600).is_err() {
+        return Staged::Unavailable;
+    }
+    match std::fs::hard_link(&staging.socket, endpoint) {
+        Ok(()) => Staged::Bound(bound),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Staged::InUse(std::io::Error::from_raw_os_error(libc::EADDRINUSE))
+        }
+        Err(_) => Staged::Unavailable,
+    }
+}
+
+/// Open `dir` as a directory without following a symlink at it, and keep it
+/// only if this user owns it and it grants group and other nothing.
+fn open_private_dir(dir: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    // SAFETY: `geteuid(2)` takes nothing and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    (meta.is_dir() && meta.uid() == euid && meta.mode() & 0o077 == 0).then_some(file)
+}
+
+/// Set the mode of the socket named `s` in the directory `dir_fd` holds,
+/// resolving that one name relative to the descriptor. It is refused unless
+/// that entry, not followed, is a socket this user owns.
+fn chmod_socket_in(dir_fd: &std::fs::File, mode: libc::mode_t) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let name = c"s";
+    // SAFETY: `stat` is plain old data, so all-zero is a valid value for
+    // `fstatat` to overwrite; `name` is a NUL-terminated literal and `dir_fd`
+    // stays open for both calls.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            dir_fd.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: as above for `geteuid`.
+    let euid = unsafe { libc::geteuid() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFSOCK || stat.st_uid != euid {
+        return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+    }
+    // SAFETY: as above. The directory is this user's own with no group or
+    // other bits ([`open_private_dir`]), so nobody else can have swapped the
+    // socket checked above for anything else.
+    if unsafe { libc::fchmodat(dir_fd.as_raw_fd(), name.as_ptr(), mode, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether a directory of `mode` stops other users renaming the entries this
+/// user creates in it: it is writable by its owner alone, or it is sticky.
+fn parent_keeps_entries_ours(mode: u32) -> bool {
+    mode & 0o022 == 0 || mode & 0o1000 != 0
+}
+
+/// The longest path a filesystem socket can be bound or connected at:
+/// `sun_path` less its terminating NUL (107 on Linux, 103 on macOS).
+fn max_socket_path_len() -> usize {
+    // SAFETY: all-zero is a valid `sockaddr_un`; only its field size is read.
+    let addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_path.len() - 1
+}
+
+/// A staging directory name unlikely to be taken: short, because it lengthens
+/// a socket path that has to fit in `sun_path`, and varied by process, time
+/// and attempt so two binders in one parent do not share one.
+fn staging_name(attempt: u32) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos())
+        .unwrap_or(0);
+    let mix = nanos
+        ^ std::process::id().rotate_left(16)
+        ^ COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9E37_79B9)
+        ^ attempt;
+    format!(".s{:06x}", mix & 0xFF_FFFF)
+}
+
+/// The staging directory and the socket's name in it, removed on every path
+/// out of [`bind_via_staging`]. The bound socket outlives its staging name:
+/// on success it is reachable through the endpoint's link, and on failure the
+/// caller drops it.
+struct Staging {
+    dir: std::path::PathBuf,
+    socket: std::path::PathBuf,
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
 
 /// Run `f` (typically a socket `bind(2)`) with the process umask temporarily
 /// set to `0o177`, restoring the previous mask afterward. The kernel creates
@@ -40,7 +406,11 @@ static UMASK_LOCK: Mutex<()> = Mutex::new(());
 /// sees `0o177`. (A panic poisons that mutex; the `into_inner` above is what
 /// keeps a poisoned lock from turning one panicking caller into every later
 /// caller's panic.)
-pub fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
+///
+/// **Only [`bind_owner_only`]'s fallback calls this now** (issue #2734): the
+/// flip is process-wide, so every directory another thread creates while it is
+/// up loses its owner search bit. Do not add a caller.
+pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
     /// Restores the mask this swapped out, on the ordinary path and on an
     /// unwind alike.
     struct Restore(libc::mode_t);
@@ -1141,6 +1511,11 @@ mod tests {
     /// owner search bit — the flip is the binding thread's alone, so a sibling
     /// test under plain `cargo test` cannot be handed a `0o600` temp root it
     /// then gets `EACCES` writing into.
+    ///
+    /// Linux only, and only in test builds: the confinement is test-only, so a
+    /// production daemon never had it — which is why [`bind_owner_only`] no
+    /// longer flips the umask at all, and
+    /// [`a_socket_bind_does_not_reach_another_threads_directories`] covers that.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_socket_umask_flip_does_not_reach_another_threads_directories() {
@@ -1166,6 +1541,312 @@ mod tests {
             "a directory made on another thread during the flip came out {mode:o}; \
              at 0o600 nothing can be created inside it"
         );
+    }
+
+    /// One call of the bind hook: the path bound, the route, and that path's
+    /// mode at that moment.
+    type Bound = (std::path::PathBuf, BindRoute, u32);
+
+    /// A bind entry point under test: [`bind_owner_only_observed`] or
+    /// [`bind_staged_or_fallback`].
+    type Binder =
+        fn(&Path, &dyn Fn(&Path, BindRoute)) -> std::io::Result<std::os::unix::net::UnixListener>;
+
+    /// Bind `endpoint` through `binder`, recording every hook call.
+    fn bind_recording(
+        binder: Binder,
+        endpoint: &Path,
+    ) -> (
+        std::io::Result<std::os::unix::net::UnixListener>,
+        Vec<Bound>,
+    ) {
+        let called = std::sync::Mutex::new(Vec::new());
+        let bound = binder(endpoint, &|path, route| {
+            called
+                .lock()
+                .unwrap()
+                .push((path.to_path_buf(), route, mode_of(path)));
+        });
+        (bound, called.into_inner().unwrap())
+    }
+
+    /// Hold the bind open inside `binder`, on one thread, while another
+    /// creates a `0o700` directory, as the daemon's trust store creates
+    /// `project-trust`. Returns the sandbox (holding `project-trust`), the
+    /// endpoint, its listener, and every hook call.
+    fn bind_while_another_thread_makes_a_dir(
+        binder: Binder,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::os::unix::net::UnixListener,
+        Vec<Bound>,
+    ) {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = sandbox();
+        let endpoint = root.path().join("daemon.sock");
+        let made = root.path().join("project-trust");
+        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let binder_thread = {
+            let endpoint = endpoint.clone();
+            std::thread::spawn(move || {
+                let called = std::sync::Mutex::new(Vec::new());
+                let bound = binder(&endpoint, &|path, route| {
+                    let mut called = called.lock().unwrap();
+                    called.push((path.to_path_buf(), route, mode_of(path)));
+                    if called.len() == 1 {
+                        inside_tx.send(()).unwrap();
+                        done_rx.recv().unwrap();
+                    }
+                });
+                bound.map(|listener| (listener, called.into_inner().unwrap()))
+            })
+        };
+        inside_rx.recv().expect("the binder is inside its bind");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&made)
+            .expect("create the directory");
+        done_tx.send(()).unwrap();
+        let (listener, called) = binder_thread.join().expect("binder").expect("bind");
+        (root, endpoint, listener, called)
+    }
+
+    /// What every route owes once bound: the directory made during the bind
+    /// keeps its search bit, the endpoint is `0o600` and answers, and nothing
+    /// but the endpoint and that directory is left in the sandbox.
+    fn assert_bound_without_side_effects(
+        root: &tempfile::TempDir,
+        endpoint: &Path,
+        listener: &std::os::unix::net::UnixListener,
+    ) {
+        let made = root.path().join("project-trust");
+        assert_eq!(
+            mode_of(&made),
+            0o700,
+            "a directory made on another thread during the bind came out {:o}; \
+             at 0o600 nothing can be opened inside it",
+            mode_of(&made)
+        );
+        std::fs::write(made.join("approvals.lock"), b"").expect("write inside it");
+
+        assert_eq!(mode_of(endpoint), 0o600, "the endpoint is owner-only");
+        let _client =
+            std::os::unix::net::UnixStream::connect(endpoint).expect("connect at the endpoint");
+        listener
+            .accept()
+            .expect("the listener answers on the endpoint");
+
+        let mut left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["daemon.sock", "project-trust"], "no staging left");
+    }
+
+    /// Issue #2734, at the production seam.
+    ///
+    /// Scenario: Bind a real socket through `bind_owner_only` and, while the
+    /// bind is in progress, create a `0o700` directory on another thread the
+    /// way the daemon's trust store creates `project-trust`. The directory must
+    /// keep its search bit, the socket must answer on the endpoint at exactly
+    /// `0o600`, and no staging directory may be left beside it.
+    #[test]
+    fn a_socket_bind_does_not_reach_another_threads_directories() {
+        let (root, endpoint, listener, called) =
+            bind_while_another_thread_makes_a_dir(bind_owner_only_observed);
+
+        // The route, not only the directory's mode: under Linux's test-only
+        // per-thread umask the old flip would leave the directory intact too.
+        assert_eq!(called.len(), 1, "bound once: {called:?}");
+        let (path, route, mode_at_bind) = &called[0];
+        if cfg!(target_os = "linux") {
+            assert_eq!(*route, BindRoute::Fchmod);
+            assert_eq!(path, &endpoint, "bound at the endpoint itself");
+            assert_eq!(
+                *mode_at_bind, 0o600,
+                "the kernel honoured the fchmod: the inode was born owner-only"
+            );
+        } else {
+            assert_eq!(*route, BindRoute::Staged);
+            assert_eq!(path.parent().unwrap().parent(), Some(root.path()));
+        }
+        assert_bound_without_side_effects(&root, &endpoint, &listener);
+    }
+
+    /// The staging route, on every Unix target (production takes it off
+    /// Linux): bound in a staging directory, linked, nothing left behind, and
+    /// another thread's directory untouched.
+    #[test]
+    fn the_staging_route_does_not_reach_another_threads_directories() {
+        let (root, endpoint, listener, called) =
+            bind_while_another_thread_makes_a_dir(bind_staged_or_fallback);
+
+        assert_eq!(called.len(), 1, "bound once: {called:?}");
+        let (path, route, _) = &called[0];
+        assert_eq!(*route, BindRoute::Staged);
+        assert_ne!(path, &endpoint, "bound at a staging path");
+        assert_eq!(path.parent().unwrap().parent(), Some(root.path()));
+        assert_bound_without_side_effects(&root, &endpoint, &listener);
+    }
+
+    /// A path already at the endpoint is refused with the `EADDRINUSE` a
+    /// direct `bind(2)` gives, and left as it was, by both routes.
+    #[test]
+    fn bind_owner_only_refuses_an_existing_endpoint_as_in_use() {
+        for binder in [bind_owner_only_observed as Binder, bind_staged_or_fallback] {
+            let root = sandbox();
+            let endpoint = root.path().join("daemon.sock");
+            std::fs::write(&endpoint, b"someone else's").unwrap();
+
+            let (bound, _) = bind_recording(binder, &endpoint);
+            let refused = bound.expect_err("an existing endpoint is in use");
+
+            assert_eq!(refused.raw_os_error(), Some(libc::EADDRINUSE), "{refused}");
+            assert_eq!(std::fs::read(&endpoint).unwrap(), b"someone else's");
+            assert_eq!(
+                std::fs::read_dir(root.path()).unwrap().count(),
+                1,
+                "no staging left"
+            );
+        }
+    }
+
+    /// An endpoint whose staging path would not fit in a socket address,
+    /// while the endpoint itself does, still binds owner-only, through the
+    /// fallback.
+    #[test]
+    fn bind_owner_only_falls_back_when_the_staging_path_is_too_long() {
+        // `limit` is `sun_path`'s size: a path must be shorter, for its NUL.
+        let limit = max_socket_path_len() + 1;
+        let root = sandbox();
+        let mut parent = root.path().to_path_buf();
+        // The endpoint is `<parent>/a`, two bytes past the parent; staging is
+        // `<parent>/.sXXXXXX/s`, ten. Pad the parent so only the endpoint fits.
+        let target = limit - 1 - 2;
+        let base = parent.as_os_str().len();
+        assert!(
+            base + 2 < target,
+            "the sandbox path is too long for this test"
+        );
+        parent.push("p".repeat(target - base - 1));
+        std::fs::create_dir(&parent).unwrap();
+        let endpoint = parent.join("a");
+        assert!(endpoint.as_os_str().len() < limit);
+
+        let (bound, called) = bind_recording(bind_staged_or_fallback, &endpoint);
+        let listener = bound.expect("the fallback binds");
+
+        assert_eq!(called.len(), 1, "{called:?}");
+        assert_eq!(called[0].1, BindRoute::Fallback);
+        assert_eq!(mode_of(&endpoint), 0o600);
+        let _client = std::os::unix::net::UnixStream::connect(&endpoint).expect("connect");
+        listener.accept().expect("accept");
+        assert_eq!(
+            std::fs::read_dir(&parent).unwrap().count(),
+            1,
+            "no staging left"
+        );
+    }
+
+    /// The descriptor helpers behind the staging route's mode changes refuse
+    /// what a redirected path could hand them: a symlink, a directory others
+    /// may read, and a staging entry that is not a socket.
+    #[test]
+    fn the_staging_mode_changes_refuse_what_a_redirect_could_hand_them() {
+        let root = sandbox();
+        let private = root.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        chmod(&private, 0o700);
+        assert!(open_private_dir(&private).is_some());
+
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&private, &link).unwrap();
+        assert!(
+            open_private_dir(&link).is_none(),
+            "a symlink is not followed"
+        );
+
+        let readable = root.path().join("readable");
+        std::fs::create_dir(&readable).unwrap();
+        chmod(&readable, 0o750);
+        assert!(
+            open_private_dir(&readable).is_none(),
+            "group bits refuse it"
+        );
+
+        let fd = open_private_dir(&private).unwrap();
+        std::fs::write(private.join("s"), b"not a socket").unwrap();
+        chmod(&private.join("s"), 0o644);
+        assert!(
+            chmod_socket_in(&fd, 0o600).is_err(),
+            "a file is not a socket"
+        );
+        assert_eq!(mode_of(&private.join("s")), 0o644, "and is left alone");
+
+        std::fs::remove_file(private.join("s")).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(private.join("s")).unwrap();
+        chmod_socket_in(&fd, 0o600).expect("a socket of ours");
+        assert_eq!(mode_of(&private.join("s")), 0o600);
+    }
+
+    /// An endpoint too long to connect to is refused as a direct bind refuses
+    /// it, by both routes, and never published through a staging path short
+    /// enough to bind.
+    #[test]
+    fn bind_owner_only_refuses_an_endpoint_too_long_to_connect_to() {
+        for binder in [bind_owner_only_observed as Binder, bind_staged_or_fallback] {
+            let root = sandbox();
+            let base = root.path().as_os_str().len();
+            let name = "n".repeat(max_socket_path_len() + 1 - base);
+            let endpoint = root.path().join(name);
+            assert!(endpoint.as_os_str().len() > max_socket_path_len());
+
+            let (bound, called) = bind_recording(binder, &endpoint);
+
+            assert!(
+                bound.is_err(),
+                "an endpoint nobody can connect to is refused"
+            );
+            assert!(called.is_empty(), "nothing was bound: {called:?}");
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        }
+    }
+
+    /// A directory other users may write without the sticky bit lets them
+    /// rename the staging entry, so the staging route is not taken there; a
+    /// sticky one, like `/tmp`, keeps it.
+    #[test]
+    fn bind_owner_only_stages_only_where_other_users_cannot_rename_entries() {
+        assert!(parent_keeps_entries_ours(0o700));
+        assert!(parent_keeps_entries_ours(0o755));
+        assert!(parent_keeps_entries_ours(0o1777));
+        assert!(!parent_keeps_entries_ours(0o775));
+        assert!(!parent_keeps_entries_ours(0o777));
+
+        let root = sandbox();
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        chmod(&shared, 0o777);
+        let endpoint = shared.join("daemon.sock");
+        let (bound, called) = bind_recording(bind_staged_or_fallback, &endpoint);
+        let _listener = bound.expect("the fallback binds");
+        assert_eq!(called.len(), 1, "{called:?}");
+        assert_eq!(called[0].0, endpoint);
+        assert_eq!(called[0].1, BindRoute::Fallback, "no staging when shared");
+        assert_eq!(mode_of(&endpoint), 0o600);
+
+        let sticky = root.path().join("sticky");
+        std::fs::create_dir(&sticky).unwrap();
+        chmod(&sticky, 0o1777);
+        let endpoint = sticky.join("daemon.sock");
+        let (bound, called) = bind_recording(bind_staged_or_fallback, &endpoint);
+        let _listener = bound.expect("the staging route binds");
+        assert_eq!(called.len(), 1, "{called:?}");
+        assert_eq!(called[0].1, BindRoute::Staged, "staged when sticky");
+        assert_eq!(mode_of(&endpoint), 0o600);
     }
 
     #[test]

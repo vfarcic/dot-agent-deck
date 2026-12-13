@@ -243,7 +243,7 @@ Names are 1–64 lowercase letters, digits or hyphens, starting with a letter or
 
 ## Turn on experimental features
 
-Some new surfaces ship behind one switch, `experimental`, off by default. In the desktop app it adds the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md); in the TUI, an `experimental: on` label on the bottom row.
+Some new surfaces ship behind one switch, `experimental`, off by default. In the desktop app it adds the Dashboard's [Fleet view](fleet-view.md); in the TUI, an `experimental: on` label on the bottom row.
 
 For the TUI and the daemon, set it in the project's `.dot-agent-deck.toml`:
 

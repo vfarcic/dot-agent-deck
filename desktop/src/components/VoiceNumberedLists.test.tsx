@@ -43,8 +43,6 @@ function makeRuntime(voice: ReturnType<typeof microphone>, snapshot = createFixt
     terminalData: {}, clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     setZoom: vi.fn(async (level: number) => level),
     testEndpoint: vi.fn(async () => { throw new Error("not used"); }),
     secretStatus: vi.fn(async () => ({ stored: false })),
@@ -117,8 +115,7 @@ async function finishPossibleNoMatch() {
 /**
  * Issue #1668 — two runs of one orchestration definition (`mixed`), titled
  * prd-1401 and prd-1500, each with a Coder, a Reviewer and a Tester, in that
- * order: so every role is shared by two agents, and on the Daemons screen's
- * four-tile page the second run's Reviewer and Tester are on page 2.
+ * order: so every role is shared by two agents.
  */
 function twoRunsOfOneDefinition(): DeckSnapshot {
   const snapshot = createFixtureSnapshot("docs");
@@ -192,21 +189,6 @@ describe("numbered voice lists through the dashboard", () => {
     expect(host.open).toHaveBeenCalledTimes(1);
     expect(host.open).toHaveBeenCalledWith(owner?.pullRequest?.url, expect.anything());
     expect(screen.getByTestId("pr-browser")).toHaveAccessibleName(`Pull request #${owner?.pullRequest?.number} for ${owner?.displayName}`);
-  });
-
-  /** Scenario: on the Daemons screen, whose agent tiles are numbered too, “open the PR for agent 1” is not answered by number: it goes to the Commands backend, which says where a pull request opens. */
-  it("leaves a pull request by number on the Daemons screen to the Commands backend", async () => {
-    const voice = microphone();
-    const { runtime, resolveVoice } = makeRuntime(voice);
-    /* The Daemons screen is behind the experimental flag (issue #1198). */
-    runtime.desktopFeatures = fixtureDesktopFeatures("?experimental=1");
-    render(<DeckShell runtime={runtime} initialView={{ kind: "deck" }} />);
-    await act(async () => { fireEvent.click(screen.getByTestId("voice-trigger")); });
-    expect(document.querySelector(".agent-tile[data-voice-number='1']"), "the Daemons screen's first tile shows 1").not.toBeNull();
-    voice.deliver("open the PR for agent 1");
-    await poll();
-    await finishPossibleNoMatch();
-    expect(resolveVoice).toHaveBeenCalledTimes(1);
   });
 
   /** Scenario: the New agent dialog shows daemon 1, and “Select daemon 1” chooses that daemon locally. The selected daemon's directory browser opens without a Commands call. */
@@ -401,47 +383,6 @@ describe("numbered voice lists through the dashboard", () => {
     const choice = screen.getByRole("dialog", { name: "Which agent?" });
     expect(within(choice).getAllByRole("button").map((button) => button.textContent)).toEqual(expect.arrayContaining(["1. prd-1401 Coder", "2. prd-1500 Tester 1"]));
     expect(resolveVoice).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: the same two runs on the Daemons screen, whose tiles are numbered while voice is on. Saying “one” when the second run's Tester is named “Tester 1” offers a choice naming the first tile “prd-1401 Coder”, not the bare role every run shares. */
-  it("names an orchestration tile in a numbered choice by its run's title", async () => {
-    const voice = microphone();
-    const snapshot = twoRunsOfOneDefinition();
-    snapshot.agents[3] = { ...snapshot.agents[3], displayName: "Coder 1" };
-    const { runtime, resolveVoice } = makeRuntime(voice, snapshot);
-    runtime.desktopFeatures = fixtureDesktopFeatures("?experimental=1");
-    render(<DeckShell runtime={runtime} initialView={{ kind: "deck" }} />);
-    await act(async () => { fireEvent.click(screen.getByTestId("voice-trigger")); });
-    expect(screen.getByTestId("deck-tiles-page")).toHaveTextContent(/Page 1 of 2/i);
-    voice.deliver("one");
-    await poll();
-    const choice = screen.getByRole("dialog", { name: "Which agent?" });
-    expect(within(choice).getAllByRole("button").map((button) => button.textContent)).toEqual(expect.arrayContaining(["1. prd-1401 Coder", "2. prd-1500 Coder 1"]));
-    expect(resolveVoice).not.toHaveBeenCalled();
-  });
-
-  /** Scenario: the same two runs on the Daemons screen, paged four tiles at a time while voice is on. A command that resolves to the second run's Tester, on page 2, is refused with a sentence naming it “prd-1500 Tester”, the way the screen's heading and Reading name it. */
-  it("names an orchestration tile on another page by its run's title", async () => {
-    const voice = microphone();
-    const snapshot = twoRunsOfOneDefinition();
-    const { runtime, resolveVoice } = makeRuntime(voice, snapshot);
-    resolveVoice.mockImplementation(async (transcript: string): Promise<VoiceResultDto> => ({
-      backend: "stub", resolveMs: 21,
-      outcome: {
-        kind: "dispatch", transcript, action: "open_agent", invoke: "openAgent",
-        params: [{ name: "agent", kind: "agent_ref", spoken: "prd 1500 tester", value: "prd-1500-tester", label: "prd-1500 Tester" }],
-        sentence: "Opening prd-1500 Tester.",
-      },
-    }));
-    runtime.desktopFeatures = fixtureDesktopFeatures("?experimental=1");
-    render(<DeckShell runtime={runtime} initialView={{ kind: "deck" }} />);
-    await act(async () => { fireEvent.click(screen.getByTestId("voice-trigger")); });
-    expect(screen.getByTestId("deck-tiles-page")).toHaveTextContent(/Page 1 of 2/i);
-    voice.deliver("open the prd 1500 tester");
-    await poll();
-    await finishPossibleNoMatch();
-    expect(screen.getByTestId("voice-report")).toHaveTextContent("“prd-1500 Tester” is on page 2");
-    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
   });
 
   /** Scenario: while a spoken number is being captured, the first dashboard agent disappears and the visible numbers move. The old answer is refused with nothing opened or sent to Commands. */

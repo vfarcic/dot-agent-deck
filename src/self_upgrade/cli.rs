@@ -361,6 +361,20 @@ pub async fn run(
         .into_iter()
         .map(|copy| plan::plan(copy, &releases, options))
         .collect();
+    // Issue #2465: a release collector behind a current CLI is offered on its
+    // own. Finding it runs the collector's `--version`, off the runtime thread.
+    let plans = {
+        let host = host.clone();
+        let planned = plans.clone();
+        tokio::task::spawn_blocking(move || {
+            planned
+                .into_iter()
+                .map(|plan| super::collector::offer(&*host, plan))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or(plans)
+    };
 
     for (i, plan) in plans.iter().enumerate() {
         if i > 0 {

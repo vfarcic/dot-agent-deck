@@ -4,8 +4,8 @@ import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
 import type { AgentSession } from "../types";
 
 /**
- * Issue #2387: the header's deck-wide attention item, inline in the top bar
- * of the deck and the overview alike. It names the agents whose tile or row
+ * Issue #2387: the header's deck-wide attention item, inline in the
+ * overview's top bar. It names the agents whose tile or row
  * carries the `held` marker (`heldAgents`) — exactly those, on every daemon
  * the screen shows — and each name opens its agent through `openAgent`, the
  * registry entry "open the tester agent" already reaches by voice (CLAUDE.md
@@ -17,10 +17,9 @@ import type { AgentSession } from "../types";
  *
  * Without `context` (a host that cannot navigate) the names are plain text.
  */
-export function DeckAttention({ agents, from, context }: {
+export function DeckAttention({ agents, context }: {
   agents: readonly AgentSession[];
-  from: "deck" | "overview";
-  context?: Pick<VoiceActionContext, "navigate"> & Partial<Pick<VoiceActionContext, "selectAgent" | "revealAgent">>;
+  context?: Pick<VoiceActionContext, "navigate"> & Partial<Pick<VoiceActionContext, "revealAgent">>;
 }) {
   const held = heldAgents(agents);
   const text = deckAttentionNamesText(held.map((entry) => entry.name));
@@ -47,7 +46,7 @@ export function DeckAttention({ agents, from, context }: {
               className="deck-attention-name"
               title={`${entry.fullName}: ${entry.words}`}
               aria-label={`Open ${entry.fullName}`}
-              onClick={() => VOICE_ACTIONS.openAgent.run(context, { deckId: entry.agent.daemonId, agentId: entry.agent.id, from, incarnation: entry.agent.incarnation })}
+              onClick={() => VOICE_ACTIONS.openAgent.run(context, { deckId: entry.agent.daemonId, agentId: entry.agent.id, from: "overview", incarnation: entry.agent.incarnation })}
             >{entry.name}</button>
           ) : <span className="deck-attention-name" title={`${entry.fullName}: ${entry.words}`}>{entry.name}</span>}
         </Fragment>

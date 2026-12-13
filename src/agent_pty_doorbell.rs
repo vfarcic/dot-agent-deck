@@ -1892,6 +1892,24 @@ impl AgentPtyRegistry {
         })
     }
 
+    /// Issue #2385: whether `agent_id`'s latest clean frame shows a turn
+    /// still running ([`crate::doorbell_screen::turn_running`]). `false` with
+    /// no clean frame or no profile to read it with, where a ring is refused
+    /// for want of a ready composer anyway.
+    pub fn doorbell_turn_running_on_screen(&self, pane_id: &str, agent_id: &str) -> bool {
+        let Some(generation) = self.doorbell_generation(pane_id, agent_id) else {
+            return false;
+        };
+        let Ok(typing) = self.doorbell_typing(&generation, false) else {
+            return false;
+        };
+        let state = generation.bus.state.lock().unwrap();
+        state
+            .evidence
+            .clean_frame()
+            .is_some_and(|grid| crate::doorbell_screen::turn_running(typing.profile, &grid))
+    }
+
     /// Issue #2620: type `text` into `agent_id`'s input box in `pane_id` as
     /// one bracketed paste and press Enter once, the way a person would, so
     /// the agent receives an ordinary user turn.

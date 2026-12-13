@@ -13,7 +13,7 @@ A card holds two kinds of information, labelled apart:
 
 An agent that has reported nothing still has a card, with its checked status, the deck's own actions and "No report from this agent yet." (`dot-agent-deck card publish --clear` returns a card to that).
 
-A card is marked **Needs you** when its agent stopped, asks a question, says it is waiting, done or failed, or is blocked; hover the mark to see which. A waiting, done or failed mark goes once you open the agent (in either client) or it starts working again; the report stays. A stopped agent, an unanswered question and a block keep the mark while they last.
+A card is marked **Needs you** while its agent waits on you to act: it asks a question, says it is waiting or failed, or is blocked; hover the mark to see which. A waiting or failed mark goes once you open the agent (in either client) or it starts working again; the report stays. An unanswered question and a block keep the mark while they last. A **done** report does not raise the mark by itself, because the agent has finished rather than waiting on you; a question or a block on the same agent still does. A stopped agent is never marked or counted, even with a question still open, since it can no longer act on your answer; its card reads **stopped**.
 
 ## Switch between the table and the cards
 
@@ -132,7 +132,7 @@ With voice control on, you can say:
 | "select the coder's card", "clear the selection" | Selects or clears cards for a batch. |
 | "open card actions on build box" | Opens that daemon's **Card actions** editor. |
 
-With **All daemons** selected, add the daemon's name when an agent's name fits several, as in "show the coder's card on build box" ([Naming an agent](voice-commands.md#naming-an-agent)). These commands work in a pane opened from the Dashboard, not from the Daemons screen.
+With **All daemons** selected, add the daemon's name when an agent's name fits several, as in "show the coder's card on build box" ([Naming an agent](voice-commands.md#naming-an-agent)). These commands work in a pane opened from the Dashboard.
 
 Voice sends an action straight away only when its text comes from your catalog and it does not ask first. Agent-worded actions and answers open the review; closing, confirm-first actions and batches need your press. To reply in your own words, say "open the coder", then "tell it …" ([Typing into an agent](voice-typing.md)).
 

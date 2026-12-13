@@ -70,7 +70,7 @@ export function fleetMessageKey(deckId: string, pane: string, agentId: string, i
  * has (`decks`, when the membership is known). Answers `current` itself when
  * nothing changed.
  */
-export function reconcileFleetMessages(current: ReadonlyMap<string, FleetMessageEntry>, fleetViews: Readonly<Record<string, FleetViews>> | undefined, decks?: ReadonlySet<string>): ReadonlyMap<string, FleetMessageEntry> {
+function reconcileFleetMessages(current: ReadonlyMap<string, FleetMessageEntry>, fleetViews: Readonly<Record<string, FleetViews>> | undefined, decks?: ReadonlySet<string>): ReadonlyMap<string, FleetMessageEntry> {
   let next: Map<string, FleetMessageEntry> | undefined;
   for (const [key, entry] of current) {
     const [deckId, pane, agentId, incarnation] = key.split("\u0000");

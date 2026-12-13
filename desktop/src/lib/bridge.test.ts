@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopAgentDto, DesktopSnapshotDto, ObservedDeckDto, TerminalAttachResult } from "./bridge";
-import type { AgentTarget, DeckAction, DeckFleet, SendResult } from "../types";
+import type { AgentTarget, DeckAction, DeckFleet } from "../types";
 
 const invoke = vi.fn();
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
@@ -628,9 +628,9 @@ describe("TauriDeckBridge", () => {
     invoke.mockResolvedValue({ outcome: { kind: "no_match", sentence: "", transcript: "" } });
 
     const endpoints = { remote: [{ id: "newbox01", host: "new-box", port: 22 }], selection: "local" };
-    bridge.declareVoiceScreen("deck", undefined, undefined, undefined, endpoints);
+    bridge.declareVoiceScreen("overview", undefined, undefined, undefined, endpoints);
     await bridge.resolveVoice("switch deck to the new box");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "switch deck to the new box", screen: "deck", directories: null, newAgent: null, deckStep: null, endpoints, dictation: null, reading: null, dashboard: null });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "switch deck to the new box", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints, dictation: null, reading: null, dashboard: null });
   });
 
   /**
@@ -771,50 +771,16 @@ describe("TauriDeckBridge", () => {
     const { TauriDeckBridge } = await import("./bridge");
     const bridge = new TauriDeckBridge();
 
-    invoke.mockResolvedValueOnce({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
+    invoke.mockResolvedValueOnce({ showFleetView: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
     expect(invoke).toHaveBeenLastCalledWith("desktop_features");
 
-    invoke.mockResolvedValueOnce({ showDeck: "yes", showProjects: 1 });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
+    invoke.mockResolvedValueOnce({ showFleetView: 1 });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
     await bridge.dispose();
   });
 
-  it("asks the daemon for its projects and resolves a path verbatim", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-
-    invoke.mockResolvedValueOnce({ projects: [{ path: "/home/dev/code/deck", name: "deck" }], primary: "/home/dev/code/deck" });
-    const listed = await bridge.listProjects();
-    expect(invoke).toHaveBeenCalledWith("desktop_list_projects");
-    expect(listed.projects[0].path).toBe("/home/dev/code/deck");
-
-    invoke.mockResolvedValueOnce({ path: "/home/dev/code/deck", name: "deck", orchestrations: [], configRevision: "rev-1" });
-    const resolved = await bridge.resolveProject("/home/dev/current");
-    expect(invoke).toHaveBeenCalledWith("desktop_resolve_project", { path: "/home/dev/current" });
-    // The daemon's spelling replaces the one that was sent.
-    expect(resolved.path).toBe("/home/dev/code/deck");
-
-    invoke.mockRejectedValueOnce(new Error("unresolved: that path is not a project this daemon can offer"));
-    await expect(bridge.resolveProject("/nope")).rejects.toThrow("unresolved");
-    await bridge.dispose();
-  });
-
-  /**
-   * The fixture bridge owns no daemon, so it answers the way a daemon with
-   * nothing live does and refuses to resolve. Inventing a plausible project
-   * here would be the preview teaching the very lesson `desktop_project_cwd()`
-   * did: that a client may answer a question only the daemon can.
-   */
-  it("has the fixture bridge report no projects and resolve none", async () => {
-    const { createDeckBridge } = await import("./bridge");
-    const bridge = createDeckBridge("fixture");
-    expect(await bridge.listProjects()).toEqual({ projects: [] });
-    await expect(bridge.resolveProject("/anything")).rejects.toThrow("no daemon");
-    await bridge.dispose();
-  });
-
-  /// Scenario: Stop a daemon, then send Stop, Rename, orchestration close, inbox Retry/Cancel and a voice answer from a listed card through the live bridge. Agent-directed IPC retains the incarnation that the snapshot row carried.
+  /// Scenario: Stop a daemon, then send Stop, orchestration close and a voice answer from a listed card through the live bridge. Agent-directed IPC retains the incarnation that the snapshot row carried.
   it("sends stop_daemon and preserves the listed incarnation on card actions through the live bridge", async () => {
     const { TauriDeckBridge, mapDesktopSnapshot } = await import("./bridge");
     const bridge = new TauriDeckBridge();
@@ -827,18 +793,10 @@ describe("TauriDeckBridge", () => {
     expect(listed.incarnation).toBe("listed-process-a");
     for (const action of [
       { type: "stop_agent", deckId: listed.daemonId, agentId: listed.id, incarnation: listed.incarnation },
-      { type: "rename_agent", agentId: listed.id, displayName: "Renamed", incarnation: listed.incarnation },
       { type: "stop_orchestration", deckId: listed.daemonId, roles: [{ agentId: listed.id, name: listed.role, incarnation: listed.incarnation }] },
     ] satisfies DeckAction[]) {
       await bridge.runAction(action);
       expect(invoke).toHaveBeenLastCalledWith("desktop_run_action", { action });
-    }
-    for (const verb of ["retry", "cancel"] as const) {
-      await bridge.inboxAction({ deckId: listed.daemonId, agentId: listed.id, incarnation: listed.incarnation }, { paneId: "pane-1", messageId: "m-1", revision: 7 }, verb);
-      expect(invoke).toHaveBeenLastCalledWith("desktop_inbox_action", {
-        deckId: listed.daemonId, agentId: listed.id, incarnation: "listed-process-a",
-        paneId: "pane-1", messageId: "m-1", revision: 7, verb,
-      });
     }
     await bridge.sendVoiceAnswer({ deckId: listed.daemonId, agentId: listed.id, agent: listed.role, questionId: "q-1", incarnation: listed.incarnation }, [], false, "lease-test");
     expect(invoke).toHaveBeenLastCalledWith("desktop_voice_answer_question", {
@@ -1502,25 +1460,6 @@ describe("TauriDeckBridge", () => {
   });
 
   /**
-   * PRD #741 M8. The capability reason travels to the connection view, and its
-   * ABSENCE means available rather than unknown.
-   *
-   * The crate omits the field exactly when every verb the launch needs was
-   * advertised, so a screen that read absence as "better disable it" would
-   * withhold the launch against every healthy deck.
-   */
-  /** Scenario: Carries the project-capability reason through, and reads absence as available. */
-  it("carries the project-capability reason through, and reads absence as available", async () => {
-    const { mapDesktopSnapshot } = await import("./bridge");
-
-    const withheld = structuredClone(snapshot);
-    withheld.connection.projectActionsReason = "This daemon cannot offer projects or activate orchestrations from here. Agents already running on it stay visible and usable.";
-    expect(mapDesktopSnapshot(withheld).connection.projectActionsReason).toContain("activate orchestrations");
-
-    expect(mapDesktopSnapshot(structuredClone(snapshot)).connection.projectActionsReason).toBeUndefined();
-  });
-
-  /**
    * Issue #801. The new ordinary case: two builds from different commits that
    * name the SAME release. The crate connects with no error at all, so nothing
    * downstream may invent one — no override flag, and the healthy fallback
@@ -1787,27 +1726,6 @@ describe("TauriDeckBridge", () => {
     expect(bare?.turn).toBeUndefined();
   });
 
-  /**
-   * Issue #887. `scheduleRevision` is carried through so `projectsRevision` in
-   * `App.tsx` can key the project re-list on it; nothing renders it. An
-   * unreporting daemon leaves it absent rather than defaulting it to a number,
-   * because `0` is a real revision — the value every daemon starts at — and a
-   * client that invented it could not tell "no schedule has ever been
-   * registered" from "this daemon does not answer the question".
-   */
-  it("carries the daemon's schedule revision through, and leaves an unreported one absent", async () => {
-    const { mapDesktopSnapshot } = await import("./bridge");
-    const reported = structuredClone(snapshot);
-    reported.scheduleRevision = 4;
-    expect(mapDesktopSnapshot(reported).scheduleRevision).toBe(4);
-
-    const zero = structuredClone(snapshot);
-    zero.scheduleRevision = 0;
-    expect(mapDesktopSnapshot(zero).scheduleRevision).toBe(0);
-
-    expect(mapDesktopSnapshot(structuredClone(snapshot)).scheduleRevision).toBeUndefined();
-  });
-
   /// Scenario: A connected deck's reply lists an orchestration role whose agent exited; the mapped snapshot carries it for the
   /// overview to draw. A deck that is not connected, and a reply that lists none, carry none.
   it("carries the exited orchestration roles of a connected deck only (issue #1965)", async () => {
@@ -2037,13 +1955,13 @@ describe("FixtureDeckBridge scenarios", () => {
     const { createDeckBridge } = await import("./bridge");
     const bridge = createDeckBridge("fixture");
 
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
 
     window.history.replaceState({}, "", "/?fixture=1&experimental=1");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: true });
 
     window.history.replaceState({}, "", "/?fixture=1&experimental=0");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
   });
 
   /**
@@ -3334,7 +3252,7 @@ describe("TauriDeckBridge demand-driven attach (PRD 745 M7)", () => {
    * "everything currently shown is attached": a SECOND attach naming that
    * agent, a live session behind it, and a pane that takes input again.
    * Deleting the eager attach from the listener removed this healing by
-   * accident, and `ControlDeck`'s effect cannot restore it — a dead session
+   * accident, and the shown-terminals effect cannot restore it — a dead session
    * does not change the derived shown set, so nothing re-fires until the user
    * toggles a tab.
    */
@@ -5004,8 +4922,8 @@ describe("TauriDeckBridge across a fleet (PRD #742 M4/M5)", () => {
   });
 
   /**
-   * Hook events are the DECK SCREEN's — the evidence drawer and the handoff
-   * rail — and that screen is single-deck by DECISION 1. M3 stamped every
+   * Hook events feed the selected deck's evidence and hand-offs, which are
+   * single-deck by DECISION 1. M3 stamped every
    * `desktop://daemon-event` with the daemon it came from precisely so this
    * reader could tell them apart: agent ids collide across decks, so an
    * unfiltered event would resolve to whichever machine's agent happened to
@@ -5126,7 +5044,7 @@ describe("TauriDeckBridge across a fleet (PRD #742 M4/M5)", () => {
     await bridge.dispose();
   });
 
-  /// Scenario: inbox/status/034 — While the local deck is on screen, the remote deck's daemon reports that it holds the doorbell for its agent, then that it no longer does. The remote agent's hold follows both without a snapshot, so the agent dashboard's attention counts it; the local agent with the same id is untouched, and the deck screen's drawer records nothing from the remote deck.
+  /// Scenario: inbox/status/034 — While the local deck is on screen, the remote deck's daemon reports that it holds the doorbell for its agent, then that it no longer does. The remote agent's hold follows both without a snapshot, so the agent dashboard's attention counts it; the local agent with the same id is untouched, and the local deck's evidence records nothing from the remote deck.
   it("folds another connected deck's wake update into that deck alone", async () => {
     const { TauriDeckBridge } = await import("./bridge");
     const withInbox = (dto: DesktopSnapshotDto): DesktopSnapshotDto => ({

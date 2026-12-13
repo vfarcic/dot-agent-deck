@@ -1,4 +1,4 @@
-//! Issue #1591: a PRD lives in its GitHub issue unless it already has a file.
+//! Issues #1591 and #1821: a PRD lives in its GitHub issue, and nowhere else.
 //!
 //! The PRD skills (`prd-create`, `prd-start`, `prd-next`, `prd-update-progress`,
 //! `prd-update-decisions`, `prd-close`, `prds-get`, `worktree-prd`) were forked
@@ -9,8 +9,9 @@
 //! records for `verify_pr_stream.rs` and `release_channel_vars.rs` — and is
 //! guarded here rather than left to each skill's prose:
 //!
-//! - an existing `prds/<n>-*.md` file still wins, so file-based PRDs keep working;
-//! - otherwise the issue body is the PRD, but only when it carries PRD content
+//! - a `prds/<n>-*.md` file in the checkout is ignored: the `prds/` directory
+//!   is gone (issue #1821), so a stray file cannot shadow the issue;
+//! - the issue body is the PRD, but only when it carries PRD content
 //!   (Problem, Solution, and a Milestones section with a task-list item) — the
 //!   bar `prd-queue`'s step 3 relies on to refuse a bare one-line PRD issue;
 //! - an issue a non-collaborator opened is never a PRD, because its author can
@@ -140,7 +141,7 @@ impl Sandbox {
         }
     }
 
-    /// A PRD file in the sandbox checkout.
+    /// A stray `prds/` file in the sandbox checkout, which the scripts must ignore.
     fn with_file(self, name: &str, body: &str) -> Self {
         fs::create_dir_all(self.repo.join("prds")).unwrap();
         fs::write(self.repo.join("prds").join(name), body).unwrap();
@@ -326,7 +327,7 @@ fn prd_skills_004_milestones_need_a_task_list_item_outside_a_code_fence() {
 }
 
 #[test]
-fn prd_skills_005_an_existing_prd_file_wins_and_the_issue_is_not_read() {
+fn prd_skills_005_a_stray_prd_file_does_not_shadow_the_issue() {
     if !tools_present() {
         return;
     }
@@ -336,22 +337,22 @@ fn prd_skills_005_an_existing_prd_file_wins_and_the_issue_is_not_read() {
     let out = sb.run(&prd_source(), &["42"], None);
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
-    assert_eq!(record(&text, "SOURCE"), Some("file"), "{text}");
+    assert_eq!(record(&text, "SOURCE"), Some("none"), "{text}");
+    assert_eq!(record(&text, "FILE"), None, "{text}");
     assert_eq!(
-        record(&text, "FILE"),
-        Some("prds/42-close-agents.md"),
+        record(&text, "TITLE"),
+        Some("PRD: something else"),
         "{text}"
     );
-    assert_eq!(record(&text, "TITLE"), Some("Close agents"), "{text}");
     assert!(
-        !sb.calls().contains("gh "),
-        "a file-based PRD must not depend on the issue: {}",
+        sb.calls().contains("gh api repos/{owner}/{repo}/issues/42"),
+        "the issue must be read even with a file in the checkout: {}",
         sb.calls()
     );
 }
 
 #[test]
-fn prd_skills_006_with_no_file_the_issue_body_is_the_prd() {
+fn prd_skills_006_the_issue_body_is_the_prd() {
     if !tools_present() {
         return;
     }
@@ -442,7 +443,7 @@ fn prd_skills_009_a_title_cannot_forge_the_record_after_it() {
 }
 
 #[test]
-fn prd_skills_010_issue_only_ignores_a_local_file() {
+fn prd_skills_010_issue_only_is_the_same_lookup() {
     if !tools_present() {
         return;
     }
@@ -570,11 +571,13 @@ fn prd_skills_024_worktree_prd_cuts_from_a_freshly_fetched_origin() {
 }
 
 #[test]
-fn prd_skills_013_worktree_prd_still_names_its_branch_from_an_existing_file() {
+fn prd_skills_013_worktree_prd_names_its_branch_from_the_issue_despite_a_stray_file() {
     if !tools_present() {
         return;
     }
-    let sb = Sandbox::new().with_file("42-close-agents.md", "# PRD #42: Close Agents\n");
+    let sb = Sandbox::new()
+        .with_file("42-old-name.md", "# PRD #42: Old Name\n")
+        .with_issue("PRD #42: Close Agents", PRD_BODY, "OWNER");
     let text = stdout(&sb.run(&create_sh(), &["42"], None));
     assert_eq!(record(&text, "SUCCESS"), Some("true"), "{text}");
     assert_eq!(
@@ -582,8 +585,7 @@ fn prd_skills_013_worktree_prd_still_names_its_branch_from_an_existing_file() {
         Some("prd-42-close-agents"),
         "{text}"
     );
-    assert_eq!(record(&text, "PRD_SOURCE"), Some("file"), "{text}");
-    assert!(!sb.calls().contains("gh "), "{}", sb.calls());
+    assert_eq!(record(&text, "PRD_SOURCE"), Some("issue"), "{text}");
 }
 
 #[test]
@@ -683,7 +685,7 @@ fn prd_skills_021_worktree_prd_looks_the_prd_up_even_with_a_title_supplied() {
     );
     assert_eq!(record(&text, "PRD_SOURCE"), Some("issue"), "{text}");
 
-    // Unreadable issue and no file: a supplied title does not get a worktree.
+    // Unreadable issue: a supplied title does not get a worktree.
     let sb = Sandbox::new();
     let text = stdout(&sb.run(&create_sh(), &["42", "Short Name"], None));
     assert_eq!(record(&text, "ERROR"), Some("true"), "{text}");

@@ -11,13 +11,13 @@ import type { DeckRuntimeState } from "../types";
 const DECK = "deck-000000000000dec1";
 
 /**
- * The hook is driven in isolation rather than through a mounted `ControlDeck`,
+ * The hook is driven in isolation rather than through a mounted `DeckShell`,
  * and that is deliberate rather than convenient.
  *
  * When these tests were written, `App.tsx`'s own `keydown` listener computed
  * `editing` from `event.target as HTMLElement` on every keydown, ahead of every
  * branch, so a keydown dispatched at `window` — which has no `.matches` — threw
- * inside it, and mounting the deck here would have failed these tests for a
+ * inside it, and mounting the shell here would have failed these tests for a
  * reason that has nothing to do with zoom. Issue #826 has since narrowed that
  * call, so the obstacle is gone. The level is still right without it: the hook
  * never reads `event.target`, so driving it directly tests the hook rather than

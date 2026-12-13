@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { enterDeck, openOverview, showAllColumns, tableRegion } from "./support/overview";
+import { openOverview, ROW_EDGE, showAllColumns, tableRegion } from "./support/overview";
 
 /**
  * Nothing pushes the page itself sideways — issue #836's "no horizontal
@@ -78,11 +78,11 @@ for (const viewport of VIEWPORTS) {
       else expect(region.scrollWidth).toBe(region.clientWidth);
     });
 
-    test("the deck does not overflow the page either", async ({ page }) => {
-      await page.goto("/?fixture=1&state=crowded");
-      await enterDeck(page);
-      // State, not a timer: the rail is rendered once the shell has mounted.
-      await expect(page.getByTestId("open-overview")).toBeVisible();
+    test("an open agent pane does not overflow the page either", async ({ page }) => {
+      await openOverview(page, "crowded");
+      await page.getByRole("row", { name: "Open coder agent", exact: true }).click({ position: ROW_EDGE });
+      // State, not a timer: the pane's terminal is laid out once it is visible.
+      await expect(page.getByTestId("agent-pane-overlay").locator(".terminal-viewport")).toBeVisible();
 
       expectNoPageOverflow(await pageMetrics(page));
     });

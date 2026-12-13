@@ -1,13 +1,13 @@
 import { expect } from "@playwright/test";
 import { test } from "./support/load-budget";
 import { nextControl } from "./support/host";
-import { enterDeck, ROW_EDGE } from "./support/overview";
+import { openOverview, ROW_EDGE } from "./support/overview";
 
 /**
  * `aria-modal="true"` made true, in the only tier that can tell.
  *
  * PRD #1105's security audit found the pane declaring itself modal over a base
- * screen that is deliberately still MOUNTED — so the rail, the tiles and, above
+ * screen that is deliberately still MOUNTED — so the rail, the rows and, above
  * all, the `DeckSelector` that retargets the whole app to another deck kept
  * their place in the tab order behind a full-window dialog. Reaching the
  * selector from there and choosing a deck that runs an agent of the same
@@ -28,7 +28,7 @@ import { enterDeck, ROW_EDGE } from "./support/overview";
  * control is in the tab order as well as clickable, which is the accessible
  * half of "reachable" and not something to take back with a `tabindex`. So the
  * loop below allows the pane OR that one trigger, by identity, and nothing
- * else: the deck selector, the rail and the other tiles all still fail it. The
+ * else: the deck selector, the rail and the other rows all still fail it. The
  * vitest tier states the same narrowing the same way, as an equality against
  * that single element rather than as an allow-list filter. The trigger cannot
  * retarget the app the way the selector can — voice dispatches against the deck
@@ -86,14 +86,13 @@ test.describe("the agent pane is a real modal", () => {
   });
 
   /**
-   * Scenario: open Planner's pane from the deck, then press Tab twenty times.
-   * Focus never lands outside the pane except on the peer Voice trigger — not on
-   * the deck selector behind it, not on the rail, not on another tile — and
+   * Scenario: open Planner's pane from the dashboard, then press Tab twenty
+   * times. Focus never lands outside the pane except on the peer Voice trigger
+   * — not on the deck selector behind it, not on the rail, not on another row — and
    * closing gives all of them back.
    */
   test("contains Tab inside the pane and gives the screen back on close", async ({ page }) => {
-    await page.goto("/?fixture=1&state=fleet");
-    await enterDeck(page);
+    await openOverview(page, "fleet");
 
     const selector = page.getByTestId("deck-selector-toggle");
     await expect(selector).toBeVisible();
@@ -101,7 +100,7 @@ test.describe("the agent pane is a real modal", () => {
     await selector.focus();
     expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("deck-selector-toggle");
 
-    await page.getByRole("button", { name: "Open Plan / architecture agent" }).click();
+    await page.getByRole("row", { name: "Open Plan / architecture agent", exact: true }).first().click({ position: ROW_EDGE });
     const overlay = page.getByTestId("agent-pane-overlay");
     await expect(overlay).toBeVisible();
 
@@ -179,14 +178,13 @@ test.describe("a notice over the agent pane", () => {
     expect(await page.getByTestId("deck-selector-toggle").evaluate((node) => node.closest("[inert]") !== null)).toBe(true);
   });
 
-  /** Scenario: on the deck screen, open an agent's pane and from it a pull request, with the star notice in the corner. The notice is drawn over the pull request page, and its X dismisses it while the page stays open. */
-  test("dismisses a notice drawn over a page opened from the deck's pane", async ({ page }) => {
-    await page.goto("/?fixture=1&state=docs-pr&star=1&experimental=1");
+  /** Scenario: on the dashboard, open an agent's pane and from it a pull request, with the star notice in the corner. The notice is drawn over the pull request page, and its X dismisses it while the page stays open. */
+  test("dismisses a notice drawn over a page opened from an agent's pane", async ({ page }) => {
+    await page.goto("/?fixture=1&state=docs-pr&star=1");
     await page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" }).getByRole("button", { name: "s Star" }).click();
     const toast = page.getByTestId("star-toast");
     await expect(toast).toContainText("Thanks for starring!");
-    await enterDeck(page);
-    await page.getByRole("button", { name: "Open Desktop implementation agent" }).click();
+    await page.getByRole("row", { name: "Open Desktop implementation agent" }).click({ position: ROW_EDGE });
     const pane = page.getByTestId("agent-pane-overlay");
     await expect(pane).toBeVisible();
     await pane.getByTestId("pr-badge-2").click();

@@ -24,9 +24,8 @@ vi.mock("./components/TerminalViewport", () => ({
   },
 }));
 
-import { DeckShell, DeckSurface } from "./App";
-import { agentKey, boundAgentKey } from "./lib/agentKey";
-import type { DesktopSettingsState } from "./hooks/useDesktopSettings";
+import { DeckShell } from "./App";
+import { boundAgentKey } from "./lib/agentKey";
 
 /**
  * The second deck, described exactly as the crate describes a remote one —
@@ -42,11 +41,7 @@ const documentWithFleet = (): DesktopSettingsDto => ({
   ...structuredClone(DEFAULT_DESKTOP_SETTINGS),
   endpoints: { remote: [structuredClone(remoteRow)], selection: ALL_ENDPOINT_SELECTION },
 });
-/**
- * The same row stored, with ONE deck selected. The deck screen shows "Select a
- * deck" under All Decks (#1083), so a test of a pane opened FROM the deck
- * screen has to be on one deck; which deck is shown is still the runtime's.
- */
+/** The same row stored, with ONE deck selected; which deck is shown is still the runtime's. */
 const documentSelectingOneDeck = (): DesktopSettingsDto => ({
   ...structuredClone(DEFAULT_DESKTOP_SETTINGS),
   endpoints: { remote: [structuredClone(remoteRow)], selection: LOCAL_ENDPOINT_SELECTION },
@@ -100,8 +95,6 @@ function harness(
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals,
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings,
     saveSettings,
@@ -151,25 +144,14 @@ const openControl = (name: string) => screen.getByRole("row", { name: `Open ${na
  * one without switching the process-global selection.
  *
  * So this file covers the full cross-deck pane, its composite lookup, and the
- * identity fence that refuses to retarget a daemon-origin pane. Selection is no
- * longer terminal ownership: moving it must not tear down, relabel or retarget
+ * identity fence that keeps the base screen inert behind a pane. Selection is
+ * no longer terminal ownership: moving it must not tear down, relabel or retarget
  * a pane whose stream was created for another deck.
  */
 describe("agent pane deck identity", () => {
   beforeEach(() => {
     window.localStorage.clear();
     viewportProps.length = 0;
-  });
-
-  /// Scenario: Rename a listed card from the live deck screen. The action leaving the app carries the card's daemon incarnation with its agent id and new name.
-  it("keeps the listed incarnation when the deck screen forwards a rename", async () => {
-    const runAction = vi.fn(async () => ({ ok: true }));
-    const deck = harness(documentSelectingOneDeck(), { runAction }, (agent) => ({ ...agent, incarnation: "listed-process-a" }));
-    render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "deck" }} />);
-    fireEvent.click(screen.getByRole("button", { name: "Rename Plan / architecture" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Rename Plan / architecture" }), { target: { value: "Pinned name" } });
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename Plan / architecture" }), { key: "Enter" });
-    await waitFor(() => expect(runAction).toHaveBeenCalledWith({ type: "rename_agent", agentId: "planner", displayName: "Pinned name", incarnation: "listed-process-a" }));
   });
 
   /**
@@ -348,24 +330,16 @@ describe("agent pane deck identity", () => {
 });
 
 /**
- * PRD #1105's security audit, BLOCKER 1 — the modal could retarget a
- * deck-origin pane, and its keystrokes, to another deck's namesake.
+ * PRD #1105's security audit, BLOCKER 1 — the modal could retarget a pane, and
+ * its keystrokes, to another deck's namesake.
  *
- * Both halves of the audit's remedy are here, because they close different
- * things. The pane declares `role="dialog"` and `aria-modal="true"` over a base
- * screen that is deliberately still MOUNTED, so every control on it — the rail,
- * the tiles, and the `DeckSelector` that retargets the whole app — kept its
- * place in the tab order behind a full-window overlay. That is the a11y claim
- * being false and the route to the attack in one. And when the selection did
- * move, `DeckShell` kept the old view value while `DeckSurface` matched on a
- * bare `openAgentId`, so the arriving deck's agent of the same per-daemon
- * monotonic id was promoted into the open pane, its session attached, and
- * `sendTerminalInput(agentId, …)` resolved to it — under the same role, the
- * same display text, and no deck identity anywhere in the dialog.
- *
- * Native cross-deck attach does not retire either half. The selection still
- * moves for reasons this window did not cause, and `aria-modal` is a claim that
- * has to be true whatever the daemon story.
+ * The pane declares `role="dialog"` and `aria-modal="true"` over a base screen
+ * that is deliberately still MOUNTED, so every control on it — the rail, the
+ * dashboard, and the `DeckSelector` that retargets the whole app — would keep
+ * its place in the tab order behind a full-window overlay unless the base is
+ * made inert. That is the a11y claim being false and the route to the attack
+ * in one, and `aria-modal` is a claim that has to be true whatever the daemon
+ * story.
  */
 describe("agent pane identity fence", () => {
   beforeEach(() => {
@@ -428,7 +402,7 @@ describe("agent pane identity fence", () => {
       })),
       voiceCancel: vi.fn(async () => microphoneStatus("idle")),
     });
-    render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "deck" }} />);
+    render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "overview" }} />);
 
     // The control that makes this a security fix rather than an a11y one: it is
     // on screen, and pressing it retargets the app to another deck.
@@ -499,8 +473,8 @@ describe("agent pane identity fence", () => {
       },
       (agent) => agent.id === "planner" ? { ...agent, status: "running", writeLease: "write" } : agent,
     );
-    render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "deck" }} />);
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    render(<DeckShell runtime={deck.runtime("local")} initialView={{ kind: "overview" }} />);
+    fireEvent.click(openControl("Plan / architecture"));
     const pane = screen.getByTestId("agent-pane-overlay");
     fireEvent.click(screen.getByTestId("voice-trigger"));
     const stop = await screen.findByRole("button", { name: "Stop typing" });
@@ -513,19 +487,19 @@ describe("agent pane identity fence", () => {
 
   /**
    * Scenario: a failed action's notice is in the corner when Planner's pane
-   * opens over the deck (issue #2555). The notice's X is then the one control
-   * reachable outside the pane (this runtime has no voice surface) — the deck
-   * selector and the rest of the deck stay inert — and clicking it dismisses
+   * opens over the dashboard (issue #2555). The notice's X is then the one
+   * control reachable outside the pane (this runtime has no voice surface) —
+   * the deck selector and the rest of the dashboard stay inert — and clicking it dismisses
    * the notice with the pane still open.
    */
   it("keeps a notice's dismiss reachable over the pane, and nothing else behind it", async () => {
     const deck = harness(documentSelectingOneDeck(), { error: "Launch failed: the worktree is busy" });
     const runtime = deck.runtime("local");
-    render(<DeckShell runtime={runtime} initialView={{ kind: "deck" }} />);
+    render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
     const toast = screen.getByTestId("toast");
     expect(toast).toHaveTextContent("Launch failed: the worktree is busy");
 
-    fireEvent.click(screen.getByRole("button", { name: "Open Plan / architecture agent" }));
+    fireEvent.click(openControl("Plan / architecture"));
     const pane = screen.getByTestId("agent-pane-overlay");
     await waitFor(() => expect(screen.getByTestId("deck-selector-toggle").closest("[inert]")).not.toBeNull());
     const dismiss = within(toast).getByRole("button", { name: "Dismiss message" });
@@ -541,95 +515,6 @@ describe("agent pane identity fence", () => {
     expect(screen.getByTestId("agent-pane-overlay")).toBe(pane);
   });
 
-  /**
-   * Scenario: a daemon-origin pane is open on the local deck when the selected
-   * deck moves to build-box, which runs a Planner of its own with the same id.
-   * The pane does not adopt it — no pane is on screen at all — and it does not
-   * come back when the original deck is selected again, because the view was
-   * closed rather than merely hidden.
-   *
-   * The last step is the one that separates a fence from a curtain: a pane that
-   * only stopped RENDERING would resurrect itself on the way back, which is the
-   * same retargeting one step later.
-   *
-   * A deck-origin pane CLOSES where the overview-origin pane above keeps its
-   * identity, and the difference is the screen underneath. The deck surface
-   * renders the selected deck and nothing else, so a daemon-origin pane's claim —
-   * *"this agent, on the daemon you are looking at"* — stops being true of
-   * anything on screen; there is nothing left for it to be a pane over.
-   */
-  it("closes a daemon-origin pane when the selected deck moves out from under it", async () => {
-    const deck = harness(documentSelectingOneDeck());
-    const paneView = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", from: "deck" as const };
-    const { rerender } = render(<DeckShell runtime={deck.runtime("local")} initialView={paneView} />);
-
-    const pane = screen.getByTestId("agent-pane-overlay");
-    expect(within(pane).getByRole("heading", { name: "Plan / architecture" })).toBeVisible();
-
-    await act(async () => { rerender(<DeckShell runtime={deck.runtime("remote")} initialView={paneView} />); });
-
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    // build-box's Planner is on screen — it is the selected deck's now — but as
-    // a tile among tiles, offering Open rather than wearing the pane the user
-    // opened for the other machine's agent.
-    expect(screen.getByTestId("agent-tile-planner-on-build-box")).toHaveAttribute("data-presentation", "tile");
-    expect(screen.queryByRole("button", { name: "Back to dashboard" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Open Plan / architecture on build-box agent" })).toBeVisible();
-
-    await act(async () => { rerender(<DeckShell runtime={deck.runtime("local")} initialView={paneView} />); });
-
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-tile-planner")).toHaveAttribute("data-presentation", "tile");
-  });
-
-  /**
-   * Scenario: hand the daemon surface an open-pane identity naming a daemon it is
-   * not showing, and read back what it promoted. Nothing.
-   *
-   * This drives `DeckSurface` directly rather than through `DeckShell`, and
-   * that is the point of it: the test above proves the view is CLOSED, which is
-   * an effect, and effects run after the commit is painted. The commit in
-   * between is the one the audit's attack lives in — a bare-id match promotes
-   * the arriving deck's namesake into the open pane for that frame, attaches
-   * its session and resolves this client's keystrokes to it. So the render seam
-   * has to refuse on its own, without waiting to be rescued.
-   */
-  it("promotes no tile for an open-pane identity naming another deck", () => {
-    const deck = harness();
-    const settings: DesktopSettingsState = {
-      settings: structuredClone(DEFAULT_DESKTOP_SETTINGS),
-      loaded: true,
-      chosen: false,
-      save: () => undefined,
-    };
-
-    const wrongDeck = render(
-      <DeckSurface
-        runtime={deck.runtime("remote")}
-        settings={settings}
-        openAgent={{ deckId: FIXTURE_DAEMON_ID, agentId: "planner" }}
-        onCloseAgent={() => undefined}
-      />,
-    );
-
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-tile-planner-on-build-box")).toHaveAttribute("data-presentation", "tile");
-    wrongDeck.unmount();
-
-    // The control: the same surface with the identity it IS showing does
-    // promote, so the refusal above is about the daemon rather than about the
-    // prop being ignored.
-    render(
-      <DeckSurface
-        runtime={deck.runtime("remote")}
-        settings={settings}
-        openAgent={{ deckId: REMOTE_DECK_ID, agentId: "planner" }}
-        onCloseAgent={() => undefined}
-      />,
-    );
-    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
-    expect(screen.getByTestId("agent-tile-planner-on-build-box")).toHaveAttribute("data-presentation", "overlay");
-  });
 });
 
 /**

@@ -86,8 +86,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: settings.getSettings,
     saveSettings: settings.saveSettings,
@@ -95,24 +93,14 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
   } as DeckRuntimeState;
 }
 
-function renderDeck(overrides: Partial<DeckRuntimeState> = {}) {
-  return render(createElement(DeckShell, { runtime: runtime(overrides), initialView: { kind: "deck" } }));
+function renderOverview(overrides: Partial<DeckRuntimeState> = {}) {
+  return render(createElement(DeckShell, { runtime: runtime(overrides), initialView: { kind: "overview" } }));
 }
 
 function generationSnapshot() {
   const snapshot = createFixtureSnapshot("connected");
   snapshot.agents = snapshot.agents.map((agent) => ({ ...agent, incarnation: "config-fixture-process", paneId: `pane-${agent.id}` }));
   return snapshot;
-}
-
-function openPalette() {
-  fireEvent.keyDown(document.body, { key: "k", metaKey: true });
-  expect(screen.getByRole("dialog", { name: "Command menu" })).toBeVisible();
-  registryDispatch.mockClear();
-}
-
-function clickPaletteEntry(label: string | RegExp) {
-  fireEvent.click(within(screen.getByRole("dialog", { name: "Command menu" })).getByRole("button", { name: label }));
 }
 
 function expectOneRegistryDispatch(actionId?: string) {
@@ -122,7 +110,7 @@ function expectOneRegistryDispatch(actionId?: string) {
 
 // Exercise the actual shell, voice panel and registry. Only the microphone
 // and remote intent answer are synthetic, as in VoiceControlPanel.test.tsx.
-function renderDashboardVoice(said: string, initial: "deck" | "overview" = "overview", outcome?: VoiceResultDto["outcome"], overrides: Partial<DeckRuntimeState> = {}) {
+function renderDashboardVoice(said: string, initial: "agent" | "overview" = "overview", outcome?: VoiceResultDto["outcome"], overrides: Partial<DeckRuntimeState> = {}) {
   let started = false;
   let delivered = false;
   const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({
@@ -148,7 +136,11 @@ function renderDashboardVoice(said: string, initial: "deck" | "overview" = "over
     voiceCancel: vi.fn(async () => status("idle")),
     ...overrides,
   });
-  const view = render(createElement(DeckShell, { runtime: deck, initialView: { kind: initial } }));
+  /* "agent": the first agent's pane, open over the dashboard it was opened from. */
+  const initialView = initial === "agent"
+    ? { kind: "agent" as const, deckId: snapshot.agents[0].daemonId, agentId: snapshot.agents[0].id, from: "overview" as const }
+    : { kind: "overview" as const };
+  const view = render(createElement(DeckShell, { runtime: deck, initialView }));
   return { deck, resolveVoice, view };
 }
 
@@ -211,7 +203,6 @@ describe("VOICE_ACTIONS", () => {
       "openOverview",
       "filterDashboard",
       "clearDashboardFilter",
-      "openDeck",
       "switchDeck",
       "addDaemon",
       // `closeAgentView` is deliberately NOT here any more: `close` names
@@ -500,55 +491,6 @@ describe("VOICE_ACTIONS", () => {
     expect(generateConfig).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: Ask the dashboard by voice to generate config and confirm, then say open daemons while the request is pending. The dashboard and its question disappear, and a late successful send leaves the Daemons screen visible without reopening the agent.
-  it("desktop/config-gen/002: voice navigation survives an unmounted overview send", async () => {
-    let settle!: (result: { outcome: "sent"; messageId: string; message: string }) => void;
-    const generateConfig = vi.fn(() => new Promise<{ outcome: "sent"; messageId: string; message: string }>((resolve) => { settle = resolve; }));
-    /* Two utterances: the microphone stub hands the panel one only when the
-       test queues it, so "open daemons" is heard after Yes, not before. */
-    const said = ["generate config", "open daemons"];
-    const outcomes: VoiceResultDto["outcome"][] = [spokenGenerateConfig(), {
-      kind: "dispatch", transcript: "open daemons", action: "open_deck", invoke: "openDeck", params: [], sentence: "Opening daemons.",
-    }];
-    let heard = 0;
-    let resolved = 0;
-    let queued = 1;
-    let recording = false;
-    const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 1240, maxMs: 30_000, capped: false, available: true, backend: "remote" });
-    const resolveVoice = vi.fn(async (): Promise<VoiceResultDto> => ({ outcome: outcomes[resolved++], resolveMs: null, backend: "stub" }));
-    renderDashboardVoice(said[0], "overview", outcomes[0], {
-      snapshot: generationSnapshot(),
-      generateConfig,
-      resolveVoice,
-      voiceStart: vi.fn(async () => { recording = true; return status("recording"); }),
-      voiceStatus: vi.fn(async () => {
-        if (recording && queued > 0) { queued -= 1; return status("done"); }
-        return status(recording ? "recording" : "idle");
-      }),
-      voiceStop: vi.fn(async () => {
-        recording = false;
-        const transcript = said[heard++];
-        return { outcome: { kind: "heard" as const, transcript, sentence: `Heard: ${transcript}.` }, transcribeMs: null, backend: "remote" as const, audioMs: 1240 };
-      }),
-    });
-    await speakDashboardCommand(resolveVoice);
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Yes" }));
-    expect(generateConfig).toHaveBeenCalledTimes(1);
-
-    queued = 1;
-    await waitFor(() => expect(resolveVoice).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByTestId("agent-tile-planner")).toBeVisible());
-    expect(screen.queryByTestId("overview-table-region")).not.toBeInTheDocument();
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-
-    await act(async () => settle({ outcome: "sent", messageId: "m-late", message: "Config request sent to the agent's inbox." }));
-
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
-    expect(screen.queryByTestId("overview-table-region")).not.toBeInTheDocument();
-  });
-
   /// Scenario: Start generation from an open agent pane, dismiss the busy question, close the pane, and open another agent. A late successful result leaves that second pane visible and does not show the first agent's result there.
   it("desktop/config-gen/002: a dismissed pane request cannot reopen its agent on late success", async () => {
     let settle!: (result: { outcome: "sent"; messageId: string; message: string }) => void;
@@ -589,44 +531,51 @@ describe("VOICE_ACTIONS", () => {
     },
   );
 
-  /// Scenario: say show everything from the deck with no filter active. It opens the ordinary unfiltered dashboard just as the existing overview command does.
-  it("opens the dashboard from another screen when show everything has no active filter", async () => {
-    const { deck, resolveVoice } = renderDashboardVoice("show everything", "deck");
+  /// Scenario: say show everything from an agent's pane with no filter active. The pane closes onto the ordinary unfiltered dashboard, just as the existing overview command does.
+  it("opens the dashboard from an agent's pane when show everything has no active filter", async () => {
+    const { deck, resolveVoice } = renderDashboardVoice("show everything", "agent");
+    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     await speakDashboardCommand(resolveVoice);
-    await waitFor(() => expect(screen.getByTestId("overview-table-region")).toBeVisible());
+    await waitFor(() => expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument());
+    expect(screen.getByTestId("overview-table-region")).toBeVisible();
     expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(deck.snapshot.agents.length);
   });
 
-  /// Scenario: say show the dashboard from Daemons using the existing overview voice row. The same synthetic microphone and actual dispatch path still open every agent, proving the new clear-command failures are not capture failures.
+  /// Scenario: say show the dashboard from an agent's pane using the existing overview voice row. The same synthetic microphone and actual dispatch path close the pane onto every agent, proving the new clear-command failures are not capture failures.
   it("keeps the existing overview voice dispatch working without a filter", async () => {
-    const { deck, resolveVoice } = renderDashboardVoice("show the dashboard", "deck", {
+    const { deck, resolveVoice } = renderDashboardVoice("show the dashboard", "agent", {
       kind: "dispatch", transcript: "show the dashboard", action: "open_overview", invoke: "openOverview", params: [], sentence: "Opening the agent dashboard.",
     });
     await speakDashboardCommand(resolveVoice);
-    await waitFor(() => expect(screen.getByTestId("overview-table-region")).toBeVisible());
+    await waitFor(() => expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument());
+    expect(screen.getByTestId("overview-table-region")).toBeVisible();
     expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(deck.snapshot.agents.length);
   });
 
-  /// Scenario: activate a filter, visit the deck, then say show everything there. Returning by voice clears the window's previous filter as well as opening the dashboard.
-  it("clears a retained filter and opens the dashboard from another screen", async () => {
+  /// Scenario: activate a filter, open the remaining agent's pane, then say show everything there. The pane closes, and the window's previous filter is cleared as well.
+  it("clears a retained filter and opens the dashboard from an agent's pane", async () => {
     const { deck, resolveVoice } = renderDashboardVoice("show everything");
-    fireEvent.change(screen.getByRole("textbox", { name: "Filter agents" }), { target: { value: deck.snapshot.agents[0].displayName } });
+    const wanted = deck.snapshot.agents[0];
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter agents" }), { target: { value: wanted.displayName } });
     expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Daemons" }));
-    expect(screen.queryByTestId("overview-table-region")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId(`overview-agent-${agentDomKey(wanted)}`));
+    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     await speakDashboardCommand(resolveVoice);
-    await waitFor(() => expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(deck.snapshot.agents.length));
+    await waitFor(() => expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument());
+    expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(deck.snapshot.agents.length);
     expect(screen.getByRole("textbox", { name: "Filter agents" })).toHaveValue("");
   });
 
-  /// Scenario: activate a dashboard filter, visit the Daemons screen, then return to Dashboard within the same window session. The chosen facet and its visible row survive that navigation until explicitly cleared.
+  /// Scenario: activate a dashboard filter, open the remaining agent's pane, then return to Dashboard within the same window session. The chosen facet and its visible row survive that navigation until explicitly cleared.
   it("retains the dashboard filter across navigation within the window session", () => {
     const { deck } = renderDashboardVoice("show everything");
     const text = deck.snapshot.agents[0].displayName;
     fireEvent.change(screen.getByRole("textbox", { name: "Filter agents" }), { target: { value: text } });
     expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Daemons" }));
+    fireEvent.click(screen.getByTestId(`overview-agent-${agentDomKey(deck.snapshot.agents[0])}`));
+    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Filter agents" })).toHaveValue(text);
     expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Show all" })).toBeVisible();
@@ -678,7 +627,7 @@ describe("VOICE_ACTIONS", () => {
   it("dispatches a header daemon selection through switchDeck", async () => {
     const remoteId = "a1b2c3d4e5f60718";
     const saveSettings = vi.fn(async (next: DesktopSettingsDto) => structuredClone(next));
-    renderDeck({
+    renderOverview({
       getSettings: vi.fn(async () => ({
         settings: {
           ...structuredClone(DEFAULT_DESKTOP_SETTINGS),
@@ -709,7 +658,7 @@ describe("VOICE_ACTIONS", () => {
    */
   it("dispatches the selected daemon through switchDeck without rewriting settings", async () => {
     const saveSettings = vi.fn(async (next: DesktopSettingsDto) => structuredClone(next));
-    renderDeck({ saveSettings });
+    renderOverview({ saveSettings });
     fireEvent.click(screen.getByTestId("deck-selector-toggle"));
     const menu = await screen.findByTestId("deck-selector-menu");
     fireEvent.click(within(menu).getByTestId("deck-selector-option-local"));
@@ -720,162 +669,39 @@ describe("VOICE_ACTIONS", () => {
   });
 
   /**
-   * Scenario: click each control in the daemon's primary rail from a state where
-   * its result is visible. Every click crosses the shared registry once and
-   * still opens or closes the same screen or overlay the user sees today.
+   * Scenario: click Settings in the primary rail on the dashboard. The
+   * Settings sheet appears, and the click crossed the shared registry once.
    */
-  it.each([
-    ["Projects", "projects-panel"],
-    ["Orchestrations", "orchestration-editor"],
-    ["Agent Profiles", "agent-profiles-panel"],
-    ["Settings", "settings-panel"],
-  ])("dispatches the %s deck-rail button through the registry", (label, testId) => {
-    renderDeck();
-    fireEvent.click(screen.getByRole("button", { name: label }));
+  it("dispatches the Settings rail button through the registry", () => {
+    renderOverview();
+    registryDispatch.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
-    expect(screen.getByTestId(testId)).toBeVisible();
-    expectOneRegistryDispatch();
+    expect(screen.getByTestId("settings-panel")).toBeVisible();
+    expectOneRegistryDispatch("openSettings");
   });
 
   /**
-   * Scenario: open a panel over the Daemons screen and then click Daemons in
-   * the primary rail. The panel disappears, the Daemons screen remains visible,
-   * and the reset action crossed the registry rather than closing the booleans
-   * beside it.
+   * Scenario: open an agent's pane from the dashboard and click Dashboard in
+   * the rail. The pane closes onto the dashboard, and the transition is the
+   * openOverview registry action that voice dispatches too.
    */
-  it("dispatches the Daemons rail button through the registry", () => {
-    renderDeck();
-    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
-    expect(screen.getByTestId("projects-panel")).toBeVisible();
+  it("dispatches the Dashboard rail button through openOverview", () => {
+    const snapshot = createFixtureSnapshot("connected");
+    renderOverview({ snapshot, fleet: [snapshot] });
+    fireEvent.click(screen.getByTestId(`overview-agent-${agentDomKey(snapshot.agents[0])}`));
+    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     registryDispatch.mockClear();
 
-    fireEvent.click(screen.getByRole("button", { name: "Daemons" }));
-
-    expect(screen.queryByTestId("projects-panel")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
-    expectOneRegistryDispatch();
-  });
-
-  /**
-   * Scenario: click Overview in the daemon rail. The agent grid is replaced by
-   * the fleet overview, and the transition is the openOverview registry action
-   * that voice will dispatch too.
-   */
-  it("dispatches the Overview deck-rail button through openOverview", () => {
-    renderDeck();
     fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
 
+    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
     expect(screen.getByTestId("overview-table-region")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
     expectOneRegistryDispatch("openOverview");
   });
 
   /**
-   * Scenario: start on the overview and click each of its two rail buttons.
-   * The active Overview control stays on the overview through openOverview,
-   * while Deck returns to the terminal grid through openDeck.
-   */
-  it.each([
-    ["Dashboard", "openOverview", "overview-table-region"],
-    ["Daemons", "openDeck", "agent-tile-planner"],
-  ])("dispatches the %s overview-rail button through %s", (label, actionId, resultTestId) => {
-    render(createElement(DeckShell, { runtime: runtime(), initialView: { kind: "overview" } }));
-    fireEvent.click(screen.getByRole("button", { name: label }));
-
-    expect(screen.getByTestId(resultTestId)).toBeVisible();
-    expectOneRegistryDispatch(actionId);
-  });
-
-  /**
-   * Scenario: choose each static overlay entry from the command palette. The
-   * named overlay appears after the palette closes, and each selection crosses
-   * exactly one registry entry rather than calling its setter directly.
-   */
-  it.each([
-    [/Manage projects/, "projects-panel"],
-    [/Open agent profiles/, "agent-profiles-panel"],
-    [/Activate an orchestration/, "orchestration-editor"],
-    [/Open settings/, "settings-panel"],
-  ])("dispatches the %s palette entry through the registry", (label, testId) => {
-    renderDeck();
-    openPalette();
-    clickPaletteEntry(label);
-
-    expect(screen.queryByRole("dialog", { name: "Command menu" })).not.toBeInTheDocument();
-    expect(screen.getByTestId(testId)).toBeVisible();
-    expectOneRegistryDispatch();
-  });
-
-  /**
-   * Scenario: choose Show events drawer from a daemon whose drawer starts
-   * closed. The evidence appears after the palette closes and the toggle is
-   * performed by one registry action.
-   */
-  it("dispatches the evidence palette entry through the registry", () => {
-    renderDeck();
-    expect(screen.queryByTestId("evidence-drawer")).not.toBeInTheDocument();
-    openPalette();
-    clickPaletteEntry(/Show events drawer/);
-
-    expect(screen.getByTestId("evidence-drawer")).toBeVisible();
-    expectOneRegistryDispatch();
-  });
-
-  /**
-   * Scenario: choose every generated Focus-agent entry from the palette, after
-   * arranging for its target not to be selected already. The requested tile
-   * becomes the visible selection and each generated entry uses the registry.
-   */
-  it.each([
-    ["Planner", "planner", "2"],
-    ["Builder", "builder", "1"],
-    ["Reviewer", "reviewer", "1"],
-    ["Tester", "tester", "1"],
-  ])("dispatches the Focus %s palette entry through the registry", (role, agentId, initialSelectionKey) => {
-    renderDeck();
-    fireEvent.keyDown(document.body, { key: initialSelectionKey });
-    expect(screen.getByTestId(`agent-tile-${agentId}`).className).not.toContain("is-selected");
-    openPalette();
-    clickPaletteEntry(new RegExp(`Focus ${role}`));
-
-    expect(screen.getByTestId(`agent-tile-${agentId}`).className).toContain("is-selected");
-    expectOneRegistryDispatch();
-  });
-
-  /**
-   * Scenario: mark Builder as the live coordinator and choose Message
-   * coordinator from the palette while Planner is selected. Builder's terminal
-   * becomes selected through one registry dispatch and no message is sent.
-   */
-  it("dispatches the Message orchestrator palette entry through the registry", () => {
-    const snapshot = createFixtureSnapshot("connected");
-    snapshot.agents = snapshot.agents.map((agent) => ({ ...agent, isStartRole: agent.id === "builder" }));
-    renderDeck({ mode: "live", snapshot, fleet: [snapshot] });
-    expect(screen.getByTestId("agent-tile-planner").className).toContain("is-selected");
-    openPalette();
-    clickPaletteEntry(/Message orchestrator/);
-
-    expect(screen.getByTestId("agent-tile-builder").className).toContain("is-selected");
-    expect(screen.getByTestId("terminal-builder")).toBeVisible();
-    expectOneRegistryDispatch();
-  });
-
-  /**
-   * Scenario: choose Advance fixture while the runtime refuses the action.
-   * The user sees the refusal in a toast, and the attempted fixture advance
-   * crossed the action registry once before reaching the runtime.
-   */
-  it("dispatches the Advance fixture palette entry through the registry", async () => {
-    renderDeck({ runAction: vi.fn(async () => { throw new Error("Fixture advance refused for test"); }) });
-    openPalette();
-    clickPaletteEntry(/Advance fixture/);
-
-    await waitFor(() => expect(screen.getByTestId("toast")).toHaveTextContent("Fixture advance refused for test"));
-    expectOneRegistryDispatch();
-  });
-
-  /**
-   * Scenario: open Planner's pane from the daemon and close it from the pane.
+   * Scenario: open Planner's pane from the dashboard and close it from the pane.
    * The same visible round trip now used by clicks dispatches openAgent and
    * closeAgentView. Only the first is named by a command-table row; the second
    * is the pane's X, which `close` reaches through `closeTopmost` once it has
@@ -883,9 +709,11 @@ describe("VOICE_ACTIONS", () => {
    * is the reason that entry still exists after the row folded away.
    */
   it("dispatches the agent-pane round trip through the two voice navigation actions", () => {
-    renderDeck();
-    const planner = screen.getByTestId("agent-tile-planner");
-    fireEvent.click(within(planner).getByRole("button", { name: "Open Plan / architecture agent" }));
+    const snapshot = createFixtureSnapshot("connected");
+    const planner = snapshot.agents.find((agent) => agent.id === "planner")!;
+    renderOverview({ snapshot, fleet: [snapshot] });
+    registryDispatch.mockClear();
+    fireEvent.click(screen.getByTestId(`overview-agent-${agentDomKey(planner)}`));
 
     expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     expectOneRegistryDispatch("openAgent");
@@ -893,7 +721,7 @@ describe("VOICE_ACTIONS", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
     expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
+    expect(screen.getByTestId("overview-table-region")).toBeVisible();
     expectOneRegistryDispatch("closeAgentView");
   });
 
@@ -909,213 +737,6 @@ describe("VOICE_ACTIONS", () => {
 
     expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     expectOneRegistryDispatch("openAgent");
-  });
-
-  // -- PRD #1195 M1: the five second dispatch paths, closed ---------------
-  //
-  // Each of these controls used to call a state setter directly while a
-  // registry entry wrapped the same state (PRD #802's deferred D10). Every
-  // case asserts the visible effect AND the one registry dispatch, so a
-  // control that went back to its setter would keep the first and lose the
-  // second.
-
-  /**
-   * Scenario: press the mouse on Builder's tile while Planner is the selected
-   * one. Builder becomes the selected tile, and the selection is the
-   * focusAgent entry the palette's Focus items and the number keys dispatch.
-   */
-  it("dispatches an agent tile's own selection through focusAgent", () => {
-    renderDeck();
-    expect(screen.getByTestId("agent-tile-planner").className).toContain("is-selected");
-    registryDispatch.mockClear();
-
-    fireEvent.mouseDown(screen.getByTestId("agent-tile-builder"));
-
-    expect(screen.getByTestId("agent-tile-builder").className).toContain("is-selected");
-    expect(screen.getByTestId("agent-tile-planner").className).not.toContain("is-selected");
-    expectOneRegistryDispatch("focusAgent");
-  });
-
-  /**
-   * Scenario: click the workspace header's Events button twice. The drawer
-   * opens and then closes again, each click being one toggleEvidenceDrawer
-   * dispatch — the same entry the palette's events item runs.
-   */
-  it("dispatches the workspace header's Events button through toggleEvidenceDrawer", () => {
-    renderDeck();
-    expect(screen.queryByTestId("evidence-drawer")).not.toBeInTheDocument();
-    registryDispatch.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Events" }));
-    expect(screen.getByTestId("evidence-drawer")).toBeVisible();
-    expectOneRegistryDispatch("toggleEvidenceDrawer");
-    registryDispatch.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Events" }));
-    expect(screen.queryByTestId("evidence-drawer")).not.toBeInTheDocument();
-    expectOneRegistryDispatch("toggleEvidenceDrawer");
-  });
-
-  /**
-   * Scenario: open Builder's Delegations tab and click one of its event rows,
-   * first with the drawer closed and then with it already open. Both times the
-   * drawer ends up open on that item — a row selects and SHOWS, it never
-   * hides — and each click is one toggleEvidenceDrawer dispatch.
-   */
-  it("dispatches an event row's select-and-open through toggleEvidenceDrawer without flipping an open drawer shut", () => {
-    renderDeck();
-    const builder = screen.getByTestId("agent-tile-builder");
-    fireEvent.click(within(builder).getByRole("tab", { name: "Delegations" }));
-    expect(screen.queryByTestId("evidence-drawer")).not.toBeInTheDocument();
-    registryDispatch.mockClear();
-
-    fireEvent.click(within(builder).getByRole("button", { name: /Fixture exposed stale listener/ }));
-    const drawer = screen.getByTestId("evidence-drawer");
-    expect(drawer).toBeVisible();
-    expect(within(drawer).getByRole("heading", { name: "Fixture exposed stale listener" })).toBeVisible();
-    expectOneRegistryDispatch("toggleEvidenceDrawer");
-    registryDispatch.mockClear();
-
-    fireEvent.click(within(builder).getByRole("button", { name: /Validation recovered/ }));
-    expect(screen.getByTestId("evidence-drawer")).toBeVisible();
-    expect(within(screen.getByTestId("evidence-drawer")).getByRole("heading", { name: "Validation recovered" })).toBeVisible();
-    expectOneRegistryDispatch("toggleEvidenceDrawer");
-  });
-
-  /**
-   * Scenario: click the run graph's Edit loop button in its header. The
-   * orchestration editor opens, through the openOrchestrationOrder entry the rail's
-   * Orchestrations button dispatches.
-   */
-  it("dispatches the run graph's Edit loop button through openOrchestrationOrder", () => {
-    renderDeck();
-    registryDispatch.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Edit loop" }));
-
-    expect(screen.getByTestId("orchestration-editor")).toBeVisible();
-    expectOneRegistryDispatch("openOrchestrationOrder");
-  });
-
-  /**
-   * Scenario: render a deck whose run graph reports no nodes and click the
-   * Edit loop link inside the empty-state sentence. The orchestration editor opens
-   * through openOrchestrationOrder, exactly as the header's button does.
-   */
-  it("dispatches the empty run graph's Edit loop link through openOrchestrationOrder", () => {
-    const snapshot = { ...createFixtureSnapshot("connected"), stages: [] };
-    renderDeck({ snapshot, fleet: [snapshot] });
-    registryDispatch.mockClear();
-
-    fireEvent.click(within(screen.getByText(/No workflow nodes reported/)).getByRole("button", { name: "Edit loop" }));
-
-    expect(screen.getByTestId("orchestration-editor")).toBeVisible();
-    expectOneRegistryDispatch("openOrchestrationOrder");
-  });
-
-  /**
-   * Scenario: choose the one project a live deck offers in Projects and press
-   * Configure orchestration. Projects closes and the orchestration editor opens on that
-   * project's orchestration, the opening half being one openOrchestrationOrder dispatch.
-   */
-  it("dispatches Projects' Configure orchestration through openOrchestrationOrder", async () => {
-    const resolveProject = vi.fn(async () => ({
-      path: "/home/dev/code/clipmaker",
-      displayPath: "/home/dev/code/clipmaker",
-      displayName: "clipmaker",
-      orchestrations: [{ name: "clipmaker-loop", displayName: "clipmaker-loop", default: true, roles: [{ name: "orchestrator", displayName: "orchestrator", start: true }] }],
-      configRevision: "revision-1",
-    }));
-    renderDeck({
-      mode: "live",
-      listProjects: vi.fn(async () => ({ projects: [{ path: "/home/dev/current", displayPath: "/home/dev/current", displayName: "current" }], primary: "/home/dev/current" })),
-      resolveProject,
-    });
-    fireEvent.click(screen.getByTestId("open-projects"));
-    await waitFor(() => expect(screen.getByRole("button", { name: /current/ })).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: /current/ }));
-    await waitFor(() => expect(screen.getByTestId("selected-project")).toBeVisible());
-    registryDispatch.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Configure orchestration" }));
-
-    expect(screen.queryByTestId("projects-panel")).not.toBeInTheDocument();
-    expect(screen.getByTestId("orchestration-editor")).toBeVisible();
-    expect(screen.getByLabelText("Orchestration name")).toHaveValue("clipmaker-loop");
-    expectOneRegistryDispatch("openOrchestrationOrder");
-  });
-
-  /**
-   * Scenario: open a live deck's orchestration editor with no project chosen and click the
-   * Choose one link it shows. The editor closes and Projects opens in its
-   * place, the opening half being one openProjects dispatch.
-   */
-  it("dispatches the orchestration editor's Choose one link through openProjects", async () => {
-    renderDeck({ mode: "live", listProjects: vi.fn(async () => ({ projects: [] })) });
-    fireEvent.click(screen.getByRole("button", { name: "Orchestrations" }));
-    await waitFor(() => expect(screen.getByTestId("orchestration-needs-project")).toBeVisible());
-    registryDispatch.mockClear();
-
-    fireEvent.click(within(screen.getByTestId("orchestration-needs-project")).getByRole("button", { name: "Choose one" }));
-
-    expect(screen.queryByTestId("orchestration-editor")).not.toBeInTheDocument();
-    expect(screen.getByTestId("projects-panel")).toBeVisible();
-    expectOneRegistryDispatch("openProjects");
-  });
-
-  /**
-   * Scenario: render a connected deck with no agents and click the empty
-   * state's Configure agents button. Agent profiles opens, through the
-   * openAgentProfiles entry the rail's Agent Profiles button dispatches.
-   */
-  it("dispatches the empty deck's Configure agents button through openAgentProfiles", () => {
-    const snapshot = createFixtureSnapshot("empty");
-    renderDeck({ snapshot, fleet: [snapshot] });
-    registryDispatch.mockClear();
-
-    fireEvent.click(screen.getByRole("button", { name: "Configure agents" }));
-
-    expect(screen.getByTestId("agent-profiles-panel")).toBeVisible();
-    expectOneRegistryDispatch("openAgentProfiles");
-  });
-
-  /**
-   * Scenario: activate a live orchestration whose project the daemon no longer knows
-   * by the time Activate is confirmed. The editor closes, Projects reopens with
-   * the sentence saying why, and the reopening is the openProjects entry
-   * rather than the panel's setter.
-   */
-  it("reopens Projects through openProjects when an activation finds its project gone", async () => {
-    const roles = ["orchestrator", "coder", "reviewer", "auditor", "tester", "release"];
-    renderDeck({
-      mode: "live",
-      listProjects: vi.fn(async () => ({ projects: [{ path: "/home/dev/code/deck", displayPath: "/home/dev/code/deck", displayName: "deck" }], primary: "/home/dev/code/deck" })),
-      resolveProject: vi.fn(async () => ({
-        path: "/home/dev/code/deck",
-        displayPath: "/home/dev/code/deck",
-        displayName: "deck",
-        orchestrations: [{ name: "dot-agent-deck", displayName: "dot-agent-deck", default: true, roles: roles.map((role) => ({ name: role, displayName: role, start: role === "orchestrator" })) }],
-        configRevision: "revision-1",
-      })),
-      runAction: vi.fn(async (action: { type: string }) => {
-        if (action.type === "activate_orchestration") throw new Error("daemon returned error: unresolved: that path is not a project this daemon can offer");
-        return { ok: true } as DeckActionResult;
-      }) as DeckRuntimeState["runAction"],
-    });
-    fireEvent.click(screen.getByTestId("open-projects"));
-    await waitFor(() => expect(screen.getByRole("button", { name: /deck/ })).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: /deck/ }));
-    await waitFor(() => expect(screen.getByTestId("selected-project")).toBeVisible());
-    fireEvent.click(screen.getByRole("button", { name: "Configure orchestration" }));
-    fireEvent.click(screen.getByTestId("activate-orchestration"));
-    registryDispatch.mockClear();
-
-    fireEvent.click(screen.getAllByRole("button", { name: "Activate orchestration" }).at(-1)!);
-
-    await waitFor(() => expect(screen.getByTestId("projects-panel")).toBeVisible());
-    expect(screen.queryByTestId("orchestration-editor")).not.toBeInTheDocument();
-    expect(screen.getByTestId("toast")).toHaveTextContent("That project is no longer one this daemon knows");
-    expectOneRegistryDispatch("openProjects");
   });
 });
 

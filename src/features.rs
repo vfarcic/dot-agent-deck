@@ -87,67 +87,14 @@ pub fn show_experimental_footer() -> bool {
     experimental_enabled()
 }
 
-/// Production wrapper for the desktop app's **deck** screen — the multi-pane
-/// terminal workspace (issue #1198). One wrapper per surface (CLAUDE.md #9) so
-/// `grep show_desktop_deck` finds every gate at graduation — see the
-/// `graduate-desktop-deck` issue.
-///
-/// A *presentation* switch read in the desktop process and handed to the
-/// webview through the desktop crate's `desktop_features` command; the webview
-/// gates its render and navigation seams on it. With the flag OFF the agent
-/// overview is the landing screen and the full-screen agent overlay is how a
-/// terminal is seen. Nothing in the daemon, the protocol or the TUI reads it.
-pub fn show_desktop_deck() -> bool {
-    experimental_enabled()
-}
-
-/// Production wrapper for the desktop app's **Projects** surface (issue
-/// #1198). One wrapper per surface (CLAUDE.md #9) so `grep
-/// show_desktop_projects` finds every gate at graduation — see the
-/// `graduate-desktop-projects` issue. A presentation switch, carried to the
-/// webview by `desktop_features`, exactly like [`show_desktop_deck`].
-pub fn show_desktop_projects() -> bool {
-    experimental_enabled()
-}
-
-/// Production wrapper for the desktop app's **Orchestrations** surface (issue
-/// #1198). One wrapper per surface (CLAUDE.md #9) so `grep
-/// show_desktop_orchestrations` finds every gate at graduation — see the
-/// `graduate-desktop-workflows` issue. A presentation switch, carried to the
-/// webview by `desktop_features`, exactly like [`show_desktop_deck`].
-pub fn show_desktop_orchestrations() -> bool {
-    experimental_enabled()
-}
-
-/// Production wrapper for the desktop app's **Agent Profiles** surface (issue
-/// #1198). One wrapper per surface (CLAUDE.md #9) so `grep
-/// show_desktop_agent_profiles` finds every gate at graduation — see the
-/// `graduate-desktop-agent-profiles` issue. A presentation switch, carried to
-/// the webview by `desktop_features`, exactly like [`show_desktop_deck`].
-pub fn show_desktop_agent_profiles() -> bool {
-    experimental_enabled()
-}
-
-/// Production wrapper for the desktop agent screen's **unwired details**
-/// (issue #1400): the Diff, Checks, Delegations and Artifacts tabs and the
-/// ATT, MODEL and USAGE fields, none of which a live daemon supplies today.
-/// One wrapper per surface (CLAUDE.md #9) so `grep
-/// show_desktop_agent_details` finds every gate — see PRD #1399, which decides
-/// per tab and field whether each is kept, fixed or removed. A presentation
-/// switch, carried to the webview by `desktop_features`, exactly like
-/// [`show_desktop_deck`].
-pub fn show_desktop_agent_details() -> bool {
-    experimental_enabled()
-}
-
 /// Production wrapper for the desktop overview's **Fleet** mode (PRD #2557),
 /// gated at the maintainer's explicit request (the PRD's header and its
 /// 2026-11-28 decision). One wrapper per surface (CLAUDE.md #9) so `grep
 /// show_desktop_fleet_view` finds every gate at graduation — see the
 /// `graduate-fleet-view` issue, which also removes Cards. A presentation
-/// switch, carried to the webview by `desktop_features`, exactly like
-/// [`show_desktop_deck`]: the daemon's fleet-view requests and data are not
-/// gated.
+/// switch read in the desktop process and carried to the webview by the
+/// desktop crate's `desktop_features` command: the daemon's fleet-view
+/// requests and data are not gated.
 pub fn show_desktop_fleet_view() -> bool {
     experimental_enabled()
 }

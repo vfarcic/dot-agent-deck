@@ -50,8 +50,6 @@ function runtimeOf(extra: Partial<DeckRuntimeState>): DeckRuntimeState {
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: vi.fn(async () => ({ settings: structuredClone(settings), path: "/tmp/desktop.toml" })),
     saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
@@ -385,7 +383,7 @@ describe("the Antigravity notice in the app", () => {
 
   /** Scenario: the user answers the notice with Open issues. Its sentence shows in a toast whose close button names the Antigravity notice, not the star reminder, and closing it clears the toast. */
   it("reports Open issues in a toast of its own", async () => {
-    render(<DeckShell runtime={runtimeOf({ antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => NOTICE_THANKS) })} initialView={{ kind: "deck" }} />);
+    render(<DeckShell runtime={runtimeOf({ antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => NOTICE_THANKS) })} initialView={{ kind: "overview" }} />);
     await act(async () => { announceNewAgentStart("agy"); await Promise.resolve(); });
     fireEvent.click(within(await screen.findByTestId("antigravity-notice-dialog")).getByRole("button", { name: `o ${OPEN_ISSUES}` }), { detail: 1 });
     const toast = await screen.findByTestId("antigravity-toast");
@@ -451,30 +449,6 @@ describe("the Antigravity notice in the app", () => {
     await waitFor(() => expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull());
     expect(await screen.findByTestId("star-prompt-dialog")).toBeVisible();
     expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
-  });
-
-  /** Scenario: with the notice open over the deck, the user presses `?`, `Ctrl+K` and `1`, before its keys arm and after, on the notice and on the page behind it. Neither the shortcut guide nor the command menu opens, and the notice stays up. Once the notice is answered, `?` opens the guide (control). */
-  it("keeps the deck's window shortcuts from acting behind it", async () => {
-    render(<DeckShell runtime={runtimeOf({ antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => undefined) })} initialView={{ kind: "deck" }} />);
-    await act(async () => { announceNewAgentStart("agy"); await Promise.resolve(); });
-    const notice = await screen.findByTestId("antigravity-notice-dialog");
-    const press = () => {
-      for (const target of [notice, document.body]) {
-        fireEvent.keyDown(target, { key: "?" });
-        fireEvent.keyDown(target, { key: "k", ctrlKey: true });
-        fireEvent.keyDown(target, { key: "1" });
-      }
-    };
-    press();
-    await keysReady(notice);
-    press();
-    expect(document.querySelector(".shortcut-dialog"), "the shortcut guide opened behind the notice").toBeNull();
-    expect(document.querySelector(".command-palette"), "the command menu opened behind the notice").toBeNull();
-    expect(screen.getByTestId("antigravity-notice-dialog")).toBeVisible();
-    fireEvent.keyDown(notice, { key: "l" });
-    await waitFor(() => expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull());
-    fireEvent.keyDown(document.body, { key: "?" });
-    await waitFor(() => expect(document.querySelector(".shortcut-dialog")).not.toBeNull());
   });
 
   /** Scenario: the star reminder is due and on screen when a start makes the notice due. The notice waits behind the reminder and comes up once it is answered. */

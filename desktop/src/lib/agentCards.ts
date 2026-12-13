@@ -1,4 +1,4 @@
-import { cardTypedLedger, typedRouteWords, typedStatus, type CardTypedFields } from "./typedDelivery";
+import { cardTypedLedger, inboxHandoffUncertainWords, typedRouteWords, typedStatus, type CardTypedFields } from "./typedDelivery";
 import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, AgentCardTarget, CardActionResult } from "../types";
 import { sanitizeText } from "./displayText";
 import { cardStatusWord, statusWordLabel } from "./statusWords";
@@ -122,7 +122,12 @@ export function reportStatusLabel(status: string): string {
   return words ? `${words[0].toUpperCase()}${words.slice(1)}` : "Unknown";
 }
 
-/** Why a card needs the user, in words, for its marker's hover and the Card tab. */
+/**
+ * Why a card needs the user, in words, for its marker's hover and the Card tab.
+ * Issue #2717: a daemon from this release no longer sends `stopped` or `done`
+ * (a finished agent does not need the user); their words stay for an older
+ * daemon, which still does.
+ */
 const NEEDS_YOU_REASON: Record<string, string> = {
   stopped: "its agent stopped",
   native_question: "the agent is asking a question in its terminal",
@@ -190,6 +195,8 @@ export function deliverySentence(delivery: Pick<NonNullable<AgentCardAction["las
   const route = typedRouteWords(delivery.route, delivery.inbox_reason);
   const typed = typedStatus(cardTypedLedger(delivery), who);
   if (typed !== undefined) return route !== undefined ? `${typed.text} (${route})` : typed.text;
+  const uncertain = inboxHandoffUncertainWords({ route: delivery.route, inboxReason: delivery.inbox_reason, state: delivery.state, detail: delivery.detail }, who);
+  if (uncertain !== undefined) return uncertain;
   const state = DELIVERY_STATE[delivery.state] ?? delivery.state;
   const sentence = !delivery.detail ? state : `${state} (${DELIVERY_DETAIL[delivery.detail] ?? delivery.detail.replace(/_/g, " ")})`;
   return route !== undefined ? `${sentence} (${route})` : sentence;

@@ -9,7 +9,7 @@ import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter
 import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { COMPOSED_AT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
-import { DEFAULT_DESKTOP_FEATURES, type AgentCardAction, type AgentCardEntry, type DeckActionResult, type DeckRuntimeState } from "../types";
+import { type AgentCardAction, type AgentCardEntry, type DeckActionResult, type DeckRuntimeState } from "../types";
 
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId, label }: { agentId: string; label: string }) => (
@@ -186,8 +186,6 @@ function renderSpoken(outcome: VoiceResultDto["outcome"], { secondDeck, entries,
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no such project"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: settings.getSettings,
     saveSettings: settings.saveSettings,
@@ -261,7 +259,6 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
   views.dispatchers[0].checkedRefs = { reference: { type: "reference", field: "reference", kind: "issue", claim: "o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", result: { status: "checked", title: "Fleet voice decision", state: "open", checked_at: COMPOSED_AT, stale: false } } };
   const sendFleetViewMessage = vi.fn(async (_request: { dispatcherPaneId: string; text: string; requestId: string }) => ({ messageId: "m-voice-message" }));
   const base = fleetRuntime(views);
-  if (navigation) base.desktopFeatures = { ...(base.desktopFeatures ?? DEFAULT_DESKTOP_FEATURES), showDeck: true };
   const second = { ...structuredClone(views.dispatchers[0]), dispatcherPaneId: messaging?.stacked === "different-decks" ? PANE : "second-fleet-pane", agentId: "second-fleet-dispatcher", name: "Second dispatcher" };
   const secondAgent = { ...base.snapshot.agents[0], id: second.agentId, displayName: second.name, paneId: second.dispatcherPaneId, daemonId: messaging?.stacked === "different-decks" ? "other-fleet-deck" : DECK };
   if (messaging?.sameName) {
@@ -341,10 +338,10 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toBeEnabled();
   });
 
-  /// Scenario: a typed message queues and the user starts a newer draft, optionally leaving the Dashboard for Daemons before the first message fails. Returning and speaking Restore message recovers the sole or named dispatcher's exact failed text, preserves the other dispatcher's draft, and sends nothing.
-  it.each((["sole", "same-deck", "different-decks"] as const).flatMap((stacked) => [false, true].map((navigate) => ({ stacked, navigate }))))("desktop/fleet-view/025: spoken restore recovers the $stacked dispatcher's failed text (Dashboard navigation: $navigate)", async ({ stacked, navigate }) => {
+  /// Scenario: a typed message queues and the user starts a newer draft before the first message fails. Speaking Restore message recovers the sole or named dispatcher's exact failed text, preserves the other dispatcher's draft, and sends nothing.
+  it.each((["sole", "same-deck", "different-decks"] as const).map((stacked) => ({ stacked })))("desktop/fleet-view/025: spoken restore recovers the $stacked dispatcher's failed text", async ({ stacked }) => {
     const messaging = stacked === "sole" ? undefined : { stacked, target: "second" as const };
-    const { resolveVoice, sendFleetViewMessage, runtime, updateFleetViews } = renderFleetSpoken("restoreFleetMessage", "restore_fleet_message", undefined, "Item", messaging, navigate);
+    const { resolveVoice, sendFleetViewMessage, runtime, updateFleetViews } = renderFleetSpoken("restoreFleetMessage", "restore_fleet_message", undefined, "Item", messaging);
     const articles = () => screen.getAllByTestId(/^fleet-view-dispatcher-/);
     const target = () => stacked === "sole" ? articles()[0] : articles().find((article) => within(article).getByTestId("fleet-view-header").textContent!.includes("Second dispatcher"))!;
     const field = () => within(target()).getByRole("textbox", { name: "Message the dispatcher" });
@@ -363,14 +360,9 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     dispatcher.deliveries = [delivery];
     updateFleetViews(deckId, queued);
     expect(within(target()).getByRole("status")).toHaveTextContent(/queued/);
-    if (navigate) {
-      fireEvent.click(screen.getByTestId("open-deck"));
-      expect(screen.queryByRole("textbox", { name: "Message the dispatcher" })).toBeNull();
-    }
     const failed = structuredClone(queued);
     failed.dispatchers[stacked === "same-deck" ? 1 : 0].deliveries = [{ ...delivery, state: "not_delivered", ...{ detail: "dispatcher closed before delivery" } }];
     updateFleetViews(deckId, failed);
-    if (navigate) fireEvent.click(screen.getByTestId("open-overview"));
     expect(target()).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
     expect(within(target()).getByRole("button", { name: "Restore message" })).toBeEnabled();
     await speak(resolveVoice);

@@ -53,8 +53,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: no project here"); }),
     setZoom: vi.fn(async (level: number) => level),
     testEndpoint: vi.fn(async (_settings, selection: string) => ({
       endpointId: selection,
@@ -94,7 +92,7 @@ function withConnection(overrides: Partial<DeckSnapshot["connection"]>): DeckSna
 }
 
 /** Mount the whole shell and wait for the settings read to land. */
-async function mountShell(overrides: Partial<DeckRuntimeState> = {}, initialView: import("../types").DeckView = { kind: "deck" }) {
+async function mountShell(overrides: Partial<DeckRuntimeState> = {}, initialView: import("../types").DeckView = { kind: "overview" }) {
   const deck = runtime(overrides);
   const rendered = render(<DeckShell runtime={deck} initialView={initialView} />);
   await act(async () => { await Promise.resolve(); });
@@ -280,18 +278,6 @@ describe("DeckSelector", () => {
     // at "connected", so anything keyed on the status alone finds nothing wrong
     // — and the user acts on the wrong machine's agents without being told.
     expect(screen.getByTestId("deck-selector-state")).toHaveTextContent("has no socket path yet");
-  });
-
-  it("is the same control on the overview", async () => {
-    await mountShell(
-      { getSettings: vi.fn(async () => ({ settings: settingsWith(twoDaemons(BUILD_BOX)) })) },
-      { kind: "overview" },
-    );
-
-    expect(screen.getByTestId("open-deck")).toBeInTheDocument();
-    expect(screen.getByTestId("deck-selector-current")).toHaveTextContent("vf@build-box.example.com");
-    const menu = await openMenu();
-    expect(within(menu).getAllByRole("radio")).toHaveLength(4);
   });
 
   /** Scenario: Groups its options with a span, never a legend (issue 1032). */

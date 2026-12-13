@@ -70,7 +70,7 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
   };
   return (
     <div ref={paneRef} className="agent-pane-overlay" data-testid="agent-pane-overlay" role="dialog" aria-modal="true" aria-label={`${name} agent`} tabIndex={-1}>
-      <article className="agent-tile is-selected" data-presentation="overlay" data-agent-record="ended" data-testid="ended-card-pane" aria-label={name}>
+      <article className="agent-tile" data-presentation="overlay" data-agent-record="ended" data-testid="ended-card-pane" aria-label={name}>
         <header className="agent-header">
           <div className="agent-identity">
             <span className={`agent-state-mark ${cardStatusClass(status)} is-held`} aria-hidden="true" />

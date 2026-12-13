@@ -88,7 +88,7 @@ Each item is work a restart stopped before it finished:
 - **Orchestrations** started from a client or a schedule, as one item per team.
 - **Other agents** you or a plain schedule started in a folder of yours, grouped under **Other agents**.
 
-Each item shows its name, branch and worktree (or folder), who started it, its last recorded step and, when it can be read, a line of Git facts: whether the worktree exists, uncommitted changes, commits on no remote, whether the branch exists, and its pull request (`pull request open`, `merged`, `closed`, `no pull request`, or `pull request unknown` when the GitHub CLI could not tell). Finished, closed or running work is listed only when it carries a report nobody received. The deck forgets old items after a while, leaving their worktrees and branches on disk, so reclaim what you do not need while it is listed.
+Each item shows its name, branch and worktree (or folder), who started it, its last recorded step and, when it can be read, a line of Git facts: whether the worktree exists, uncommitted changes, commits on no remote, whether the branch exists, and its pull request (`pull request open`, `merged`, `closed`, `no pull request`, or `pull request unknown` when the GitHub CLI could not tell). An item's details list its agents and whether each can come back, the ones the restart interrupted first; an item with more than 16 agents lists 16 and says how many more are not shown. Finished, closed or running work is listed only when it carries a report nobody received. The deck forgets old items after a while, leaving their worktrees and branches on disk, so reclaim what you do not need while it is listed.
 
 ### Reports nobody received
 
@@ -160,6 +160,8 @@ Reclaim does not delete the branch, and a kept branch blocks dispatching a unit 
 
 **Dismiss** takes an item off the list and changes nothing else; kept reports are still deleted on their `kept until` date. `d` dismisses the selected item at once, and **Dismiss all** (`D`, or `dismiss --all` from a shell) asks first and dismisses exactly the items it named. A dismissal is saved across restarts. If dismissing many items stops partway, the answer says how many may not have been dismissed; list the work again.
 
+While the deck is still bringing agents back after a restart, it does not dismiss or reclaim an item whose agents it is about to bring back, including with **Dismiss all**: that item is refused with `Refused: the deck is bringing this item's agents back after its restart. …`, and the rest are dismissed. Once those agents are back, close any you do not want.
+
 ## Restore an agent
 
 **Restore** brings back an agent the deck left listed, with its conversation, in the folder it was working in. Select the item and press `s` (or **Restore** in the desktop app), say "restore the agent", or run `dot-agent-deck interrupted restore <id> --only`. You choose **Restore and continue**, **Restore only**, or, for an agent that cannot be restored with its conversation, **Start over in this worktree**. The choices, which agents can be restored and what each refusal means are on [Restore an Agent](interrupted-work-restore.md).
@@ -180,6 +182,8 @@ An agent in a deck pane can run `interrupted list` and `interrupted show`, so a 
 |---|---|---|
 | `The running deck daemon does not support interrupted work. …` (exit 2), and no row or banner | The daemon needs upgrading. | Finish or stop its agents, then `dot-agent-deck daemon restart` and start the new daemon ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)). |
 | An agent did not come back after a restart | The notice names it under `Not brought back`, or a case in [When nothing comes back on its own](#when-nothing-comes-back-on-its-own) applies. | Open the item's details, which say why; restore it (`s`) or see [When an agent is not restored](interrupted-work-restore.md#when-an-agent-is-not-restored). |
+| `Refused: the deck is bringing this item's agents back after its restart. …` | You dismissed or reclaimed an item right after a restart, while the deck was still bringing its agents back. | Wait until the notice says they are back, then close the agents you do not want. |
+| The notice says an agent `was no longer listed in Interrupted work when the deck came to bring it back` | Its item left the list before the deck reached it, for example because it was dismissed. | If it is not running, start it again in its folder, or [dispatch the work again into that folder](dispatcher-mode.md#continue-work-in-an-existing-directory). |
 | A restored agent does nothing | It is waiting for you. | Read its pane, then tell it to continue. |
 | An agent started working on its own right after the restart | A script, a pipe or a full-path launch gave it a task the deck did not see. | Stop it if needed; send tasks as messages instead, or [turn off bringing agents back](#turn-off-bringing-agents-back). |
 | A started-over agent sits at its prompt | It was sent nothing. | Read its branch, then [send its saved task](#send-saved-task) or tell it what to do. |

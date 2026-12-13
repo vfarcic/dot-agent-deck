@@ -237,7 +237,7 @@ fn background_002_subagent_pairing_bounds_and_codex_hooks() {
     }
 }
 
-/// Scenario: Send the payloads the deck's OpenCode plugin sends for a root session that starts a subagent's child session, through the real `hook --agent opencode` CLI. The child's start and tool call leave the live turn's status alone; after the root goes idle the card reads Idle with `Background: 1 subagent`, the child going busy again does not double-count, and the child going idle clears the line while the card stays Idle.
+/// Scenario: Send the payloads the deck's OpenCode plugin sends for a root session that starts a subagent's child session, through the real `hook --agent opencode` CLI. The child's start and tool call leave the live turn's status alone; after the root goes idle the card reads Waiting with `Background: 1 subagent`, since the root started that child in the turn that just ended (issue #2690); the child going busy again neither double-counts nor moves the card, and the child going idle clears the line and returns the card to Idle.
 #[spec("status/background/010")]
 #[test]
 fn background_010_opencode_child_session_counts_as_a_subagent() {
@@ -276,13 +276,17 @@ fn background_010_opencode_child_session_counts_as_a_subagent() {
         "the root's idle broadcast carries the running child: {ended}"
     );
     f.assert_subagents(1);
-    assert_eq!(f.live()["status"], json!("Idle"));
+    assert_eq!(
+        f.live()["status"],
+        json!("Waiting"),
+        "issue #2690: a child the ended turn started is awaited"
+    );
     assert!(
         f.deck
             .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(10)), |grid| {
-                grid.contains("Idle") && grid.contains("Background: 1 subagent")
+                grid.contains("Waiting") && grid.contains("Background: 1 subagent")
             }),
-        "Idle and the background subagent must be visible:\n{}",
+        "Waiting and the background subagent must be visible:\n{}",
         f.deck.snapshot_grid()
     );
     let original = f.live()["background"].clone();
@@ -299,7 +303,7 @@ fn background_010_opencode_child_session_counts_as_a_subagent() {
     );
     assert_eq!(
         f.live()["status"],
-        json!("Idle"),
+        json!("Waiting"),
         "a background child's tool call does not turn the ended turn Working"
     );
 
@@ -307,10 +311,12 @@ fn background_010_opencode_child_session_counts_as_a_subagent() {
     f.assert_subagents(0);
     assert_eq!(f.live()["status"], json!("Idle"));
     assert!(
-        f.deck
-            .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(10)), |grid| {
-                grid.contains("Idle") && !grid.contains("Background:")
-            }),
+        f.deck.wait_for_grid_predicate_within(
+            common::load_scaled(Duration::from_secs(10)),
+            |grid| {
+                grid.contains("Idle") && !grid.contains("Waiting") && !grid.contains("Background:")
+            }
+        ),
         "the line clears when the child goes idle:\n{}",
         f.deck.snapshot_grid()
     );
@@ -364,13 +370,6 @@ fn background_006_monitor_count_edges_no_idle_spam_and_replacement() {
 fn background_014_natural_exit_clears_the_attached_card_only() {
     let mut f = Fixture::new(AgentType::ClaudeCode);
     f.hook("claude-code", "SessionStart", json!({"source": "startup"}));
-    f.events.wait_for(
-        |event| {
-            event.agent_id.as_deref() == Some(&f.agent_id)
-                && event.event_type == EventType::ShellIdle
-        },
-        common::load_scaled(Duration::from_secs(10)),
-    );
     f.hook(
         "claude-code",
         "SubagentStart",
@@ -686,5 +685,68 @@ fn status_waiting_007_card_waits_on_this_turns_command() {
                 && !grid.contains("Waiting")
                 && grid.contains("Background: 1 command")
         },
+    );
+}
+
+/// Scenario: An OpenCode-shaped stand-in starts a real detached long-lived helper (the shape of an MCP server OpenCode starts in a session of its own) before it reports any conversation, and the daemon samples it while the pane has no card. The stand-in then reports a conversation and one turn that starts nothing and ends: the card reads Idle with `Background: 1 command`, never Waiting, because the helper was running before the turn started (issue #2779).
+#[spec("status/waiting/029")]
+#[test]
+fn status_waiting_029_helper_running_before_the_conversation_is_not_awaited() {
+    let f = Fixture::new(AgentType::OpenCode);
+    // The helper starts with the agent, before any conversation exists, as
+    // OpenCode's server starts the MCP servers the user configured.
+    f.command("one", true);
+    f.wait_started("one");
+    // Let the monitor sample it while the pane has no conversation; the
+    // `since_ms` check below fails the test, rather than letting it pass by
+    // timing, when no sample landed before the conversation.
+    f.wait_for_samples_without_a_conversation();
+
+    // A conversation arrives (an orchestration task, say), and its first turn
+    // ends with nothing it started still running.
+    f.opencode("session.created", json!({}));
+    f.opencode("session.status", json!({"status": "busy"}));
+    f.opencode("session.prompt", json!({"prompt": "the task"}));
+    f.wait_past_the_sampling_grace();
+    let ended = f.opencode("session.status", json!({"status": "idle"}));
+    f.wait_commands(1);
+    // Past the window in which a late sample could still turn the card
+    // Waiting.
+    f.wait_past_the_sampling_grace();
+    f.wait_past_the_sampling_grace();
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Idle"),
+        "a helper running since before the conversation is not this turn's work: {live} (idle \
+         broadcast {ended})"
+    );
+    assert_eq!(
+        live["background"]["awaited"].as_u64().unwrap_or(0),
+        0,
+        "{live}"
+    );
+    // Premise: the helper is dated from a sample taken before the
+    // conversation started. Without it, Idle could come from a first sample
+    // that landed past the turn's sampling grace, which proves nothing.
+    let since = live["background"]["since_ms"].as_i64();
+    let conversation = live["hook_generation"]["established_ms"].as_i64();
+    assert!(
+        since
+            .zip(conversation)
+            .is_some_and(|(since, conversation)| since < conversation),
+        "premise: the helper must be dated before the conversation started: {live}"
+    );
+    assert!(
+        f.deck.wait_for_grid_predicate_within(
+            common::load_scaled(Duration::from_secs(10)),
+            |grid| {
+                grid.contains("Idle")
+                    && !grid.contains("Waiting")
+                    && grid.contains("Background: 1 command")
+            }
+        ),
+        "Idle with the helper's Background line:\n{}",
+        f.deck.snapshot_grid()
     );
 }

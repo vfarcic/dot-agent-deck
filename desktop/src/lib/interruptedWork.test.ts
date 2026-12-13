@@ -29,7 +29,7 @@ const COPIED = [
   "REFUSED_AGENT_CALLER", "REFUSED_BAD_REQUEST", "REFUSED_TOO_LARGE", "REFUSED_UNREADABLE", "REFUSED_INCOMPLETE_READ", "REFUSED_NOT_LISTED",
   "REFUSED_AMBIGUOUS", "REFUSED_PLAIN_AGENT", "REFUSED_NO_WORKTREE", "REFUSED_NOT_LINKED_WORKTREE", "REFUSED_BRANCH_MISMATCH", "REFUSED_NOT_OWNED", "REFUSED_NEWER_RUN",
   "REFUSED_OWNER_UNCONFIRMED",
-  "REFUSED_STILL_IN_USE", "REFUSED_IN_USE_UNKNOWN", "REFUSED_NOT_RECORDED", "REFUSED_UNKNOWN",
+  "REFUSED_STILL_IN_USE", "REFUSED_IN_USE_UNKNOWN", "REFUSED_NOT_RECORDED", "REFUSED_BEING_RESTORED", "REFUSED_UNKNOWN",
   "NOTHING_INTERRUPTED", "LIST_INCOMPLETE", "LIST_REFRESH_FAILED", "INTERRUPTED_UNREAD", "LABEL_BRANCH", "LABEL_WORKTREE", "LABEL_FOLDER", "LABEL_STARTED_BY", "LABEL_LAST_ENTRY",
   "LABEL_GIT", "LABEL_REPORT", "LABEL_PROGRESS", "ITEM_CUT", "LABEL_NESTED_WORKTREE", "REPORT_CUT", "REPORT_UNREADABLE", "NOTHING_DISMISSED",
   "UNSUPPORTED", "DAEMON_FAILED", "DISMISS_STOPPED_REPLACED", "DISMISS_STOPPED_FAILED",
@@ -74,6 +74,11 @@ describe("the interrupted work wording", () => {
     expect(words.reportRangeSentence(1, 3, 8)).toBe("Reports 1 to 3 of 8.");
     expect(words.reportRangeSentence(4, 4, 8)).toBe("Report 4 of 8.");
     expect(rust).toContain('"Reports {first} to {last} of {total}."');
+    /* Issue #2751: an item's agents left out of a reply are not called older; the interrupted ones are kept. */
+    expect(words.agentsOmittedSentence(1)).toBe("1 more agent is not shown.");
+    expect(words.agentsOmittedSentence(41)).toBe("41 more agents are not shown.");
+    expect(rust).toContain('"1 more agent is not shown."');
+    expect(rust).toContain('"{count} more agents are not shown."');
     expect(words.unpushedSentence(1)).toBe("1 commit on its branch is on no remote; the branch keeps it.");
     expect(words.unpushedSentence(2)).toBe("2 commits on its branch are on no remote; the branch keeps them.");
     expect(words.unpushedSentence(0)).toBeUndefined();

@@ -31,13 +31,13 @@ You can combine them ("the newest reviewer"). A name the screen shows wins over 
 
 ## Choosing by number
 
-While voice is on, lists you can choose from show a number before each item: the agents on the dashboard, the agent tiles on the Daemons screen, the daemons, directories and modes in the New agent dialog, and the **Daemon** selector's entries while its menu is open.
+While voice is on, lists you can choose from show a number before each item: the agents on the dashboard, the daemons, directories and modes in the New agent dialog, and the **Daemon** selector's entries while its menu is open.
 
 - **Each list is numbered from 1**, with `..` (the folder above) as directory 1. On the dashboard, every daemon's agents form one list, top to bottom; while it is filtered, only the rows shown are counted. Only what is in front is numbered while a pane, dialog or menu is open.
 - **Say the list and the number**: "directory 3", "select directory 13", "daemon 1", "choose mode 2", "open agent 3" ("folder" and "deck" work too). The item is chosen as if clicked.
 - **Say the number alone**: "three", "number three", "the third one", "the last one". If several lists show that number, the app asks which one.
 - **Bigger numbers** work in words or digits ("twelve", "the twelfth", "one hundred thirty-four"). The dashboard numbers up to 1,000 agents; later ones are opened by name.
-- **Press the number key** on a list that shows numbers; on the Daemons screen `1`–`4` select a tile. A digit typed into a text field is just typed.
+- **Press the number key** on a list that shows numbers. A digit typed into a text field is just typed.
 
 Nothing is chosen, and the app says why, when the list changed while you spoke, no item shows that number, or you named the wrong list ("select daemon 13" while 13 is a directory). Mode chips take numbers once a directory is chosen. When a number could also be a name, such as "one" with an agent called `orchestrator-1`, the app asks which you meant. Spoken numbers are worked out on your computer and not sent to the Commands service.
 
@@ -55,7 +55,7 @@ No list is offered while a confirmation is open or when more than nine things ma
 
 ## Long lists are shown in pages
 
-While voice is on, a list too long for the window is shown a page at a time, so everything is on screen: the directories and modes in the New agent dialog and the tiles on the Daemons screen (four per page). The dashboard scrolls instead ([Scrolling the dashboard](#scrolling-the-dashboard)).
+While voice is on, a list too long for the window is shown a page at a time, so everything is on screen: the directories and modes in the New agent dialog. The dashboard scrolls instead ([Scrolling the dashboard](#scrolling-the-dashboard)).
 
 - **"Page 2 of 3"** shows beside a paged list. Say "next page" or "previous page" to turn it. In the New agent dialog, the directories turn until you choose one, then the modes do.
 - **Numbers start at 1 on every page.**
@@ -112,15 +112,6 @@ Say "generate config" (or "update config", or "have the coder write the project 
 
 Nothing is sent until you press **Yes**. "Close" answers **No**.
 
-## Retrying or cancelling a deck message
-
-On the Daemons screen, when an agent's tile lists a deck message with **Retry** and **Cancel** ([Delivery in the desktop app and the TUI](../orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)), name the agent the message was sent to:
-
-- "retry the message to the tester" or "resend the tester's deck message";
-- "cancel the message to the tester" or "drop the messages to the coder" (say "message": a bare "cancel" closes what is on top).
-
-A confirmation lists the messages; press **Retry** or **Cancel message** by hand. It covers all of that agent's messages; use the tile's buttons for one. With **All daemons** selected, choose a daemon first. With **Send on-screen names** off, use the buttons.
-
 ## Approving project commands
 
 While **Review project commands** is open ([Approving Project Commands](../project-trust.md)):
@@ -130,7 +121,7 @@ While **Review project commands** is open ([Approving Project Commands](../proje
 - When the review shows **Deny** and **Approve** ([Answering the deck's request](../project-trust.md#answering-the-decks-request)), *approve* presses **Approve** and "cancel" presses **Deny**.
 - From a pane or another dialog, say "show the approval" to open a waiting review.
 
-If the review changed before your words were understood, nothing is approved.
+If the review changed around the time you spoke (while you said the words, or while the app worked out what you said), nothing is approved and the app says the review changed; read the review now on screen, then say it again.
 
 ## The star reminder
 
@@ -159,6 +150,8 @@ When a daemon restart left work behind ([Interrupted Work](../interrupted-work.m
 
 Name an item by position ("the last one"), name or branch; otherwise the selected row is used.
 
+What you say acts on the dialog as it was on screen while you said it. If the dialog changed around the time you spoke (another daemon's dialog opened, or the list or the selected row changed), nothing runs and the app says the list changed; look at the list, then say it again. What your own spoken command changes, such as the question it asks or the list it shows again, does not count against what you say next, once that change is on screen.
+
 **Send saved task.** When a restart started an agent over without its saved task ([What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)), say "send saved task" on the dashboard, or "send fix-login its saved task" when several are waiting.
 
 ## When a voice command does not work
@@ -172,3 +165,9 @@ Setup and recognition problems are in [Voice Control → When it does not work](
 | "no daemon matches …" | Say the daemon's name as the **Daemon** selector shows it, or its number. |
 | "Select daemon 13" says no daemon shows 13 | Name the list the number is on, such as "directory 13". |
 | "is on page 2: say “next page”" | Turn the page, or narrow a directory list with "filter …". |
+
+## Sections that moved to other pages
+
+### Retrying or cancelling a deck message
+
+Voice no longer retries or cancels a deck message, and the desktop app has no buttons for it: do it from the TUI, as [Retry or cancel a message](../orchestration-delivery.md#retry-or-cancel-a-message) describes.

@@ -7,8 +7,8 @@ Both clients of DOT Deck (`dot-agent-deck`) tell you when a newer release exists
 Both clients check when they start, every 6 hours, and when you come back to their window after an hour or more. If GitHub cannot be reached, nothing is shown.
 
 - **Desktop app**: an upgrade button (an arrow in a circle) at the bottom of the rail, and a Dashboard banner such as `DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)` with **Upgrade…**. Either opens the upgrade dialog, which upgrades the app and then, when it is behind too, this machine's CLI ([Desktop App → Upgrade the app](desktop/index.md#upgrade-the-app)). Dismissing the banner hides it until a newer release or a restart. After the app upgrades itself, the notice says `DOT Deck v<new> is installed. Relaunch to run it.` and the dialog offers **Relaunch**.
-- **Desktop app, only the CLI or the daemon behind**: no banner; the Dashboard's **Local daemon** section offers **Upgrade**, which upgrades the CLI and restarts an older daemon on this machine ([Desktop App → Daemons → Upgrade the CLI and the daemon on this machine](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)).
-- **TUI**: the right end of the footer names the copy that is behind, such as `dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0) · u to upgrade` or `DOT Deck (desktop app): update available: …`. Press `u` in command mode, or click the notice. In tmux, coming back to the window is noticed only with `focus-events on`.
+- **Desktop app, only the CLI, the resource collector or the daemon behind**: no banner; the Dashboard's **Local daemon** section offers **Upgrade**, which upgrades the CLI (or only the [resource collector](#the-resource-collector-after-an-upgrade) beside a current CLI) and restarts an older daemon on this machine ([Desktop App → Daemons → Upgrade the CLI and the daemon on this machine](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)).
+- **TUI**: the right end of the footer names the copy that is behind, such as `dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0) · u to upgrade` or `DOT Deck (desktop app): update available: …`. When the CLI is current but the [resource collector](#the-resource-collector-after-an-upgrade) beside it is behind, it says `Resource collector (dot-agent-deck-collector): update available: …`. Press `u` in command mode, or click the notice. In tmux, coming back to the window is noticed only with `focus-events on`.
 
 ## Upgrade from the TUI
 
@@ -125,7 +125,14 @@ If you upgrade the CLI another way (`brew upgrade` yourself, Nix, a package mana
 
 ### The resource collector after an upgrade
 
-When either client or `dot-agent-deck upgrade` upgrades a downloaded CLI on Linux, it also upgrades the [resource collector](telemetry-resources.md) (`dot-agent-deck-collector`) in the CLI's directory, checked the same way, and restarts the `dot-agent-deck-collector.service` user service when it runs that file. Homebrew and Nix upgrade the collector with their package. A collector the upgrade left behind stays until you [replace it by hand](telemetry-resources.md#install-the-collector) or the next release moves both.
+When either client or `dot-agent-deck upgrade` upgrades a downloaded CLI on Linux, it also upgrades the [resource collector](telemetry-resources.md) (`dot-agent-deck-collector`) in the CLI's directory, checked the same way, and restarts the `dot-agent-deck-collector.service` user service when it runs that file. Homebrew and Nix upgrade the collector with their package.
+
+When the CLI is already up to date but the collector in its directory is older (for example, the CLI was upgraded by a release that did not upgrade the collector yet, or upgrading the collector failed), the collector is offered on its own:
+
+- **TUI** and **`dot-agent-deck upgrade`**: the notice and the plan read `Resource collector (dot-agent-deck-collector): update available: v<new> (current: v<old>)`, and the question is `Upgrade the resource collector (dot-agent-deck-collector) to v<new>?`.
+- **Desktop app**: the Dashboard's **Local daemon** section offers **Upgrade the resource collector on this machine** ([Desktop App → Daemons](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine)).
+
+Upgrading it checks the download the same way, restarts the user service when it runs that file, and leaves the CLI and the daemon as they are. The result starts `Upgraded the resource collector at <path> from v<old> to v<new>.`
 
 | What the result says | What to do |
 |---|---|
@@ -133,7 +140,7 @@ When either client or `dot-agent-deck upgrade` upgrades a downloaded CLI on Linu
 | `Restarting the dot-agent-deck-collector.service user service failed (…)` | Run `systemctl --user restart dot-agent-deck-collector`. |
 | `Downloaded and checked v<new> of the resource collector at <path>, which you cannot write to. Install it with:` | Run the command shown, then restart a running collector. |
 | `… is not in the upgraded CLI's folder …` or `… was left as it is: …` | That collector is installed another way; upgrade it that way. |
-| `The resource collector at <path> was not upgraded and stays on v<old>: …` | Fix the reason ([When an upgrade fails](#when-an-upgrade-fails)), then replace it by hand as the next line says. `dot-agent-deck upgrade` exits non-zero. |
+| `The resource collector at <path> was not upgraded and stays on v<old>: …` | Fix the reason ([When an upgrade fails](#when-an-upgrade-fails)), then upgrade again: the collector is offered on its own once the CLI is up to date. `dot-agent-deck upgrade` exits non-zero. |
 
 ## When the deck, the app and the hooks are on different releases
 

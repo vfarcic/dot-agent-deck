@@ -2012,7 +2012,7 @@ fn details_body(
     }
     if item.agents_omitted > 0 {
         lines.extend(wrapped(
-            &words::omitted_sentence(item.agents_omitted),
+            &words::agents_omitted_sentence(item.agents_omitted),
             width,
             "    ",
             text_dim(),

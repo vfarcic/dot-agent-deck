@@ -597,6 +597,9 @@ pub fn inbox_reason_words(reason: crate::typed_delivery::InboxReason) -> Option<
         InboxReason::ScreenNotRecognised => {
             "the deck doesn't recognise this agent's screen, so it can't type into it"
         }
+        InboxReason::CannotCheckInput => {
+            "the deck couldn't check that this agent's input box was empty for two minutes, so it sent it to its inbox instead of typing it"
+        }
         InboxReason::Unknown => return None,
     })
 }

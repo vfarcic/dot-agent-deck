@@ -21,10 +21,8 @@
  *   deck accepted, whether or not the agent was listed in time; and by a close
  *   during the "waiting for the deck to list it" phase, because that form has
  *   already been started.
- * - LOST, not discarded, when the agent overview unmounts — leaving it for the
- *   deck screen — because the draft lives in the overview's state. The dialog
- *   is modal, so that takes a deliberate `open_deck`, which is held to the
- *   whole utterance while the dialog is open.
+ * - LOST, not discarded, when the agent overview unmounts, because the draft
+ *   lives in the overview's state.
  */
 export interface NewAgentDraft {
   /** The wire `deckId` the form was on, when a deck was chosen. */

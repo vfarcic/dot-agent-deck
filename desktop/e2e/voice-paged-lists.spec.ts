@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { enterDeck, selectOverview } from "./support/overview";
+import { selectOverview } from "./support/overview";
 
 const SETTINGS_KEY = "dot-agent-deck.desktop-settings";
 
@@ -319,20 +319,6 @@ test.describe("visible pages for voice-selected lists", () => {
     });
     expect(geometry.unused).toBeLessThan(1);
     expect(geometry.titles.every((title) => title.length > 0)).toBe(true);
-  });
-
-  /** Scenario: the Daemons screen pages its fifteen tiles with Voice on, and the four tiles on page one bear the same numbers as their focus keys. */
-  test("Daemons tiles page and agree with focus keys", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await open(page, "voice-pages");
-    await enterDeck(page);
-    await turnOnVoice(page);
-    await expect(page.getByText(/Page 1 of [2-9]\d*/i)).toBeVisible();
-    const tiles = page.locator(".agent-grid .agent-tile:visible");
-    await expect(tiles).toHaveCount(4);
-    for (let index = 0; index < 4; index += 1) await expect(tiles.nth(index)).toHaveAccessibleName(new RegExp(`^${index + 1}\\.`));
-    await page.keyboard.press("3");
-    await expect(tiles.nth(2)).toHaveClass(/is-selected/);
   });
 
   /** Scenario: every daemon in the selector menu remains within the viewport and menu when Voice is off. */

@@ -49,41 +49,41 @@
         }
       }
     },
-    "cargo-nextest@0.9.149": {
-      "last_modified": "2026-11-12T14:50:34Z",
-      "resolved": "github:NixOS/nixpkgs/2074cc672349f14240fb7ea90d509e0b643e9dd4#cargo-nextest",
+    "cargo-nextest@0.9.151": {
+      "last_modified": "2026-12-03T14:10:04Z",
+      "resolved": "github:NixOS/nixpkgs/9166c1c574e359658c018c4a8a852ded7e553a18#cargo-nextest",
       "source": "devbox-search",
-      "version": "0.9.149",
+      "version": "0.9.151",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/c8hvk8496z0s30kbw7ppvrpdr7mnrgip-cargo-nextest-0.9.149",
+              "path": "/nix/store/drmfgdj3pn0x8gfxhk7v7l6dckyshm7q-cargo-nextest-0.9.151",
               "default": true
             }
           ],
-          "store_path": "/nix/store/c8hvk8496z0s30kbw7ppvrpdr7mnrgip-cargo-nextest-0.9.149"
+          "store_path": "/nix/store/drmfgdj3pn0x8gfxhk7v7l6dckyshm7q-cargo-nextest-0.9.151"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/h20gfbiy7rhynljrx7zfxwmhq2f58lx7-cargo-nextest-0.9.149",
+              "path": "/nix/store/5866hk0ii8pydcwm4hyg9jnbfgrifix6-cargo-nextest-0.9.151",
               "default": true
             }
           ],
-          "store_path": "/nix/store/h20gfbiy7rhynljrx7zfxwmhq2f58lx7-cargo-nextest-0.9.149"
+          "store_path": "/nix/store/5866hk0ii8pydcwm4hyg9jnbfgrifix6-cargo-nextest-0.9.151"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/5r564j0gm714kpys6g5rk2hd0wvdl9ya-cargo-nextest-0.9.149",
+              "path": "/nix/store/qa8jj9va9zn2bc723i4b2qlpqap278b0-cargo-nextest-0.9.151",
               "default": true
             }
           ],
-          "store_path": "/nix/store/5r564j0gm714kpys6g5rk2hd0wvdl9ya-cargo-nextest-0.9.149"
+          "store_path": "/nix/store/qa8jj9va9zn2bc723i4b2qlpqap278b0-cargo-nextest-0.9.151"
         }
       }
     },
@@ -381,49 +381,49 @@
         }
       }
     },
-    "gh@2.106.0": {
-      "last_modified": "2026-12-01T11:01:33Z",
-      "resolved": "github:NixOS/nixpkgs/0239e8531fa85b5e6c75eb4bac462c20a9aae230#gh",
+    "gh@2.106.1": {
+      "last_modified": "2026-12-08T14:15:20Z",
+      "resolved": "github:NixOS/nixpkgs/9215894a320ddc5c43b6bae70a5aee66b7fe061a#gh",
       "source": "devbox-search",
-      "version": "2.106.0",
+      "version": "2.106.1",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/04jsqp9qa8lnkyaa89d3bqbg3gzxhk0g-gh-2.106.0",
+              "path": "/nix/store/zski57cxn42yfkh11gflwhbg6p705g9s-gh-2.106.1",
               "default": true
             }
           ],
-          "store_path": "/nix/store/04jsqp9qa8lnkyaa89d3bqbg3gzxhk0g-gh-2.106.0"
+          "store_path": "/nix/store/zski57cxn42yfkh11gflwhbg6p705g9s-gh-2.106.1"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/jnzbh8yzfax2yzy8r2lrklr8m4qzc1y8-gh-2.106.0",
+              "path": "/nix/store/az3q3y18985q0kyhfgjgn2kpgng8g037-gh-2.106.1",
               "default": true
             },
             {
               "name": "debug",
-              "path": "/nix/store/87k070yvqmhdq68b8ca8bg3bljfa8mrq-gh-2.106.0-debug"
+              "path": "/nix/store/wlhqx5s3ax51gs2n8vrj6ssf71cfbi44-gh-2.106.1-debug"
             }
           ],
-          "store_path": "/nix/store/jnzbh8yzfax2yzy8r2lrklr8m4qzc1y8-gh-2.106.0"
+          "store_path": "/nix/store/az3q3y18985q0kyhfgjgn2kpgng8g037-gh-2.106.1"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/9rjcw2f0a8n3d8s0asswyfp47nn1yir3-gh-2.106.0",
+              "path": "/nix/store/f2spm7nzf3vcj79zl6lwrw0pr57y86qw-gh-2.106.1",
               "default": true
             },
             {
               "name": "debug",
-              "path": "/nix/store/cfgszaagkazi1z1ygnppl11m5riwvvmx-gh-2.106.0-debug"
+              "path": "/nix/store/fi64wkg7b0jy77wda81x0isz8qqkzfbi-gh-2.106.1-debug"
             }
           ],
-          "store_path": "/nix/store/9rjcw2f0a8n3d8s0asswyfp47nn1yir3-gh-2.106.0"
+          "store_path": "/nix/store/f2spm7nzf3vcj79zl6lwrw0pr57y86qw-gh-2.106.1"
         }
       }
     },

@@ -1281,10 +1281,11 @@ impl DirKey {
     }
 }
 
-/// Audit F5: the request's selectors, bounded before anything is read.
-fn check_selection(id: &str, attempts: &[String]) -> Result<(), RestoreRefusal> {
+/// Audit F5: the request's selectors, bounded before anything is read: at
+/// most `most` agents ([`MAX_ITEM_AGENTS`] for a client's request).
+fn check_selection(id: &str, attempts: &[String], most: usize) -> Result<(), RestoreRefusal> {
     if id.len() > MAX_ITEM_ID_BYTES
-        || attempts.len() > MAX_ITEM_AGENTS
+        || attempts.len() > most
         || attempts.iter().any(|a| a.len() > MAX_SELECTOR_BYTES)
     {
         return Err(RestoreRefusal::BadSelection);
@@ -1333,12 +1334,17 @@ fn prepare(
     let works = CloseSets::build(&snap.read).works_under(&item.id);
     let sessions = Sessions::of(&snap.read);
     let live = |run: &str| journal.run_is_live(run);
+    // Issue #2751: a request naming no agent restores the ones a reply of
+    // the item shows, its first [`MAX_ITEM_AGENTS`], the interrupted ones
+    // first ([`crate::interrupted_work::fit_agents`]); one naming agents finds
+    // them among all of the item's.
     let chosen: Vec<Result<&crate::interrupted_work::ItemAgent, RestoreRefused>> = if attempts
         .is_empty()
     {
         let offered: Vec<_> = item
             .agents
             .iter()
+            .take(MAX_ITEM_AGENTS)
             .filter(|agent| offers(agent.restore, want))
             .map(Ok)
             .collect();
@@ -2002,7 +2008,15 @@ async fn restore_as(
     if !cfg!(unix) {
         return whole(outcome, RestoreRefusal::Unsupported);
     }
-    if let Err(reason) = check_selection(&id, &attempts) {
+    // Issue #2751: the daemon's own restore brings an item's agents back in
+    // one request, as many as its plan claims ([`MAX_AUTO_RESTORE`]); a
+    // client names at most the agents a reply of the item lists.
+    let most = if auto {
+        crate::auto_restore::MAX_AUTO_RESTORE
+    } else {
+        MAX_ITEM_AGENTS
+    };
+    if let Err(reason) = check_selection(&id, &attempts, most) {
         return whole(outcome, reason);
     }
     let Ok(_permit) = REQUESTS.try_acquire() else {
@@ -2182,7 +2196,7 @@ async fn start_over_as(
         return whole(RestoreRefusal::BadRequest);
     }
     let attempts = vec![attempt];
-    if let Err(reason) = check_selection(&id, &attempts) {
+    if let Err(reason) = check_selection(&id, &attempts, MAX_ITEM_AGENTS) {
         return whole(reason);
     }
     let Ok(_permit) = REQUESTS.try_acquire() else {
@@ -2783,6 +2797,26 @@ async fn start(
         // A fresh pane work: the agent comes back as a dashboard pane of its
         // own, which every client shows through the ordinary events.
         work_id: None,
+        // PRD #1886 (design 2.3): the kind the pane was spawned with, or, for
+        // a record an older daemon wrote without one, the kind its frozen
+        // spawn-time fields give; the new launch record keeps it.
+        pane_kind: Some(record.pane_kind.unwrap_or_else(|| {
+            migrated_pane_kind(
+                record,
+                tab_membership.as_ref(),
+                fresh_item.kind,
+                fresh_item.launcher.as_deref(),
+            )
+        })),
+        // Issue #2781: a pane whose conversation comes back is the authoring
+        // agent it was started as (a dispatcher, a schedule agent, an add-deck
+        // agent): that conversation holds the seed that made it one. A start
+        // over begins a new conversation that never saw the seed, so, like a
+        // respawn, it comes back with no kind.
+        authoring_kind: match want {
+            Want::Resume => record.authoring_kind,
+            Want::StartOver => None,
+        },
     };
     // Round 6 (B1): the fence goes on disk before the agent can exist, as
     // wide as this start could need: the conversations it is asked into or
@@ -4013,6 +4047,27 @@ fn now_secs() -> u64 {
 }
 
 /// The agent type the shim resumes as, for a test.
+/// PRD #1886 (design 2.3): the kind of a pane whose launch record an older
+/// daemon wrote with none, from the record's frozen spawn-time fields. A
+/// dispatched unit, an orchestration, and any agent something launched (a
+/// scheduled fire's pane carries its schedule as `launcher`) were started as
+/// agents; only a client's own plain start can be a person's shell, and only
+/// when neither its agent type nor its command names an agent (review
+/// finding R6).
+fn migrated_pane_kind(
+    record: &LaunchRecord,
+    tab_membership: Option<&crate::agent_pty::TabMembership>,
+    kind: crate::interrupted_work::ItemKind,
+    launcher: Option<&str>,
+) -> crate::control_plane::PaneKind {
+    crate::control_plane::PaneKind::migrate(
+        record.agent_type.as_ref(),
+        record.command.as_deref(),
+        tab_membership,
+        kind != crate::interrupted_work::ItemKind::Agent || launcher.is_some(),
+    )
+}
+
 #[cfg(test)]
 fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
     crate::agent_registry::spec(agent).resume.map(|r| r.program)
@@ -4021,6 +4076,43 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R6: a kindless record of a scheduled fire's pane (a plain agent item
+    /// with a launcher) comes back as an agent's pane, even when its command
+    /// is a shell; a client's own plain shell stays the person's; a record
+    /// naming its agent only by command is an agent's.
+    #[test]
+    fn a_kindless_record_of_a_launched_pane_migrates_to_an_agent() {
+        use crate::control_plane::PaneKind;
+        use crate::interrupted_work::ItemKind;
+        let record = |command: &str| -> LaunchRecord {
+            serde_json::from_value(serde_json::json!({
+                "v": crate::launch_records::SCHEMA_VERSION,
+                "work": "w-abcdefgh-0000000000000001",
+                "attempt": "r-kind/1",
+                "command": command, "shell": null, "agent_type": null,
+                "cwd": "/w", "name": null, "role": null,
+                "orchestration": null, "orchestration_id": null, "ts_ms": 1,
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            migrated_pane_kind(&record("bash"), None, ItemKind::Agent, Some("nightly")),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            migrated_pane_kind(&record("bash"), None, ItemKind::Agent, None),
+            PaneKind::PersonShell
+        );
+        assert_eq!(
+            migrated_pane_kind(&record("claude"), None, ItemKind::Agent, None),
+            PaneKind::Agent
+        );
+        assert_eq!(
+            migrated_pane_kind(&record("bash"), None, ItemKind::Unit, None),
+            PaneKind::Agent
+        );
+    }
 
     #[cfg(unix)]
     mod folder_recovery {
@@ -4491,12 +4583,22 @@ mod tests {
 
     /// PRD #1790 stage 3 (audit F5): a selection is bounded before anything
     /// is read: an agent named twice, more agents than an item lists, or an
-    /// id longer than the deck's own refuses the whole request.
+    /// id longer than the deck's own refuses the whole request. Issue #2751:
+    /// the daemon's own restore names up to as many as its plan claims.
     #[test]
     fn a_repeated_or_oversized_selection_is_refused_before_anything_is_read() {
         let ok = |n: usize| (0..n).map(|n| format!("r-select/{n}")).collect::<Vec<_>>();
-        assert_eq!(check_selection("w-item", &[]), Ok(()));
-        assert_eq!(check_selection("w-item", &ok(MAX_ITEM_AGENTS)), Ok(()));
+        let auto = crate::auto_restore::MAX_AUTO_RESTORE;
+        assert_eq!(check_selection("w-item", &[], MAX_ITEM_AGENTS), Ok(()));
+        assert_eq!(
+            check_selection("w-item", &ok(MAX_ITEM_AGENTS), MAX_ITEM_AGENTS),
+            Ok(())
+        );
+        assert_eq!(check_selection("w-item", &ok(auto), auto), Ok(()));
+        assert_eq!(
+            check_selection("w-item", &ok(auto + 1), auto),
+            Err(RestoreRefusal::BadSelection)
+        );
         for (id, attempts) in [
             ("w-item", ok(MAX_ITEM_AGENTS + 1)),
             (
@@ -4507,7 +4609,7 @@ mod tests {
             (&*"w".repeat(MAX_ITEM_ID_BYTES + 1), ok(1)),
         ] {
             assert_eq!(
-                check_selection(id, &attempts),
+                check_selection(id, &attempts, MAX_ITEM_AGENTS),
                 Err(RestoreRefusal::BadSelection),
                 "{} agents",
                 attempts.len()
@@ -5111,6 +5213,8 @@ mod tests {
             ..JournalRead::default()
         };
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5251,6 +5355,8 @@ mod tests {
         };
         let sessions = Sessions::of(&read);
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5325,6 +5431,8 @@ mod tests {
         };
         let sessions = Sessions::of(&read);
         let record = |agent_type: Option<AgentType>| LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5600,6 +5708,8 @@ mod tests {
         start: Option<u64>,
     ) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: AttemptId::parse(attempt).unwrap(),
@@ -6007,6 +6117,8 @@ mod tests {
     /// folder `team`, working in `cwd`.
     fn team_record(attempt: &AttemptId, cwd: &str, instance: &str, team: &str) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: attempt.clone(),
@@ -6409,6 +6521,8 @@ mod tests {
         let newer = AttemptId::parse("r-live/2").expect("an attempt id");
         let ended = AttemptId::parse("r-live/3").expect("an attempt id");
         let record = |attempt: &AttemptId, cwd: &str| LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: attempt.clone(),

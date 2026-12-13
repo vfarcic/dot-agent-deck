@@ -448,38 +448,6 @@ async fn a_coordinator_post_after_a_swap_sends_the_replacement_nothing() {
     }
 }
 
-/// Scenario: the user presses Retry, then Cancel, on a message an agent's card
-/// lists, and the daemon was replaced since the app classified it. Against a
-/// refused replacement both presses fail and the replacement receives neither;
-/// against the same build each is applied on a checked connection.
-#[tokio::test]
-async fn an_inbox_retry_or_cancel_after_a_swap_sends_the_replacement_nothing() {
-    let _selection = crate::dto::SELECTION_LOCK.lock().await;
-    let _guard = AllowanceGuard::acquire();
-    for (verb, op) in [("retry", "inbox-retry"), ("cancel", "inbox-cancel")] {
-        for (name, replacement, served) in replacements() {
-            let deck = ReplacedDeck::start("g3-inbox", SwapAt::FirstConnection, replacement);
-            let _local_deck = crate::local_deck::test_override::point_local_deck_at(&deck.socket);
-            crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
-            let state = crate::terminal::DesktopState::default();
-            let wire = crate::dto::deck_wire_id(&deck.endpoint());
-            let acted = crate::inbox_action_on(
-                &state,
-                &wire,
-                REUSED_ID,
-                PANE,
-                "m-1",
-                1,
-                verb,
-                &listed_process(),
-            )
-            .await;
-            let outcome = deck.finish();
-            assert_admitted(name, verb, &outcome, served, acted.is_ok(), &[op]);
-        }
-    }
-}
-
 /// Scenario: an answer to the question an agent is waiting on is sent after
 /// the daemon was replaced. A refused replacement receives no answer and the
 /// call reports an error rather than `Answered`; the same build is answered on
@@ -600,39 +568,6 @@ async fn a_stop_after_a_swap_cannot_hit_the_replacements_reused_id() {
             served,
             stopped.is_ok(),
             &["stop-agent", "stop-agent"],
-        );
-    }
-}
-
-/// Scenario: the user renames agent 1, and the daemon is replaced after the
-/// rename has read the agent's directory from the first daemon's listing but
-/// before it relabels the agent. A refused replacement, which also runs an
-/// agent 1, is not relabelled and the rename fails; the same build is
-/// relabelled on a checked connection.
-#[tokio::test]
-async fn a_rename_after_its_listing_cannot_relabel_the_replacements_reused_id() {
-    let _selection = crate::dto::SELECTION_LOCK.lock().await;
-    let _guard = AllowanceGuard::acquire();
-    for (name, replacement, served) in replacements() {
-        let deck = ReplacedDeck::start("g3-rename", SwapAt::AfterOp("list-agents"), replacement);
-        let _local_deck = crate::local_deck::test_override::point_local_deck_at(&deck.socket);
-        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
-        let state = crate::terminal::DesktopState::default();
-        let renamed = crate::rename_agent_action(
-            &state.daemon,
-            REUSED_ID,
-            Some("renamed".into()),
-            &listed_process(),
-        )
-        .await;
-        let outcome = deck.finish();
-        assert_admitted(
-            name,
-            "the rename",
-            &outcome,
-            served,
-            renamed.is_ok(),
-            &["set-agent-label"],
         );
     }
 }
@@ -817,18 +752,6 @@ async fn connect_anyway_admits_acting_requests_a_break_behind_but_not_another_pr
         )
         .await
         .is_ok();
-        let retried = crate::inbox_action_on(
-            &state,
-            &wire,
-            REUSED_ID,
-            PANE,
-            "m-1",
-            1,
-            "retry",
-            &listed_process(),
-        )
-        .await
-        .is_ok();
         let answered = matches!(
             daemon
                 .client
@@ -840,29 +763,24 @@ async fn connect_anyway_admits_acting_requests_a_break_behind_but_not_another_pr
             .await
             .is_ok();
         let outcome = deck.finish();
-        let results = [posted, retried, answered, stopped];
+        let results = [posted, answered, stopped];
         assert_eq!(
             outcome.unchecked, 0,
             "{name}: an acting request on an unchecked connection"
         );
         if served {
             assert_eq!(
-                results, [true; 4],
+                results, [true; 3],
                 "{name}: Connect anyway admits the break"
             );
             assert_eq!(
                 outcome.acted,
-                vec![
-                    "post-message",
-                    "inbox-retry",
-                    "answer-question",
-                    "stop-agent"
-                ],
+                vec!["post-message", "answer-question", "stop-agent"],
                 "{name}"
             );
         } else {
             assert_eq!(
-                results, [false; 4],
+                results, [false; 3],
                 "{name}: Connect anyway bypassed the protocol"
             );
             assert_eq!(outcome.acted, Vec::<String>::new(), "{name}");

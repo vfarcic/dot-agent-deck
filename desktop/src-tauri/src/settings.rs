@@ -2710,7 +2710,7 @@ impl std::fmt::Display for SelectionFallback {
 /// `src/untrusted_text.rs` are still in agreement.
 ///
 /// Both ends are measured; the reasoning lives in `zoom.ts`'s module docs and in
-/// `prds/744-desktop-zoom-text-size.md` rather than being restated here.
+/// `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/744-desktop-zoom-text-size.md` rather than being restated here.
 pub const ZOOM_LEVELS: [f64; 10] = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 /// What `Cmd 0` returns to, and what a document with no `[zoom]` section reads

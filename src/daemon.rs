@@ -314,6 +314,17 @@ pub fn should_exit_orphaned(original_ppid: i32, current_ppid: i32) -> bool {
 /// gone; the PTY scrollback is the journal.
 const EVENT_BROADCAST_CAPACITY: usize = 1024;
 
+/// PRD #1886 review R9: how long the exit waits for each attach endpoint's
+/// supervision to close its listener before aborting it.
+const ATTACH_CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// PRD #1886 auditor P2: how long the exit then waits for a rebind's blocking
+/// job, which an abort does not end, to finish and let the endpoint's locks
+/// go. Its probe is bounded by
+/// [`crate::daemon_protocol::ENDPOINT_PROBE_TIMEOUT`], so this is that bound
+/// with room for a slow filesystem and a busy blocking pool.
+const ATTACH_BIND_SETTLE_WAIT: Duration = Duration::from_secs(2);
+
 /// Lock file path for a daemon socket. Used to serialize concurrent
 /// `daemon serve` starts against the same `socket_path` (PRD #93 round-2
 /// auditor BLOCKER). Each socket gets a dedicated `.lock` file derived
@@ -336,6 +347,18 @@ const EVENT_BROADCAST_CAPACITY: usize = 1024;
 /// (e.g. tests with different tempdirs but the same socket basename)
 /// from contending on the same lock — without it, parallel tests using
 /// `hook.sock` would all serialize through one global lock file.
+/// PRD #1886 (design 4.6): the lock file one attach endpoint (the client or
+/// the agent one) is bound under, in the same owner-only root as the hook
+/// socket's. Startup passes the daemon's lock-directory override, and attach
+/// recovery rebinds under the very lock file startup computed
+/// ([`crate::attach_recovery::SupervisedEndpoint`], audit A6), so one daemon's
+/// startup and recovery serialise with each other. Two daemons given
+/// different lock-directory overrides for one endpoint path take different
+/// locks; for them the probe before the unlink is the only guard.
+pub(crate) fn endpoint_lock_path(endpoint: &Path, override_root: Option<&Path>) -> PathBuf {
+    lock_path_for(endpoint, override_root)
+}
+
 fn lock_path_for(socket_path: &Path, override_root: Option<&Path>) -> PathBuf {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -655,6 +678,28 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // seed: a daemon started by systemd/launchd with `cwd=/` contributes
     // nothing, and every candidate is revalidated before it is offered.
     crate::project_resolve::capture_daemon_startup_cwd();
+    // PRD #1886 (design 4.6): an agent endpoint that would land on this
+    // daemon's own client endpoint or hook socket is refused before anything
+    // is unlinked, and the host's ancestry facts are read once, before the
+    // first connection is classified.
+    //
+    // PR #2733 review (Qodo): the agent endpoint is resolved here, once, and
+    // the path carried to the bind, the recovery that rebinds it and the
+    // panes' environment, because its short fallback depends on who owns the
+    // per-user endpoint directory (design 4.3).
+    let agent_socket_path = match daemon.attach_socket_path.as_deref() {
+        Some(client) => Some(crate::control_plane::resolve_agent_endpoint(client).await?),
+        None => None,
+    };
+    if let (Some(attach), Some(agent)) = (
+        daemon.attach_socket_path.as_deref(),
+        agent_socket_path.as_deref(),
+    ) && let Some(clash) = crate::control_plane::self_collision(socket_path, attach, agent)
+    {
+        tracing::error!(error = %clash, "the attach endpoints collide; not starting");
+        return Err(DaemonError::Io(clash));
+    }
+    crate::request_origin::init_host();
     // PRD #93 M1.3 / round-2 auditor BLOCKER: race protection for the
     // probe-remove-bind sequence.
     //
@@ -824,9 +869,16 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     let inbox_ticker = pty_registry.inbox().spawn_ticker();
     // PRD #1589 D8: and which attach endpoint, so an agent's `close` (and every
     // other attach-socket call it makes) reaches THIS daemon. The configured
-    // primary path as given, or `None` for a hook-only daemon — whose children
-    // are then pointed nowhere rather than at the default endpoint.
-    pty_registry.set_attach_socket(daemon.attach_socket_path.clone());
+    // primary path as given, with the agent path resolved above (PRD #1886),
+    // or `None` for a hook-only daemon — whose children are then pointed
+    // nowhere rather than at the default endpoint.
+    pty_registry.set_attach_endpoints(
+        daemon
+            .attach_socket_path
+            .clone()
+            .zip(agent_socket_path.clone())
+            .map(|(client, agent)| crate::agent_pty::ListeningEndpoints { client, agent }),
+    );
     let state = daemon.state;
     // PRD #1666 part 3, round 5-wake (plan §3.4′): the doorbell's
     // re-projection publisher, before anything can ask it to run.
@@ -1042,59 +1094,150 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // ever connect to the attach socket. Returning Err here lets the
     // caller (production `main`, or a test) treat it as a daemon-start
     // failure.
-    let attach_handle = if let Some(path) = daemon.attach_socket_path {
-        // Issue #1121: the attach endpoint's own bind site. Idempotent with the
-        // hook endpoint's call above — in the fallback case both sockets live
-        // in the same per-uid directory.
-        crate::endpoint_resolve::ensure_endpoint_dir(&path)?;
-        let listener = crate::daemon_protocol::bind_attach_listener(&path)?;
-        info!("Attach protocol listening on {}", path.display());
-        let registry = pty_registry.clone();
-        let attach_event_tx = event_tx.clone();
-        let attach_counter = client_count.clone();
-        let attach_state = state.clone();
-        // PRD #92 F1: hand the same `shutdown` Notify the idle monitor and
-        // hook loop use to the attach server. The KIND_SHUTDOWN frame
-        // handler signals it after the registry's graceful drain so the
-        // hook loop exits, run_daemon_with returns, and the registry's
-        // Drop impl kills any survivors.
-        let attach_shutdown = shutdown.clone();
-        let attach_scheduler = scheduler.clone();
-        let attach_reuse = reuse_registry.clone();
-        let attach_worktrees = worktree_registry.clone();
-        let attach_restart = restart_control.clone();
-        // Issue #1794: a daemon whose attach server ended must not stay up
-        // serving hooks only, since then no client can reach it and no
-        // replacement can start. Put the listener back; stop when that fails.
-        let lost = crate::attach_recovery::stop_after_attach_lost(
-            shutdown.clone(),
-            pty_registry.clone(),
-            state.clone(),
-            restart_control.clone(),
-        );
-        Some(tokio::spawn(crate::attach_recovery::supervise(
-            path,
-            daemon_state_dir.clone(),
-            listener,
-            move |listener| {
-                crate::daemon_protocol::serve_attach_with_restart(
+    // PRD #1886 review R9: each endpoint's supervision shares what its path
+    // names now (startup's inode, then each rebind's), so the exit below
+    // removes the path only while it is still this daemon's.
+    let mut supervised_endpoints: Vec<(PathBuf, crate::attach_recovery::SupervisedEndpoint)> =
+        Vec::new();
+    let attach_handle =
+        if let (Some(path), Some(agent_path)) = (daemon.attach_socket_path, agent_socket_path) {
+            // Issue #1121: the attach endpoint's own bind site. Idempotent with the
+            // hook endpoint's call above — in the fallback case both sockets live
+            // in the same per-uid directory.
+            crate::endpoint_resolve::ensure_endpoint_dir(&path)?;
+            // PRD #1886 (design 4.6): two endpoints, each bound under its own lock
+            // and only over a stale inode, never over a live listener. The agent
+            // endpoint is the one agent panes are handed; a failure to bind it
+            // fails startup like the client endpoint's.
+            let lock_override = daemon.lock_dir_override.as_deref();
+            let (listener, client_bound) = crate::daemon_protocol::bind_endpoint_locked(
+                &path,
+                &endpoint_lock_path(&path, lock_override),
+            )
+            .await?;
+            info!("Attach protocol listening on {}", path.display());
+            // PR #2733 review R3: the inode the bind read under the endpoint's
+            // lock, never one read after the lock was let go.
+            let client_endpoint = crate::attach_recovery::SupervisedEndpoint::bound_as(
+                &path,
+                client_bound,
+                lock_override,
+            );
+            // PRD #1886 review (Qodo 7): a failed agent bind fails startup, so the
+            // client socket just bound is closed and its path removed, only while
+            // it still names that socket, rather than left with nothing behind it.
+            // Review (Qodo 3): a too-long agent path falls back into a per-user
+            // endpoint directory of ours, made ready when it was resolved; this
+            // is idempotent with that.
+            let agent_bound = match crate::endpoint_resolve::ensure_endpoint_dir(&agent_path) {
+                Ok(()) => {
+                    crate::daemon_protocol::bind_endpoint_locked(
+                        &agent_path,
+                        &endpoint_lock_path(&agent_path, lock_override),
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            let (agent_listener, agent_identity) = match agent_bound {
+                Ok(bound) => bound,
+                Err(e) => {
+                    drop(listener);
+                    client_endpoint.unlink_if_ours_locked(&path).await;
+                    return Err(e.into());
+                }
+            };
+            info!("Agent endpoint listening on {}", agent_path.display());
+            // Design 4.6: what each endpoint's path names now, and the lock it was
+            // bound under, shared with its supervision (review R9, audit A6).
+            supervised_endpoints = vec![
+                (path.clone(), client_endpoint),
+                (
+                    agent_path.clone(),
+                    crate::attach_recovery::SupervisedEndpoint::bound_as(
+                        &agent_path,
+                        agent_identity,
+                        lock_override,
+                    ),
+                ),
+            ];
+            // PRD #1886 part B (design 7.5): the one-time confirmation's answers
+            // live in this run's own state root, keyed by the client endpoint as
+            // bound, so another daemon on the same root keeps its own.
+            pty_registry.permissions().install(
+                crate::agent_permissions::PermissionStore::new(
+                    daemon_state_dir.clone(),
+                    crate::agent_permissions::PermissionStore::deck_key(&path),
+                ),
+                event_tx.clone(),
+            );
+            let mut supervisors = Vec::with_capacity(2);
+            for ((endpoint, at, listener), (_, supervised)) in [
+                (crate::control_plane::EndpointClass::Client, path, listener),
+                (
+                    crate::control_plane::EndpointClass::Agent,
+                    agent_path,
+                    agent_listener,
+                ),
+            ]
+            .into_iter()
+            .zip(supervised_endpoints.iter())
+            {
+                let registry = pty_registry.clone();
+                let attach_event_tx = event_tx.clone();
+                let attach_counter = client_count.clone();
+                let attach_state = state.clone();
+                // PRD #92 F1: hand the same `shutdown` Notify the idle monitor and
+                // hook loop use to the attach server. The KIND_SHUTDOWN frame
+                // handler signals it after the registry's graceful drain so the
+                // hook loop exits, run_daemon_with returns, and the registry's
+                // Drop impl kills any survivors.
+                let attach_shutdown = shutdown.clone();
+                let attach_scheduler = scheduler.clone();
+                let attach_reuse = reuse_registry.clone();
+                let attach_worktrees = worktree_registry.clone();
+                let attach_restart = restart_control.clone();
+                // Issue #1794: a daemon whose attach server ended must not stay up
+                // serving hooks only, since then no client can reach it and no
+                // replacement can start. Put the listener back; stop when that
+                // fails. PRD #1886: the same holds for the agent endpoint, whose
+                // agents could otherwise reach the deck no more.
+                let lost = crate::attach_recovery::stop_after_attach_lost(
+                    shutdown.clone(),
+                    pty_registry.clone(),
+                    state.clone(),
+                    restart_control.clone(),
+                );
+                let supervised = supervised.clone();
+                supervisors.push(tokio::spawn(crate::attach_recovery::supervise_endpoint(
+                    at,
+                    daemon_state_dir.clone(),
                     listener,
-                    registry.clone(),
-                    attach_event_tx.clone(),
-                    attach_counter.clone(),
-                    attach_state.clone(),
-                    Some(attach_shutdown.clone()),
-                    attach_scheduler.clone(),
-                    attach_reuse.clone(),
-                    attach_worktrees.clone(),
-                    attach_restart.clone(),
-                )
-            },
-            move || lost,
-        )))
-    } else {
-        None
-    };
+                    // The class is fixed per listener: every rebind serves the
+                    // endpoint it had (design 4.6).
+                    move |listener| {
+                        crate::daemon_protocol::serve_attach_classified(
+                            listener,
+                            endpoint,
+                            registry.clone(),
+                            attach_event_tx.clone(),
+                            attach_counter.clone(),
+                            attach_state.clone(),
+                            Some(attach_shutdown.clone()),
+                            attach_scheduler.clone(),
+                            attach_reuse.clone(),
+                            attach_worktrees.clone(),
+                            attach_restart.clone(),
+                        )
+                    },
+                    move || lost,
+                    supervised,
+                )));
+            }
+            supervisors
+        } else {
+            Vec::new()
+        };
 
     // PRD #93 M1.2 idle monitor — edge-triggered via the registry's
     // `change_notify` so transitions on both sides (attach counter via
@@ -1236,8 +1379,42 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     .await;
     telemetry.shutdown(Duration::from_secs(3)).await;
 
-    if let Some(h) = attach_handle {
-        h.abort();
+    // PRD #1886 review R9: an abort only asks, so wait until each listener is
+    // closed before the paths are removed and a successor binds them; a
+    // successor probing a path this daemon still answers on would refuse with
+    // `AddrInUse`. Bounded, so a supervision busy in its `lost` drain cannot
+    // hold the exit.
+    for (_, supervised) in &supervised_endpoints {
+        supervised.stop();
+    }
+    for mut h in attach_handle {
+        if tokio::time::timeout(ATTACH_CLOSE_WAIT, &mut h)
+            .await
+            .is_err()
+        {
+            warn!("the attach endpoint's supervision did not end in time; aborting it");
+            h.abort();
+            let _ = h.await;
+        }
+    }
+    // Auditor P2: aborting a supervision does not end a rebind's blocking job,
+    // which goes on holding the endpoint's locks until its bounded probe and
+    // its bind return, then closes what it bound. Wait for it, bounded too. A
+    // path is removed only while it names the inode this daemon is listening
+    // on, and during a rebind it names none of this daemon's, so a job still
+    // running cannot have its socket removed here; what it can still do is
+    // hold the endpoint lock a successor's startup waits for. Review (Qodo
+    // 10): the check and the removal run under that endpoint lock, so a
+    // successor binding the path under it cannot slip its socket in between.
+    for (path, supervised) in &supervised_endpoints {
+        if !supervised.binds_settled(ATTACH_BIND_SETTLE_WAIT).await {
+            warn!(
+                "a rebind of the attach endpoint {} is still running; it closes what it \
+                 binds when it returns, and holds the endpoint's lock until then",
+                path.display()
+            );
+        }
+        supervised.unlink_if_ours_locked(path).await;
     }
     if let Some(h) = idle_handle {
         h.abort();
@@ -5092,7 +5269,7 @@ async fn run_shell_activity_monitor(
 ) {
     run_shell_activity_monitor_with(pty_registry, state, event_tx, |roots| {
         let roots = roots.to_vec();
-        async move { crate::platform::proc::process_table_async(&roots).await }
+        async move { crate::platform::proc::process_table_async_timed(&roots).await }
     })
     .await
 }
@@ -5127,6 +5304,13 @@ struct ShellActivityReading {
     /// Whether the spawn's turn had ended when it was last read, so the
     /// monitor emits once when a turn ends with a command still running.
     turn_ended: bool,
+    /// Issue #2779: when this monitor first sampled each of `sessions` for
+    /// this spawn (epoch ms). The card's record hears of a session only when
+    /// the monitor records it, which it does not for a pane with no card yet
+    /// or for a sample whose set did not change, so a helper the agent
+    /// started with itself would otherwise be dated from the first record
+    /// after its conversation started and read as that turn's work.
+    first_sampled: std::collections::HashMap<i32, i64>,
 }
 
 /// [`AgentPtyRegistry::classify_command_sessions`], owned, for the monitor loop.
@@ -5187,7 +5371,7 @@ fn classify_owned(
 // responsiveness, which is the wrong trade for a badge a user watches. The full
 // measurement — including the 19-20s field sample this is a response to, and
 // what could NOT be reproduced — is in
-// `prds/386-descendant-scan-shell-activity-signal.md` (M5).
+// `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md` (M5).
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 // Issue #429: an upper bound on how long a tick WAITS for a sample —
@@ -5388,14 +5572,16 @@ impl SamplingHealth {
 /// It receives the tick's **roots** — the candidate panes' shell pids — because
 /// which command lines the sample reads is derived from them (issue #862); see
 /// [`AgentPtyRegistry::shell_activity_roots`].
-async fn run_shell_activity_monitor_with<S, F>(
+async fn run_shell_activity_monitor_with<S, F, T>(
     pty_registry: Arc<AgentPtyRegistry>,
     state: SharedState,
     event_tx: broadcast::Sender<BroadcastMsg>,
     sample: S,
 ) where
     S: Fn(&[i32]) -> F,
-    F: std::future::Future<Output = Option<Vec<crate::platform::proc::ProcessInfo>>>,
+    F: std::future::Future<Output = Option<T>>,
+    // Issue #2779: a bare table, or one with the time its rows were read.
+    T: Into<crate::platform::proc::SampledTable>,
 {
     let mut last_known: std::collections::HashMap<ShellActivityKey, ShellActivityReading> =
         std::collections::HashMap::new();
@@ -5504,6 +5690,16 @@ async fn run_shell_activity_monitor_with<S, F>(
             }
         }
 
+        // Issue #2779: when the sample this tick classifies read its process
+        // rows (epoch ms), so a session it shows for the first time is dated
+        // from then. The result can be collected much later (a slow
+        // command-line read, or a sample retained across ticks), and dating
+        // it from the collection could put a helper that predates a
+        // conversation inside that conversation's first turn; dating it from
+        // the sample's start could put a command a turn started while the rows
+        // were being read before that turn. A sampler that does not say when
+        // it read its rows is dated from the sample's start.
+        let mut rows_read_ms = chrono::Utc::now().timestamp_millis();
         let snapshot = if candidates.is_empty() {
             // No pane, so no sample — and an empty reading rather than a
             // skipped tick, because "there are no panes" is a fact we just
@@ -5558,10 +5754,19 @@ async fn run_shell_activity_monitor_with<S, F>(
                 }
             };
             match tokio::time::timeout(SAMPLE_TIMEOUT, pending.as_mut()).await {
-                Ok(Some(table)) => {
+                Ok(Some(sampled)) => {
+                    let crate::platform::proc::SampledTable {
+                        table,
+                        rows_read_ms: read_at,
+                    } = sampled.into();
                     // See `MAX_TABLE_AGE`: a sample that answered this late
                     // describes a machine that has since moved on. No opinion.
                     let age = started.elapsed();
+                    rows_read_ms = read_at.unwrap_or_else(|| {
+                        chrono::Utc::now()
+                            .timestamp_millis()
+                            .saturating_sub(i64::try_from(age.as_millis()).unwrap_or(i64::MAX))
+                    });
                     if age > MAX_TABLE_AGE {
                         health.record_trouble(SamplingTrouble::StaleTable { age });
                         continue;
@@ -5670,6 +5875,20 @@ async fn run_shell_activity_monitor_with<S, F>(
             let busy_changed = previous.map(|seen| seen.busy) != Some(busy);
             let sessions_changed = previous.is_none_or(|seen| seen.sessions != sessions);
             let previously_ended = previous.is_some_and(|seen| seen.turn_ended);
+            // Issue #2779: each session keeps the time this spawn's samples
+            // first showed it, whether or not it was recorded then: when the
+            // sample that first showed it read its rows.
+            let sampled_at = rows_read_ms;
+            let first_sampled: std::collections::HashMap<i32, i64> = sessions
+                .sessions
+                .iter()
+                .map(|sid| {
+                    let at = previous
+                        .and_then(|seen| seen.first_sampled.get(sid).copied())
+                        .unwrap_or(sampled_at);
+                    (*sid, at)
+                })
+                .collect();
 
             // Cheap path, and the overwhelmingly common one: a pane whose scan
             // reads idle and whose reading did not just change has nothing to
@@ -5707,6 +5926,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                             busy,
                             sessions,
                             turn_ended: previously_ended,
+                            first_sampled,
                         },
                     );
                     continue;
@@ -5752,6 +5972,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                     busy,
                     sessions: sessions.clone(),
                     turn_ended: view.turn_ended,
+                    first_sampled: first_sampled.clone(),
                 },
             );
 
@@ -5766,6 +5987,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                             &candidate.pane_id,
                             &candidate.agent_id,
                             &sessions,
+                            &first_sampled,
                         );
                     }
                 }
@@ -5839,6 +6061,7 @@ async fn run_shell_activity_monitor_with<S, F>(
                         &candidate.pane_id,
                         &candidate.agent_id,
                         &sessions,
+                        &first_sampled,
                     );
                     false
                 },
@@ -8565,6 +8788,40 @@ async fn run_hook_loop_with_limits(
                                         }
                                     }
                                 }
+                                DaemonMessage::DelegateAddendum(signal) => {
+                                    info!(
+                                        pane_id = %escape_id_for_log(&signal.pane_id),
+                                        targets = ?signal.to,
+                                        "Received delegate addendum"
+                                    );
+                                    // Issue #1784: the sender the gate
+                                    // attested, as for `Delegate`, so the
+                                    // addendum's notices go to the
+                                    // orchestrator generation that sent it.
+                                    let sender_agent_id = match &provenance {
+                                        crate::hook_provenance::Provenance::Attested {
+                                            agent_id,
+                                            ..
+                                        } => Some(agent_id.clone()),
+                                        _ => None,
+                                    };
+                                    let reply = crate::state::handle_delegate_addendum(
+                                        signal,
+                                        &state,
+                                        &pty_registry,
+                                        sender_agent_id.as_deref(),
+                                    )
+                                    .await;
+                                    if let Ok(json) = serde_json::to_string(&reply) {
+                                        let line = format!("{json}\n");
+                                        if write_hook_reply(&mut write_half, &line, idle_timeout)
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
                                 DaemonMessage::RestartRole(signal) => {
                                     info!(
                                         pane_id = %escape_id_for_log(&signal.pane_id),
@@ -9045,6 +9302,11 @@ async fn run_hook_loop_with_limits(
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
+                                        // Issue #1784: addenda to an open
+                                        // task are taken.
+                                        delegate_addendum: Some(
+                                            crate::event::DELEGATE_ADDENDUM,
+                                        ),
                                         ..Default::default()
                                     };
                                     if let Ok(json) = serde_json::to_string(&reply) {
@@ -13809,7 +14071,7 @@ mod hook_ingestion_tests {
                     let samples = samples.clone();
                     async move {
                         samples.fetch_add(1, AtomicOrdering::SeqCst);
-                        None
+                        None::<Vec<crate::platform::proc::ProcessInfo>>
                     }
                 })
                 .await
@@ -13909,7 +14171,7 @@ mod hook_ingestion_tests {
                     // case above this sample FINISHES, so nothing is retained
                     // and the only thing standing between it and a fresh fork
                     // on the very next tick is the hold-off.
-                    async { None }
+                    async { None::<Vec<crate::platform::proc::ProcessInfo>> }
                 })
                 .await
             }
@@ -14699,18 +14961,20 @@ mod hook_ingestion_tests {
                     run_shell_activity_monitor_with(registry, state, event_tx, move |_roots| {
                         let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
                         let _ = started_tx.send(());
-                        let table = (mode == "failure-backoff" && first).then(|| {
-                            pids.iter()
-                                .map(|&pid| crate::platform::proc::ProcessInfo {
-                                    pid,
-                                    ppid: 1,
-                                    session_id: pid,
-                                    has_controlling_tty: true,
-                                    session_leader: true,
-                                    command_line: crate::platform::proc::CommandLine::NotSampled,
-                                })
-                                .collect()
-                        });
+                        let table: Option<Vec<crate::platform::proc::ProcessInfo>> =
+                            (mode == "failure-backoff" && first).then(|| {
+                                pids.iter()
+                                    .map(|&pid| crate::platform::proc::ProcessInfo {
+                                        pid,
+                                        ppid: 1,
+                                        session_id: pid,
+                                        has_controlling_tty: true,
+                                        session_leader: true,
+                                        command_line:
+                                            crate::platform::proc::CommandLine::NotSampled,
+                                    })
+                                    .collect()
+                            });
                         async move { table }
                     })
                     .await;
@@ -14881,7 +15145,7 @@ mod hook_ingestion_tests {
                 registry.clone(),
                 state.clone(),
                 event_tx.clone(),
-                |_roots| async { None },
+                |_roots| async { None::<Vec<crate::platform::proc::ProcessInfo>> },
             ));
             for _ in 0..8 {
                 tokio::time::advance(POLL_INTERVAL).await;

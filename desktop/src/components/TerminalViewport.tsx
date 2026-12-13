@@ -152,9 +152,7 @@ interface TerminalViewportProps {
   inputState?: SendResult;
   /**
    * Increments when something outside asks this terminal to take focus: the
-   * command palette's "Focus" and "Message coordinator…" entries, and the
-   * agent's pane opening (issue #2685, `AgentTile`). `onFocus` reports focus
-   * outward; this is the way in.
+   * agent's pane opening and `Ctrl+D` back into it (issue #2685, `AgentTile`).
    */
   focusToken?: number;
   onInput: (data: string) => void;
@@ -169,7 +167,6 @@ interface TerminalViewportProps {
    * attached and this tile pads the remainder of its box.
    */
   applied?: { rows: number; cols: number };
-  onFocus?: () => void;
 }
 
 export function TerminalViewport({
@@ -185,7 +182,6 @@ export function TerminalViewport({
   onInput,
   onResize,
   applied,
-  onFocus,
 }: TerminalViewportProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -425,7 +421,7 @@ export function TerminalViewport({
         return false;
       }),
     ];
-    // Expose the instance so the Reader overlay can snapshot the resolved buffer.
+    // Expose the instance to the registry's readers (`terminalRegistry`).
     registerTerminal(deckId, agentId, terminal, incarnation);
     replay(transcriptRef.current);
     replayedTranscriptRef.current = transcriptRef.current;
@@ -771,7 +767,6 @@ export function TerminalViewport({
       tabIndex={-1}
       data-testid={`terminal-${agentId}`}
       data-input-state={inputState}
-      onFocusCapture={onFocus}
       role="group"
       aria-label={`${label} terminal`}
       aria-disabled={Boolean(readOnly)}

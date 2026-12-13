@@ -22,7 +22,7 @@
 //!    since running only the first half would be a silent partial chain.
 //! 3. **No word of contrast anywhere in the sentence** ([`CONTRAST_WORDS`]).
 //!    "open settings, not the overview" is never two steps, and nor is "open
-//!    the overview or the deck". Deliberately conservative: a false refusal
+//!    the overview or the settings". Deliberately conservative: a false refusal
 //!    costs one utterance, a wrong pair costs a user who cannot tell which
 //!    half went wrong.
 //! 4. **Every step's words are the user's own, and cover the sentence**
@@ -142,7 +142,6 @@ pub fn position(row: &CommandRow) -> Position {
     }
     match row.id.as_str() {
         "open_overview" => Position::Before(Lands::View(Screen::Overview)),
-        "open_deck" => Position::Before(Lands::View(Screen::Deck)),
         "open_agent" => Position::Before(Lands::View(Screen::Agent)),
         "switch_deck" => Position::Before(Lands::DeckSwitched),
         "choose_mode" | "choose_agent_type" | "name_new_agent" => Position::Before(Lands::Stays),
@@ -427,9 +426,9 @@ mod tests {
     fn voice_chain_more_than_three_steps_is_refused() {
         let steps = [
             step("open_overview", "a"),
-            step("open_deck", "b"),
+            step("open_settings", "b"),
             step("open_overview", "c"),
-            step("open_deck", "d"),
+            step("open_settings", "d"),
         ];
         let plan = plan(table(), "a and b and c and d", "open_overview", &steps);
         assert_eq!(plan, Plan::Refused(ChainRefusal::TooMany));
@@ -475,10 +474,10 @@ mod tests {
     fn voice_chain_a_contrast_word_refuses_the_chain() {
         for (said, steps) in [
             (
-                "open the overview or the deck",
+                "open the overview or the settings",
                 vec![
                     step("open_overview", "open the overview"),
-                    step("open_deck", "or the deck"),
+                    step("open_settings", "or the settings"),
                 ],
             ),
             (
@@ -708,7 +707,6 @@ mod tests {
             .chain(TEXT_VALUED)
             .chain(&[
                 "open_overview",
-                "open_deck",
                 "open_agent",
                 "switch_deck",
                 "choose_mode",

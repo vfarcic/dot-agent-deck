@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { shownDialogSlot } from "./shownDialogs";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
  *
  * Before the app starts an orchestration from a project's config (the New
- * agent dialog's orchestration launch and the Runs screen's Activate), it asks
+ * agent dialog's orchestration launch), it asks
  * the deck that launch goes to whether the orchestration's commands and
  * prompts are approved as they now read. An approved, unchanged one starts as
  * before, with no dialog. Otherwise the review dialog shows what would run and
@@ -56,11 +57,11 @@ export const REVIEW_COVERED = "Nothing was approved: something is open over the 
 /** Shown in the dialog while an approval is on its way to the deck. */
 export const APPROVAL_IN_FLIGHT_NOTE = "The approval has been sent to the daemon. Cancel now and nothing starts, but the daemon may still record the approval.";
 /**
- * Said when the Runs screen's review closes because the selected deck changed
+ * Said when a review closes because the selected deck changed
  * under it before Approve and start was pressed. Once it was pressed the
  * approval may already be on the deck: `reviewDeckChangedNotice` says that.
  */
-export const REVIEW_DECK_CHANGED = "The project commands review was closed because the selected daemon changed. Nothing was approved or started.";
+const REVIEW_DECK_CHANGED = "The project commands review was closed because the selected daemon changed. Nothing was approved or started.";
 
 /**
  * Issue #2330 — a review the deck ASKED for: it refused to start an
@@ -131,7 +132,7 @@ export const CLEAR_FALSE = "false — keeps running between tasks";
 const NOT_APPROVED_CODE = "not-approved";
 export const TRUST_TEXT_CHANGED_CODE = "trust-text-changed";
 
-/** One role as the dialog shows it. Every string but `edit`'s is already escaped. */
+/** One role as the dialog shows it. Every string is already escaped. */
 export interface ProjectTrustRole {
   name: string;
   /** `changed` or `new` relative to the stored approval. */
@@ -146,26 +147,8 @@ export interface ProjectTrustRole {
   description?: string[];
   /** One string per line. */
   prompt?: string[];
-  /** Issue #824: the role as the role-commands editor edits it, NOT escaped (`DesktopRoleEditable`). */
-  edit?: RoleEditable;
 }
 
-/**
- * Issue #824 — one role's name and command exactly as the config holds them,
- * beside the escaped twins the dialog shows. Escaping cannot be undone (a tab
- * and a literal backslash-t show the same), so the role-commands editor edits
- * and sends these, never the display strings.
- */
-export interface RoleEditable {
-  /** The name the config spells: the identity a save names. Never rendered. */
-  name: string;
-  /**
-   * The command as the config spells it, when it can be shown as written:
-   * absent when it holds a line break, another control character than tab
-   * or a text-direction character, and such a role is edited in the file.
-   */
-  command?: string;
-}
 
 /** The deck's view of one orchestration's commands and prompts. */
 export interface ProjectTrustView {
@@ -189,7 +172,7 @@ export interface ProjectTrustView {
 /** The bridge's answer (`DesktopProjectTrust` in `trust_review.rs`). */
 export type ProjectTrust = ({ kind: "review" } & ProjectTrustView) | { kind: "unsupported"; reason: string };
 
-/** Which orchestration of which project, on which deck. `deckId` absent is the selected deck (the Runs screen's launch). */
+/** Which orchestration of which project, on which deck. `deckId` absent is the selected deck. */
 export interface ProjectTrustTarget {
   deckId?: string;
   path: string;
@@ -284,7 +267,7 @@ export function reviewToken(review: Pick<ShownReview, "id" | "view">): string {
 }
 
 /**
- * What the Runs screen says when `review` closes because the selected deck
+ * What is said when `review` closes because the selected deck
  * changed. Before Approve and start was pressed, nothing was approved or
  * started. While the approval is on its way (`busy`), nothing starts either,
  * but the deck it was sent to may still record it — so the sentence names
@@ -306,27 +289,39 @@ let reviewsShown = 0;
 
 /**
  * The one review the app can show at a time, for voice's `approve_project_commands`:
- * the dialog publishes its token and its approve while it is on screen, and
- * the voice surface reads the token when an utterance is DECLARED. One at a
- * time because the dialog is modal.
+ * the dialog publishes its token and its approve while it is on screen. One at
+ * a time because the dialog is modal. Issue #2740: published through a
+ * `lib/shownDialogs.ts` slot, so the voice surface hears each change of review
+ * as it happens and binds a spoken approval to the review shown while the
+ * words were spoken, not the one shown once they were transcribed.
  */
 interface PublishedReview {
   token: string;
   approve: () => string | undefined;
 }
-let published: PublishedReview | undefined;
+const reviewSlot = shownDialogSlot<PublishedReview>("trustReview");
 
-/** The token of the review on screen, or `undefined` with none (read when an utterance is declared). */
+/** The token of the review on screen, or `undefined` with none. */
 export function shownReviewToken(): string | undefined {
-  return published?.token;
+  return reviewSlot.shown()?.token;
+}
+
+/**
+ * Issue #2740 — how many times the review on screen has changed (shown,
+ * closed or replaced). A spoken approval notes it when its words are taken,
+ * and is refused if it moved before the approval is dispatched.
+ */
+export function shownReviewChanges(): number {
+  return reviewSlot.changes();
 }
 
 /**
  * Voice's approve: approve the review on screen when it is the one `declared`
- * names — the token read when the utterance was declared — or say why not. An
+ * names — the review the words were spoken against — or say why not. An
  * utterance declared with no review open (`undefined`) approves nothing either.
  */
 export function approveShownReview(declared: string | undefined): string | undefined {
+  const published = reviewSlot.shown();
   if (!published) return NO_REVIEW_OPEN;
   if (declared !== published.token) return REVIEW_CHANGED;
   return published.approve();
@@ -334,10 +329,7 @@ export function approveShownReview(declared: string | undefined): string | undef
 
 /** Publish the review on screen; answers the unpublish, which only takes back its own. */
 export function publishReview(review: PublishedReview): () => void {
-  published = review;
-  return () => {
-    if (published === review) published = undefined;
-  };
+  return reviewSlot.publish(review);
 }
 
 /**

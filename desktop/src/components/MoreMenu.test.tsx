@@ -136,3 +136,67 @@ describe("where a ⋯ menu goes (PR #2491, the 375 px reds)", () => {
     expect(tall.height).toBe(900 - MENU_MARGIN - 328);
   });
 });
+
+describe("a ⋯ menu inside a box that clips (issue #2379)", () => {
+  const rect = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+  /** The button at `buttonTop`, the menu below it, and the clipping box (`data-testid="clip"`) where `clip` says. */
+  function measured(where: { buttonTop: number; clip: DOMRect }) {
+    return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute("data-testid") === "more") return rect(400, where.buttonTop, 20, 20);
+      if (this.getAttribute("role") === "menu") return rect(240, where.buttonTop + 24, 180, 60);
+      if (this.getAttribute("data-testid") === "clip") return where.clip;
+      return rect(0, 0, 1024, 768);
+    });
+  }
+  function renderClipped() {
+    render(
+      <div data-testid="clip" style={{ overflow: "hidden", height: 40 }}>
+        <MoreMenu label="More for driver-project" menuLabel="driver-project card" testId="more" items={[
+          { key: "show-card", label: "Show card", onSelect: vi.fn() },
+          { key: "primary", label: "Touch sentinel", onSelect: vi.fn() },
+        ]} />
+      </div>,
+    );
+    act(() => { fireEvent.click(button()); });
+    return screen.getByRole("menu", { name: "driver-project card" });
+  }
+
+  /// Scenario: A Table row's ⋯ sits in a deck section whose overflow clips what runs past its foot. Opening it places the menu fixed at the window coordinates the button and the menu measure, rather than offset from the button inside the clipping section, so its last item is not cut off; it follows the button when the page scrolls, and a scroll inside the menu itself leaves it where it is.
+  it("desktop/agent-cards/146: the open menu is placed fixed at window coordinates, and moves when the page scrolls", () => {
+    const where = { buttonTop: 200, clip: rect(0, 150, 1024, 80) };
+    const spy = measured(where);
+    try {
+      const list = renderClipped();
+      expect(list.style.position).toBe("fixed");
+      expect(list.style.left).toBe("240px");
+      expect(list.style.top).toBe("224px");
+      where.buttonTop = 160;
+      act(() => { fireEvent.scroll(document.body); });
+      expect(list.style.position).toBe("fixed");
+      expect(list.style.top).toBe("184px");
+      // The menu's own scroll moves no button: it is not placed again (which
+      // would lift its height cap and lose the user's place in a long menu).
+      where.buttonTop = 170;
+      act(() => { fireEvent.scroll(list); });
+      expect(list.style.top).toBe("184px");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  /// Scenario: The same open row menu, then the Dashboard scrolls the row out of its section's visible area. The menu closes instead of floating over other rows with no visible ⋯ to say which agent its actions belong to.
+  it("desktop/agent-cards/146: a scroll that takes the button out of its clipping box closes the menu", () => {
+    const where = { buttonTop: 200, clip: rect(0, 150, 1024, 80) };
+    const spy = measured(where);
+    try {
+      renderClipped();
+      expect(menu() ?? screen.queryByRole("menu")).not.toBeNull();
+      where.buttonTop = 100;
+      act(() => { fireEvent.scroll(document.body); });
+      expect(screen.queryByRole("menu", { name: "driver-project card" })).toBeNull();
+      expect(button()).toHaveAttribute("aria-expanded", "false");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

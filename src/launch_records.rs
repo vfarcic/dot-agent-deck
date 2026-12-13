@@ -199,6 +199,26 @@ pub struct LaunchRecord {
     /// older reader ignores it, and a team without it is not brought back).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat: Option<RoleSeat>,
+    /// PRD #1886 (design 2.3): the kind of pane the spawn path fixed, so a
+    /// restore brings the pane back as the same kind. Absent from every record
+    /// written before it existed (still schema v1: an older reader ignores
+    /// it); such a record is classified once from its frozen spawn-time fields
+    /// ([`crate::control_plane::PaneKind::migrate`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_kind: Option<crate::control_plane::PaneKind>,
+    /// Issue #2781: the authoring kind the pane was started as (a
+    /// dispatcher, a schedule agent, an add-deck agent), so a restore that
+    /// brings its conversation back brings it back as the same kind. Absent
+    /// for every other launch, and from every record written before it
+    /// existed (still schema v1: an older reader ignores it, and such a
+    /// record restores with no kind). A kind this build does not know reads
+    /// `None` rather than failing the whole record.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::agent_pty::lenient_authoring_kind"
+    )]
+    pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 
 /// PR #2660 fix20: a directory's device and inode numbers, as
@@ -1023,6 +1043,8 @@ mod tests {
 
     fn record(work: &WorkId, agent: u64, ts_ms: u64) -> LaunchRecord {
         LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
             v: SCHEMA_VERSION,
             work: work.clone(),
             attempt: AttemptId::new("0123abcd", agent).unwrap(),
@@ -1080,6 +1102,42 @@ mod tests {
             serde_json::json!({"dev": 7, "ino": 42, "born": [1_700_000_000, 5], "generation": 9})
         );
         assert_eq!(serde_json::from_value::<LaunchRecord>(json).unwrap(), born);
+    }
+
+    /// Issue #2781: the authoring kind is an additive field. Every kind is
+    /// written under its wire name and read back; a record without one has
+    /// no `authoring_kind` key, and a record written before it existed reads
+    /// `None`; a kind from a later build, or `null`, reads `None` rather than
+    /// failing the whole record.
+    #[test]
+    fn an_authoring_kind_is_an_additive_field() {
+        use crate::authoring_seeds::AuthoringKind;
+        let w = work();
+        for kind in AuthoringKind::ALL {
+            let mut with = record(&w, 1, 1);
+            with.authoring_kind = Some(kind);
+            let json = serde_json::to_value(&with).unwrap();
+            assert_eq!(json["authoring_kind"], kind.as_str(), "{json}");
+            assert_eq!(serde_json::from_value::<LaunchRecord>(json).unwrap(), with);
+        }
+        let without = record(&w, 2, 1);
+        let json = serde_json::to_value(&without).unwrap();
+        assert!(json.get("authoring_kind").is_none(), "{json}");
+        assert_eq!(
+            serde_json::from_value::<LaunchRecord>(json.clone()).unwrap(),
+            without
+        );
+        for later in [
+            serde_json::json!("a-kind-from-later"),
+            serde_json::Value::Null,
+        ] {
+            let mut json = json.clone();
+            json["authoring_kind"] = later;
+            assert_eq!(
+                serde_json::from_value::<LaunchRecord>(json).unwrap(),
+                without
+            );
+        }
     }
 
     /// PR #2660 fix22 (fix20 audit B1), fix24 (fix22 audit S2): two

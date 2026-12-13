@@ -412,6 +412,10 @@ fn role_of(record: &AgentRecord) -> (Option<String>, bool) {
     }
 }
 
+/// PRD #1886 (design 5.3): the refusal of a `close` with no pane claim from an
+/// agent's deck pane, which used to be taken for the person.
+pub const CLOSE_REFUSED_NO_CLAIM_FROM_AGENT: &str = "refused: this close came from an agent's deck pane without that pane's identity, so it closes nothing. Run it with the pane's own environment, or ask the person to close it from the TUI, the desktop app or a terminal outside the deck.";
+
 /// Step 1: establish who is asking, or refuse the whole request.
 pub fn establish_caller(
     claim: Option<&CallerClaim>,
@@ -1084,6 +1088,7 @@ fn refuse(out: &mut CloseTarget, reason: CloseRefusalReason, message: String) {
 pub async fn handle_close_agents(
     selector: CloseSelector,
     caller: Option<CallerClaim>,
+    from_agent: bool,
     force: bool,
     dry_run: bool,
     keep_worktree: bool,
@@ -1099,6 +1104,19 @@ pub async fn handle_close_agents(
         truncated: false,
         targets: Vec::new(),
     };
+    // PRD #1886 (design 5.3): a close with no pane claim from an agent's pane
+    // (or from a caller the daemon could not place) is not the person's.
+    if from_agent && caller.is_none() {
+        tracing::info!(
+            reason = CloseRefusalReason::NotAttested.code(),
+            "close: refused the whole request — no pane claim from an agent caller"
+        );
+        report.refused = Some(CloseRefusal {
+            reason: CloseRefusalReason::NotAttested,
+            message: CLOSE_REFUSED_NO_CLAIM_FROM_AGENT.to_string(),
+        });
+        return report;
+    }
     // Before anything is resolved, and before the caller's claim costs a
     // registry walk: a selector this large is refused whole (auditor S4).
     if let Some(refusal) = selector_too_large(&selector) {
@@ -5413,6 +5431,7 @@ mod tests {
             false,
             false,
             false,
+            false,
             &registry,
             &state,
             &event_tx,
@@ -5473,7 +5492,7 @@ mod tests {
         }
         let close = |selector: CloseSelector| {
             handle_close_agents(
-                selector, None, false, true, false, &registry, &state, &event_tx, &worktrees,
+                selector, None, false, false, true, false, &registry, &state, &event_tx, &worktrees,
             )
         };
 

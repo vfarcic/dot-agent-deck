@@ -20,7 +20,7 @@
 //! Inputs:
 //!   - The Test-Case Catalog at `tests/CATALOG.md` (parsed for entry
 //!     headlines + body fields). Relocated here from
-//!     `prds/77-tui-testing-harness.md` so the generator no longer depends
+//!     `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/77-tui-testing-harness.md` so the generator no longer depends
 //!     on a PRD's location.
 //!   - Every `#[spec("…")]`-annotated test fn under `tests/` AND `src/`
 //!     (parsed via `syn` for fn name, doc comments, and statement-level

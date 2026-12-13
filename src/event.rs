@@ -1410,10 +1410,12 @@ pub struct BackgroundWork {
     pub since_ms: Option<i64>,
     /// Issue #1757: how many of [`Self::commands`] the agent started in the
     /// turn that just ended — first sampled at or after that turn's start (and
-    /// no later than shortly after its end, the sampling grace). A client folds
-    /// an `Idle` card with `awaited > 0` into
-    /// [`crate::state::SessionStatus::Waiting`]. Counts commands only, never
-    /// subagents.
+    /// no later than shortly after its end, the sampling grace) — plus, since
+    /// issue #2690, how many of [`Self::subagents`] it started in that turn. A
+    /// client folds an `Idle` card with `awaited > 0` into
+    /// [`crate::state::SessionStatus::Waiting`], so a client of either release
+    /// reads the daemon's count the same way; only the count, never this field,
+    /// says what is shown on the Background line.
     ///
     /// The additive rung of CLAUDE.md rule 18, so no `PROTOCOL_VERSION` bump:
     /// `#[serde(default)]` reads an older daemon's aggregate as 0 (the card
@@ -1890,6 +1892,11 @@ pub enum DaemonMessage {
     /// Orchestrator delegates work to one or more worker roles.
     #[serde(rename = "delegate")]
     Delegate(DelegateSignal),
+    /// Issue #1784: the orchestrator adds to a worker's open task without
+    /// restarting the worker (`delegate --addendum`). Sent only on a
+    /// connection whose [`HookCapabilitiesReply`] named [`DELEGATE_ADDENDUM`].
+    #[serde(rename = "delegate_addendum")]
+    DelegateAddendum(DelegateAddendumSignal),
     /// Worker (or orchestrator with `done`) reports task completion.
     #[serde(rename = "work_done")]
     WorkDone(WorkDoneSignal),
@@ -2097,6 +2104,7 @@ impl DaemonMessage {
     pub fn claimed_pane(&self) -> &str {
         match self {
             DaemonMessage::Delegate(s) => &s.pane_id,
+            DaemonMessage::DelegateAddendum(s) => &s.pane_id,
             DaemonMessage::WorkDone(s) => &s.pane_id,
             DaemonMessage::HookCapabilities(r) => &r.pane_id,
             DaemonMessage::InputMode(r) => &r.pane_id,
@@ -2130,6 +2138,7 @@ impl DaemonMessage {
     pub fn presented_token(&self) -> Option<&str> {
         match self {
             DaemonMessage::Delegate(s) => s.token.as_deref(),
+            DaemonMessage::DelegateAddendum(s) => s.token.as_deref(),
             DaemonMessage::WorkDone(s) => s.token.as_deref(),
             DaemonMessage::HookCapabilities(r) => r.token.as_deref(),
             DaemonMessage::InputMode(r) => r.token.as_deref(),
@@ -2180,6 +2189,11 @@ impl DaemonMessage {
             // An invocation speaks for one agent generation's pane, so it
             // needs a token that attests an agent, as the inbox verbs do.
             | DaemonMessage::ComposerInvocation(_)
+            // Issue #1784 (PR #2761 review): an addendum goes into a worker's
+            // task as Trusted text from its orchestrator, so it names that
+            // orchestrator only by an attested generation. Every CLI that can
+            // send it forwards its token, so warn mode has nothing to admit.
+            | DaemonMessage::DelegateAddendum(_)
             | DaemonMessage::Ack(_) => true,
             // PRD #2374: checked in its own arm against the agent it names
             // (`hook_provenance::classify_event`), so a refusal carries the
@@ -2218,6 +2232,7 @@ impl DaemonMessage {
                 r.agent_id.as_deref()
             }
             DaemonMessage::Delegate(_)
+            | DaemonMessage::DelegateAddendum(_)
             | DaemonMessage::WorkDone(_)
             | DaemonMessage::HookCapabilities(_)
             | DaemonMessage::WorkDoneTask(_)
@@ -2241,6 +2256,7 @@ impl DaemonMessage {
     pub fn verb(&self) -> &'static str {
         match self {
             DaemonMessage::Delegate(_) => "delegate",
+            DaemonMessage::DelegateAddendum(_) => "delegate_addendum",
             DaemonMessage::WorkDone(_) => "work_done",
             DaemonMessage::HookCapabilities(_) => "hook_capabilities",
             DaemonMessage::InputMode(_) => "input_mode",
@@ -2290,6 +2306,10 @@ impl DaemonMessage {
     pub fn provenance_refusal_reply(&self, reason: &str, message: &str) -> Option<String> {
         let json = match self {
             DaemonMessage::Delegate(_) => serde_json::to_string(&DelegateResponse {
+                error: Some(message.to_string()),
+                ..Default::default()
+            }),
+            DaemonMessage::DelegateAddendum(_) => serde_json::to_string(&DelegateAddendumReply {
                 error: Some(message.to_string()),
                 ..Default::default()
             }),
@@ -2405,6 +2425,7 @@ impl DaemonMessage {
             | DaemonMessage::InputMode(_)
             | DaemonMessage::WorkDoneTask(_)
             | DaemonMessage::Delegate(_)
+            | DaemonMessage::DelegateAddendum(_)
             | DaemonMessage::RestartRole(_)
             | DaemonMessage::SpawnRole(_)
             | DaemonMessage::ListTargets(_)
@@ -3186,6 +3207,100 @@ pub struct DelegateSignal {
     pub timestamp: DateTime<Utc>,
 }
 
+/// Issue #1784: the version of [`DaemonMessage::DelegateAddendum`] this build
+/// speaks. A sender requires equality
+/// ([`HookCapabilitiesReply::delegate_addendum`]), never `>=`.
+pub const DELEGATE_ADDENDUM: u32 = 1;
+
+/// Issue #1784: an orchestrator adds to the task a worker is working on —
+/// `dot-agent-deck delegate --addendum`. Sent only on a connection whose
+/// [`HookCapabilitiesReply`] named [`DELEGATE_ADDENDUM`], and answered with one
+/// [`DelegateAddendumReply`].
+///
+/// A message of its own, not a field on [`DelegateSignal`]: a daemon that
+/// predates it ignores an unknown field, so it would read the addendum as a
+/// fresh task and, on a `clear = true` worker, restart the worker for it — the
+/// failure this verb exists to avoid. Additive on the unversioned hook socket,
+/// so it does NOT move the attach `PROTOCOL_VERSION`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DelegateAddendumSignal {
+    pub pane_id: String,
+    /// The addendum's text, as `--task` or `--task-file` gave it.
+    pub task: String,
+    /// Role names whose worker's open task the addendum is for.
+    pub to: Vec<String>,
+    /// The sender's hook capability token, as on [`DelegateSignal::token`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// Issue #1784: one worker an addendum was posted to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddendumDelivery {
+    /// The `--to` role the worker pane is registered for.
+    pub role: String,
+    /// The worker pane's `DOT_AGENT_DECK_PANE_ID`.
+    pub pane_id: String,
+    /// The id of the delegated task the addendum adds to, which the worker
+    /// still reports with `work-done --task-id`.
+    pub task_id: String,
+    /// The addendum's own inbox message id.
+    pub message_id: String,
+}
+
+/// Issue #1784: one role an addendum was not posted to, and why, in a sentence
+/// the CLI prints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddendumRefusal {
+    pub role: String,
+    pub reason: String,
+}
+
+/// The value [`DelegateAddendumReply::kind`] carries on every reply this
+/// daemon writes. See [`DELEGATE_RESPONSE_KIND`] for why it is checked.
+pub const DELEGATE_ADDENDUM_REPLY_KIND: &str = "delegate_addendum";
+
+/// Issue #1784: the daemon's answer to a [`DaemonMessage::DelegateAddendum`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateAddendumReply {
+    /// Always [`DELEGATE_ADDENDUM_REPLY_KIND`] on a reply this daemon wrote.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The workers the addendum was posted to.
+    #[serde(default)]
+    pub delivered: Vec<AddendumDelivery>,
+    /// Roles that resolved to a worker but were not sent the addendum.
+    #[serde(default)]
+    pub refused: Vec<AddendumRefusal>,
+    /// Roles named by `--to` that resolved to no worker pane.
+    #[serde(default)]
+    pub unresolved_roles: Vec<String>,
+    /// Set when the addendum could not be routed at all (the sender is not an
+    /// orchestrator, or the provenance gate refused it).
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl Default for DelegateAddendumReply {
+    fn default() -> Self {
+        Self {
+            kind: Some(DELEGATE_ADDENDUM_REPLY_KIND.to_string()),
+            delivered: Vec::new(),
+            refused: Vec::new(),
+            unresolved_roles: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+impl DelegateAddendumReply {
+    /// Whether this parsed reply positively identifies itself.
+    pub fn is_addendum_reply(&self) -> bool {
+        self.kind.as_deref() == Some(DELEGATE_ADDENDUM_REPLY_KIND)
+    }
+}
+
 /// Signal sent by the orchestrator via `dot-agent-deck pane restart <role>`
 /// (issue #868).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3447,6 +3562,15 @@ pub enum BroadcastMsg {
     /// [`crate::daemon_protocol::CAP_TRUST_REQUESTS`].
     #[serde(rename = "trust_requests")]
     TrustRequests(crate::daemon_protocol::TrustRequestList),
+    /// PRD #1886 (design 7.6): the one-time "Let agents stop the deck?"
+    /// question changed: raised by an agent's stop, or answered in a client.
+    /// Carries the whole state, which replaces what a client holds when its
+    /// revision is newer. Sent only to an event subscription that asked for
+    /// it (`agent_permissions`), which a client does only of a daemon that
+    /// advertises [`crate::daemon_protocol::CAP_AGENT_PERMISSIONS`]; an older
+    /// client reads the tag as [`Self::Unknown`] in any case.
+    #[serde(rename = "agent_permissions")]
+    AgentPermissions(crate::agent_permissions::AgentPermissionState),
     /// Issue #1965: an orchestration role's agent exited on its own, and this
     /// is how its pane ended and what it last showed. Sent once per exited
     /// generation, when its pane's reader has settled it, so a client can
@@ -4822,6 +4946,12 @@ pub struct HookCapabilitiesReply {
     /// The CLI sends a view only on the connection whose answer named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_view: Option<u32>,
+    /// Issue #1784: this daemon takes [`DaemonMessage::DelegateAddendum`] at
+    /// this version ([`DELEGATE_ADDENDUM`]). The CLI sends an addendum only on
+    /// the connection whose answer named it, so an older daemon is never sent
+    /// one and cannot take it for a fresh task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate_addendum: Option<u32>,
     /// On a refusal (the provenance gate), its stable code and sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,

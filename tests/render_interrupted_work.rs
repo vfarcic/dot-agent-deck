@@ -17,13 +17,13 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dot_agent_deck::interrupted_work::{
-    DISMISSED, DismissOutcome, DismissStopReason, DismissStopped, DismissedItem, GitFacts,
-    INTERRUPTED_UNREAD, INTERRUPTED_WORK_TITLE, InterruptedItem, InterruptedList, InterruptedShow,
-    ItemKind, ItemReport, LABEL_BRANCH, LABEL_FOLDER, LABEL_GIT, LABEL_LAST_ENTRY, LABEL_PROGRESS,
-    LABEL_REPORT, LABEL_STARTED_BY, LABEL_WORKTREE, LIST_INCOMPLETE, LIST_REFRESH_FAILED,
-    LastEntry, OTHER_AGENTS_GROUP, PrFact, Progress, RECLAIM_EXPLANATION, RECLAIM_REMOVED,
-    RECLAIM_WOULD_REMOVE, ReclaimOutcome, ReclaimVerdict, Refusal, RefusalReason, ShownReport,
-    UNSUPPORTED, dismiss_all_question, dismiss_stopped_sentence, git_facts_line,
+    DISMISSED, DismissOutcome, DismissRefused, DismissStopReason, DismissStopped, DismissedItem,
+    GitFacts, INTERRUPTED_UNREAD, INTERRUPTED_WORK_TITLE, InterruptedItem, InterruptedList,
+    InterruptedShow, ItemKind, ItemReport, LABEL_BRANCH, LABEL_FOLDER, LABEL_GIT, LABEL_LAST_ENTRY,
+    LABEL_PROGRESS, LABEL_REPORT, LABEL_STARTED_BY, LABEL_WORKTREE, LIST_INCOMPLETE,
+    LIST_REFRESH_FAILED, LastEntry, OTHER_AGENTS_GROUP, PrFact, Progress, RECLAIM_EXPLANATION,
+    RECLAIM_REMOVED, RECLAIM_WOULD_REMOVE, ReclaimOutcome, ReclaimVerdict, Refusal, RefusalReason,
+    ShownReport, UNSUPPORTED, dismiss_all_question, dismiss_stopped_sentence, git_facts_line,
     interrupted_footer, kept_until, kind_label, progress_line, refusal_sentence, unpushed_sentence,
 };
 use dot_agent_deck::keybindings::KeybindingConfig;
@@ -2276,6 +2276,50 @@ fn interrupted_032_a_dismissal_refused_on_an_incomplete_read_says_so() {
     }));
     assert!(said.contains(&squeezed(DISMISSED)), "{said}");
     assert!(said.contains(&why), "a later batch:\n{said}");
+}
+
+/// Scenario: issue #2780. Right after a restart, `d` on an item and `D` then
+/// `y` over the whole list are answered by a daemon still bringing that
+/// item's agents back: it refuses that item `being-restored` (and, for
+/// Dismiss all, dismisses the others). Each time the overlay says the deck is
+/// bringing the item's agents back and to close any not wanted once they are.
+#[spec("journal/restore/287")]
+#[test]
+fn journal_restore_287_the_tui_says_a_dismissal_waits_for_the_restart_restore() {
+    let list = three();
+    let held = list.items[0].id.to_string();
+    let refused = |dismissed: Vec<DismissedItem>| {
+        InterruptedSeamStep::Dismissed(DismissOutcome {
+            dismissed,
+            refused: vec![DismissRefused {
+                id: held.clone(),
+                refusal: Refusal::new(RefusalReason::BeingRestored),
+            }],
+            ..DismissOutcome::default()
+        })
+    };
+    let sentence = squeezed(dot_agent_deck::interrupted_work::REFUSED_BEING_RESTORED);
+    assert_eq!(
+        refusal_sentence(RefusalReason::BeingRestored),
+        dot_agent_deck::interrupted_work::REFUSED_BEING_RESTORED
+    );
+
+    let (shown, sent) = run(&list, &[ch('I'), ch('d'), refused(Vec::new())]);
+    assert_eq!(dismissals(&sent).len(), 1, "{sent:?}");
+    let said = popup_text(shown.last().unwrap());
+    assert!(said.contains(&sentence), "one item:\n{said}");
+
+    let others: Vec<DismissedItem> = list.items[1..]
+        .iter()
+        .map(|item| DismissedItem {
+            id: item.id.to_string(),
+            name: item.name.clone(),
+        })
+        .collect();
+    let (shown, sent) = run(&list, &[ch('I'), ch('D'), ch('y'), refused(others)]);
+    assert_eq!(dismissals(&sent).len(), 1, "{sent:?}");
+    let said = popup_text(shown.last().unwrap());
+    assert!(said.contains(&sentence), "Dismiss all:\n{said}");
 }
 
 /// Scenario: The daemon answers with an empty list that says its work journal

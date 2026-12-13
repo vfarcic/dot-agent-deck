@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fixtureGroundedCommandText, fixtureSelfUpgradeApi, fixtureVoiceCommands, resolveFixtureVoice } from "./fixture";
 
 const dictationSource = readFileSync(resolve("src-tauri/src/voice/dictation.rs"), "utf8");
@@ -318,16 +318,14 @@ describe("browser fixture reading rows (PRD #1497)", () => {
     }
   });
 
-  /** Scenario: "reading on" and "stop reading" dispatch the switch in an agent's pane in every mode, and on the dashboard and the deck as well (decision 2 of 2026-10-09). */
+  /** Scenario: "reading on" and "stop reading" dispatch the switch in an agent's pane in every mode, and on the dashboard as well (decision 2 of 2026-10-09). */
   it("switches reading on every screen, in every mode", () => {
     for (const typing of [false, true]) {
       expect(resolveFixtureVoice("reading on", "agent", typing).outcome).toMatchObject({ kind: "dispatch", action: "reading_on", invoke: "startReading" });
       expect(resolveFixtureVoice("stop reading", "agent", typing).outcome).toMatchObject({ kind: "dispatch", action: "reading_off" });
     }
-    for (const screen of ["overview", "deck"] as const) {
-      expect(resolveFixtureVoice("reading on", screen).outcome).toMatchObject({ kind: "dispatch", action: "reading_on" });
-      expect(resolveFixtureVoice("reading off", screen).outcome).toMatchObject({ kind: "dispatch", action: "reading_off" });
-    }
+    expect(resolveFixtureVoice("reading on", "overview").outcome).toMatchObject({ kind: "dispatch", action: "reading_on" });
+    expect(resolveFixtureVoice("reading off", "overview").outcome).toMatchObject({ kind: "dispatch", action: "reading_off" });
   });
 
   /** Scenario (D8): while the app is speaking, "stop" and "quiet" silence it and everything else is dropped; with reading on outside typing mode a bare "stop" silences it too. */
@@ -378,5 +376,26 @@ describe("fixtureSelfUpgradeApi", () => {
     expect(check.notice).toBeNull();
     expect(check.app).toMatchObject({ action: "up-to-date", actionable: false, headline: "DOT Deck (desktop app) is up to date (v0.47.0)." });
     expect(check.cli).toMatchObject({ action: "brew-upgrade", actionable: true, headline: "dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0)" });
+  });
+
+  // Issue #2465 — the Local daemon section's preview of a collector behind a current CLI.
+  it("plays a current app and CLI beside a resource collector one release behind", async () => {
+    const api = fixtureSelfUpgradeApi("?selfupgrade=collector")!;
+    const check = await api.check();
+    expect(check.updateAvailable).toBe(false);
+    expect(check.notice).toBeNull();
+    expect(check.app).toMatchObject({ action: "up-to-date", actionable: false });
+    expect(check.cli).toMatchObject({
+      action: "upgrade-collector",
+      actionable: true,
+      current: "0.46.0",
+      headline: "Resource collector (dot-agent-deck-collector): update available: v0.47.0 (current: v0.46.0)",
+      confirmQuestion: "Upgrade the resource collector (dot-agent-deck-collector) to v0.47.0?",
+    });
+    vi.useFakeTimers();
+    const ran = api.run("cli", check.checkId);
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+    expect(await ran).toMatchObject({ ok: true, installed: false });
   });
 });

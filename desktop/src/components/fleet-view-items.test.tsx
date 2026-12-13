@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
-import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
-import { COMPOSED_AT, DECK, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
+import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { FLEET_PAGE_BRIDGE } from "../lib/fleetPage";
+import { COMPOSED_AT, DECK, HTML_PAGE, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
 
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
@@ -78,6 +80,206 @@ function itemViews() {
 }
 
 describe("desktop/fleet-view — checked references, Items and message (issue #2616)", () => {
+  /// Scenario: click an ordinary page link with an unsupported scheme, a relative address or javascript. The real bridge prevents navigation and the deck visibly explains why nothing opened, while the message field remains usable.
+  it.each(["mailto:person@example.com", "/relative", "javascript:alert(1)"])("desktop/fleet-view/039: a refused page link explains why (%s)", async (url) => {
+    const views = htmlPageViews();
+    const openWebPage = vi.fn(async (_url: string) => undefined);
+    render(<AgentOverview runtime={{ ...fleetRuntime(views), openWebPage }} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const frame = article.querySelector("iframe")!;
+    // jsdom does not execute srcdoc: evaluate the exported bridge unchanged
+    // in a separate page DOM and deliver its actual messages as this frame.
+    const bridgeFrame = document.createElement("iframe");
+    document.body.appendChild(bridgeFrame);
+    const doc = bridgeFrame.contentDocument!;
+    const win = bridgeFrame.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = '<a id="refused">Open this address</a>';
+    const link = doc.querySelector("a")!;
+    link.setAttribute("href", url);
+    const parent = { postMessage: (data: unknown) => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, origin: "null", data })) };
+    try {
+      new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, parent, win.Element, win.getComputedStyle.bind(win), undefined);
+      const click = new win.MouseEvent("click", { bubbles: true, cancelable: true });
+      await act(async () => { link.dispatchEvent(click); });
+      expect(click.defaultPrevented).toBe(true);
+      expect(openWebPage).not.toHaveBeenCalled();
+      const refusal = within(article).queryByRole("alert");
+      expect(refusal, "the frame must explain a refused ordinary link rather than silently swallow it").not.toBeNull();
+      expect(refusal!).toBeVisible();
+      expect(refusal!).toHaveTextContent(/Nothing was opened|Not opened/i);
+      expect(refusal!).toHaveTextContent(/http|https|scheme|relative|address/i);
+      expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toBeEnabled();
+    } finally { bridgeFrame.remove(); }
+  });
+
+  /// Scenario: reopen Fleet with a stored version-three agent-designed page, or before its first page arrives. Publishing a new view id replaces the page while preserving the message field's DOM node, focus, selection and half-written draft.
+  it.each(["revision", "first page"])("desktop/fleet-view/036: the agent page is sandboxed inside the deck's frame (%s)", (kind) => {
+    const views = htmlPageViews();
+    const initial = structuredClone(views);
+    if (kind === "first page") initial.dispatchers[0].view = null;
+    const runtime = fleetRuntime(initial);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree(initial));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const iframe = article.querySelector("iframe");
+    if (kind === "revision") {
+      expect(iframe, "HtmlPage draws an iframe inside the deck frame").not.toBeNull();
+      const sandbox = iframe!.getAttribute("sandbox")!.split(/\s+/);
+      expect(sandbox).toContain("allow-scripts");
+      expect(sandbox).not.toContain("allow-same-origin");
+      expect(iframe!.getAttribute("srcdoc")).toContain("Release train");
+      expect(iframe!.getAttribute("srcdoc")).toContain("rebeccapurple");
+    }
+    const header = within(article).getByTestId("fleet-view-header");
+    const message = within(article).getByRole("textbox", { name: MESSAGE_LABEL });
+    expect(header).toBeVisible();
+    expect(message).toBeEnabled();
+    expect(header.closest("iframe")).toBeNull();
+    expect(message.closest(".fleet-surface")).toBeNull();
+    expect(iframe?.getAttribute("srcdoc") ?? "").not.toContain(MESSAGE_LABEL);
+    fireEvent.change(message, { target: { value: "A half-written instruction" } });
+    const textarea = message as HTMLTextAreaElement;
+    textarea.focus();
+    textarea.setSelectionRange(2, 12, "backward");
+    const surface = article.querySelector(".fleet-surface");
+    const dock = article.querySelector(".fleet-dock");
+    const newer = structuredClone(views);
+    newer.dispatchers[0].view!.revision += 1;
+    newer.dispatchers[0].view!.viewId = "fleet-dispatcher-8-new-publication";
+    newer.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: HTML_PAGE.replace("Release train", "Release train updated") }]);
+    drawn.rerender(tree(newer));
+    const updated = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = within(updated).getByRole("textbox", { name: MESSAGE_LABEL });
+    expect(field, "publishing a view must keep the same textarea DOM node").toBe(message);
+    expect(field).toHaveFocus();
+    expect([textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection]).toEqual([2, 12, "backward"]);
+    expect(field).toHaveValue("A half-written instruction");
+    expect(updated).toBe(article);
+    expect(updated.querySelector(".fleet-dock")).toBe(dock);
+    expect(updated.querySelector(".fleet-surface")).not.toBe(surface);
+    expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
+    // The frame prepares exact hover text even though jsdom does not execute srcdoc scripts.
+    const page = new DOMParser().parseFromString(updated.querySelector("iframe")!.getAttribute("srcdoc")!, "text/html");
+    expect(page.querySelector("#hold")!.getAttribute("title")).toBe(HTML_PROMPT);
+  });
+
+  /// Scenario: a page posts the button under the pointer, then its surface is replaced or removed and later restored. The dock clears the old Sends to preview, including when a later page reuses the same component id.
+  it.each(["replace", "remove"])("desktop/fleet-view/036: replacing a page clears its hover preview (%s)", (kind) => {
+    const views = htmlPageViews();
+    const runtime = fleetRuntime(views);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree(views));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const iframe = screen.getByTestId(`fleet-view-dispatcher-${PANE}`).querySelector("iframe")!;
+    act(() => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-hover", componentId: "page", kind: "prompt", text: HTML_PROMPT } })); });
+    expect(screen.getByTestId("fleet-view-page-hover-page")).toHaveTextContent("Sends to");
+    const newer = structuredClone(views);
+    newer.dispatchers[0].view!.revision++;
+    newer.dispatchers[0].view!.messages = messagesWith(kind === "remove" ? [{ id: "notice", component: "Text", text: "No page for now" }] : [{ id: "page", component: "HtmlPage", html: HTML_PAGE.replace("Release train", "New page") }]);
+    drawn.rerender(tree(newer));
+    expect(screen.queryByTestId("fleet-view-page-hover-page"), "an old page's preview must disappear on replacement/removal").toBeNull();
+    const restored = structuredClone(views);
+    restored.dispatchers[0].view!.revision += 2;
+    drawn.rerender(tree(restored));
+    expect(screen.queryByTestId("fleet-view-page-hover-page"), "a restored page must not inherit the removed page's hover").toBeNull();
+  });
+
+  /// Scenario: an untrusted listing supplies an HtmlPage at or over the 128 KiB UTF-8 limit. An oversized page is explained by the frame before HTML parsing, while a page exactly at the byte cap still renders.
+  it.each(["exact cap", "over cap"])("desktop/fleet-view/043: HTML byte bounds apply before parsing (%s)", (kind) => {
+    const cap = 131072;
+    const wrapper = "<p></p>";
+    const html = `<p>${"é".repeat(Math.floor((cap - wrapper.length) / 2))}${kind === "exact cap" ? "x" : "é"}</p>`;
+    expect(new TextEncoder().encode(html).length).toBe(kind === "exact cap" ? cap : cap + 1);
+    const views = htmlPageViews();
+    views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html }]);
+    const normalized = normalizeFleetViews(views);
+    expect(normalized).not.toBeNull();
+    const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
+    render(<AgentOverview runtime={fleetRuntime(normalized as unknown as FleetViews)} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    if (kind === "over cap") {
+      expect(parse.mock.calls.length, "an oversized UTF-8 page must be refused before DOMParser").toBe(0);
+      expect(article.querySelector("iframe")).toBeNull();
+      expect(article).toHaveTextContent(/too large|too big|128\s*ki?b|131.?072|size limit/i);
+      expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toBeEnabled();
+    } else {
+      expect(parse).toHaveBeenCalledWith(html, "text/html");
+      expect(article.querySelector("iframe")).not.toBeNull();
+    }
+  });
+
+  /// Scenario: type a Fleet message and press Enter, Shift+Enter, an IME confirmation Enter (including WebKit's keyCode 229 and compositionend-before-keydown order), or Enter with a blank draft. IME confirmations preserve the draft; a subsequent ordinary Enter sends once, and Shift+Enter allows a newline.
+  it.each(["send", "newline", "composing", "keyCode 229", "compositionend", "blank"] as const)("desktop/fleet-view/037: message keyboard case %s", async (kind) => {
+    const views = htmlPageViews();
+    const runtime = Object.assign(fleetRuntime(views), {
+      sendFleetViewMessage: vi.fn(async (_request: { text: string }) => ({ messageId: "t-keyboard" })),
+    });
+    const action = vi.spyOn(VOICE_ACTIONS.messageFleetDispatcher, "run");
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = within(article).getByRole("textbox", { name: MESSAGE_LABEL });
+    const text = kind === "blank" ? " \n\t " : "Tell the dispatcher exactly this — café";
+    fireEvent.change(field, { target: { value: text } });
+    if (kind === "compositionend") {
+      fireEvent.compositionStart(field);
+      fireEvent.compositionEnd(field, { data: "café" });
+    }
+    const key = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, shiftKey: kind === "newline", isComposing: kind === "composing", keyCode: kind === "keyCode 229" ? 229 : 13 });
+    await act(async () => { field.dispatchEvent(key); });
+    if (kind === "send") {
+      expect(key.defaultPrevented, "Enter must suppress the textarea's default newline").toBe(true);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(action).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text }));
+      expect(runtime.sendFleetViewMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dispatcherPaneId: PANE, text }));
+      expect(field).toHaveValue("");
+    } else {
+      expect(action).not.toHaveBeenCalled();
+      expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
+      if (kind === "newline") {
+        // jsdom dispatches keys but does not insert native textarea text.
+        expect(key.defaultPrevented).toBe(false);
+        fireEvent.change(field, { target: { value: `${text}\n` } });
+        expect(field).toHaveValue(`${text}\n`);
+      } else expect(field).toHaveValue(text);
+      if (kind === "keyCode 229" || kind === "compositionend") {
+        // A later physical Enter must remain available after IME confirmation.
+        fireEvent.keyUp(field, { key: "Enter", code: "Enter", keyCode: 13 });
+        await act(async () => { fireEvent.keyDown(field, { key: "Enter", code: "Enter", keyCode: 13, isComposing: false }); });
+        expect(runtime.sendFleetViewMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
+        expect(field).toHaveValue("");
+      }
+    }
+    const hint = `${field.getAttribute("placeholder") ?? ""} ${article.textContent}`;
+    expect(hint).toMatch(/Enter[^.]*send/i);
+    expect(hint).toMatch(/Shift\s*\+\s*Enter[^.]*line/i);
+  });
+
+  /// Scenario: an input method's composition ends, and the user types another key, or leaves the field and comes back, before pressing Enter. That Enter is the user's own, not the composition's confirmation, so it sends the message once.
+  it.each(["another key", "blur"] as const)("desktop/fleet-view/037: Enter after a composition ended and %s sends", async (between) => {
+    const runtime = Object.assign(fleetRuntime(htmlPageViews()), {
+      sendFleetViewMessage: vi.fn(async (_request: { text: string }) => ({ messageId: "t-keyboard" })),
+    });
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const field = within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole("textbox", { name: MESSAGE_LABEL });
+    const text = "Composed café, then a full stop.";
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.compositionStart(field);
+    fireEvent.compositionEnd(field, { data: "café" });
+    if (between === "another key") fireEvent.keyDown(field, { key: ".", code: "Period", keyCode: 190 });
+    else { fireEvent.blur(field); fireEvent.focus(field); }
+    const key = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, keyCode: 13 });
+    await act(async () => { field.dispatchEvent(key); });
+    expect(key.defaultPrevented).toBe(true);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ dispatcherPaneId: PANE, text }));
+    expect(field).toHaveValue("");
+  });
+
   /// Scenario: open Fleet with an issue or PR whose composition supplies a fake title and URL. The deck's checked title appears, and clicking its reference opens that checked GitHub page in the app's browser.
   it.each(["issue", "pull_request"] as const)("desktop/fleet-view/017: %s shows the checked title and opens the in-app browser", async (kind) => {
     const views = fleetViews(messagesWith([{ id: "reference", component: "DeckRef", kind, repo: REPO, number: 7, title: "DISPATCHER-FAKE-TITLE", url: UNTRUSTED_URL }]));
@@ -574,5 +776,238 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     newer.dispatchers[0].view!.revision += 1;
     drawn.rerender(tree(newer));
     expect(within(article()).queryByRole("status")).toBeNull();
+  });
+});
+
+/** Gives `el` a scroll geometry jsdom has none of, and records every write to its `scrollTop`. */
+function geometry(el: HTMLElement, { top, height, content = height, overflowY }: { top: number; height: number; content?: number; overflowY?: string }) {
+  const writes: number[] = [];
+  let at = 0;
+  if (overflowY !== undefined) el.style.overflowY = overflowY;
+  Object.defineProperties(el, {
+    scrollTop: { configurable: true, get: () => at, set: (value: number) => { at = value; writes.push(value); } },
+    scrollHeight: { configurable: true, get: () => content },
+    clientHeight: { configurable: true, get: () => height },
+    getBoundingClientRect: { configurable: true, value: () => ({ top, bottom: top + height, left: 0, right: 800, width: 800, height, x: 0, y: top, toJSON: () => ({}) }) },
+  });
+  return { writes, set: (value: number) => { at = value; } };
+}
+
+function postScroll(iframe: HTMLIFrameElement, top: number) {
+  act(() => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-scroll", componentId: "page", top } })); });
+}
+
+describe("desktop/fleet-view — a page's section links scroll only the dashboard's region (PR #2759 review)", () => {
+  function twoPages() {
+    const views = htmlPageViews();
+    views.dispatchers.push({ ...structuredClone(views.dispatchers[0]), dispatcherPaneId: "second-page-pane", agentId: "second-page", name: "Second dispatcher" });
+    render(<AgentOverview runtime={fleetRuntime(views)} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const region = document.querySelector<HTMLElement>(".overview-body")!;
+    const first = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const second = screen.getByTestId("fleet-view-dispatcher-second-page-pane");
+    const windowScrolls = [vi.spyOn(window, "scrollBy").mockImplementation(() => undefined), vi.spyOn(window, "scrollTo").mockImplementation(() => undefined)];
+    return { region, first, second, frames: [first.querySelector("iframe")!, second.querySelector("iframe")!] as const, windowScrolls };
+  }
+
+  /// Scenario: a page's link to one of its sections reports where the section is, while the dashboard's region has nothing to scroll and a nearer box around the frame could. Nothing scrolls: not that box, not the region, and never the window.
+  it("desktop/fleet-view/044: a region with nothing to scroll is not scrolled, and neither is the window", () => {
+    const { region, first, frames: [frame], windowScrolls } = twoPages();
+    expect(region, "the Fleet view is drawn in the dashboard's scroll region").toContainElement(frame);
+    const shared = geometry(region, { top: 100, height: 600 });
+    const nearer = geometry(first, { top: 100, height: 400, content: 2000, overflowY: "auto" });
+    geometry(frame, { top: 160, height: 1200 });
+    postScroll(frame, 450);
+    expect(shared.writes, "a region that does not overflow is not scrolled").toEqual([]);
+    expect(nearer.writes, "only the dashboard's region may scroll, never another box around the frame").toEqual([]);
+    for (const spy of windowScrolls) expect(spy, "a page's link never scrolls the window").not.toHaveBeenCalled();
+  });
+
+  /// Scenario: two dispatchers each show a page, and a section link is followed in the first. The dashboard's shared region alone scrolls, to put that section of the first frame at its top, with the jump capped at the frame's height; the second frame and the window are never touched.
+  it("desktop/fleet-view/044: a jump in one frame moves only the shared region to that frame's target", () => {
+    const { region, first, second, frames: [frame, other], windowScrolls } = twoPages();
+    const shared = geometry(region, { top: 100, height: 600, content: 5000 });
+    const nearer = geometry(first, { top: 400, height: 400, content: 2000, overflowY: "auto" });
+    const otherArticle = geometry(second, { top: 2000, height: 1300, content: 3000, overflowY: "auto" });
+    const otherFrame = geometry(other, { top: 2100, height: 1200 });
+    const otherWindow = [vi.spyOn(other.contentWindow!, "scrollTo").mockImplementation(() => undefined), vi.spyOn(other.contentWindow!, "scrollBy").mockImplementation(() => undefined)];
+    geometry(frame, { top: 700, height: 1200 });
+    shared.set(300);
+    postScroll(frame, 450);
+    expect(shared.writes, "the region scrolls by where the frame is plus the section's place in it").toEqual([300 + 700 + 450 - 100]);
+    shared.set(300);
+    postScroll(frame, 1e9);
+    expect(shared.writes.at(-1), "a jump never goes past the frame's own height").toBe(300 + 700 + 1200 - 100);
+    expect(nearer.writes, "a box nearer the frame is not the region").toEqual([]);
+    expect(otherArticle.writes, "the other dispatcher's frame is never touched").toEqual([]);
+    expect(otherFrame.writes).toEqual([]);
+    for (const spy of [...otherWindow, ...windowScrolls]) expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("desktop/fleet-view — a long page prompt is read whole before a press (PR #2759 review)", () => {
+  const LONG = Array.from({ length: 25 }, (_, line) => `Line ${line + 1} of a long instruction — keep café and \`main\`.`).join("\n");
+
+  function pagePreview() {
+    const runtime = fleetRuntime(htmlPageViews());
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const iframe = screen.getByTestId(`fleet-view-dispatcher-${PANE}`).querySelector("iframe")!;
+    const post = (data: Record<string, unknown>) => act(() => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { componentId: "page", ...data } })); });
+    return {
+      runtime,
+      iframe,
+      press: async (text: string) => { await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: "long", kind: "prompt", text } })); }); },
+      hover: (text = LONG) => post({ type: "dot-agent-deck:fleet-hover", kind: "prompt", text, top: 300, bottom: 330 }),
+      leave: () => post({ type: "dot-agent-deck:fleet-hover", kind: "none" }),
+      pageDown: (by: 1 | -1) => post({ type: "dot-agent-deck:fleet-preview-scroll", by }),
+      preview: () => screen.queryByTestId("fleet-view-page-hover-page"),
+    };
+  }
+
+  /// Scenario: a page button that sends a prompt of twenty-five lines is pointed at. Its Sends to preview holds the whole prompt, every line of it, exactly as the button sends it.
+  it("desktop/fleet-view/047: a prompt of more than twenty lines is in the preview whole", () => {
+    const page = pagePreview();
+    page.hover();
+    const text = page.preview()!.querySelector(".fleet-delivery-text")!;
+    expect(text.textContent, "the preview holds the exact, whole prompt").toBe(LONG);
+    expect(text.textContent!.split("\n")).toHaveLength(25);
+  });
+
+  /// Scenario: point at a page button with a long prompt, then move the pointer off the page and onto its preview. The preview stays through the grace period and for as long as the pointer is on it, so it can be scrolled, and goes once the pointer leaves it; a pointer that leaves the page for anywhere else lets it go after the grace period.
+  it("desktop/fleet-view/047: the preview survives the pointer moving from the page into it", () => {
+    const page = pagePreview();
+    vi.useFakeTimers();
+    try {
+      page.hover();
+      page.leave();
+      expect(page.preview(), "leaving the page does not drop the preview at once").not.toBeNull();
+      fireEvent.mouseEnter(page.preview()!);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(page.preview(), "the preview stays while the pointer is on it").not.toBeNull();
+      expect(page.preview()!.querySelector(".fleet-delivery-text")!.textContent).toBe(LONG);
+      fireEvent.mouseLeave(page.preview()!);
+      expect(page.preview(), "leaving the preview lets it go").toBeNull();
+      page.hover();
+      page.leave();
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(page.preview(), "a pointer that went elsewhere lets the preview go after the grace period").toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /// Scenario: tab to a page button whose prompt is longer than its preview's room and press Page Down, then Page Up. The frame tells the page the preview has more than it shows, the preview says how to read the rest, and each key scrolls the preview by most of what it shows.
+  it("desktop/fleet-view/047: Page Down on the focused button reaches the rest of the text", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 1000 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 200 : 0; });
+    const page = pagePreview();
+    const told = vi.spyOn(page.iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    page.hover();
+    const preview = page.preview()!;
+    expect(told, "the page is told its focused button's preview has more than it shows").toHaveBeenLastCalledWith({ type: "dot-agent-deck:fleet-preview", scrollable: true }, "*");
+    expect(within(preview).getByTestId("fleet-view-page-hover-more-page")).toHaveTextContent(/Page Down/);
+    expect(preview.scrollTop).toBe(0);
+    page.pageDown(1);
+    expect(preview.scrollTop, "Page Down scrolls the preview by most of what it shows").toBe(180);
+    page.pageDown(-1);
+    expect(preview.scrollTop, "Page Up scrolls it back").toBe(0);
+  });
+
+  /// Scenario: tab to a page button whose prompt is longer than its preview's room, where the preview's sticky "Longer than this box" hint covers the foot of what it shows, and press Page Down. Each step moves the text by what shows above the hint less about a line, so every line is seen above the hint before it scrolls away.
+  it("desktop/fleet-view/047: Page Down never moves a line past the hint unseen", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 1000 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover") ? 200 : 0; });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("fleet-page-hover-more") ? 60 : 0; });
+    const page = pagePreview();
+    vi.spyOn(page.iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    page.hover();
+    const preview = page.preview()!;
+    page.pageDown(1);
+    expect(preview.scrollTop, "a step is what shows above the 60px hint, less a line read again").toBe(200 - 60 - 20);
+    expect(preview.scrollTop, "no text passes behind the hint unseen").toBeLessThan(200 - 60);
+    page.pageDown(1);
+    expect(preview.scrollTop).toBe(2 * (200 - 60 - 20));
+  });
+
+  /// Scenario: point at a page button while its preview is open, then a receipt grows the dock, moving its top. The preview is placed again from the dock's new size, as it is on a scroll or a resize of the window, so it stays clear of the button it describes.
+  it("desktop/fleet-view/047: the preview is placed again when the dock changes size", () => {
+    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+    class RecordingObserver {
+      readonly targets: Element[] = [];
+      constructor(readonly callback: ResizeObserverCallback) { observers.push(this); }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() { this.targets.length = 0; }
+      takeRecords() { return []; }
+    }
+    /* The setup's stand-in is writable but not configurable: replaced by assignment, and put back after. */
+    const stand = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = window.ResizeObserver = RecordingObserver as unknown as typeof ResizeObserver;
+    try {
+      const page = pagePreview();
+      vi.spyOn(page.iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+      page.hover();
+      const preview = page.preview()!;
+      const dock = preview.parentElement!;
+      const watching = observers.filter((observer) => observer.targets.includes(dock));
+      expect(watching, "the open preview watches the dock's size").toHaveLength(1);
+      const before = preview.style.top;
+      const real = Element.prototype.getBoundingClientRect;
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return this === dock ? new DOMRect(0, 500, 800, 200) : real.call(this); });
+      act(() => { watching[0].callback([], watching[0] as unknown as ResizeObserver); });
+      expect(preview.style.top, "a dock whose top moved places the preview again").not.toBe(before);
+      expect(preview.style.top, "below its button, within the dock that moved").toBe("8px");
+    } finally {
+      globalThis.ResizeObserver = window.ResizeObserver = stand;
+    }
+  });
+
+  /// Scenario: a page button's prompt is 4001 characters, one more than a press may send, and another's is exactly 4000 characters of emoji. The preview shows the longer prompt whole, with no ellipsis; pressing it sends nothing and the dock says why; the 4000-character prompt is sent.
+  it("desktop/fleet-view/047: a prompt just over the press limit is shown whole and refused before it is sent", async () => {
+    const page = pagePreview();
+    const over = `${"a".repeat(3999)}bc`;
+    page.hover(over);
+    expect(page.preview()!.querySelector(".fleet-delivery-text")!.textContent, "the preview holds the whole prompt, never an ellipsis").toBe(over);
+    await page.press(over);
+    expect(page.runtime.sendFleetControl, "the daemon refuses a press over the limit, so the frame sends nothing").not.toHaveBeenCalled();
+    expect(screen.getByTestId("fleet-view-page-refused-page")).toHaveTextContent("longer than 4000 characters");
+    const exact = "😀".repeat(4000);
+    await page.press(exact);
+    expect(screen.queryByTestId("fleet-view-page-refused-page"), "a new press clears the refusal").toBeNull();
+    expect(page.runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(page.runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "page", text: exact }));
+  });
+
+  /// Scenario: a page has a button whose prompt is 9000 characters, more than the frame reads from a page, and a link button whose address is as long; both are clicked through the deck's real page bridge. Neither is sent nor opened, and the dock says why for each instead of doing nothing.
+  it("desktop/fleet-view/047: a press longer than the frame reads from a page is refused with a reason", async () => {
+    const views = htmlPageViews();
+    const openWebPage = vi.fn(async (_url: string) => undefined);
+    const runtime = { ...fleetRuntime(views), openWebPage };
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const frame = article.querySelector("iframe")!;
+    /* jsdom does not run srcdoc: the exported bridge runs unchanged in a page DOM of its own, and its messages arrive as this frame's. */
+    const bridgeFrame = document.createElement("iframe");
+    document.body.appendChild(bridgeFrame);
+    const doc = bridgeFrame.contentDocument!;
+    const win = bridgeFrame.contentWindow! as Window & typeof globalThis;
+    doc.documentElement.setAttribute("data-fleet-component", "page");
+    doc.body.innerHTML = '<button id="huge">Huge</button><button id="far">Far</button>';
+    const prompt = "a".repeat(9000);
+    doc.getElementById("huge")!.setAttribute("data-fleet-prompt", prompt);
+    doc.getElementById("far")!.setAttribute("data-fleet-open", `https://example.com/${"b".repeat(9000)}`);
+    const parent = { postMessage: (data: unknown) => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, origin: "null", data })) };
+    try {
+      new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, parent, win.Element, win.getComputedStyle.bind(win), undefined);
+      await act(async () => { doc.getElementById("huge")!.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true })); });
+      expect(runtime.sendFleetControl, "nothing of an over-long prompt is sent").not.toHaveBeenCalled();
+      expect(screen.getByTestId("fleet-view-page-refused-page"), "the press says why nothing was sent").toHaveTextContent("longer than 4000 characters");
+      await act(async () => { doc.getElementById("far")!.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true })); });
+      expect(openWebPage, "nothing of an over-long address is opened").not.toHaveBeenCalled();
+      expect(within(article).getByTestId("fleet-view-page-open-page"), "the press says why nothing was opened").toHaveTextContent(/Nothing was opened.*longer than 8192 characters/);
+      expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    } finally { bridgeFrame.remove(); }
   });
 });

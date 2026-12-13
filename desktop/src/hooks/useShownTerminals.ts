@@ -18,9 +18,8 @@
  * terminal, and neither outcome fails loudly.
  *
  * So the declaration moved to whichever component can see the base screen and
- * the pane **together**, and this hook is the mechanism it moved into. There is
- * one owner per mounted screen tree and the two trees are mutually exclusive:
- * `DeckSurface` owns the deck's set, `DeckShell` owns the overview's.
+ * the pane **together**, and this hook is the mechanism it moved into:
+ * `DeckShell` owns the overview's set.
  *
  * # `undefined` means "not the owner", and it is not the empty set
  *

@@ -1505,6 +1505,7 @@ struct Mine(&'static str);
 fn ctx(boundary: Boundary, retired: bool) -> StartCtx {
     StartCtx {
         boundary,
+        escape_since: None,
         retired,
         now: Instant::now(),
     }

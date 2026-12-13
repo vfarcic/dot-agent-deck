@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { enterDeck, openOverview, ROW_EDGE } from "./support/overview";
+import { openOverview, ROW_EDGE } from "./support/overview";
 import { captureTerminals, paneScreen, pressedInPane, typedIntoPane } from "./support/terminal";
 
 interface TerminalLayout {
@@ -98,29 +98,30 @@ async function terminalLayout(viewport: Locator): Promise<TerminalLayout> {
   });
 }
 
-function expectPaneTerminalToGrow(tile: TerminalLayout, pane: TerminalLayout, origin: string): void {
+/**
+ * The pane's terminal fills the pane in both axes. The reported failure was a
+ * pane whose xterm host kept a tile's narrow width inside a full-window pane,
+ * so the width and the height are asserted separately against the window: a
+ * narrow pane reports columns red and rows green.
+ */
+async function expectPaneTerminalToFill(page: Page, pane: TerminalLayout): Promise<void> {
+  const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
   expect.soft(
     pane.viewportWidth,
-    `${origin} pane terminal viewport does not span the pane content`,
+    "the pane terminal viewport does not span the pane content",
   ).toBeCloseTo(pane.paneContentWidth, 0);
   expect.soft(
     pane.hostWidth,
-    `${origin} pane xterm host does not receive the terminal viewport's content width`,
+    "the pane xterm host does not receive the terminal viewport's content width",
   ).toBeCloseTo(pane.viewportContentWidth, 0);
   expect.soft(
-    pane.hostWidth,
-    `${origin} pane xterm host stays at the tile's ${tile.hostWidth}px width`,
-  ).toBeGreaterThan(tile.hostWidth);
-  // Rows are the control for the reported width-only failure: both axes are
-  // asserted separately so a narrow pane reports columns red and rows green.
+    pane.proposedCols * pane.cellWidth,
+    `the pane fit proposal's ${pane.proposedCols} columns cover less than half of a ${viewport.width}px window`,
+  ).toBeGreaterThan(viewport.width / 2);
   expect.soft(
-    pane.proposedRows,
-    `${origin} pane fit proposal keeps the tile's ${tile.proposedRows} rows`,
-  ).toBeGreaterThan(tile.proposedRows);
-  expect.soft(
-    pane.proposedCols,
-    `${origin} pane fit proposal keeps the tile's ${tile.proposedCols} columns despite ${pane.fitAvailableWidth}px of fit width`,
-  ).toBeGreaterThan(tile.proposedCols);
+    pane.proposedRows * pane.cellHeight,
+    `the pane fit proposal's ${pane.proposedRows} rows cover less than half of a ${viewport.height}px window`,
+  ).toBeGreaterThan(viewport.height / 2);
 }
 
 /** Assert the pane covers the browser viewport rather than merely being larger than a tile. */
@@ -136,55 +137,13 @@ async function expectToOccupyWindow(page: Page, overlay: Locator): Promise<void>
 
 test.describe("agent pane overlay", () => {
   /**
-   * Scenario: open Planner from the daemon in the built browser bundle. Its
-   * dialog covers the viewport while the grid and another tile remain mounted;
-   * its xterm host and independently computed fit proposal grow in both axes.
-   * Escape removes the dialog and exposes the same deck again.
-   */
-  test("occupies the window over a still-mounted deck and closes on Escape", async ({ page }) => {
-    await captureTerminalMetrics(page);
-    await page.goto("/?fixture=1&state=connected");
-    await enterDeck(page);
-
-    const grid = page.locator(".agent-grid");
-    const otherTile = page.getByTestId("agent-tile-builder");
-    await expect(grid).toBeVisible();
-    const tileLayout = await terminalLayout(page.getByTestId("terminal-planner"));
-    const originalGrid = await grid.elementHandle();
-    expect(originalGrid, "the daemon has no grid node to preserve").not.toBeNull();
-    await page.getByRole("button", { name: "Open Plan / architecture agent" }).click();
-
-    const overlay = page.getByTestId("agent-pane-overlay");
-    await expect(overlay).toHaveAttribute("role", "dialog");
-    await expect(overlay).toHaveAttribute("aria-label", "Planner agent");
-    await expect(overlay).toHaveAttribute("aria-modal", "true");
-    await expect(overlay.getByRole("heading", { name: "Plan / architecture" })).toBeVisible();
-    await expect(overlay.getByRole("button", { name: "Back to dashboard" })).toBeVisible();
-    await expect(grid).toBeAttached();
-    await expect(otherTile).toBeAttached();
-    expect(await originalGrid!.evaluate((node) => node.isConnected)).toBe(true);
-    expect(await page.evaluate((node) => document.querySelector(".agent-grid") === node, originalGrid)).toBe(true);
-    await expectToOccupyWindow(page, overlay);
-    const paneLayout = await terminalLayout(overlay.locator(".terminal-viewport"));
-    expectPaneTerminalToGrow(tileLayout, paneLayout, "deck-origin");
-
-    await page.keyboard.press("Escape");
-    await expect(overlay).toHaveCount(0);
-    await expect(grid).toBeVisible();
-    await expect(page.getByTestId("agent-tile-planner")).toBeVisible();
-  });
-
-  /**
-   * Scenario: open Planner from its terminal-free overview card in the built
-   * browser bundle. The overview remains mounted below the full-window pane,
-   * whose terminal width and fit proposal grow like the daemon-origin pane;
-   * Escape returns to that overview rather than to the daemon.
+   * Scenario: open Planner from its terminal-free overview row in the built
+   * browser bundle. A modal dialog covers the window while the overview remains
+   * mounted below it, and the pane's terminal width and fit proposal fill the
+   * pane; Escape returns to that overview.
    */
   test("keeps the overview mounted below the pane and returns there on Escape", async ({ page }) => {
     await captureTerminalMetrics(page);
-    await page.goto("/?fixture=1&state=connected");
-    await enterDeck(page);
-    const tileLayout = await terminalLayout(page.getByTestId("terminal-planner"));
     await openOverview(page, "connected");
 
     const overview = page.getByTestId("overview-table-region");
@@ -195,13 +154,17 @@ test.describe("agent pane overlay", () => {
 
     const overlay = page.getByTestId("agent-pane-overlay");
     await expect(overlay).toBeVisible();
+    await expect(overlay).toHaveAttribute("role", "dialog");
+    await expect(overlay).toHaveAttribute("aria-label", "Planner agent");
+    await expect(overlay).toHaveAttribute("aria-modal", "true");
+    await expect(overlay.getByRole("heading", { name: "Plan / architecture" })).toBeVisible();
     await expect(overlay.getByRole("button", { name: "Back to dashboard" })).toBeVisible();
     await expect(overview).toBeAttached();
     expect(await originalOverview!.evaluate((node) => node.isConnected)).toBe(true);
     expect(await page.evaluate((node) => document.querySelector('[data-testid="overview-table-region"]') === node, originalOverview)).toBe(true);
     await expectToOccupyWindow(page, overlay);
     const paneLayout = await terminalLayout(overlay.locator(".terminal-viewport"));
-    expectPaneTerminalToGrow(tileLayout, paneLayout, "overview-origin");
+    await expectPaneTerminalToFill(page, paneLayout);
 
     await page.keyboard.press("Escape");
     await expect(overlay).toHaveCount(0);
@@ -263,24 +226,6 @@ test.describe("opening an agent puts the keyboard in its terminal (issue #2685)"
   });
 
   /**
-   * Scenario: on the daemon's screen, press the Changelog sweep tile's Open
-   * button and type without clicking the terminal: the keys reach that
-   * agent's terminal, the same xterm its tile was showing.
-   */
-  test("from a daemon's tile, typing reaches the agent with no extra click", async ({ page }) => {
-    await captureTerminals(page);
-    await page.goto("/?fixture=1&state=crowded");
-    await enterDeck(page);
-    await page.getByRole("button", { name: "Open Changelog sweep agent", exact: true }).click();
-
-    const overlay = page.getByTestId("agent-pane-overlay");
-    await expect(overlay).toBeVisible();
-    await expect(overlay.getByTestId("terminal-14")).toHaveAttribute("aria-disabled", "false");
-    expect(await typedIntoPane(page, overlay, "hello sweep")).toBe("hello sweep");
-    await expect.poll(() => paneScreen(overlay)).toContain("hello sweep");
-  });
-
-  /**
    * Scenario: open the Changelog sweep agent from its Dashboard row and type,
    * then press Ctrl+D: it reaches nothing. Ctrl+D again puts the keyboard
    * back in the terminal, where typing reaches the agent; one more Ctrl+D and
@@ -304,32 +249,6 @@ test.describe("opening an agent puts the keyboard in its terminal (issue #2685)"
     await page.keyboard.press("Control+d");
     await page.keyboard.press("Escape");
     await expect(overlay).toHaveCount(0);
-  });
-
-  /**
-   * Scenario: on the daemon's screen, click into the Changelog sweep tile's
-   * terminal and type, then press Ctrl+D: it reaches nothing, and `?` opens the
-   * app's shortcut guide. After Escape closes the guide, Ctrl+D puts the
-   * keyboard back in that terminal, where typing reaches the agent.
-   */
-  test("on a daemon's screen, Ctrl+D leaves a tile's terminal for the app's keys, and again goes back", async ({ page }) => {
-    await captureTerminals(page);
-    await page.goto("/?fixture=1&state=crowded");
-    await enterDeck(page);
-    const tile = page.locator(".agent-tile", { has: page.getByTestId("terminal-14") });
-    await tile.getByTestId("terminal-14").click();
-    expect(await typedIntoPane(page, tile, "first")).toBe("first");
-    expect(await pressedInPane(page, tile, "Control+d")).toBe("");
-
-    const guide = page.getByRole("dialog", { name: "Control keys" });
-    expect(await pressedInPane(page, tile, "?")).toBe("");
-    await expect(guide).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(guide).toHaveCount(0);
-
-    expect(await pressedInPane(page, tile, "Control+d")).toBe("");
-    expect(await typedIntoPane(page, tile, "back again")).toBe("back again");
-    await expect.poll(() => paneScreen(tile)).toContain("back again");
   });
 
   /**

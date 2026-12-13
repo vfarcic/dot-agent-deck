@@ -1,7 +1,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import { nextControl } from "./support/host";
-import { enterDeck, selectOverview } from "./support/overview";
+import { ROW_EDGE, selectOverview } from "./support/overview";
 
 const SETTINGS_KEY = "dot-agent-deck.desktop-settings";
 
@@ -16,7 +16,7 @@ async function openWithSpeech(page: Page, path = "/?fixture=1&state=connected") 
     }));
   }, SETTINGS_KEY);
   await page.goto(path);
-  await enterDeck(page);
+  await selectOverview(page);
 }
 
 function voiceButton(page: Page) {
@@ -276,7 +276,7 @@ test.describe("the voice row is reserved space", () => {
   }
 
   /**
-   * Scenario: open Planner's pane over the daemon, so the agent is enlarged to the
+   * Scenario: open Planner's pane over the dashboard, so the agent is enlarged to the
    * whole window, and measure the voice row underneath it. The row sits on the
    * window's bottom edge from the rail's right edge across, the pane's content
    * stops above it, a click at the row's centre reaches the row rather than the
@@ -284,7 +284,7 @@ test.describe("the voice row is reserved space", () => {
    */
   test("is never covered by the enlarged agent pane", async ({ page }) => {
     await openWithSpeech(page);
-    await page.getByRole("button", { name: "Open Plan / architecture agent" }).click();
+    await page.getByRole("row", { name: "Open Plan / architecture agent" }).click({ position: ROW_EDGE });
     const overlay = page.getByTestId("agent-pane-overlay");
     await expect(overlay).toBeVisible();
 
@@ -379,7 +379,7 @@ test.describe("the voice row is reserved space", () => {
   test("wraps the larger typing-mode status at a narrow window rather than cutting it off", async ({ page }) => {
     await page.setViewportSize({ width: 420, height: 760 });
     await openWithSpeech(page, "/?fixture=1&state=crowded&voice=type%20on");
-    await page.getByRole("button", { name: "Open PRD 745 · agent dashboard / coder agent" }).click();
+    await page.getByRole("row", { name: "Open coder agent", exact: true }).click({ position: ROW_EDGE });
     await voiceButton(page).click();
     const status = page.getByTestId("voice-dictating");
     await expect(status).toHaveText("Typing to coder. Say “type off” to stop, “send it” to send.");
@@ -417,7 +417,7 @@ test.describe("the voice row is reserved space", () => {
    * passes the browser's real click hit test behind that modal. */
   test("Stop typing is clickable and tabbable behind the agent pane", async ({ page }) => {
     await openWithSpeech(page, "/?fixture=1&state=crowded&voice=type%20on");
-    await page.getByRole("button", { name: "Open PRD 745 · agent dashboard / coder agent" }).click();
+    await page.getByRole("row", { name: "Open coder agent", exact: true }).click({ position: ROW_EDGE });
     await voiceButton(page).click();
     const stop = page.getByRole("button", { name: "Stop typing" });
     await expect(stop).toBeVisible();
@@ -435,7 +435,7 @@ test.describe("the voice row is reserved space", () => {
    */
   test("highlights how to send after a pause in typing mode", async ({ page }) => {
     await openWithSpeech(page, "/?fixture=1&state=crowded&voice=type%20on&voice=fix%20the%20bug");
-    await page.getByRole("button", { name: "Open PRD 745 · agent dashboard / coder agent" }).click();
+    await page.getByRole("row", { name: "Open coder agent", exact: true }).click({ position: ROW_EDGE });
     await voiceButton(page).click();
     const hint = page.getByTestId("voice-send-hint");
     await expect(page.getByTestId("voice-report")).toContainText("fix the bug");
@@ -451,7 +451,7 @@ test.describe("the voice row is reserved space", () => {
   /** Scenario: the browser fixture enters typing mode in a writable agent pane, then hears a punctuated stop command. It ends the mode without typing those command words into the pane. */
   test("a spoken punctuated stop ends typing mode without typing it", async ({ page }) => {
     await openWithSpeech(page, "/?fixture=1&state=crowded&voice=type%20on&voice=stop%20typing.");
-    await page.getByRole("button", { name: "Open PRD 745 · agent dashboard / coder agent" }).click();
+    await page.getByRole("row", { name: "Open coder agent", exact: true }).click({ position: ROW_EDGE });
     await voiceButton(page).click();
 
     await expect(page.getByTestId("voice-report")).toContainText("Typing mode off. Nothing was sent to coder.");

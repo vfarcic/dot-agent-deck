@@ -17,7 +17,8 @@
 //!    `voice/table.rs` for the same reason;
 //! 4. every `VOICE_ACTIONS` entry is **classified** — `voice: true` when a row
 //!    invokes it, a non-empty `no_voice` reason when none does, never both and
-//!    never neither;
+//!    never neither (an explicit `voice: false` reads as no `voice`, so it
+//!    still needs the reason);
 //! 5. the registry literal is **statically readable** — no computed key and no
 //!    spread among its entries, the refusal
 //!    [`crate::desktop_settings_secrets`] already applies to a spread in
@@ -637,10 +638,15 @@ fn registry_entries(source: &str, findings: &mut Vec<String>) -> BTreeMap<String
                     let literal: String = text[field.value.clone()].iter().collect();
                     if literal.trim() == "true" {
                         entry.voice = true;
+                    } else if literal.trim() == "false" {
+                        // PRD #2737: an explicit `voice: false` says the same
+                        // as no `voice` at all; the entry still needs its
+                        // `no_voice` reason to be classified.
+                        entry.voice = false;
                     } else {
                         findings.push(format!(
-                            "{REGISTRY_TS}:{}: `{}`'s `voice` is {:?}; the only classification this rule reads is the \
-                             literal `true`",
+                            "{REGISTRY_TS}:{}: `{}`'s `voice` is {:?}; the only classifications this rule reads are the \
+                             literals `true` and `false`",
                             field.line,
                             property.key,
                             literal.trim()
@@ -1243,7 +1249,7 @@ mod tests {
         );
         assert_eq!(
             screens,
-            ["agent", "deck", "overview"]
+            ["agent", "overview"]
                 .into_iter()
                 .map(str::to_string)
                 .collect()
@@ -1253,7 +1259,7 @@ mod tests {
         assert!(findings.is_empty(), "{}", findings.join("\n"));
         assert_eq!(
             declared,
-            ["agent", "deck", "overview", "pull_request"]
+            ["agent", "overview", "pull_request"]
                 .into_iter()
                 .map(str::to_string)
                 .collect()
@@ -1432,27 +1438,51 @@ mod tests {
         });
         assert_reports(&both, "carries both");
 
-        let unbacked = planted(|sources| {
-            sources.commands_toml = sources
-                .commands_toml
-                .replace("id          = \"open_deck\"", "id          = \"open_dek\"");
-            sources.commands_toml = sources
-                .commands_toml
-                .replace("invoke      = \"openDeck\"", "invoke      = \"openDek\"");
-        });
-        assert_reports(&unbacked, "`openDeck` claims `voice: true`");
-
-        // Re-pointed from `openSettings` to `openProjects` when PRD #802 M8
-        // gave the former a row: the plant has to name an entry that still
-        // carries a `no_voice` reason, or it exercises the `unbacked` case
-        // above instead of this one.
-        let overtaken = planted(|sources| {
-            sources.commands_toml = sources.commands_toml.replace(
-                "invoke      = \"openDeck\"",
-                "invoke      = \"openProjects\"",
+        // PRD #2737: an explicit `voice: false` beside a reason is classified;
+        // on its own it is not.
+        let explicit = planted(|sources| {
+            sources.registry_ts = replace_first_line(
+                &sources.registry_ts,
+                "no_voice:",
+                "    voice: false,\n    no_voice: \"still excluded\",",
             );
         });
-        assert_reports(&overtaken, "`openProjects` carries a `no_voice` reason");
+        assert!(
+            !explicit.iter().any(|f| f.contains("`voice` is")),
+            "{explicit:?}"
+        );
+        let false_alone = planted(|sources| {
+            sources.registry_ts =
+                replace_first_line(&sources.registry_ts, "no_voice:", "    voice: false,");
+        });
+        assert_reports(&false_alone, "`closeAgentView` is unclassified");
+
+        let unbacked = planted(|sources| {
+            sources.commands_toml = sources.commands_toml.replace(
+                "id          = \"open_settings\"",
+                "id          = \"open_setings\"",
+            );
+            sources.commands_toml = sources.commands_toml.replace(
+                "invoke      = \"openSettings\"",
+                "invoke      = \"openSetings\"",
+            );
+        });
+        assert_reports(&unbacked, "`openSettings` claims `voice: true`");
+
+        // The plant has to name an entry that still carries a `no_voice`
+        // reason, or it exercises the `unbacked` case above instead of this
+        // one. Re-pointed to `hideInterruptedWork` when issue #1309 removed
+        // `openProjects`.
+        let overtaken = planted(|sources| {
+            sources.commands_toml = sources.commands_toml.replace(
+                "invoke      = \"openSettings\"",
+                "invoke      = \"hideInterruptedWork\"",
+            );
+        });
+        assert_reports(
+            &overtaken,
+            "`hideInterruptedWork` carries a `no_voice` reason",
+        );
     }
 
     /// Assertion 5, both halves.

@@ -7,7 +7,9 @@ use dot_agent_deck::composer_probe::Permission;
 use dot_agent_deck::composer_probe::admission::{self, Attempt, Fence, Outside, Refusal};
 use dot_agent_deck::composer_probe::epoch::{GenerationInput, OutputNote, Plan, Writer};
 use dot_agent_deck::composer_probe::observe::{Page, Seam};
-use dot_agent_deck::composer_probe::planner::{Boundary, Physical, PhysicalTracker};
+use dot_agent_deck::composer_probe::planner::{
+    Boundary, LONE_ESCAPE_SETTLED, Physical, PhysicalTracker,
+};
 use dot_agent_deck::composer_probe::probe;
 use dot_agent_deck::composer_probe::query_ledger::{
     CprWaitEnd, HazardFifo, HazardPop, LEDGER_SLOTS, QueryKind, T_TRIGGER,
@@ -78,6 +80,7 @@ fn outside(attempt: Attempt) -> Outside {
 fn ctx(now: Instant) -> StartCtx {
     StartCtx {
         boundary: Boundary::Ground,
+        escape_since: None,
         retired: false,
         now,
     }
@@ -100,7 +103,8 @@ fn write_probe<P: Page>(
             seam.arm(
                 19,
                 &Outside {
-                    boundary: ctx.boundary,
+                    // As production's `writer_outside` reads it (issue #2385).
+                    boundary: ctx.boundary.for_probe(ctx.escape_since, ctx.now),
                     ..outside
                 },
                 ctx.now,
@@ -277,7 +281,7 @@ fn probe_059_pruning_a_tool_record_does_not_restore_probe_permission() {
     assert_eq!(log.seen(), [(1, 19)]);
 }
 
-/// Scenario: Schedule an eligible check, then let the writer see a lone Escape, an incomplete sequence, a retired context, or a newly moved redraw estimate. Each refuses without a byte or arm publication; strict ground and reaching the latest estimate restore admission for first probes, scheduled retries and lapse retries.
+/// Scenario: Schedule an eligible check, then let the writer see a lone Escape pressed just now, an incomplete sequence, a retired context, or a newly moved redraw estimate. Each refuses without a byte or arm publication; strict ground, a lone Escape that has stood alone past the settle bound, and reaching the latest estimate restore admission for first probes, scheduled retries and lapse retries.
 #[spec("inbox/probe/059")]
 #[test]
 fn probe_059_writer_context_and_latest_o5_override_scheduling() {
@@ -304,6 +308,9 @@ fn probe_059_writer_context_and_latest_o5_override_scheduling() {
                 outside(attempt),
                 StartCtx {
                     boundary,
+                    // A lone ESC pressed just now: it could still start a
+                    // sequence, so it admits no probe (Q35-16).
+                    escape_since: Some(now),
                     retired,
                     now,
                 },
@@ -312,6 +319,26 @@ fn probe_059_writer_context_and_latest_o5_override_scheduling() {
             assert!(bytes.is_empty());
             assert!(log.seen().is_empty());
         }
+        // Issue #2385 (Q35-16 as narrowed): a lone ESC that has stood alone
+        // for `LONE_ESCAPE_SETTLED` is the Escape key, and admits the probe.
+        let (mut seam, log) = fresh(now);
+        let attempt = attempts(seam.input())[n];
+        assert_eq!(seam.admits(&outside(attempt), now), Ok(()));
+        let settled = now + LONE_ESCAPE_SETTLED;
+        assert_eq!(
+            write_probe(
+                &mut seam,
+                outside(attempt),
+                StartCtx {
+                    boundary: Boundary::Escape,
+                    escape_since: Some(now),
+                    retired: false,
+                    now: settled,
+                },
+            ),
+            (Start::Started, vec![7])
+        );
+        assert_eq!(log.seen(), [(1, 19)]);
         let input = Arc::new(GenerationInput::profiled(
             CprWaitEnd::SyncBegin,
             Some(&CODEX_PROFILE.redraw),
@@ -498,6 +525,7 @@ fn probe_061_report_candidates_control_admission_after_physical_writes() {
                         outside(Attempt::First),
                         StartCtx {
                             boundary: physical.boundary(),
+                            escape_since: None,
                             ..ctx(at)
                         },
                     );

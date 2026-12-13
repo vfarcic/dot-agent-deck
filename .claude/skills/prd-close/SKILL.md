@@ -6,9 +6,9 @@ user-invocable: true
 
 # Close PRD
 
-Close a PRD that is already implemented (in previous work or external projects) or is no longer needed. This workflow records why, closes the GitHub issue, and — for an older PRD that has a file — archives the file.
+Close a PRD that is already implemented (in previous work or external projects) or is no longer needed. This workflow records why and closes the GitHub issue.
 
-**Where the PRD lives.** Since issue #1591 a new PRD is its GitHub issue, and closing it is closing the issue with a closing comment: **no file move and no commit**. An older PRD keeps its `prds/<n>-*.md` file, and archiving that file is a commit — which here goes through a PR, because `main` is protected (CLAUDE.md rule 8): a direct push is refused with `GH013` (or, for an admin, silently bypasses the review). `bash .claude/skills/prd-start/prd-source.sh <n>` says which case you are in, and [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) has the issue conventions.
+**Where the PRD lives.** A PRD is its GitHub issue (issue #1591), and closing it is closing the issue with a closing comment: **no file move and no commit**. `bash .claude/skills/prd-start/prd-source.sh <n>` says whether the issue is a PRD, and [`../prd-start/issue-prd.md`](../prd-start/issue-prd.md) has the issue conventions.
 
 ## When to Use This Command
 
@@ -60,10 +60,10 @@ Close a PRD that is already implemented (in previous work or external projects) 
 
 ### Step 2: Read and Validate PRD
 
-Locate it with `bash .claude/skills/prd-start/prd-source.sh [number]`, then read it: the file it names for `SOURCE=file`, or the issue body and its collaborator comments for `SOURCE=issue`. For `SOURCE=none` the issue carries no PRD; closing it is then an ordinary issue close, which this skill can still do through the issue path below, but say so to the user.
+Locate it with `bash .claude/skills/prd-start/prd-source.sh [number]`, then read it: the issue body and its collaborator comments for `SOURCE=issue`. For `SOURCE=none` the issue carries no PRD; closing it is then an ordinary issue close, which this skill can still do through Step 3, but say so to the user.
 
 **Validation checks:**
-- [ ] PRD exists and is readable (its file, or its issue)
+- [ ] PRD exists and is readable (its issue)
 - [ ] Confirm with user that this PRD should be closed
 - [ ] Verify closure reason makes sense given PRD content
 - [ ] Ask user for implementation evidence (if "already implemented")
@@ -82,11 +82,43 @@ Locate it with `bash .claude/skills/prd-start/prd-source.sh [number]`, then read
 Proceed with closure? (yes/no)
 ```
 
-### Step 3: Close It — Issue PRD (`SOURCE=issue`, or `none`)
+### Step 3: Close It
 
-No file, no branch, no commit.
+No branch and no commit.
 
-1. **Post the closure comment** — the Step F4 template below, headed `### PRD closed — [YYYY-MM-DD]` instead, and with its `### Files` section replaced by "**PRD**: this issue's body". Write it to `.dot-agent-deck/prd-[number]-comment.md` with your file-writing tool and post it with `gh issue comment [number] --body-file .dot-agent-deck/prd-[number]-comment.md` ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments").
+1. **Post the closure comment.** Write it to `.dot-agent-deck/prd-[number]-comment.md` with your file-writing tool and post it with `gh issue comment [number] --body-file .dot-agent-deck/prd-[number]-comment.md` ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). The template:
+
+   ```markdown
+   ### PRD closed — [YYYY-MM-DD]
+
+   [Detailed explanation of why PRD is being closed]
+
+   ### [If "Already Implemented"]
+   **Implementation Details**
+
+   This PRD requested [functionality]. **All core requirements are satisfied** by [implementation reference].
+
+   | Requirement | Implementation | Status |
+   |-------------|----------------|--------|
+   | [Requirement 1] | [Where implemented] | ✅ Complete |
+   | [Requirement 2] | [Where implemented] | ✅ Complete |
+
+   **Implementation Reference**: [Link to project/repo/PR]
+
+   [If there are gaps]
+   **Not Implemented** (deferred or out of scope):
+   - [Feature X] - [Why not needed or deferred]
+
+   ### [If "No Longer Needed"]
+   **Reason for Closure**
+
+   [Explain why requirements changed, what superseded this, or why it's out of scope]
+
+   **Alternative Approach**: [If applicable]
+   [What replaced this PRD or how needs are met differently]
+
+   **PRD**: this issue's body
+   ```
 2. **Close the issue with the reason that matches**:
    ```bash
    gh issue close [number] --reason completed          # Already Implemented
@@ -94,112 +126,6 @@ No file, no branch, no commit.
    gh issue close [number] --duplicate-of [other]      # Duplicate
    ```
 3. Leave the body as it is. It is the PRD as it stood when it closed, and the closing comment says why.
-
-### Step 4: Close It — File PRD (`SOURCE=file`)
-
-#### F1: Update PRD File
-
-Update the PRD metadata:
-
-**Metadata Updates:**
-```markdown
-**Status**: Complete [or] No Longer Needed [or] Duplicate
-**Last Updated**: [Current Date]
-**Completed**: [Current Date] [or] **Closed**: [Current Date]
-```
-
-#### F2: Move PRD to Archive
-
-Work on a branch, never on `main` (CLAUDE.md rule 1 says to ask whether the user wants a worktree or a branch). Move the PRD file to the done directory:
-
-```bash
-git mv prds/[number]-[name].md prds/done/
-```
-
-**Note**: If the move fails because `prds/done/` doesn't exist, create it with `mkdir -p prds/done` and retry.
-
-#### F3: Update GitHub Issue
-
-**Update issue description with new PRD path and status** (the link resolves once the PR merges):
-```bash
-gh issue edit [number] --body "$(cat <<'EOF'
-## PRD: [Title]
-
-**Problem**: [Original problem statement]
-
-**Solution**: [Original solution statement]
-
-**Detailed PRD**: See [prds/done/[number]-[name].md](./prds/done/[number]-[name].md)
-
-**Priority**: [Original Priority]
-
-**Status**: ✅ **[COMPLETE/CLOSED]** - [Brief reason]
-EOF
-)"
-```
-
-#### F4: Record the Closure on the Issue
-
-Post the comprehensive closure comment now, but do **not** close the issue here: the PR's `Closes #[number]` closes it when the archival merges, so the issue and the file cannot disagree about whether the PRD is closed.
-
-```bash
-gh issue comment [number] --body "$(cat <<'EOF'
-## ✅ PRD #[number] Closed - [Reason Category]
-
-[Detailed explanation of why PRD is being closed]
-
-### [If "Already Implemented"]
-**Implementation Details**
-
-This PRD requested [functionality]. **All core requirements are satisfied** by [implementation reference].
-
-| Requirement | Implementation | Status |
-|-------------|----------------|--------|
-| [Requirement 1] | [Where implemented] | ✅ Complete |
-| [Requirement 2] | [Where implemented] | ✅ Complete |
-
-**Implementation Reference**: [Link to project/repo/PR]
-
-[If there are gaps]
-**Not Implemented** (deferred or out of scope):
-- [Feature X] - [Why not needed or deferred]
-
-### [If "No Longer Needed"]
-**Reason for Closure**
-
-[Explain why requirements changed, what superseded this, or why it's out of scope]
-
-**Alternative Approach**: [If applicable]
-[What replaced this PRD or how needs are met differently]
-
-### Files
-
-**PRD Location**: `prds/done/[number]-[name].md`
-**Status**: [Complete/Closed]
-**Closed**: [Date]
-EOF
-)"
-```
-
-#### F5: Commit on a Branch and Open a PR
-
-Run the gates CLAUDE.md rule 2 names before committing, then:
-
-```bash
-git add prds/                      # the moved PRD
-git add <each file with a link fix> # every in-repo reference to the old path
-git status   # staged: the moved PRD and the link fixes; nothing left unstaged
-
-git commit -m "docs(prd-[number]): close PRD #[number] - [brief reason]
-
-- Moved PRD to prds/done/ directory
-- Updated PRD status to [Complete/Closed]
-- [Implementation details or reason]
-
-Closes #[number]"
-```
-
-Then run `/pr-create`, with `Closes #[number]` in the PR body. No `[skip ci]`: the required checks have to report for the PR to merge.
 
 ## Example Scenarios
 
@@ -261,21 +187,13 @@ Requirements have evolved and this PRD is out of scope.
 
 ## Success Criteria
 
-**Issue PRD:**
 ✅ **Closure comment posted** on the issue
 ✅ **GitHub issue closed** with the matching reason
 ✅ **Nothing committed**
 
-**File PRD:**
-✅ **PRD file updated** with completion/closure metadata
-✅ **PRD archived** to `prds/done/` directory, on a branch
-✅ **GitHub issue updated** with new PRD path and the closure comment
-✅ **PR opened** with `Closes #[number]`, so the merge closes the issue
-
 ## Notes
 
-- **No PR for an issue PRD**: closing one is two `gh` calls and touches nothing in the repository
-- **A PR for a file PRD**: archiving the file is a commit, and `main` takes commits only through an approved PR (CLAUDE.md rule 8)
+- **No PR**: closing a PRD is two `gh` calls and touches nothing in the repository
 - **Comprehensive documentation**: Ensure issue comment clearly explains closure reason
 - **Implementation references**: Link to external projects, repos, or PRs where functionality exists
 - **Gap acknowledgment**: Be honest about what's implemented vs. what's missing

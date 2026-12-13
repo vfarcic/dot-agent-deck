@@ -9,7 +9,7 @@ import {
   LABEL_AGENT, LABEL_ATTEMPT, LABEL_FOLDER, RESTORE_ACTION, RESTORE_AND_CONTINUE, RESTORE_AND_CONTINUE_EXPLANATION, RESTORE_ONLY, RESTORE_ONLY_EXPLANATION, RESTORE_UNSUPPORTED, START_OVER, NO_AGENT_TO_RESTORE,
   detailsItem, directoryLabel, dismissAllQuestion, dismissMessage, dismissOneQuestion, displayValue, formatTime, gitFactsLine, interruptedFooter, itemName, keptUntil, kindLabel, lastEntryLine, mayHaveInterrupted, omittedSentence, orderedItems, progressFact,
   progressLine, publishInterruptedDialog, reclaimMessage, reportLines, reportRangeSentence, resolveSpokenItem, unpushedSentence, wouldRemove,
-  agentName, autoOutcomeDetail, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
+  agentName, agentsOmittedSentence, autoOutcomeDetail, offersChoice, restoreAgent, restoreGitNote, restoreMessage, restoreQuestion, restoreReasonSentence, restoreVerdictSentence, restoredCleanly, startOverMessage, startOverQuestion,
   type AutoOutcome, type InterruptedDialogControls, type InterruptedItem, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreVerdict,
 } from "../lib/interruptedWork";
 import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
@@ -532,7 +532,8 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
   */
   const viewKey = view.kind === "list" || view.kind === "dismissAll" ? view.kind : view.kind === "details" ? `details:${view.id}:${view.show?.reports_from ?? "-"}` : `${view.kind}:${view.id}`;
   const token = [target.deckId, target.instance, opening, ordered.map((candidate) => candidate.id).join(","), selected?.id ?? "", viewKey].join("\u0000");
-  useLayoutEffect(() => publishInterruptedDialog({ token, covered: () => overlayAbove(ref.current) }), [ref, token]);
+  const dialog = [target.deckId, target.instance, opening].join("\u0000");
+  useLayoutEffect(() => publishInterruptedDialog({ token, dialog, covered: () => overlayAbove(ref.current) }), [ref, token, dialog]);
 
   /* Reviewer 5 — the selected row stays in view; a key that moved the selection from a row moves focus with it. */
   const listRef = useRef<HTMLUListElement>(null);
@@ -780,7 +781,7 @@ function AgentFacts({ item, outcomes }: { item: InterruptedItem; outcomes?: read
           {autoOutcomeDetail(outcomes, agent.attempt) && <span className="interrupted-note" data-testid="interrupted-agent-auto-outcome">{autoOutcomeDetail(outcomes, agent.attempt)}</span>}
         </li>
       ))}
-      {(item.agents_omitted ?? 0) > 0 && <li className="interrupted-note">{omittedSentence(item.agents_omitted ?? 0)}</li>}
+      {(item.agents_omitted ?? 0) > 0 && <li className="interrupted-note">{agentsOmittedSentence(item.agents_omitted ?? 0)}</li>}
     </ul>
   );
 }

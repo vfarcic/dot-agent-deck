@@ -119,11 +119,25 @@ impl Scenario {
         }
     }
 
+    /// Whether this host can capture `client`'s image of this scenario. A
+    /// scenario in [`LINUX_ONLY_TUI`] has no TUI image on another host.
+    pub fn captures_on_this_host(&self, client: Client) -> bool {
+        self.has(client)
+            && !(client == Client::Tui
+                && !cfg!(target_os = "linux")
+                && LINUX_ONLY_TUI.contains(&self.name))
+    }
+
     /// The name of the test function holding the TUI capture.
     pub fn tui_test_name(&self) -> String {
         format!("docs_screenshot_{}", self.name.replace('-', "_"))
     }
 }
+
+/// Scenarios whose TUI capture runs on Linux only. `collector-upgrade` shows
+/// the dialog offering the release resource collector, which is published for
+/// Linux alone, so the TUI offers nothing to capture on another host.
+pub const LINUX_ONLY_TUI: &[&str] = &["collector-upgrade"];
 
 /// Every scenario, in `--list` order.
 pub const SCENARIOS: &[Scenario] = &[
@@ -175,6 +189,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "agent-cards-select-edit",
         description: "The desktop selection bar with two cards on one daemon ticked: after the action group and set apart from it, the Edit card actions sliders button under the pointer (PR #2491, 2026-11-25).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "table-row-menu",
+        description: "The desktop Table view with the last row of a daemon's section open on its ⋯ menu: Show card and the card's main action, both in full (issue #2379).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -279,7 +298,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "inbox-attention",
-        description: "A Pi card whose first prompt may not have reached the agent, with Deck messages open.",
+        description: "A Pi card whose first prompt may not have reached the agent: the TUI with Deck messages open, the desktop app with the agent's pane listing it.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -303,8 +322,13 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "add-deck-starting",
+        description: "The desktop Add a deck dialog just after it was pressed with only Codex installed and no default command: no picker, and Starting the agent… naming `codex` and the home directory, until the agent has stayed up.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "add-deck-single",
-        description: "The desktop Dashboard just after Add a deck was pressed with only Codex installed and no default command: no picker, the dialog closed, and the briefed add a deck agent on this machine's daemon.",
+        description: "The desktop app once Add a deck, pressed with only Codex installed and no default command, has started Codex and it stayed up: the dialog gone and the briefed add a deck agent's pane open on this machine's daemon.",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -355,6 +379,16 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "local-cli-upgrade",
         description: "The desktop Dashboard with the app current and a Homebrew CLI one release behind v0.47.0: no app-wide banner, Upgrade on the Local daemon section, and the dialog it opens with the CLI's plan, saying the daemon is not restarted, at its question.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "collector-upgrade",
+        description: "The TUI as a current v0.47.0 CLI whose release resource collector beside it is one release behind: the footer's badge naming the collector, and the upgrade dialog it opens with the collector's own plan at its question, saying the CLI is left as it is (issue #2465).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "local-collector-upgrade",
+        description: "The desktop Dashboard with the app and a downloaded Linux CLI current and the release resource collector beside the CLI one release behind: no app-wide banner, Upgrade the resource collector on the Local daemon section, and the dialog it opens with the collector's plan at its question (issue #2465).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -430,6 +464,26 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "fleet-view-press-delivered",
         description: "The same press once the dispatcher was idle again and took it: its line reads Delivered, and Cancel is gone (issue #2620).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page",
+        description: "The Fleet view (experimental) with a page the dispatcher designed in HTML for release day: a headline, the two decisions waiting on the user with their buttons, the merge queue in order and the units at work, in the app's colours, full width, with the Message the dispatcher box docked under it (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-hover",
+        description: "The same page with Merge #412 under keyboard focus (the pointer shows the same): the dock under the page shows the exact prompt the button sends, before it is pressed (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed",
+        description: "The same page after Merge #412 was pressed while the dispatcher was working: the dock says the press waits because the dispatcher is busy, with the exact text that went out and a Cancel (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-message-keys",
+        description: "The Message the dispatcher box under the page with a two-line draft, and the line under it saying Enter sends and Shift+Enter adds a line (issue #2735).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -563,43 +617,43 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "role-commands",
-        description: "The desktop app's Agent Profiles panel (experimental) editing the role commands of `demo-loop` in `demo-project`, which it saves into the project's .dot-agent-deck.toml (issue #824). Desktop only: TUI users edit the file.",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "role-commands-migration",
-        description: "The Agent Profiles panel's one-time banner listing commands an earlier version kept on this device beside the file's current ones, with Write to this orchestration and Forget saved commands (issue #824).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "role-commands-saved",
-        description: "The Agent Profiles panel after a save: the builder's new command written to the project's .dot-agent-deck.toml, and Review and approve offered for it (issue #824).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "role-commands-refused",
-        description: "The Agent Profiles panel after a save the daemon refused because the file changed since it was read: the edit kept, and Reload offered (issue #824).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "role-commands-entry",
-        description: "Where the role-commands editor is opened from: `demo-project` resolved in Projects, its sheet closed, and the pointer on the rail's Agent Profiles button with its label shown (issue #824).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "role-commands-orchestrations",
-        description: "The Orchestrations sheet on `demo-project`: the From the project notice and `demo-loop`'s roles in the config's order, with no per-device enable or reorder controls; the fixture preview's footer reads Use preview where a live deck offers Activate orchestration (issue #824).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "role-commands-review",
-        description: "Review and approve pressed after a save in the Agent Profiles panel: the project-commands review of the commands just written, whose button reads Approve because approving starts nothing (issue #824).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
         name: "star-prompt",
         description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying DOT Deck? dialog over an empty dashboard (PRD #2174).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-prompt",
+        description: "The one-time Let agents stop the deck? question an agent's daemon stop raised, in both clients: the pane and folder that asked, the warning, and Keep it to me (focused) beside Let agents stop the deck (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-too-small",
+        description: "The TUI's Let agents stop the deck? question in a terminal shrunk to 40 columns by 6 rows, too small for its labels, both choices and the key hints: the Enlarge the terminal to answer. notice and Esc decide later instead of a partial question (PR #2733 audit P2).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "agent-permission-long-labels",
+        description: "The desktop's Let agents stop the deck? question from a pane whose name and folder are as long as it shows, in wide characters: the deck line, each label cut on its own line, and the warning and both choices in place (PRD #1886).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-small-window",
+        description: "The desktop's Let agents stop the deck? question in the smallest window the app allows, 1024 by 680, at zoom 3.0 (341 by 226 CSS pixels): the compact layout shows the deck, pane and folder lines and both choices whole, the choices after the lines rather than over them, with Keep it to me focused (PR #2733 audit P2).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-kept",
+        description: "Right after Keep it to me (`k`), in both clients: the question closed and the TUI's status line, or the desktop's toast, saying stopping the deck stays with the user (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-allow-focused",
+        description: "The Let agents stop the deck? question after `Tab`, in both clients: Let agents stop the deck has the focus, not yet chosen (PRD #1886).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "agent-permission-allowed",
+        description: "Right after Let agents stop the deck (`a`), in both clients: the question closed and the TUI's status line, or the desktop's toast, saying agents may now stop the deck (PRD #1886).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -735,6 +789,22 @@ mod tests {
         assert_eq!(tui_captures_in(rust), vec!["dashboard_empty"]);
         let ts = "desktopScenario(\"dashboard\", async () => {});\n  desktopScenario(\"b-c\", f);";
         assert_eq!(desktop_captures_in(ts), vec!["dashboard", "b-c"]);
+    }
+
+    #[test]
+    fn the_collector_scene_is_captured_in_the_tui_on_linux_only() {
+        let s = find("collector-upgrade").unwrap();
+        assert_eq!(
+            s.captures_on_this_host(Client::Tui),
+            cfg!(target_os = "linux")
+        );
+        assert!(!s.captures_on_this_host(Client::Desktop));
+        for name in LINUX_ONLY_TUI {
+            assert!(find(name).is_some_and(|s| s.has(Client::Tui)), "{name}");
+        }
+        let dashboard = find("dashboard").unwrap();
+        assert!(dashboard.captures_on_this_host(Client::Tui));
+        assert!(dashboard.captures_on_this_host(Client::Desktop));
     }
 
     /// The registry and the TUI capture file name the same scenarios.

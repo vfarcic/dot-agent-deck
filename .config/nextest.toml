@@ -292,6 +292,19 @@ slow-timeout = { period = "60s", terminate-after = 40 }
 filter = 'test(=doorbell_010_live_history_enter_recovers_the_doorbell) | test(=claude_014_live_killed_waiter_falls_back_to_injection)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# Issue #2385: `inbox/claude/059` starts an installed Haiku Claude, waits for a
+# deck-started turn's Bash tool, interrupts it, then waits out the busy bound,
+# the deck's input-box check and a second Haiku turn. On a box at load1 ~37 on
+# 16 CPUs an early version was SIGKILLed at the 180s default before its own
+# waits could report (2026-12-08); its passing runs take 20-50s. 4 x 60s:
+# the window stays under the test daemon's 300s lifetime cap, so a slow run is
+# killed here, with nextest's report, before its daemon goes away under it
+# (PR #2739 review). The filter tracks the test function name; update it with
+# any rename.
+[[profile.default.overrides]]
+filter = 'test(=claude_059_live_a_turn_interrupted_with_esc_still_wakes_for_the_next_message)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # Issue #2505: `status/waiting/008`'s task-notification case starts a real
 # Haiku Claude, waits out a 20-ping background command and the turn Claude Code
 # opens to report it, then a 150-ping one (about 150s) before its last checks.
@@ -353,6 +366,13 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 # Scoped by name; still bounded. The filters track the test FUNCTION names,
 # so rename them in lockstep.
 #
+# `/055` (issue #1784): a real Haiku worker takes a task and then an addendum.
+# Its phases wait at most 365s after boot and its deck lives 480s (the
+# arithmetic is in the test); a passing run took about 20s.
+[[profile.default.overrides]]
+filter = 'test(delegate_055_real_claude_worker_takes_an_addendum_without_a_restart)'
+slow-timeout = { period = "60s", terminate-after = 9 }
+
 # `/015`: scratch install and boot, a clear delegate and visible native work.
 # Keep the finite nine-minute window for slow local model turns and diagnostics.
 [[profile.default.overrides]]
@@ -454,6 +474,12 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 
 [[profile.default.overrides]]
 filter = 'test(fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# Catalog-three HTML composition and acknowledgement use the same live Haiku
+# setup and bounded waits, without the issue-reference lookup or idle listing.
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_press)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 # PRD #1790 stage 2: `journal/interrupted/028` waits up to 240s for a real
@@ -1002,3 +1028,21 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [[profile.default.overrides]]
 filter = 'test(/^journal_restore_(01[67]|048|07[23]|081|114|137|155)_/)'
 slow-timeout = { period = "60s", terminate-after = 14 }
+
+# PRD #1886: `tests/e2e_antigravity_live.rs` drives real interactive `agy` on
+# `gemini-4-hydrogen-low`, and its wall time is the model's, not the deck's.
+# `antigravity/live/002` runs two decks in turn (direct and launcher cases),
+# each needing three sequential model calls (write the sentinel, run
+# `work-done`, end the turn). It passed in 36 s on 2026-12-08 06:05, when each
+# call took about 3 s; by 08:30 the same day each call took 23-61 s (a bare
+# `agy -p "Reply with exactly the word PONG."` on that model, outside any
+# deck, took 25-39 s). `agy` showed "Generating..." through each gap, the
+# deck logged each hook event when `agy` showed that step, and it logged the
+# `work-done` 15 ms after its command started. The test was killed twice at
+# the default 3 x 60 s, its first case alone taking about 128 s, then passed
+# in 164 s and 184 s. 8 x 60 s = 480 s sits above six calls at the slowest
+# measured 61 s plus startup and teardown. Each deck's 300 s daemon cap still
+# bounds one case. Scoped to this binary; still bounded.
+[[profile.default.overrides]]
+filter = 'binary(e2e_antigravity_live)'
+slow-timeout = { period = "60s", terminate-after = 8 }

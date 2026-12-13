@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 
 import { desktopScenario } from "./support";
 
@@ -235,6 +235,24 @@ desktopScenario("agent-cards-select-edit-menu", async (page) => {
   await expect(menu).toBeInViewport({ ratio: 1 });
   await edit.hover();
 }, { hover: true });
+
+// Issue #2379 — a Table row's ⋯ menu, opened on the LAST row of a daemon's
+// section, where the section's foot used to cut it off: Show card and the
+// card's main action under it, both in full and on top of whatever lies below.
+desktopScenario("table-row-menu", async (page) => {
+  await overview(page, "docs-fleet", "&cards=fleet");
+  await page.getByTestId("overview-mode-table").click();
+  const section = page.getByTestId("daemon-group").last();
+  const row = section.getByTestId("overview-row-menu").last();
+  await row.click();
+  const primary = page.getByTestId("overview-row-primary");
+  await expect(primary).toBeInViewport({ ratio: 1 });
+  // In the viewport is not on top: a clipped item is still "in the viewport".
+  expect(await primary.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  })).toBe(true);
+});
 
 // PR #2491 review J7 — the Card panel scenes are shots of an agent at work,
 // so they wait until its terminal has PAINTED its transcript: the DOM
@@ -896,118 +914,6 @@ desktopScenario("project-trust", async (page) => {
   await expect(dialog.getByRole("button", { name: "Approve and start" })).toBeVisible();
 });
 
-/**
- * Issue #824 — resolve `demo-project` in the Projects sheet from its pasted
- * path, as a user can, and close the sheet: the screen a user is on before
- * opening Agent Profiles or Orchestrations from the rail.
- */
-async function roleCommandsProject(page: Page, mode = "1"): Promise<void> {
-  await page.goto(`/?fixture=1&state=docs&experimental=1&roleCommands=${mode}`);
-  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-  await page.getByTestId("open-projects").click();
-  await page.getByLabel("Project directory").fill("/home/dev/demo-project");
-  await page.getByTestId("resolve-project").click();
-  await expect(page.getByTestId("selected-project")).toBeVisible();
-  await page.getByRole("button", { name: "Close projects" }).click();
-  await expect(page.getByTestId("selected-project")).toHaveCount(0);
-}
-
-/**
- * Issue #824 — open the Agent Profiles panel (experimental) on `demo-project`,
- * resolved in the Projects sheet from its pasted path, as a user can. `?roleCommands=` is the
- * preview's switch for these scenes (`FixtureDeckBridge.roleCommandsMode`).
- */
-async function roleCommandsEditor(page: Page, mode = "1"): Promise<Locator> {
-  await roleCommandsProject(page, mode);
-  await page.getByTestId("open-agent-profiles").click();
-  const panel = page.getByTestId("agent-profiles-panel");
-  await expect(panel.getByTestId("role-commands-role")).toHaveCount(2);
-  // The Agent selectors offer the deck's agents once its list is read.
-  await expect(panel.getByLabel("Agent for planner").locator("option[value=codex]")).toHaveCount(1);
-  await expect(panel.getByLabel("Agent for planner")).toHaveValue("claude");
-  await expect(panel.getByLabel("Agent for builder")).toHaveValue("codex");
-  return panel;
-}
-
-desktopScenario("role-commands", async (page) => {
-  const panel = await roleCommandsEditor(page);
-  await expect(panel.getByLabel("Command for planner")).toHaveValue("claude");
-  await expect(panel.getByTestId("role-commands-writes-file")).toBeVisible();
-});
-
-// Commands an earlier version kept on this device: the planner's matches a
-// role of `demo-loop` and names the agent it already declares, the release one
-// does not match.
-desktopScenario("role-commands-migration", async (page) => {
-  await page.addInitScript(() => {
-    const profile = (id: string, command: string) => ({ id, roleId: id, role: id, provider: "Anthropic", cli: command.split(" ")[0], model: "", effort: "medium", commandMode: "custom", command, customCommand: command, permissionMode: "default", enabled: true, savedToProject: false });
-    window.localStorage.setItem("dot-agent-deck.desktop.agent-profiles.v1.fixture", JSON.stringify([profile("planner", "claude --model opus --permission-mode plan"), profile("release", "devbox run release")]));
-  });
-  const panel = await roleCommandsEditor(page);
-  const banner = panel.getByTestId("role-commands-migration");
-  await expect(banner.getByTestId("role-commands-migration-row")).toHaveCount(1);
-  await expect(banner.getByTestId("role-commands-migration-agent")).toHaveText("Agent stays claude, as the saved profile names.");
-  await expect(banner.getByTestId("role-commands-migration-unused")).toHaveText("Not used here: release.");
-});
-
-desktopScenario("role-commands-saved", async (page) => {
-  const panel = await roleCommandsEditor(page);
-  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
-  await panel.getByTestId("role-commands-save").click();
-  await expect(panel.getByTestId("role-commands-saved")).toBeVisible();
-  await expect(panel.getByTestId("role-commands-reapprove")).toBeVisible();
-  await expect(panel.getByLabel("Command for builder")).toHaveValue("codex --model gpt-5.6-sol --sandbox workspace-write");
-});
-
-desktopScenario("role-commands-refused", async (page) => {
-  const panel = await roleCommandsEditor(page, "stale");
-  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
-  await panel.getByTestId("role-commands-save").click();
-  await expect(panel.getByTestId("role-commands-refused")).toContainText("changed since it was read");
-  await expect(panel.getByTestId("role-commands-reload")).toBeVisible();
-});
-
-// Where the editor is reached from: `demo-project` resolved and its sheet
-// closed, the pointer on the rail's Agent Profiles button, whose label the rail
-// draws beside it on hover.
-desktopScenario("role-commands-entry", async (page) => {
-  await roleCommandsProject(page);
-  const entry = page.getByTestId("open-agent-profiles");
-  await entry.hover();
-  expect(await entry.evaluate((node) => node.matches(":hover"))).toBe(true);
-  await expect(entry.getByText("Agent Profiles", { exact: true })).toHaveCSS("opacity", "1");
-}, { hover: true });
-
-// The Orchestrations sheet on `demo-project`: the From the project notice and
-// `demo-loop`'s roles in the order its config lists them, with no per-device
-// enable or reorder controls. The preview has no daemon to activate on, so the
-// footer offers Use preview where a live deck offers Activate orchestration.
-desktopScenario("role-commands-orchestrations", async (page) => {
-  await roleCommandsProject(page);
-  await page.getByRole("complementary", { name: "Primary navigation" }).getByRole("button", { name: "Orchestrations" }).click();
-  const sheet = page.getByTestId("orchestration-editor");
-  await expect(sheet.getByTestId("orchestration-from-config")).toContainText("From the project");
-  await expect(sheet.getByTestId("orchestration-roles").locator(".orchestration-editor-row")).toHaveText([/^01planner/, /^02builder/]);
-  await expect(sheet.getByRole("checkbox")).toHaveCount(0);
-});
-
-// After the save in `role-commands-saved`, Review and approve opens the
-// project-commands review for the commands just written; approving starts
-// nothing, so its button reads Approve.
-desktopScenario("role-commands-review", async (page) => {
-  const panel = await roleCommandsEditor(page);
-  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
-  await panel.getByTestId("role-commands-save").click();
-  await expect(panel.getByTestId("role-commands-saved")).toBeVisible();
-  await panel.getByTestId("role-commands-reapprove").click();
-  const dialog = page.getByTestId("project-trust-dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Approve and start" })).toHaveCount(0);
-  await expect(dialog.getByTestId("project-trust-intro")).toHaveText(/^Approving lets the next start/);
-  await expect(dialog).toContainText("codex --model gpt-5.6-sol --sandbox workspace-write");
-});
-
 // PRD #2174 — the star reminder the TUI `star-prompt` image shows, on a launch
 // it shows at (`?star=1`), over the empty dashboard.
 desktopScenario("star-prompt", async (page) => {
@@ -1015,6 +921,87 @@ desktopScenario("star-prompt", async (page) => {
   const dialog = page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
+});
+
+// PRD #1886 part B — the one-time stop question the TUI
+// `agent-permission-prompt` image shows, raised by the `coder` agent, with
+// Keep it to me focused.
+desktopScenario("agent-permission-prompt", async (page) => {
+  await page.goto("/?fixture=1&state=empty&stop-question=ask");
+  const dialog = page.getByRole("alertdialog", { name: "Let agents stop the deck?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("An agent in pane “coder” asked to stop the deck.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeFocused();
+  await expect(dialog.getByTestId("agent-permission-deck")).toHaveText("Deck: “Local daemon” (/tmp/dot-agent-deck.sock)");
+});
+
+/** PRD #1886 — the stop question open, its keys armed, so the next key answers it. */
+async function armedStopQuestion(page: Page) {
+  await page.goto("/?fixture=1&state=empty&stop-question=ask");
+  const dialog = page.getByRole("alertdialog", { name: "Let agents stop the deck?" });
+  await expect(dialog).toHaveAttribute("data-keys-ready", "true");
+  return dialog;
+}
+
+// PRD #1886 — `k` (Keep it to me), as the TUI `agent-permission-kept` image:
+// the question closed and the toast saying stopping the deck stays with you.
+desktopScenario("agent-permission-kept", async (page) => {
+  const dialog = await armedStopQuestion(page);
+  await page.keyboard.press("k");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("trust-request-toast")).toHaveText("Stopping the deck stays with you. DOT Deck won't ask again.");
+});
+
+// PRD #1886 — `Tab` in the question, as the TUI `agent-permission-allow-focused`
+// image: Let agents stop the deck has the focus, nothing answered yet.
+desktopScenario("agent-permission-allow-focused", async (page) => {
+  const dialog = await armedStopQuestion(page);
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "a Let agents stop the deck" })).toBeFocused();
+  await expect(dialog).toBeVisible();
+});
+
+// PRD #1886 — `a` (Let agents stop the deck), as the TUI `agent-permission-allowed`
+// image: the question closed and the toast saying agents may now stop the deck.
+desktopScenario("agent-permission-allowed", async (page) => {
+  const dialog = await armedStopQuestion(page);
+  await page.keyboard.press("a");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("trust-request-toast")).toHaveText("Agents may now stop the deck. DOT Deck won't ask again.");
+});
+
+// PRD #1886 audit A5 — the same question from a pane whose name and folder
+// are as long as the dialog shows, in wide characters: each label stays one
+// line, cut with an ellipsis, and the warning and both choices stay in view.
+desktopScenario("agent-permission-long-labels", async (page) => {
+  await page.goto("/?fixture=1&state=empty&stop-question=long");
+  const dialog = page.getByRole("alertdialog", { name: "Let agents stop the deck?" });
+  await expect(dialog).toBeVisible();
+  for (const id of ["agent-permission-deck", "agent-permission-pane", "agent-permission-folder"]) {
+    const box = await dialog.getByTestId(id).boundingBox();
+    expect(box?.height ?? 0).toBeLessThan(40);
+  }
+  await expect(dialog.locator("#agent-permission-body")).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "a Let agents stop the deck" })).toBeInViewport();
+});
+
+// PR #2733 audit P2 — the stop question in the smallest window the app allows,
+// 1024 by 680, at the largest zoom, 3.0: the page lays out in 341 by 226 CSS
+// pixels, as the webview's zoom divides the window by the level. The compact
+// layout shows the whole question, every identifying line and both choices,
+// with the choices after the lines rather than over them, so the keys answer.
+desktopScenario("agent-permission-small-window", async (page) => {
+  await page.setViewportSize({ width: 341, height: 226 });
+  const dialog = await armedStopQuestion(page);
+  await expect(dialog).toHaveAttribute("data-whole", "true");
+  await expect(dialog.getByTestId("agent-permission-too-small")).toHaveCount(0);
+  for (const id of ["agent-permission-deck", "agent-permission-pane", "agent-permission-folder"]) {
+    await expect(dialog.getByTestId(id)).toBeInViewport({ ratio: 1 });
+  }
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "a Let agents stop the deck" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "k Keep it to me" })).toBeFocused();
 });
 
 desktopScenario("agent-pane", async (page) => {
@@ -1026,25 +1013,21 @@ desktopScenario("agent-pane", async (page) => {
 });
 
 desktopScenario("agent-messaging", async (page) => {
-  await page.goto("/?fixture=1&state=docs&messaging=1&experimental=1");
-  await page.getByTestId("open-deck").click();
-  await page.getByRole("button", { name: "Close events drawer" }).click();
-  await expect(page.getByTestId("inbox-badge-1")).toBeVisible();
-  await expect(page.getByTestId("inbox-badge-2")).toBeVisible();
-  await expect(page.getByTestId("inbox-badge-1")).toHaveText("✉1 queued");
-  await expect(page.getByTestId("inbox-badge-2")).toHaveText("✉1 queued");
-  await expect(page.getByTestId("terminal-1").locator(".xterm-screen canvas").first()).toBeVisible();
-  await expect(page.getByTestId("terminal-2").locator(".xterm-screen canvas").first()).toBeVisible();
+  await overview(page, "docs", "&messaging=1");
+  await page.getByRole("row", { name: "Open planner agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("inbox-badge-1")).toHaveText("✉1 queued");
+  await expect(pane.locator(".xterm-screen canvas").first()).toBeVisible();
 });
 
 desktopScenario("inbox-attention", async (page) => {
-  await page.goto("/?fixture=1&state=docs&messaging=attention&experimental=1");
-  await page.getByTestId("open-deck").click();
-  await page.getByRole("button", { name: "Close events drawer" }).click();
-  const row = page.getByTestId("inbox-attention-m-k3xzq2ab-0000000000000001");
-  await expect(row).toBeVisible();
-  await expect(row.getByRole("button", { name: "Retry" })).toBeVisible();
-  await expect(row.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await overview(page, "docs", "&messaging=attention");
+  await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("inbox-attention-m-k3xzq2ab-0000000000000001")).toBeVisible();
+  await expect(pane.getByTestId("inbox-attention-tui-1")).toBeVisible();
 });
 
 desktopScenario("settings-daemons", async (page) => {
@@ -1089,17 +1072,25 @@ desktopScenario("add-deck-picker", async (page) => {
 });
 
 // Issue #2663 — Add a deck with only Codex installed and no default command:
-// pressing it starts Codex at once, with no picker. The fixture daemon answers
-// the start at once, so what the user sees is the dialog gone and the briefed
-// `add a deck` agent on this machine's daemon.
+// pressing it starts Codex at once, with no picker. Reported 2026-12-07: the
+// dialog stays on Starting the agent… until the agent has stayed up, so a
+// launch that fails at once is shown rather than closed over.
+desktopScenario("add-deck-starting", async (page) => {
+  await overview(page, "docs", "&installed=codex");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-waiting")).toContainText("codex");
+});
+
+// Issue #2663 — the same start, once the agent has stayed up: the dialog hands
+// over to the briefed `add a deck` agent's pane on this machine's daemon.
 desktopScenario("add-deck-single", async (page) => {
   await overview(page, "docs", "&installed=codex");
   await page.getByTestId("overview-add-deck").click();
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible({ timeout: 20_000 });
+  await expect(pane).toContainText("add a deck");
   await expect(page.getByRole("dialog", { name: "Add a deck" })).toHaveCount(0);
-  await expect(page.locator(".overview-row")).toHaveCount(5);
-  const started = page.locator(".overview-row").filter({ hasText: "add a deck" });
-  await expect(started).toBeVisible();
-  await started.scrollIntoViewIfNeeded();
 });
 
 // Issue #2663 — Add a deck when no supported agent is installed: the
@@ -1225,6 +1216,21 @@ desktopScenario("local-cli-upgrade", async (page) => {
   await page.getByRole("button", { name: "Upgrade the CLI on this machine" }).click();
   await expect(page.getByTestId("self-upgrade-dialog")).toHaveAttribute("data-phase", "confirm");
   await expect(page.getByTestId("self-upgrade-confirm")).toHaveAttribute("data-copy", "cli");
+  await expect(page.getByTestId("self-upgrade-then")).toBeVisible();
+});
+
+// Issue #2465 — a release resource collector behind a current CLI, offered on
+// its own from the Local daemon section: the app and the CLI are current, so
+// there is no banner; the dialog Upgrade opens, stopped at its question.
+desktopScenario("local-collector-upgrade", async (page) => {
+  await page.goto("/?fixture=1&state=docs&selfupgrade=collector");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await expect(page.locator(".overview-row")).toHaveCount(4);
+  await expect(page.getByTestId("self-upgrade-banner")).toHaveCount(0);
+  await page.getByRole("button", { name: "Upgrade the resource collector on this machine" }).click();
+  await expect(page.getByTestId("self-upgrade-dialog")).toHaveAttribute("data-phase", "confirm");
+  await expect(page.getByTestId("self-upgrade-plan-cli")).toHaveAttribute("data-action", "upgrade-collector");
   await expect(page.getByTestId("self-upgrade-then")).toBeVisible();
 });
 
@@ -1527,6 +1533,171 @@ desktopScenario("fleet-view-message-sent", async (page) => {
   await expect(field).toHaveValue("");
   await expect(field).toBeEditable();
   await receipt.scrollIntoViewIfNeeded();
+});
+
+// PRD #2737 — a page the dispatcher designed for release day, in HTML, as the
+// usefulness gate asks: a headline, the decisions waiting on the user with the
+// exact prompt each button sends, a merge queue in order and the units at
+// work. It uses only the deck's theme variables, so it follows the app's
+// light or dark theme, and runs no script of its own.
+const FLEET_PAGE_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Release day</title>
+<style>
+  body { margin: 0; padding: 20px 24px 28px; background: var(--deck-bg); color: var(--deck-text); font: 14px/1.5 var(--deck-font); }
+  .eyebrow { color: var(--deck-muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+  h1 { margin: 4px 0 6px; font-size: 26px; line-height: 1.2; }
+  h1 em { font-style: normal; color: var(--deck-attention); }
+  .lede { margin: 0 0 18px; color: var(--deck-muted); max-width: 70ch; }
+  .train { display: flex; gap: 0; margin: 0 0 22px; }
+  .stop { flex: 1; text-align: center; font-size: 12px; color: var(--deck-muted); border-top: 3px solid var(--deck-line); padding-top: 6px; }
+  .stop.done { border-color: var(--deck-ok); }
+  .stop.now { border-color: var(--deck-attention); color: var(--deck-text); font-weight: 600; }
+  h2 { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--deck-muted); margin: 0 0 10px; }
+  .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 22px; }
+  .card { background: var(--deck-surface); border: 1px solid var(--deck-line); border-top: 3px solid var(--deck-attention); border-radius: var(--deck-radius); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .card h3 { margin: 0; font-size: 16px; }
+  .card p { margin: 0; color: var(--deck-muted); }
+  .ref { font: 12px var(--deck-mono); color: var(--deck-muted); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  button { font: inherit; font-weight: 600; border-radius: var(--deck-radius); padding: 6px 12px; cursor: pointer; border: 1px solid var(--deck-line); background: var(--deck-sunken); color: var(--deck-text); }
+  button.primary { background: var(--deck-accent); border-color: var(--deck-accent); color: var(--deck-bg); }
+  ol { margin: 0 0 22px; padding-left: 20px; }
+  ol li { margin: 4px 0; }
+  .pill { font-size: 11px; padding: 1px 8px; border-radius: 99px; background: var(--deck-ok-soft); color: var(--deck-ok); margin-left: 6px; }
+  .pill.wait { background: var(--deck-attention-soft); color: var(--deck-attention); }
+  a { color: var(--deck-accent); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td { padding: 6px 8px; border-top: 1px solid var(--deck-line); }
+  td:first-child { font-family: var(--deck-mono); color: var(--deck-muted); }
+</style></head>
+<body>
+  <section id="headline">
+    <div class="eyebrow">Release 1.8 · storefront</div>
+    <h1>Two decisions stand between you and <em>the release</em>.</h1>
+    <p class="lede">Retry failed payments is approved and green. The currency update broke one rounding test on main; a unit can fix it before the next merge. Everything else is moving on its own.</p>
+    <div class="train"><div class="stop done">Freeze</div><div class="stop done">Approvals</div><div class="stop now">Merge queue</div><div class="stop">Tag 1.8</div><div class="stop">Announce</div></div>
+  </section>
+  <section id="decisions">
+    <h2>Waiting on you</h2>
+    <div class="cards">
+      <div class="card">
+        <span class="ref">pull request #412</span>
+        <h3>Retry failed payments</h3>
+        <p>Approved by the agent reviewer, CI passes, nothing else waits on it. Read the retry back-off in <code>checkout/retry.ts</code> before you merge.</p>
+        <div class="actions">
+          <button id="merge-412" class="primary" data-fleet-prompt="Merge #412 now, then tell me when main's CI is green">Merge #412</button>
+          <button id="hold-412" data-fleet-prompt="Hold #412 until main's CI is fixed">Hold</button>
+          <button id="open-412" data-fleet-open="https://github.com/acme/storefront/pull/412">Open on GitHub</button>
+        </div>
+      </div>
+      <div class="card">
+        <span class="ref">main CI</span>
+        <h3>Price rounding fails after the currency update</h3>
+        <p>One test, <code>rounds_half_cents_up</code>, fails on the newest commit. Merging anything else before it is fixed hides the next failure.</p>
+        <div class="actions">
+          <button id="fix-ci" class="primary" data-fleet-prompt="Start a unit to fix the price rounding test on main">Start a fix</button>
+          <button id="why-ci" data-fleet-prompt="Show me the failing assertion and the commit that broke it">Why did it break?</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="queue">
+    <h2>Merge queue, in order</h2>
+    <ol>
+      <li>#412 Retry failed payments <span class="pill wait">needs you</span></li>
+      <li>#415 Show order totals with tax <span class="pill">ready after #412</span></li>
+      <li>#419 Faster product search <span class="pill wait">review running</span></li>
+    </ol>
+  </section>
+  <section id="units">
+    <h2>Units at work</h2>
+    <table>
+      <tr><td>saved-cards</td><td>Writing the list of saved cards on the payment step</td><td>3 of 5 steps</td></tr>
+      <tr><td>search-speed</td><td>Waiting for the agent reviewer on #419</td><td>review</td></tr>
+    </table>
+  </section>
+</body></html>`;
+
+const FLEET_PAGE_VIEW = [
+  { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: FLEET_CATALOG } },
+  { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+    { id: "root", component: "HtmlPage", html: FLEET_PAGE_HTML },
+  ] } },
+];
+
+/** Fleet with the dispatcher's release-day page drawn in its frame. */
+async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
+  });
+  await page.goto("/?fixture=1&state=docs&fleet-view=1&experimental=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const pane = await page.evaluate(({ messages, status }) => {
+    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; status: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown> }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.view = { revision: 5, viewId: "fixture-dispatcher-5-89abcdef01234567", composedAt: "2026-09-01T11:58:00Z", messages };
+    Object.assign(row.view, { catalogVersion: 3 });
+    row.checkedRefs = {};
+    if (status !== undefined) row.status = status;
+    hook.push(next);
+    return row.dispatcherPaneId;
+  }, { messages: FLEET_PAGE_VIEW, status });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  const holder = dispatcher.getByTestId("fleet-view-page-root");
+  await expect(holder).toBeVisible();
+  const frame = holder.frameLocator("iframe");
+  await expect(frame.getByRole("heading", { name: /Two decisions stand between you/ })).toBeVisible();
+  // The bridge has sized the frame to its page: no scroll bar inside it.
+  await expect.poll(async () => holder.locator("iframe").evaluate((node) => (node as HTMLIFrameElement).getBoundingClientRect().height)).toBeGreaterThan(600);
+  return { dispatcher, frame };
+}
+
+// The page as the dispatcher designed it, full width under the deck's header
+// line, with the message box docked under it.
+desktopScenario("fleet-view-page", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page);
+  await expect(frame.getByRole("button", { name: "Merge #412" })).toBeVisible();
+  await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
+});
+
+// Merge #412 under keyboard focus: the dock under the page shows the exact
+// prompt the button sends before it is pressed. The pointer shows the same;
+// focus is used because the capture's own reflow moves the pointer off the
+// page, which takes a pointer-only preview away.
+desktopScenario("fleet-view-page-hover", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page);
+  const merge = frame.getByRole("button", { name: "Merge #412" });
+  await page.keyboard.press("Shift");
+  await merge.focus();
+  expect(await merge.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+  const hover = dispatcher.getByTestId("fleet-view-page-hover-root");
+  await expect(hover).toContainText("Merge #412 now, then tell me when main's CI is green");
+});
+
+// Merge #412 pressed while the dispatcher is working: the dock says it waits,
+// with the exact text that went out and a Cancel.
+desktopScenario("fleet-view-page-pressed", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page, "working");
+  await frame.getByRole("button", { name: "Merge #412" }).click();
+  const progress = dispatcher.getByTestId("fleet-view-page-progress-root");
+  await expect(progress).toContainText("Waiting: the dispatcher is busy.");
+  await expect(progress).toContainText("Merge #412 now, then tell me when main's CI is green");
+  await expect(progress.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await page.mouse.move(0, 0);
+});
+
+// The message box under the page with a draft: Enter sends it, Shift+Enter
+// adds a line, as the line under the box says (issue #2735).
+desktopScenario("fleet-view-message-keys", async (page) => {
+  const { dispatcher } = await openFleetPage(page);
+  const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
+  await field.fill("Put the merge queue first,\nand show how long each review has taken.");
+  await expect(dispatcher.getByText("Enter sends; Shift+Enter adds a line.", { exact: true })).toBeVisible();
 });
 
 // Issue #2620 — desktop-only, as Fleet and the Card tab are. Merge #412

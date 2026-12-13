@@ -197,22 +197,3 @@ test.describe("Upgrade the app and the CLI from the app's notice (issue #2062)",
     });
   }
 });
-
-test.describe("Upgrade from the Daemons screen's banner", () => {
-  /** Scenario: use Upgrade in the incompatible-daemon banner and read its success; the remedy disappears once the deck is current. */
-  test("offers Upgrade beside the other remedies and runs it", async ({ page }) => {
-    await page.goto("/?fixture=1&state=upgrade-error&experimental=1");
-    await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-    await page.getByTestId("open-deck").click();
-
-    const banner = page.locator(".connection-banner");
-    await expect(banner).toContainText("Incompatible daemon");
-    await expect(page.getByTestId("connection-banner-remedy")).toContainText("Upgrade installs this app's version on that machine");
-    await page.getByTestId("upgrade-daemon-banner").click();
-    await page.getByTestId("upgrade-start").click();
-
-    await expect(page.getByTestId("upgrade-outcome")).toContainText(`The daemon on ${RUNNER} now runs 0.45.0`);
-    await page.getByTestId("upgrade-close").click();
-    await expect(page.getByTestId("upgrade-daemon-banner")).toHaveCount(0);
-  });
-});

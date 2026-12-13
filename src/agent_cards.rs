@@ -1333,7 +1333,7 @@ struct StoredReport {
     report: AgentReport,
     published_at: DateTime<Utc>,
     publishes: u64,
-    /// Issue #2454: the user has dealt with this report's `waiting`, `done` or
+    /// Issue #2454: the user has dealt with this report's `waiting` or
     /// `failed` status since it was published — the agent started working
     /// again, or the user opened the agent — so it no longer makes the card
     /// need the user. A new publish starts unset.
@@ -1341,13 +1341,14 @@ struct StoredReport {
 }
 
 /// Issue #2454: the report statuses that make a card need the user until the
-/// user deals with them.
+/// user deals with them. Issue #2717: `done` is not one of them — an agent that
+/// says it is done has finished and waits on nobody, so a dashboard of finished
+/// units does not count them as needing the user.
 fn report_needs_you(status: ReportStatus) -> Option<&'static str> {
     match status {
         ReportStatus::Waiting => Some("waiting"),
-        ReportStatus::Done => Some("done"),
         ReportStatus::Failed => Some("failed"),
-        ReportStatus::Working => None,
+        ReportStatus::Done | ReportStatus::Working => None,
     }
 }
 
@@ -1601,25 +1602,27 @@ fn project_entry(
     let unanswered = questions.iter().filter(|q| q.answered.is_none()).count();
     let native_question = live.is_some_and(|l| l.pending_question.is_some());
 
-    // Needs you, in the documented order.
+    // Needs you, in the documented order: only what waits on the user to
+    // act. Issue #2717: a stopped agent has finished and waits on nobody —
+    // its prompt actions, a question's answers among them, are disabled — so
+    // its card raises no reason; its `stopped` status still says so.
     let mut reasons: Vec<String> = Vec::new();
-    if facts.stopped {
-        reasons.push("stopped".into());
-    }
-    if native_question {
-        reasons.push("native_question".into());
-    }
-    if unanswered > 0 {
-        reasons.push("question".into());
-    }
-    // A report's reason lasts until the user deals with it (issue #2454).
-    if let Some(r) = report.filter(|r| !r.dealt_with)
-        && let Some(reason) = report_needs_you(r.report.status_or_default())
-    {
-        reasons.push(reason.into());
-    }
-    if status == "blocked" {
-        reasons.push("blocked".into());
+    if !facts.stopped {
+        if native_question {
+            reasons.push("native_question".into());
+        }
+        if unanswered > 0 {
+            reasons.push("question".into());
+        }
+        // A report's reason lasts until the user deals with it (issue #2454).
+        if let Some(r) = report.filter(|r| !r.dealt_with)
+            && let Some(reason) = report_needs_you(r.report.status_or_default())
+        {
+            reasons.push(reason.into());
+        }
+        if status == "blocked" {
+            reasons.push("blocked".into());
+        }
     }
 
     // Fields: catalog fields in catalog order, then custom ones in report
@@ -2592,6 +2595,9 @@ impl StoreInner {
             .retain(|k, slot| live.contains(k) || slot.epoch > read_at);
         for slot in self.slots.values_mut() {
             for delivery in slot.deliveries.iter_mut() {
+                if follow_typed_to_inbox(delivery, states) {
+                    continue;
+                }
                 if let Some((state, detail)) = states.get(&delivery.message_id) {
                     delivery.state = state.clone();
                     delivery.detail = detail.clone();
@@ -2850,10 +2856,10 @@ impl CardStore {
 
     /// Issue #2454: mark the report of the generation `agent_id` in `pane_id`
     /// dealt with, when its status is one that makes the card need the user
-    /// (`waiting`, `done`, `failed`) and it is not marked already. Answers
+    /// (`waiting`, `failed`) and it is not marked already. Answers
     /// whether anything changed. With `published_before`, only a report
-    /// published before that moment is marked. The live reasons (stopped, a
-    /// question, blocked) are not the report's and are untouched.
+    /// published before that moment is marked. The live reasons (a question,
+    /// blocked) are not the report's and are untouched.
     fn mark_dealt_with(
         &self,
         pane_id: &str,
@@ -2928,6 +2934,67 @@ impl CardStore {
             }
         }
         false
+    }
+
+    /// Issue #2736 (third review): hold the store's turn, for a test of what
+    /// waits for it.
+    #[cfg(test)]
+    pub(crate) async fn hold_turn_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.serial.lock().await
+    }
+
+    /// Issue #2736 (third review): record typed press `delivery_id` as the
+    /// latest delivery of a card's action to `agent_id` in `pane_id`, as a
+    /// card press records it, for a test.
+    #[cfg(test)]
+    pub(crate) fn record_typed_press_for_test(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        delivery_id: &str,
+    ) {
+        self.record_delivery(
+            &entry_key(pane_id, agent_id),
+            CardDeliveryRecord {
+                action_id: "go".into(),
+                label: "Go".into(),
+                text: "Go.".into(),
+                token: "t".into(),
+                outcome: "sent".into(),
+                message_id: delivery_id.into(),
+                state: DELIVERY_QUEUED.into(),
+                detail: None,
+                at: Utc::now(),
+                typed: crate::typed_delivery::TypedLedger {
+                    route: Some(crate::typed_delivery::Route::Typed),
+                    ..crate::typed_delivery::TypedLedger::default()
+                },
+            },
+        );
+    }
+
+    /// Issue #2736 (third review): the message id of the latest delivery the
+    /// card of `agent_id` in `pane_id` records, for a test.
+    #[cfg(test)]
+    pub(crate) fn delivery_id_for_test(&self, pane_id: &str, agent_id: &str) -> Option<String> {
+        self.lock()
+            .slots
+            .get(&entry_key(pane_id, agent_id))
+            .and_then(|slot| slot.deliveries.back().map(|d| d.message_id.clone()))
+    }
+
+    /// Issue #2736 (fourth review): the latest delivery the card of
+    /// `agent_id` in `pane_id` records, for a test.
+    #[cfg(test)]
+    pub(crate) fn delivery_record_for_test(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> Option<CardDeliveryRecord> {
+        self.lock()
+            .slots
+            .get(&entry_key(pane_id, agent_id))
+            .and_then(|slot| slot.deliveries.back().cloned())
     }
 
     fn record_delivery(&self, key: &str, record: CardDeliveryRecord) {
@@ -3395,7 +3462,23 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
             .collect()
     };
     for id in typed_ids {
+        // Issue #2736 (second review, reviewer B2.1): posted to the inbox, so
+        // the inbox message's from then on, and never "delivered" under the
+        // typed press's id. Third review (auditor B1): the commit moves the
+        // record onto the inbox message itself ([`follow_typed_to_inbox`]).
+        // Fourth review (auditor S2): that is the only move; every read of
+        // the cards refreshes them first, so no task waits to make it. Fifth
+        // review (auditor S2-A): the store remembers the handoff after the
+        // press rolled out of its ended history, until a refresh no longer
+        // finds a card record naming it.
+        if let Some(inbox_id) = registry.typed_deliveries().handed_off_to(&id) {
+            states.insert(format!("{TYPED_INBOX_KEY}{id}"), (inbox_id, None));
+            continue;
+        }
         if let Some(delivery) = registry.typed_deliveries().get(&id) {
+            if delivery.route == crate::typed_delivery::Route::Inbox {
+                continue;
+            }
             let fail = delivery.fail_reason.and_then(|r| {
                 serde_json::to_value(r)
                     .ok()
@@ -3419,6 +3502,38 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
 /// Issue #2620: the prefix under which [`delivery_states`] keeps a typed
 /// press's fields beside its state; no inbox message id starts with it.
 const TYPED_LEDGER_KEY: &str = "typed-ledger:";
+
+/// Issue #2736 (third review, auditor B1): the prefix under which
+/// [`delivery_states`] keeps the inbox message a typed press was posted to
+/// instead ([`crate::typed_delivery::TypedDeliveryStore::sent_to_inbox`]);
+/// no inbox message id starts with it.
+const TYPED_INBOX_KEY: &str = "typed-inbox:";
+
+/// Issue #2736 (third review, auditor B1): when `delivery` records a typed
+/// press the deck posted to the agent's inbox, move it onto that inbox
+/// message, in the message's state (queued while that is not known), at
+/// the card's next refresh, which every read of the cards makes first
+/// (fourth review, auditor S2). Whether it was moved.
+fn follow_typed_to_inbox(
+    delivery: &mut CardDeliveryRecord,
+    states: &HashMap<String, (String, Option<String>)>,
+) -> bool {
+    let Some((inbox_id, _)) = states.get(&format!("{TYPED_INBOX_KEY}{}", delivery.message_id))
+    else {
+        return false;
+    };
+    let (state, detail) = states
+        .get(inbox_id)
+        .cloned()
+        .unwrap_or_else(|| (DELIVERY_QUEUED.to_string(), None));
+    delivery.message_id = inbox_id.clone();
+    delivery.typed = crate::typed_delivery::TypedLedger::inbox(Some(
+        crate::typed_delivery::InboxReason::CannotCheckInput,
+    ));
+    delivery.state = state;
+    delivery.detail = detail;
+    true
+}
 
 /// The typed fields [`delivery_states`] kept for `message_id`, if any.
 fn typed_ledger_of(
@@ -3526,6 +3641,17 @@ async fn refresh_in_turn(
         let Some((list, doorbells)) = committed else {
             continue;
         };
+        // Issue #2736 (fifth review, auditor S2-A): the handoffs no card
+        // record names any longer, moved by this commit or pruned, are
+        // forgotten.
+        let named: HashSet<String> = store
+            .lock()
+            .slots
+            .values()
+            .flat_map(|s| s.deliveries.iter())
+            .map(|d| d.message_id.clone())
+            .collect();
+        registry.typed_deliveries().keep_handoffs_named(&named);
         store
             .references()
             .set_wanted(crate::reference_check::WantedSource::Cards, wanted);
@@ -4937,6 +5063,38 @@ pub(crate) fn post_card_message(
     subject: String,
     body: String,
 ) -> Result<String, String> {
+    let prepared = prepare_card_message(registry, pane_id, agent_id, reason, subject, body)?;
+    match commit_card_message(registry, prepared) {
+        Ok(posted) => Ok(posted.finish(registry)),
+        Err(refused) => Err(refused.why),
+    }
+}
+
+/// Issue #2736 (third review, auditor S4): a card message checked and with
+/// its body saved ([`prepare_card_message`]), not yet posted. Dropping it
+/// posts nothing and removes the body it saved.
+#[derive(Debug)]
+pub(crate) struct PreparedCardMessage {
+    pane_id: String,
+    live: String,
+    to: crate::inbox::Recipient,
+    content: crate::inbox::Content,
+    spill: crate::inbox_hub::MintedSpill,
+}
+
+/// The first half of [`post_card_message`]: everything up to the post
+/// itself, including saving a long body to the agent's working directory,
+/// which may be slow. Issue #2736 (third review, auditor S4): a caller that
+/// posts inside a turn other operations wait for prepares before taking it,
+/// and posts with [`commit_card_message`] inside it.
+pub(crate) fn prepare_card_message(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+    reason: &str,
+    subject: String,
+    body: String,
+) -> Result<PreparedCardMessage, String> {
     let Some(live) = registry
         .pane_current_agent_id(pane_id)
         .filter(|live| live == agent_id)
@@ -4976,19 +5134,156 @@ pub(crate) fn post_card_message(
         crate::inbox_hub::retain_full_body_minted(&deck, pane_id, &mut content, &dirs)
     })
     .map_err(|e| format!("the deck's inbox did not take the message: {e}"))?;
-    let still_live = || registry.pane_current_agent_id(pane_id).as_deref() == Some(live.as_str());
-    let id = registry
+    Ok(PreparedCardMessage {
+        pane_id: pane_id.to_string(),
+        live,
+        to,
+        content,
+        spill,
+    })
+}
+
+/// Issue #2736 (fourth review, auditor S1): a card message the inbox took
+/// ([`commit_card_message`]), with the file work and the hand-over to the
+/// agent's receipt receivers still to do ([`Self::finish`]), outside any
+/// turn the commit ran in.
+#[must_use = "the inbox took the message; finish it to hand it over"]
+#[derive(Debug)]
+pub(crate) struct PostedCardMessage {
+    id: String,
+    to: crate::inbox::Recipient,
+    spilled: bool,
+}
+
+impl PostedCardMessage {
+    /// The inbox message's id.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Record the body it saved, and hand it to the agent's receipt
+    /// receivers ([`crate::inbox_hub::InboxHub::finish_owned_post`]): file
+    /// work, so never inside a turn other operations wait for. The inbox
+    /// message's id.
+    pub(crate) fn finish(self, registry: &Arc<AgentPtyRegistry>) -> String {
+        registry.inbox().finish_owned_post(&self.to, self.spilled);
+        self.id
+    }
+}
+
+/// Issue #2736 (fourth review, auditor S1): the inbox did not take a card
+/// message: why, and the body saved for it, which its holder drops (removing
+/// the file) once it has left any turn it holds.
+#[derive(Debug)]
+pub(crate) struct CommitRefused {
+    pub(crate) why: String,
+    /// Held for its drop, which removes the file.
+    pub(crate) _spill: crate::inbox_hub::MintedSpill,
+}
+
+/// The second half of [`post_card_message`]: post `prepared`, refused unless
+/// the generation it was prepared for still holds its pane, checked again
+/// under the inbox's lock right before it goes in. Issue #2736 (fourth
+/// review, auditor S1): it writes no file and hands nothing over: the
+/// message goes in and its saved body is owned in memory, in one section of
+/// the inbox's lock, and the rest is [`PostedCardMessage::finish`]'s.
+pub(crate) fn commit_card_message(
+    registry: &Arc<AgentPtyRegistry>,
+    prepared: PreparedCardMessage,
+) -> Result<PostedCardMessage, CommitRefused> {
+    let PreparedCardMessage {
+        pane_id,
+        live,
+        to,
+        content,
+        mut spill,
+    } = prepared;
+    let spilled = spill.path().is_some();
+    let still_live = || registry.pane_current_agent_id(&pane_id).as_deref() == Some(live.as_str());
+    match registry
         .inbox()
-        .post_direct_where(to, content, &still_live)
-        .map_err(|e| format!("the deck's inbox did not take the message: {e}"))?;
-    registry.inbox().own_spill(spill, &id);
-    Ok(id.to_string())
+        .post_direct_owning_where(&to, content, &mut spill, &still_live)
+    {
+        Ok(id) => Ok(PostedCardMessage {
+            id: id.to_string(),
+            to,
+            spilled,
+        }),
+        Err(e) => Err(CommitRefused {
+            why: format!("the deck's inbox did not take the message: {e}"),
+            _spill: spill,
+        }),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::card_catalog::resolve;
+
+    /// Scenario: An agent card's typed press waits past the inbox bound; the deck claims it, and the typed store ends it on the inbox route before the card's record has moved onto the inbox message. The card's delivery states never read it as delivered under the typed press's id, while claimed or after, and the card's next refresh puts the record on the inbox message, queued (issue #2736, second review: reviewer B2.1; fourth review: auditor S2).
+    #[test]
+    fn typed_delivery_a_card_never_reads_an_inbox_handoff_as_delivered() {
+        use crate::typed_delivery::{InboxPost, InboxReason, Route, TypedLedger, WaitReason};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let typed = registry.typed_deliveries();
+        let d = typed.enqueue("p1", "1", "Go.".into(), None).unwrap();
+        typed.set_inbox_post(
+            &d.id,
+            InboxPost {
+                reason: "card-action",
+                subject: "card action".into(),
+                body: "Go.".into(),
+            },
+        );
+        typed.set_waiting("p1", "1", WaitReason::CannotCheckInput);
+        let overdue = typed.get(&d.id).unwrap().cannot_check_since.unwrap()
+            + crate::typed_delivery::CANNOT_CHECK_INBOX_AFTER;
+        let store = registry.agent_cards();
+        store.record_delivery(
+            &entry_key("p1", "1"),
+            CardDeliveryRecord {
+                action_id: "go".into(),
+                label: "Go".into(),
+                text: "Go.".into(),
+                token: "t".into(),
+                outcome: "sent".into(),
+                message_id: d.id.clone(),
+                state: "queued".into(),
+                detail: None,
+                at: Utc::now(),
+                typed: TypedLedger {
+                    route: Some(Route::Typed),
+                    ..TypedLedger::default()
+                },
+            },
+        );
+        let claim = typed.claim_inbox_post(&d.id, overdue).expect("due");
+        let claimed = delivery_states(&registry);
+        assert_eq!(claimed.get(&d.id).map(|(s, _)| s.as_str()), Some("queued"));
+        assert!(typed.sent_to_inbox(&d.id, "m-inbox".into()));
+        drop(claim);
+        let ended = delivery_states(&registry);
+        assert!(
+            ended
+                .get(&d.id)
+                .is_none_or(|(state, _)| state != "delivered"),
+            "{ended:?}"
+        );
+        let inbox = TypedLedger::inbox(Some(InboxReason::CannotCheckInput));
+        // Third review (auditor B1): a commit that meets the press ended
+        // moves the record onto the inbox message itself.
+        let mut repaired = store.lock().slots[&entry_key("p1", "1")].deliveries[0].clone();
+        assert!(follow_typed_to_inbox(&mut repaired, &ended));
+        assert_eq!(
+            (
+                repaired.message_id.as_str(),
+                repaired.state.as_str(),
+                &repaired.typed
+            ),
+            ("m-inbox", DELIVERY_QUEUED, &inbox)
+        );
+    }
 
     fn report(json: &str) -> AgentReport {
         AgentReport::parse_json(json).unwrap()
@@ -5270,7 +5565,8 @@ mod tests {
         let entries = project_all(&[f], &HashMap::new(), &catalog, &[], "i");
         let e = &entries[0];
         assert_eq!(e.status, "stopped");
-        assert_eq!(e.needs_you_reasons, ["stopped"]);
+        // Issue #2717: a stopped agent has finished and needs nobody.
+        assert!(!e.needs_you, "{:?}", e.needs_you_reasons);
         for a in &e.actions {
             if a.kind == "prompt" {
                 assert!(!a.enabled);
@@ -5280,6 +5576,93 @@ mod tests {
             }
         }
         assert!(e.action("close-keep-worktree").is_some());
+    }
+
+    /// Issue #2717: a card needs the user only while its agent waits on them
+    /// to act — a question, a `waiting` or `failed` report, a block. An agent
+    /// that stopped, or that reported `done`, has finished and is not
+    /// counted, so a dashboard of finished units does not say they need the
+    /// user, and neither does the roll-up on the dispatcher above them.
+    #[test]
+    fn only_an_agent_waiting_on_the_user_needs_them() {
+        let catalog = resolve(None);
+        let mut stopped = facts("2", "p-stopped");
+        stopped.stopped = true;
+        let agents = [
+            facts("1", "d"),
+            stopped,
+            facts("3", "p-done"),
+            facts("4", "p-waiting"),
+            facts("5", "p-failed"),
+            facts("6", "p-question"),
+            with_status(facts("7", "p-blocked"), "Blocked"),
+            facts("8", "p-working"),
+            {
+                // A question in the agent's own terminal.
+                let mut f = with_status(facts("9", "p-native"), "WaitingForInput");
+                f.record.live.as_mut().unwrap().pending_question =
+                    Some(crate::question::PendingQuestion {
+                        id: "nq".into(),
+                        kind: crate::question::QuestionKind::Permission,
+                        questions: vec![],
+                        raised_at_ms: 0,
+                        tool: None,
+                        channel: crate::question::AnswerChannel::Unsupported,
+                        subagent_id: None,
+                        revision: None,
+                        answer_queued: false,
+                    });
+                f
+            },
+            facts("10", "p-done-question"),
+        ];
+        let units: Vec<UnitFacts> = agents[1..]
+            .iter()
+            .map(|f| single_unit(("d", "1"), (&f.pane_id, &f.record.id)))
+            .collect();
+        let mut slots = HashMap::new();
+        for (key, json) in [
+            // Stopped with a failure and an open question it can no longer
+            // be answered on: its prompt actions are disabled.
+            (
+                "p-stopped/2",
+                r#"{"status": "failed", "questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A"}]}]}"#,
+            ),
+            ("p-done/3", r#"{"status": "done"}"#),
+            ("p-waiting/4", r#"{"status": "waiting"}"#),
+            ("p-failed/5", r#"{"status": "failed"}"#),
+            (
+                "p-question/6",
+                r#"{"questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A"}]}]}"#,
+            ),
+            ("p-working/8", r#"{"status": "working"}"#),
+            // Done, but still asking: the question needs the user.
+            (
+                "p-done-question/10",
+                r#"{"status": "done", "questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A"}]}]}"#,
+            ),
+        ] {
+            slots.insert(key.to_string(), slot_with(json));
+        }
+        let entries = project_all(&agents, &slots, &catalog, &units, "i");
+        let reasons = |key: &str| one(&entries, key).needs_you_reasons;
+        assert_eq!(reasons("p-stopped/2"), Vec::<String>::new());
+        assert_eq!(reasons("p-done/3"), Vec::<String>::new());
+        assert_eq!(reasons("p-waiting/4"), ["waiting"]);
+        assert_eq!(reasons("p-failed/5"), ["failed"]);
+        assert_eq!(reasons("p-question/6"), ["question"]);
+        assert_eq!(reasons("p-blocked/7"), ["blocked"]);
+        assert_eq!(reasons("p-working/8"), Vec::<String>::new());
+        assert_eq!(reasons("p-native/9"), ["native_question"]);
+        assert_eq!(reasons("p-done-question/10"), ["question"]);
+        for e in &entries {
+            assert_eq!(e.needs_you, !e.needs_you_reasons.is_empty(), "{}", e.key);
+        }
+        // The stopped card still says so in its status.
+        assert_eq!(one(&entries, "p-stopped/2").status, "stopped");
+        let rollup = one(&entries, "d/1").rollup.expect("units under it");
+        assert_eq!(rollup.total, 9);
+        assert_eq!(rollup.needs_you, 6);
     }
 
     /// Issue #2418 (D3): the list is the tree in order, a parent before its
@@ -5296,7 +5679,7 @@ mod tests {
             orchestration_id: None,
         }];
         let mut slots = HashMap::new();
-        slots.insert("p3/3".to_string(), slot_with(r#"{"status": "done"}"#));
+        slots.insert("p3/3".to_string(), slot_with(r#"{"status": "waiting"}"#));
         let entries = project_all(
             &[facts("1", "p1"), facts("2", "p2"), facts("3", "p3")],
             &slots,
@@ -5554,8 +5937,9 @@ mod tests {
         );
         // Not the root's own `error`: the roll-up is over descendants only.
         assert_eq!(rollup.worst, "working");
-        // The stopped unit and the questioning grandchild.
-        assert_eq!(rollup.needs_you, 2);
+        // The questioning grandchild; the stopped unit has finished and
+        // needs nobody (issue #2717).
+        assert_eq!(rollup.needs_you, 1);
         let orchestrator = one(&entries, "o1/6").rollup.expect("roles under it");
         assert_eq!(orchestrator.total, 2);
         assert_eq!(orchestrator.needs_you, 1);
@@ -6344,10 +6728,10 @@ mod tests {
         assert_eq!(project(&store).report.unwrap().revision, 3);
     }
 
-    /// Issue #2454: a report's `waiting`, `done` or `failed` reason clears
+    /// Issue #2454: a report's `waiting` or `failed` reason clears
     /// once the agent starts working again, and only the report's reason: a
-    /// newer report raises its reason again, and a `working` report or no
-    /// report has nothing to clear.
+    /// newer report raises its reason again, and a `working` or `done` report
+    /// (issue #2717) or no report has nothing to clear.
     #[test]
     fn a_report_reason_clears_when_the_agent_starts_working_again() {
         let catalog = resolve(None);
@@ -6363,11 +6747,7 @@ mod tests {
         store.note_turn_started("p1", "1", Utc::now());
         assert!(!project(&store).needs_you);
 
-        for (status, reason) in [
-            ("waiting", "waiting"),
-            ("done", "done"),
-            ("failed", "failed"),
-        ] {
+        for (status, reason) in [("waiting", "waiting"), ("failed", "failed")] {
             store.publish(
                 "p1",
                 "1",
@@ -6391,26 +6771,28 @@ mod tests {
         store.publish(
             "p1",
             "1",
-            report(r#"{"status": "done", "summary": "again"}"#),
+            report(r#"{"status": "failed", "summary": "again"}"#),
         );
-        assert_eq!(project(&store).needs_you_reasons, ["done"]);
-        // A `working` report raised nothing, so nothing is marked on it, and
-        // the `done` that follows it still needs the user.
-        store.publish("p1", "1", report(r#"{"status": "working"}"#));
-        assert!(!store.mark_dealt_with("p1", "1", None));
-        store.publish("p1", "1", report(r#"{"status": "done"}"#));
-        assert_eq!(project(&store).needs_you_reasons, ["done"]);
+        assert_eq!(project(&store).needs_you_reasons, ["failed"]);
+        // A `working` or `done` report raised nothing, so nothing is marked
+        // on it, and the `failed` that follows it still needs the user.
+        for status in ["working", "done"] {
+            store.publish("p1", "1", report(&format!(r#"{{"status": "{status}"}}"#)));
+            assert!(!project(&store).needs_you, "{status}");
+            assert!(!store.mark_dealt_with("p1", "1", None), "{status}");
+        }
+        store.publish("p1", "1", report(r#"{"status": "failed"}"#));
+        assert_eq!(project(&store).needs_you_reasons, ["failed"]);
     }
 
     /// Issue #2454: dealing with a report leaves the live reasons alone — an
-    /// agent that stopped, or a question still unanswered on its card, needs
+    /// agent that is blocked, or a question still unanswered on its card, needs
     /// the user whatever was done about its report.
     #[test]
     fn dealing_with_a_report_leaves_the_live_reasons() {
         let catalog = resolve(None);
         let store = CardStore::default();
-        let mut stopped = facts("1", "p1");
-        stopped.stopped = true;
+        let blocked = with_status(facts("1", "p1"), "Blocked");
         store.publish("p1", "1", report(r#"{"status": "failed"}"#));
         store.publish(
             "p2",
@@ -6422,7 +6804,7 @@ mod tests {
         let project = |store: &CardStore| {
             let inner = store.lock();
             project_all(
-                &[stopped.clone(), facts("2", "p2")],
+                &[blocked.clone(), facts("2", "p2")],
                 &inner.slots,
                 &catalog,
                 &[],
@@ -6432,7 +6814,7 @@ mod tests {
         let before = project(&store);
         assert_eq!(
             one(&before, "p1/1").needs_you_reasons,
-            ["stopped", "failed"]
+            ["failed", "blocked"]
         );
         assert_eq!(
             one(&before, "p2/2").needs_you_reasons,
@@ -6445,11 +6827,11 @@ mod tests {
             "already dealt with"
         );
         let after = project(&store);
-        assert_eq!(one(&after, "p1/1").needs_you_reasons, ["stopped"]);
+        assert_eq!(one(&after, "p1/1").needs_you_reasons, ["blocked"]);
         assert_eq!(one(&after, "p2/2").needs_you_reasons, ["question"]);
     }
 
-    /// Issue #2418 on top of #2454: a role whose `done` report was dealt with
+    /// Issue #2418 on top of #2454: a role whose `failed` report was dealt with
     /// stops counting in its orchestrator's roll-up, so the closed card above
     /// it no longer says something under it needs the user, and a new report
     /// counts again.
@@ -6457,7 +6839,7 @@ mod tests {
     fn a_dealt_with_report_leaves_its_starters_rollup() {
         let catalog = resolve(None);
         let store = CardStore::default();
-        store.publish("r1", "7", report(r#"{"status": "done"}"#));
+        store.publish("r1", "7", report(r#"{"status": "failed"}"#));
         let agents = [
             with_status(role("6", "o1", "orch-a", "orchestrator", true), "Idle"),
             with_status(role("7", "r1", "orch-a", "coder", false), "Idle"),
@@ -6476,7 +6858,7 @@ mod tests {
         assert_eq!(rollup(&store), (true, 1));
         assert!(store.mark_dealt_with("r1", "7", None));
         assert_eq!(rollup(&store), (false, 0));
-        store.publish("r1", "7", report(r#"{"status": "done"}"#));
+        store.publish("r1", "7", report(r#"{"status": "failed"}"#));
         assert_eq!(rollup(&store), (true, 1));
     }
 
@@ -6504,17 +6886,17 @@ mod tests {
             &state,
             "p1",
             &agent,
-            report(r#"{"status": "done"}"#),
+            report(r#"{"status": "failed"}"#),
         )
         .await;
         assert!(reply.accepted, "{reply:?}");
-        assert_eq!(needs_you(&refresh(&registry, &state).await), ["done"]);
+        assert_eq!(needs_you(&refresh(&registry, &state).await), ["failed"]);
 
         agent_opened(&registry, &state, "p1", Some("not-the-agent")).await;
         agent_opened(&registry, &state, "no-such-pane", None).await;
         assert_eq!(
             needs_you(&refresh(&registry, &state).await),
-            ["done"],
+            ["failed"],
             "another generation's open, or an unknown pane's, dealt with this report"
         );
 

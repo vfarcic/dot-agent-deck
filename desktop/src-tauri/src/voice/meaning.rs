@@ -47,7 +47,7 @@
 //! and table rows. It has no field that could hold an agent, a deck,
 //! a directory listing, the New agent form's contents or the pick, and its
 //! fields are private, so no caller can add one. What it may carry of the
-//! screen is a [`Place`]: which of four screens, and whether the New agent
+//! screen is a [`Place`]: which of three screens, and whether the New agent
 //! dialog is closed, open, listing directories or showing its form — two
 //! closed enums, which no name can be written into. The wire
 //! bodies ([`anthropic_body`], [`openai_body`]) are built from it alone.
@@ -167,7 +167,6 @@ pub struct Place {
     screen: Screen,
     dialog: Dialog,
     dashboard: Option<VoiceDashboard>,
-    daemons_hidden: bool,
 }
 
 /// The New agent dialog, as far as [`Place`] says.
@@ -200,7 +199,6 @@ impl Place {
             screen,
             dialog,
             dashboard: None,
-            daemons_hidden: false,
         }
     }
 
@@ -213,26 +211,9 @@ impl Place {
         }
     }
 
-    /// This place with whether the Daemons screen is shown (issue #1198's
-    /// `show_deck`), so a bare "go back" can be listed as `close` where the
-    /// screen it would otherwise lead to is hidden (issue #2138). Not told,
-    /// the classifier listed only `open_deck` for "go back" on the dashboard
-    /// in 9 of 12 votes with the screen hidden, so the hidden `open_deck`'s
-    /// redirect to `close` was refused; told, `close` in 24 of 24, while
-    /// "back to the deck" and "take me back to the terminals" kept
-    /// `open_deck` (2026-11-28, `gpt-6-luna`). A flag of the app's own, like
-    /// the screen.
-    pub fn daemons_screen(self, shown: bool) -> Self {
-        Self {
-            daemons_hidden: !shown,
-            ..self
-        }
-    }
-
     /// What the classifier is told: every word of it the app's own.
     fn described(self) -> String {
         let view = match self.screen {
-            Screen::Deck => "the Daemons screen",
             Screen::Overview => "the agent dashboard",
             Screen::Agent => "an agent's pane",
             Screen::PullRequest => "a pull request page",
@@ -264,13 +245,7 @@ impl Place {
             }
             _ => String::new(),
         };
-        let daemons = if self.daemons_hidden {
-            " The Daemons screen is hidden in this app (the experimental flag is off), so a bare \
-             \"go back\" or \"back\" asks to close what is open."
-        } else {
-            ""
-        };
-        format!("The user is looking at {looking_at}{daemons}{dashboard}\n{PLACE_INSTRUCTIONS}")
+        format!("The user is looking at {looking_at}{dashboard}\n{PLACE_INSTRUCTIONS}")
     }
 }
 
@@ -1131,36 +1106,6 @@ mod tests {
         );
         let pane = system(Place::of(Screen::Agent, None, None).dashboard(Some(&on)));
         assert!(!pane.contains("The dashboard shows its"), "{pane}");
-    }
-
-    /// Scenario: with the Daemons screen hidden by the experimental flag, the
-    /// classifier is told so, and that a bare "go back" there asks to close
-    /// what is open; with it shown, and when nothing says, it is told nothing
-    /// about it (issue #2138).
-    #[test]
-    fn meaning_place_says_when_the_daemons_screen_is_hidden() {
-        let transcript = Transcript::new("go back");
-        let system = |place: Place| {
-            system_turn(
-                &MeaningRequest::new(&transcript, table(), &every_action(table())).at(place),
-            )
-        };
-        let said = "The Daemons screen is hidden in this app (the experimental flag is off), so a \
-                    bare \"go back\" or \"back\" asks to close what is open.";
-        let hidden = system(Place::of(Screen::Overview, None, None).daemons_screen(false));
-        assert!(
-            hidden.contains(&format!(
-                "The user is looking at the agent dashboard. The New agent dialog is closed. {said}"
-            )),
-            "{hidden}"
-        );
-        let shown = system(Place::of(Screen::Overview, None, None).daemons_screen(true));
-        assert!(!shown.contains("Daemons screen is hidden"), "{shown}");
-        let undeclared = system(Place::of(Screen::Overview, None, None));
-        assert!(
-            !undeclared.contains("Daemons screen is hidden"),
-            "{undeclared}"
-        );
     }
 
     /// Scenario: in both dialects' bodies, as serialized for the wire, the

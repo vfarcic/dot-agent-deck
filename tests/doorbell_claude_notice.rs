@@ -287,3 +287,148 @@ fn doorbell_036_a_notice_is_told_from_a_list_by_its_shape() {
         wrong.join("\n\n")
     );
 }
+
+/// Scenario: Take both recorded Claude releases' 24×80 and 40×120 composers and draw, on the row right above the composer's frame, the notice Claude Code shows after Esc interrupts a turn (`∷ Interrupted · What should Claude do instead?`), one run in one style starting at column 0 with a blank row above it: the empty composer reads ready, so the doorbell can wake an agent stopped with Esc. The same notice with a list row above it, starting at a list's indent, in two colours, or with a column gap is refused (issue #2385).
+#[spec("inbox/doorbell/067")]
+#[test]
+fn doorbell_067_the_interrupt_notice_leaves_the_composer_ready() {
+    const INTERRUPTED: &str = "∷ Interrupted · What should Claude do instead?";
+    let mut wrong = Vec::new();
+    for release in ["2.1.310", "2.1.312"] {
+        for size in ["24x80", "40x120"] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let real = frame(&stem, "transcript-quotation");
+            let notice_row = upper_rule(&real) - 1;
+            assert_eq!(
+                real.row_extent(notice_row - 1),
+                0,
+                "{stem}: the row above the notice is blank"
+            );
+            let row = &real.cells[notice_row as usize];
+            let first = row.iter().position(|c| !c.blank()).unwrap();
+            let style = row[first].clone();
+            let mut other = style.clone();
+            other.fg = vt100::Color::Idx(208);
+            let slash = frame(&stem, "slash");
+            let slash_upper = upper_rule(&slash);
+            let list_row = slash.cells[slash_upper as usize - 1].clone();
+
+            let mut cases: Vec<(&str, bool, Grid)> = Vec::new();
+            let mut g = real.clone();
+            draw(&mut g, notice_row, 0, INTERRUPTED, &style);
+            cases.push(("the interrupt notice at column 0", true, g));
+
+            let mut g = real.clone();
+            draw(&mut g, notice_row, 0, INTERRUPTED, &style);
+            g.cells[notice_row as usize - 1] = list_row.clone();
+            cases.push(("the interrupt notice under a list row", false, g));
+
+            for start in [1, 2, 4] {
+                let mut g = real.clone();
+                draw(&mut g, notice_row, start, INTERRUPTED, &style);
+                cases.push((
+                    match start {
+                        1 => "the interrupt notice at column 1",
+                        2 => "the interrupt notice at the selected entry's indent",
+                        _ => "the interrupt notice at the list indent",
+                    },
+                    false,
+                    g,
+                ));
+            }
+
+            let mut g = real.clone();
+            draw(&mut g, notice_row, 0, INTERRUPTED, &style);
+            g.cells[notice_row as usize][0].fg = other.fg;
+            cases.push(("the interrupt notice in two colours", false, g));
+
+            let mut g = real.clone();
+            draw(
+                &mut g,
+                notice_row,
+                0,
+                &INTERRUPTED.replacen(' ', "  ", 1),
+                &style,
+            );
+            cases.push(("the interrupt notice with a column gap", false, g));
+
+            for (name, expected, grid) in cases {
+                let ready = (CLAUDE_PROFILE.ready)(&grid);
+                let empty_and_ready = CLAUDE_PROFILE.empty_and_ready(&grid);
+                if ready != expected || empty_and_ready != expected {
+                    wrong.push(format!(
+                        "Claude {release} {size} {name}: ready={ready}, empty_and_ready={empty_and_ready}, expected {expected}\n{}",
+                        (0..grid.rows)
+                            .map(|r| grid.text_from(r, 0))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the interrupt notice must leave the composer ready, and only in its shape:\n{}",
+        wrong.join("\n\n")
+    );
+}
+
+/// Scenario: Take both recorded Claude releases' 24×80 and 40×120 composers and draw Claude Code's running-turn line (`✻ Cogitating… (esc to interrupt)`) on the row right above the composer's frame: the screen reads as a turn still running, so a ring past the busy bound waits, and so it does with a task list between that line and the composer. The recorded screen without it, the words in an agent's reply without the parentheses, and the line drawn in the transcript above a blank row or near the top do not (issue #2385).
+#[spec("inbox/doorbell/067")]
+#[test]
+fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
+    use dot_agent_deck::doorbell_screen::turn_running;
+    const RUNNING: &str = "✻ Cogitating… (esc to interrupt)";
+    for release in ["2.1.310", "2.1.312"] {
+        for size in ["24x80", "40x120"] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let real = frame(&stem, "transcript-quotation");
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &real),
+                "{stem}: the recorded idle screen"
+            );
+            let hint_row = upper_rule(&real) - 1;
+            let style = blank();
+            let mut g = real.clone();
+            draw(&mut g, hint_row, 0, RUNNING, &style);
+            assert!(
+                turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the hint above the composer"
+            );
+            let mut g = real.clone();
+            draw(&mut g, hint_row - 3, 0, RUNNING, &style);
+            draw(&mut g, hint_row - 2, 2, "⎿ ☐ Run the tests", &style);
+            draw(&mut g, hint_row - 1, 4, "☐ Open the PR", &style);
+            assert!(
+                turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the hint above a task list over the composer"
+            );
+            let mut g = real.clone();
+            draw(
+                &mut g,
+                hint_row,
+                0,
+                "● Press esc to interrupt a turn.",
+                &style,
+            );
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the words in the agent's own reply, not in parentheses"
+            );
+            assert_eq!(real.row_extent(hint_row - 1), 0, "{stem}: a blank row");
+            let mut g = real.clone();
+            draw(&mut g, hint_row - 2, 0, RUNNING, &style);
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the hint in the transcript, above a blank row"
+            );
+            let mut g = real.clone();
+            draw(&mut g, 1, 0, RUNNING, &style);
+            assert!(
+                !turn_running(&CLAUDE_PROFILE, &g),
+                "{stem}: the same words high in the transcript"
+            );
+        }
+    }
+}

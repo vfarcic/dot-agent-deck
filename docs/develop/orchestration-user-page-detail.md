@@ -44,4 +44,3 @@ The issue #2664 second trim cut the published orchestration pages (`docs/orchest
 - `trust approve` approves nothing when the file changes between printing and the answer, and says to run it again. `trust revoke` exits non-zero when there was nothing to revoke.
 - A TUI restore approves and starts the roles that had a pane when the workspace was saved; the rest of the workspace is restored first, and an unanswered restore stays in the saved workspace.
 - An older TUI against a current daemon opens the orchestration, but its agents' `delegate`, `pane restart`, `pane spawn` and `dispatch` are refused.
-- Agent Profiles: when the save result is unknown (no answer, lost connection) the panel keeps the edits and offers **Reload**, then **Retry** if the reload cannot read the file; a file saved but not read back is re-read. **Write to this orchestration** also sets a role's `agent` when a saved command clearly belongs to one agent.

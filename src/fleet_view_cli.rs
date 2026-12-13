@@ -354,7 +354,11 @@ mod tests {
         let json = run_catalog_in(true, Some(2), None);
         let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
         assert_eq!(value["catalog_version"], 2);
-        for unknown in [0, 3, 999] {
+        // PRD #2737: version 3 adds the page a dispatcher designs.
+        let third = run_catalog_in(false, Some(3), None);
+        assert_eq!(third.code, EXIT_OK);
+        assert!(third.stdout.contains("`HtmlPage`") && !second.stdout.contains("`HtmlPage`"));
+        for unknown in [0, 4, 999] {
             let out = run_catalog_in(false, Some(unknown), None);
             assert_eq!(out.code, EXIT_REFUSED);
             assert!(out.stdout.is_empty());

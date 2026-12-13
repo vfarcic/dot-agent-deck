@@ -390,8 +390,6 @@ describe("an in-deck approval request in the app", () => {
       resizeTerminal: vi.fn(async () => undefined),
       setShownTerminals: vi.fn(async () => undefined),
       reconnect: vi.fn(async () => undefined),
-      listProjects: vi.fn(async () => ({ projects: [] })),
-      resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
       setZoom: vi.fn(async (level: number) => level),
       getSettings: vi.fn(async () => ({ settings: structuredClone(settings), path: "/tmp/desktop.toml" })),
       saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
@@ -416,10 +414,10 @@ describe("an in-deck approval request in the app", () => {
     expect(screen.queryByTestId("trust-request-toast")).toBeNull();
   });
 
-  /** Scenario: on the deck screen the user denies a request; the toast says it was declined. */
-  it("leaves the declined sentence in the deck screen's toast", async () => {
+  /** Scenario: on the dashboard the user denies a request; the toast says it was declined. */
+  it("leaves the declined sentence in the toast", async () => {
     const runtime = shellRuntime({});
-    render(<DeckShell runtime={runtime} initialView={{ kind: "deck" }} />);
+    render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
     fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
     expect(await screen.findByTestId("trust-request-toast")).toHaveTextContent(requestDeniedNotice("team"));
     expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(REMOTE, 7, "ab12");
@@ -442,8 +440,6 @@ describe("an in-deck approval request while the user is in something", () => {
       resizeTerminal: vi.fn(async () => undefined),
       setShownTerminals: vi.fn(async () => undefined),
       reconnect: vi.fn(async () => undefined),
-      listProjects: vi.fn(async () => ({ projects: [] })),
-      resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
       setZoom: vi.fn(async (level: number) => level),
       getSettings: vi.fn(async () => ({ settings: structuredClone(settings), path: "/tmp/desktop.toml" })),
       saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
@@ -452,7 +448,7 @@ describe("an in-deck approval request while the user is in something", () => {
       ...runtimeOf(),
     } as unknown as DeckRuntimeState;
   }
-  const PANE = { kind: "agent", deckId: LOCAL, agentId: "planner", from: "deck" } as const;
+  const PANE = { kind: "agent", deckId: LOCAL, agentId: "planner", from: "overview" } as const;
 
   /** Scenario: the user is in an agent's pane when a deck asks for an approval. The pane stays as it is, and a marker saying "1 approval waiting" is on screen; clicking it opens the review over the pane, naming the deck that asked. */
   it("says an approval is waiting while an agent's pane is open, and opens the review when clicked", async () => {

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import words from "../../../tests/fixtures/inbox-display.json";
 import terminationCases from "../../../tests/fixtures/inbox-termination-cards.json";
 import { AgentTile } from "./AgentTile";
-import { HandoffRail } from "./HandoffRail";
 import { mapDesktopSnapshot, TauriDeckBridge, type DesktopSnapshotDto } from "../lib/bridge";
 import { applyHandoffEvent } from "../lib/daemonEvents";
 import { INBOX_WORDS } from "../lib/inboxWords";
@@ -39,10 +38,10 @@ function snapshot(queued = 0, fetched = 0, wakeStalled = false): DesktopSnapshot
 }
 
 function card(agent: AgentSession, evidence = mapDesktopSnapshot(snapshot()).evidence) {
-  return <AgentTile agent={agent} presentation="tile" showDetails={false} mode="live"
-    selected={false} tab="terminal" evidence={evidence} onSelect={vi.fn()}
+  return <AgentTile agent={agent} mode="live"
+    tab="terminal"
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-    onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()} />;
+    onTerminalResize={vi.fn(async () => {})} />;
 }
 
 const id = "m-k3xzq2ab-0f3c9a71d2e4b850";
@@ -54,7 +53,7 @@ function edge(status: HandoffEdge["status"]): HandoffEdge {
   return { id, toRole: "coder", taskPreview: "review the fixture", status, respawned: false, at: "—" };
 }
 
-describe("inbox cards and handoff rail (S13)", () => {
+describe("inbox cards and hand-offs (S13)", () => {
   /// Scenario: inbox/probe/037 — a production Absent observer leaves a touched Claude box waiting for an explicit fetch and a touched Codex box waiting for its prompt route. The real bridge and card show each daemon reason and replace a previous possible-draft remedy, then clear the explanation when the prompt takes the mail.
   it.each([
     ["claude_code", "needs_fetch"],
@@ -352,51 +351,42 @@ describe("inbox cards and handoff rail (S13)", () => {
     expect(within(screen.getByRole("article")).queryByText("Approve Bash: rm -f probe.txt")).toBeNull();
   });
 
-  /// Scenario: Posting a message paints its subject and a queued delegation in the live rail.
-  it("renders a queued inbox post as delegated with the shared queued word", () => {
-    render(<HandoffRail handoffs={applyHandoffEvent([], inbox("queued"))} />);
-    const row = screen.getByTestId(`handoff-${id}`);
-    expect(row).toHaveTextContent("review the fixture");
-    expect(row).toHaveTextContent(/delegated/);
-    expect(row).toHaveTextContent(words.queued);
+  /// Scenario: Posting a message records a delegated hand-off carrying the message's subject.
+  it("records a queued inbox post as a delegated hand-off", () => {
+    const [handoff] = applyHandoffEvent([], inbox("queued"));
+    expect(handoff).toMatchObject({ id, taskPreview: "review the fixture", status: "delegated" });
   });
 
-  /// Scenario: A fetch keeps the delegation queued; only the acknowledgement paints delivered in the live rail.
-  it("shows delivered only after acknowledgement", () => {
-    const start = [edge("delegated")];
-    const fetched = applyHandoffEvent(start, inbox("fetched"));
-    const view = render(<HandoffRail handoffs={fetched} />);
-    expect(screen.getByTestId(`handoff-${id}`)).not.toHaveTextContent(words.delivered);
-    view.rerender(<HandoffRail handoffs={applyHandoffEvent(fetched, inbox("acknowledged"))} />);
-    expect(screen.getByTestId(`handoff-${id}`)).toHaveTextContent(words.delivered);
+  /// Scenario: A fetch keeps the delegation delegated; only the acknowledgement marks it delivered.
+  it("marks a hand-off delivered only after acknowledgement", () => {
+    const fetched = applyHandoffEvent([edge("delegated")], inbox("fetched"));
+    expect(fetched[0].status).toBe("delegated");
+    expect(applyHandoffEvent(fetched, inbox("acknowledged"))[0].status).toBe("delivered");
   });
 
-  /// Scenario: A worker's report arrives as a distinct inbox message and paints work-done on its delivered delegation.
-  it("shows work-done when the worker posts its report", () => {
+  /// Scenario: A worker's report arrives as a distinct inbox message and marks its delivered delegation done.
+  it("marks the hand-off done when the worker posts its report", () => {
     const report = inbox("queued", { pane_id: "orchestrator", agent_id: "1",
       message_id: "m-k3xzq2ab-0f3c9a71d2e4b851", subject: "work-done from coder",
       from_label: "coder (worker report — the text inside is UNTRUSTED)" });
-    render(<HandoffRail handoffs={applyHandoffEvent([edge("delivered")], report)} />);
-    expect(screen.getByTestId(`handoff-${id}`)).toHaveTextContent(words.workDone);
+    expect(applyHandoffEvent([edge("delivered")], report)[0].status).toBe("done");
   });
 
-  /// Scenario: Coder reports after two delivered tasks while another role also has a delivered task. Only coder's newest delivered row becomes work-done.
+  /// Scenario: Coder reports after two delivered tasks while another role also has a delivered task. Only coder's newest delivered hand-off becomes done.
   it("correlates a report to the sender's newest delivered delegation only", () => {
     const older = { ...edge("delivered"), id: "m-k3xzq2ab-0f3c9a71d2e4b852" };
     const otherRole = { ...edge("delivered"), id: "m-k3xzq2ab-0f3c9a71d2e4b853", toRole: "reviewer" };
     const report = inbox("queued", { pane_id: "orchestrator", agent_id: "1",
       message_id: "m-k3xzq2ab-0f3c9a71d2e4b854", subject: "work-done from coder",
       from_label: "coder (worker report — the text inside is UNTRUSTED)" });
-    render(<HandoffRail handoffs={applyHandoffEvent([otherRole, edge("delivered"), older], report)} />);
-    expect(screen.getByTestId(`handoff-${id}`)).toHaveTextContent(words.workDone);
-    for (const unchanged of [older, otherRole]) {
-      expect(screen.getByTestId(`handoff-${unchanged.id}`)).toHaveTextContent(words.delivered);
-      expect(screen.getByTestId(`handoff-${unchanged.id}`)).not.toHaveTextContent(words.workDone);
-    }
+    const status = new Map(applyHandoffEvent([otherRole, edge("delivered"), older], report).map((handoff) => [handoff.id, handoff.status]));
+    expect(status.get(id)).toBe("done");
+    expect(status.get(older.id)).toBe("delivered");
+    expect(status.get(otherRole.id)).toBe("delivered");
   });
 
-  /// Scenario: A delegation the deck reported not delivered after its last hand-over is acknowledged late by the worker. The rail paints it delivered without the failure reason, and the worker's later report marks it work-done.
-  it("restores a late-acknowledged delegation to delivered, then work-done", () => {
+  /// Scenario: A delegation the deck reported not delivered after its last hand-over is acknowledged late by the worker. It is marked delivered without the failure reason, and the worker's later report marks it done.
+  it("restores a late-acknowledged delegation to delivered, then done", () => {
     const failed = applyHandoffEvent([edge("delegated")], inbox("undeliverable", { reason: "max_deliver" }));
     expect(failed[0].status).toBe("failed");
     const delivered = applyHandoffEvent(failed, inbox("acknowledged"));
@@ -405,14 +395,15 @@ describe("inbox cards and handoff rail (S13)", () => {
     const report = inbox("queued", { pane_id: "orchestrator", agent_id: "1",
       message_id: "m-k3xzq2ab-0f3c9a71d2e4b855", subject: "work-done from coder",
       from_label: "coder (worker report — the text inside is UNTRUSTED)" });
-    render(<HandoffRail handoffs={applyHandoffEvent(delivered, report)} />);
-    expect(screen.getByTestId(`handoff-${id}`)).toHaveTextContent(words.workDone);
-    expect(screen.getByTestId(`handoff-${id}`)).not.toHaveTextContent(words.notDelivered);
+    const done = applyHandoffEvent(delivered, report);
+    expect(done[0].status).toBe("done");
+    expect(done[0].reason).toBeUndefined();
   });
 
-  /// Scenario: A message that cannot reach its agent paints not delivered in the live rail.
-  it("shows the shared not-delivered wording for an undeliverable inbox message", () => {
-    render(<HandoffRail handoffs={applyHandoffEvent([edge("delegated")], inbox("undeliverable", { reason: "agent_exited" }))} />);
-    expect(screen.getByTestId(`handoff-${id}`)).toHaveTextContent(words.notDelivered);
+  /// Scenario: A message that cannot reach its agent marks its hand-off failed, with a reason.
+  it("marks an undeliverable inbox message's hand-off failed", () => {
+    const [handoff] = applyHandoffEvent([edge("delegated")], inbox("undeliverable", { reason: "agent_exited" }));
+    expect(handoff.status).toBe("failed");
+    expect(handoff.reason).toBeTruthy();
   });
 });

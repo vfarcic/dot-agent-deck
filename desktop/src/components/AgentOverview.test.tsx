@@ -38,11 +38,11 @@ vi.mock("./TerminalViewport", () => ({
   },
 }));
 
-import { DeckShell, DeckSurface } from "../App";
+import { DeckShell } from "../App";
 import { VoiceOn } from "../hooks/useVoiceOn";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import logoUrl from "../assets/logo.svg";
-import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewColumnId, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
+import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
 import { filterDashboardAgents } from "../lib/dashboardFilter";
 import { DeckSelector } from "./DeckSelector";
 import { OpenPullRequest } from "../lib/prBrowser";
@@ -92,8 +92,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     // PRD #819 M6: the runtime's project surface. The overview does not use it,
     // but `DeckRuntimeState` is one shape and a fake that omits a member of it
     // stops type-checking — which is the point of it being on the interface.
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved: the overview resolves no project"); }),
     setZoom: vi.fn(async (level: number) => level),
     // PRD #741 M10: no deck is reachable from a test runtime, and the state that
     // says so is the same one the browser preview reports.
@@ -257,9 +255,9 @@ describe("failed starts and connection errors per deck (PR #1623 review)", () =>
   });
 });
 
-describe.each(["selector", "overview", "deck"] as const)("%s voice toggle", (surface) => {
+describe.each(["selector", "overview"] as const)("%s voice toggle", (surface) => {
   /// Scenario: Turning voice on and off keeps this numbered desktop surface mounted without React reporting a changed hook order.
-  /// The selector, overview, and deck each have hooks after their voice-number visibility check.
+  /// The selector and the overview each have hooks after their voice-number visibility check.
   it("keeps the hook order stable off, on, and off", () => {
     const deck = runtime();
     const settings: DesktopSettingsState = {
@@ -270,9 +268,7 @@ describe.each(["selector", "overview", "deck"] as const)("%s voice toggle", (sur
     };
     const body = surface === "overview"
       ? <AgentOverview runtime={deck} settings={settings} onNavigate={vi.fn()} />
-      : surface === "deck"
-        ? <DeckSurface runtime={deck} settings={settings} />
-        : <DeckSelector settings={settings} connection={deck.snapshot.connection} />;
+      : <DeckSelector settings={settings} connection={deck.snapshot.connection} />;
     const errors: string[] = [];
     const error = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
       errors.push(args.map(String).join(" "));
@@ -1005,8 +1001,8 @@ describe("AgentOverview", () => {
     expect(legendLabels()).toEqual(["STATUS", "AGENT", "UPTIME", "LAST PROMPT"]);
     expect(document.querySelector(".overview-cwd")).toBeNull();
 
-    // The deck is still one click away — the picker never took over the screen.
-    expect(screen.getByTestId("overview-open-deck")).toBeVisible();
+    // The picker never took over the screen: the agents are still listed.
+    expect(screen.getByTestId("overview-table-region")).toBeVisible();
   });
 
   /**
@@ -2502,12 +2498,12 @@ describe("DeckShell", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  const agentView = (from: "deck" | "overview"): DeckView => ({
+  const agentView = (): DeckView => ({
     kind: "agent",
     deckId: FIXTURE_DAEMON_ID,
     agentId: "planner",
-    from,
-  } as unknown as DeckView);
+    from: "overview",
+  });
 
   const railEntries = () => Array.from(document.querySelectorAll('aside.rail[aria-label="Primary navigation"] nav button'))
     .map((button) => button.textContent?.trim());
@@ -2522,8 +2518,6 @@ describe("DeckShell", () => {
 
     await waitFor(() => expect(railEntries()).toEqual(["Dashboard", "Settings"]));
     expect(screen.getByTestId("overview-table-region")).toBeVisible();
-    expect(screen.queryByTestId("open-deck")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("overview-open-deck")).not.toBeInTheDocument();
   });
 
   /**
@@ -2541,39 +2535,20 @@ describe("DeckShell", () => {
 
   /**
    * Scenario: launch the same desktop with the experimental preview enabled.
-   * The rail offers every destination in its normal order, including the deck and its configuration screens.
+   * The rail still offers Dashboard and Settings, the only two destinations.
    */
-  it("restores the full rail when experimental is enabled", async () => {
+  it("keeps the same two-destination rail when experimental is enabled", async () => {
     window.history.replaceState({}, "", "/?fixture=1&experimental=1");
     render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} />);
 
-    await waitFor(() => expect(railEntries()).toEqual([
-      "Dashboard", "Daemons", "Projects", "Orchestrations", "Agent Profiles", "Settings",
-    ]));
-  });
-
-  /**
-   * Scenario: ask to start on the deck while the shipped flag is off, then try
-   * the overview's remaining deck entry points. The app keeps the overview visible throughout.
-   */
-  it("redirects a hidden deck view and leaves no overview shortcut into it", async () => {
-    window.history.replaceState({}, "", "/?fixture=1");
-    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "deck" }} />);
-
-    await waitFor(() => expect(screen.getByTestId("overview-table-region")).toBeVisible());
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("overview-open-deck")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Open daemons" })).not.toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    expect(screen.queryByRole("dialog", { name: "Command menu" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("overview-table-region")).toBeVisible();
+    await waitFor(() => expect(railEntries()).toEqual(["Dashboard", "Settings"]));
   });
 
   /**
    * Scenario: open Planner from the shipped overview and close the pane with Escape.
-   * The overview remains visible, so viewing a terminal needs no deck destination.
+   * The overview remains visible underneath and is back in front once the pane closes.
    */
-  it("returns from an overview agent pane with Escape while the deck is hidden", async () => {
+  it("returns from an overview agent pane with Escape", async () => {
     window.history.replaceState({}, "", "/?fixture=1");
     render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} />);
     await waitFor(() => expect(screen.getByTestId("overview-table-region")).toBeVisible());
@@ -2583,40 +2558,15 @@ describe("DeckShell", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
     expect(screen.getByTestId("overview-table-region")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
   });
 
   /**
-   * Scenario: start directly in a daemon-origin agent view, with no navigation
-   * history to consult. The deck grid stays mounted below the named dialog,
-   * and its close control returns to the daemon recorded in the view value.
-   */
-  it("renders a daemon-origin agent view over the mounted deck and closes back to it", () => {
-    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={agentView("deck")} />);
-
-    const overlay = screen.getByTestId("agent-pane-overlay");
-    expect(overlay).toHaveAttribute("role", "dialog");
-    expect(overlay).toHaveAccessibleName("Planner agent");
-    expect(overlay).toHaveAttribute("aria-modal", "true");
-    expect(within(overlay).getByRole("heading", { name: "Plan / architecture" })).toBeVisible();
-    expect(document.querySelector(".agent-grid")).toBeInTheDocument();
-    expect(screen.getByTestId("agent-tile-builder")).toBeInTheDocument();
-    expect(screen.queryByTestId("overview-table-region")).not.toBeInTheDocument();
-
-    fireEvent.click(within(overlay).getByRole("button", { name: "Back to dashboard" }));
-    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
-    expect(document.querySelector(".agent-grid")).toBeVisible();
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
-    expect(screen.queryByTestId("overview-table-region")).not.toBeInTheDocument();
-  });
-
-  /**
-   * Scenario: start directly in an overview-origin agent view, again without
+   * Scenario: start directly in an overview-origin agent view, without
    * history. The terminal-free overview stays mounted below the pane, whose
    * sole terminal disappears when Close returns to the recorded overview.
    */
   it("renders an overview-origin agent view over the mounted overview and closes back to it", () => {
-    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={agentView("overview")} />);
+    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={agentView()} />);
 
     const overview = screen.getByTestId("overview-table-region");
     const overlay = screen.getByTestId("agent-pane-overlay");
@@ -2625,7 +2575,6 @@ describe("DeckShell", () => {
     expect(within(overlay).getByTestId("terminal-planner")).toBeVisible();
     expect(terminalMounted).toHaveBeenCalledTimes(1);
     expect(terminalMounted).toHaveBeenCalledWith("planner");
-    expect(screen.queryByTestId("agent-tile-builder")).not.toBeInTheDocument();
 
     fireEvent.click(within(overlay).getByRole("button", { name: "Back to dashboard" }));
     expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
@@ -2662,71 +2611,58 @@ describe("DeckShell", () => {
    * no browser history entry or prior screen transition exists.
    */
   it("closes an agent view on Escape to the origin recorded in the view", () => {
-    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={agentView("overview")} />);
+    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={agentView()} />);
 
     expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     fireEvent.keyDown(window, { key: "Escape" });
 
     expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
     expect(screen.getByTestId("overview-table-region")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
   });
 
   /**
-   * Scenario: launch the app without a saved view. It opens on the overview,
-   * and the rail can take the user to the deck and back without attaching a
-   * terminal on the overview.
+   * Scenario: launch the app without a saved view. It opens on the overview
+   * without attaching a terminal, and the rail's Dashboard button keeps it
+   * there, still without one.
    */
-  it("opens on the overview and reaches the daemon from the rail without mounting a terminal", () => {
+  it("opens on the overview without mounting a terminal", () => {
     render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} />);
 
     expect(screen.getByTestId("daemon-group")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
     expect(terminalMounted).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId("open-deck"));
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
-
-    terminalMounted.mockClear();
     fireEvent.click(screen.getByTestId("open-overview"));
     expect(screen.getByTestId("daemon-group")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
     expect(terminalMounted).not.toHaveBeenCalled();
   });
 
   /**
-   * Scenario: switch between the deck and overview, then open an agent from
-   * the overview. The same single navigation rail remains mounted throughout.
+   * Scenario: start on the overview, then open an agent from it. The same
+   * single navigation rail remains mounted throughout.
    */
-  it("keeps one rail with the same entries across deck, overview, and agent view", () => {
-    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "deck" }} />);
+  it("keeps one rail with the same entries across the overview and agent view", () => {
+    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "overview" }} />);
     const rail = () => document.querySelectorAll("aside.rail");
     const entries = () => Array.from(rail()[0]?.querySelectorAll("nav button") ?? []).map((button) => button.textContent?.trim());
 
     expect(rail()).toHaveLength(1);
-    const deckEntries = entries();
-    expect(deckEntries[0]).toBe("Dashboard");
-    expect(deckEntries).toContain("Settings");
-    fireEvent.click(screen.getByTestId("open-overview"));
-    expect(rail()).toHaveLength(1);
-    expect(entries()).toEqual(deckEntries);
+    const overviewEntries = entries();
+    expect(overviewEntries[0]).toBe("Dashboard");
+    expect(overviewEntries).toContain("Settings");
 
     fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
     expect(rail()).toHaveLength(1);
-    expect(entries()).toEqual(deckEntries);
+    expect(entries()).toEqual(overviewEntries);
   });
 
   /**
-   * Scenario: move from the deck to the overview and open an agent there. The
-   * rail marks the screen underneath the agent pane as current.
+   * Scenario: start on the overview and open an agent there. The rail marks
+   * the screen underneath the agent pane, the Dashboard, as current.
    */
-  it("marks the deck or overview as current, preserving overview under an agent pane", () => {
-    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "deck" }} />);
+  it("marks the overview as current, preserving it under an agent pane", () => {
+    render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "overview" }} />);
     const current = () => document.querySelector("aside.rail nav [aria-current='page']")?.textContent?.trim();
-    expect(current()).toBe("Daemons");
-
-    fireEvent.click(screen.getByTestId("open-overview"));
     expect(current()).toBe("Dashboard");
     fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     expect(current()).toBe("Dashboard");
@@ -2734,7 +2670,7 @@ describe("DeckShell", () => {
 
   /**
    * Scenario: arrive at the overview and use its Settings rail control. The
-   * Settings sheet opens without requiring a visit to the deck first.
+   * Settings sheet opens over it.
    */
   it("opens Settings from the overview rail", () => {
     render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "overview" }} />);
@@ -2743,21 +2679,16 @@ describe("DeckShell", () => {
   });
 
   /**
-   * Issue #746: the project mark sits at the top of the rail on both screens,
-   * replacing the old `AD` text badge. The rail is one component rendered for
-   * either screen (#1197), so this pins that switching screens keeps it. At
+   * Issue #746: the project mark sits at the top of the rail, replacing the
+   * old `AD` text badge. At
    * this size Vite inlines it as a `data:` URI, which the CSP's `img-src data:`
    * allows, so the comparison is against the import rather than a filename. Asserted by accessible name, so a mark that lost its
    * alt text — and with it the only name the rail's top has — fails here too.
    */
-  it("shows the project mark at the top of the rail on both the deck and the overview", () => {
+  it("shows the project mark at the top of the rail", () => {
     render(<DeckShell runtime={runtime({ snapshot: createFixtureSnapshot("connected") })} />);
     const markIn = () => within(screen.getByRole("complementary", { name: "Primary navigation" })).getByRole("img", { name: "DOT Deck" });
 
-    expect(markIn()).toHaveAttribute("src", logoUrl);
-    expect(screen.queryByText("AD")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("open-overview"));
     expect(screen.getByTestId("daemon-group")).toBeVisible();
     expect(markIn()).toHaveAttribute("src", logoUrl);
     expect(screen.queryByText("AD")).not.toBeInTheDocument();
@@ -2773,32 +2704,24 @@ describe("DeckShell", () => {
    * same two seams still need covering, because either one left alone would
    * leave the screen half-reachable.
    */
-  /** Scenario: Offers the overview in live mode. */
+  /** Scenario: Launch in live mode with no saved view: the overview opens, with the rail's Dashboard button, and no terminal is attached. */
   it("offers the overview in live mode", () => {
-    render(<DeckShell runtime={runtime({ mode: "live", snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "deck" }} />);
-
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
-    expect(screen.getByTestId("open-overview")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Dashboard" })).toBeVisible();
-
-    terminalMounted.mockClear();
-    fireEvent.click(screen.getByTestId("open-overview"));
+    render(<DeckShell runtime={runtime({ mode: "live", snapshot: createFixtureSnapshot("connected") })} />);
 
     expect(screen.getByTestId("daemon-group")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dashboard" })).toBeVisible();
     expect(terminalMounted).not.toHaveBeenCalled();
   });
 
   /**
    * The other seam: a live session that already holds an `overview` view state
    * — restored, or navigated to before a re-render — renders the overview
-   * rather than falling back to the daemon.
+   * and attaches no terminal.
    */
   it("renders the overview when a live session is already holding an overview view state", () => {
     render(<DeckShell runtime={runtime({ mode: "live", snapshot: createFixtureSnapshot("connected") })} initialView={{ kind: "overview" }} />);
 
     expect(screen.getByTestId("daemon-group")).toBeVisible();
-    expect(screen.queryByTestId("agent-tile-planner")).not.toBeInTheDocument();
     expect(terminalMounted).not.toHaveBeenCalled();
   });
 
@@ -2811,11 +2734,12 @@ describe("DeckShell", () => {
    * second can be true while the first is not. Live mode, because that is
    * where zoom is bound at all.
    *
-   * The control is the daemon case below it: the same keystroke, the same
-   * runtime, the other screen. Without that pair, a red here cannot
-   * distinguish "the overview does not bind zoom" from "zoom is broken".
+   * The control is the agent-pane case below it: the same keystroke, the same
+   * runtime, with an agent's pane over the overview. Without that pair, a red
+   * here cannot distinguish "the overview does not bind zoom" from "zoom is
+   * broken".
    */
-  it("zooms on the overview, not only on the daemon", () => {
+  it("zooms on the overview", () => {
     const state = runtime({ mode: "live", snapshot: createFixtureSnapshot("connected") });
     render(<DeckShell runtime={state} initialView={{ kind: "overview" }} />);
     expect(screen.getByTestId("daemon-group")).toBeVisible();
@@ -2824,10 +2748,10 @@ describe("DeckShell", () => {
     expect(state.setZoom).toHaveBeenCalledWith(1.1);
   });
 
-  it("zooms on the daemon (the control for the overview case above)", () => {
+  it("zooms over an agent's pane (the control for the overview case above)", () => {
     const state = runtime({ mode: "live", snapshot: createFixtureSnapshot("connected") });
-    render(<DeckShell runtime={state} initialView={{ kind: "deck" }} />);
-    expect(screen.getByTestId("agent-tile-planner")).toBeVisible();
+    render(<DeckShell runtime={state} initialView={agentView()} />);
+    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
 
     fireEvent.keyDown(document.body, { key: "=", ctrlKey: true });
     expect(state.setZoom).toHaveBeenCalledWith(1.1);

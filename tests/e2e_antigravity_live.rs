@@ -249,7 +249,7 @@ impl Agy {
     }
 }
 
-/// Scenario: Type a directive into real interactive Antigravity through the attached TUI asking it to create a uniquely named sentinel. Its Antigravity card shows the submitted prompt, visibly goes Working and then Idle, and the sentinel contains the requested unique content.
+/// Scenario: Type a directive into real interactive Antigravity through the attached TUI asking it to create a uniquely named sentinel. Its Antigravity card shows the submitted prompt, a nonzero completed-tool count and final Idle status, and the sentinel contains the requested unique content.
 #[spec("antigravity/live/001")]
 #[test]
 fn antigravity_live_001_attached_real_agent_creates_a_sentinel_with_visible_status() {
@@ -279,7 +279,27 @@ fn antigravity_live_001_attached_real_agent_creates_a_sentinel_with_visible_stat
         "Antigravity card must show the submitted prompt from its native hook: {}",
         agy.evidence()
     );
-    agy.card("Working");
+    // A fast tool can finish between grid polls. Like pi/live/001, read the
+    // persistent completed-tool count from the card, not the live pane beside it.
+    assert!(
+        agy.deck.wait_for_grid_predicate_within(BUDGET, |grid| {
+            grid.lines().any(|line| {
+                if !line.starts_with(['└', '┗']) {
+                    return false;
+                }
+                let bottom = line.split(['┘', '┛']).next().unwrap_or(line);
+                bottom.split_once("Tools: ").is_some_and(|(_, rest)| {
+                    rest.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                        .parse::<u32>()
+                        .is_ok_and(|count| count > 0)
+                })
+            })
+        }),
+        "Antigravity card must show a nonzero completed-tool count: {}",
+        agy.evidence()
+    );
     common::wait_for_file_trimmed_eq(&sentinel, CONTENT, BUDGET).unwrap_or_else(|why| {
         panic!(
             "real Antigravity must write sentinel: {why}; {}",

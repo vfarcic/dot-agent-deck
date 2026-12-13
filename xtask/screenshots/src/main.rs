@@ -136,7 +136,27 @@ fn selected(args: &Args) -> Vec<(&'static Scenario, Client)> {
             continue;
         }
         for client in Client::ALL {
-            if args.clients.contains(&client) && scenario.has(client) {
+            if args.clients.contains(&client) && scenario.captures_on_this_host(client) {
+                out.push((scenario, client));
+            }
+        }
+    }
+    out
+}
+
+/// The selected captures this host cannot take (`LINUX_ONLY_TUI`), so a run
+/// can say what it left out rather than leave the image silently missing.
+fn skipped_on_this_host(args: &Args) -> Vec<(&'static Scenario, Client)> {
+    let mut out = Vec::new();
+    for scenario in SCENARIOS {
+        if !args.scenarios.is_empty() && !args.scenarios.iter().any(|n| n == scenario.name) {
+            continue;
+        }
+        for client in Client::ALL {
+            if args.clients.contains(&client)
+                && scenario.has(client)
+                && !scenario.captures_on_this_host(client)
+            {
                 out.push((scenario, client));
             }
         }
@@ -352,6 +372,13 @@ fn generate(args: &Args) -> Result<Vec<PathBuf>, String> {
     };
     std::fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
 
+    for (s, client) in skipped_on_this_host(args) {
+        eprintln!(
+            "note: skipping the {} image of {}: it is captured on Linux only",
+            client.as_str(),
+            s.name
+        );
+    }
     let pairs = selected(args);
     if pairs.is_empty() {
         return Err("the selection matches no scenario".into());
@@ -496,8 +523,18 @@ mod tests {
         let a = args(&[]).unwrap();
         assert!(!a.list);
         assert_eq!(a.clients, Client::ALL.into_iter().collect());
-        let expected: usize = SCENARIOS.iter().map(|s| s.clients.len()).sum();
+        let expected: usize = SCENARIOS
+            .iter()
+            .map(|s| {
+                s.clients
+                    .iter()
+                    .filter(|c| s.captures_on_this_host(**c))
+                    .count()
+            })
+            .sum();
         assert_eq!(selected(&a).len(), expected);
+        let all: usize = SCENARIOS.iter().map(|s| s.clients.len()).sum();
+        assert_eq!(expected + skipped_on_this_host(&a).len(), all);
         // Both themes, one file each.
         assert_eq!(a.themes, Theme::ALL.into_iter().collect());
         assert_eq!(a.naming, Naming::Paired);

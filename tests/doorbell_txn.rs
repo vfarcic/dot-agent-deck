@@ -284,6 +284,7 @@ impl World {
         } else if write == Write::Refused {
             let ctx = StartCtx {
                 boundary: Boundary::Inside,
+                escape_since: None,
                 retired: false,
                 now: self.now,
             };

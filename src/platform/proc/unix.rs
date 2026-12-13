@@ -476,7 +476,7 @@ fn command_lines_from_ps_output(stdout: &[u8]) -> std::collections::HashMap<i32,
 /// remove ~12 ms of fork/exec per tick and nothing else — while reading the same
 /// `/proc/<pid>/cmdline` files that made the sample stall in the first place, and
 /// costing two platform-specific implementations. It optimizes the half that was
-/// never the problem. See `prds/386-descendant-scan-shell-activity-signal.md`
+/// never the problem. See `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md`
 /// (M5) for the full numbers.
 pub fn process_table(roots: &[i32]) -> Option<Vec<super::ProcessInfo>> {
     let output = std::process::Command::new("ps")
@@ -533,6 +533,15 @@ pub fn process_table(roots: &[i32]) -> Option<Vec<super::ProcessInfo>> {
 /// deadline is the caller's: a timed-out sample means "no opinion", never "not
 /// busy".
 pub async fn process_table_async(roots: &[i32]) -> Option<Vec<super::ProcessInfo>> {
+    process_table_async_timed(roots)
+        .await
+        .map(|sampled| sampled.table)
+}
+
+/// Issue #2779: [`process_table_async`], with the wall-clock time the process
+/// rows were read, taken when the bulk `ps` has answered and before the
+/// command-line phase ([`super::SampledTable`]).
+pub(super) async fn process_table_async_timed(roots: &[i32]) -> Option<super::SampledTable> {
     // `output()` forces `stdout`/`stderr` to pipes (tokio, unlike `std`, leaves
     // `stdin` alone — hence the explicit null), and `wait_with_output` drains
     // both concurrently, so the captured-and-discarded stderr cannot deadlock.
@@ -543,10 +552,14 @@ pub async fn process_table_async(roots: &[i32]) -> Option<Vec<super::ProcessInfo
         .output()
         .await
         .ok()?;
+    let rows_read_ms = Some(chrono::Utc::now().timestamp_millis());
     let mut table = table_from_ps_output(output.status.success(), &output.stdout)?;
     let wanted = super::command_line_targets(&table, roots);
     if wanted.is_empty() {
-        return Some(table);
+        return Some(super::SampledTable {
+            table,
+            rows_read_ms,
+        });
     }
     let argv = match tokio::process::Command::new("ps")
         .args(PS_COMMAND_LINE_ARGS)
@@ -561,7 +574,10 @@ pub async fn process_table_async(roots: &[i32]) -> Option<Vec<super::ProcessInfo
         Err(_) => std::collections::HashMap::new(),
     };
     super::fill_command_lines(&mut table, &wanted, &argv);
-    Some(table)
+    Some(super::SampledTable {
+        table,
+        rows_read_ms,
+    })
 }
 
 // ---------------------------------------------------------------------------

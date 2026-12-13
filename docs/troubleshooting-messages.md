@@ -72,7 +72,7 @@ The deck reads what Codex writes into `editor` in Codex's home (`~/.codex` or `C
 
 ### A message says not delivered
 
-The desktop tile shows **error** and the TUI card **Error**, with a `not delivered: …` line (in the desktop app's evidence rail once the pane has ended). The deck stopped trying; the agent may still have the message, so look at its pane before posting again. `dot-agent-deck inbox list` in the recipient's pane shows delivery states.
+The desktop tile shows **error** and the TUI card **Error**, with a `not delivered: …` line. Once the desktop app no longer lists the agent, the TUI card still shows it until you restart or close the agent. The deck stopped trying; the agent may still have the message, so look at its pane before posting again. `dot-agent-deck inbox list` in the recipient's pane shows delivery states.
 
 When the pane ended first, the line says how: `the command started in the agent's pane exited (code N)` (an agent it started in the background may still run), `the deck's connection to the agent's pane ended` (stop a leftover agent yourself), `the agent's pane was replaced`, `the pane was closed`, or `the agent's pane ended` (a new agent failed to start).
 
@@ -80,7 +80,7 @@ Refresh the integration with `dot-agent-deck hooks install` on the agent's machi
 
 ### A message says delivery uncertain
 
-For Claude Code, OpenCode and Pi: the deck lost track of whether the agent got the message. Look at the pane, then **Retry** if the agent never saw it or **Cancel** if it is working on it (desktop: the tile's buttons; TUI: `i` on the card, then `r` or `c`). If `r` says `make the window taller to see what Retry does` or `make the window wider to see what Retry does`, enlarge the window. A message out of attempts offers only Cancel ([Retry or cancel a message](orchestration-delivery.md#retry-or-cancel-a-message)).
+For Claude Code, OpenCode and Pi: the deck lost track of whether the agent got the message. Look at the pane, then **Retry** if the agent never saw it or **Cancel** if it is working on it (from the TUI: `i` on the card, then `r` or `c`; the desktop app lists the message but has no buttons for it). If `r` says `make the window taller to see what Retry does` or `make the window wider to see what Retry does`, enlarge the window. A message out of attempts offers only Cancel ([Retry or cancel a message](orchestration-delivery.md#retry-or-cancel-a-message)).
 
 ### A card says a message may not have reached the agent
 
@@ -142,7 +142,9 @@ The deck accepts an agent's inbox requests only from a process carrying that pan
 
 This is the doorbell: a message waits and native wake is unavailable. It is expected for Claude Code when its own wake-up is not working, and for an idle Codex or Antigravity with an empty box ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)). For native wake, run `dot-agent-deck hooks install` (for OpenCode, `--agent opencode`) on the agent's host after upgrading, and restart the agent. If the install cannot edit OpenCode's `tui.json`, add the path it prints to that file's `plugin` list.
 
-**The doorbell waits** while the agent is busy or asks a question, while its box shows anything, and once you have typed into the box. Where the deck checks the box (Linux, Claude Code or Codex it recognises), it rings once the box is empty again; elsewhere (macOS, an unrecognised launcher, Antigravity) typing keeps it off until the agent restarts (for Antigravity, until you send it a prompt), so ask the agent to run `dot-agent-deck inbox fetch` or send it a prompt. [Why a message is waiting](orchestration-delivery.md#why-a-message-is-waiting) explains each `waiting: …` line on the card. After 15 minutes of a busy card with nothing from the agent, the card says `not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.`
+**The doorbell waits** while the agent is busy or asks a question, while its box shows anything, and once you have typed into the box. Where the deck checks the box (Linux, Claude Code or Codex it recognises), it rings once the box is empty again; elsewhere (macOS, an unrecognised launcher, Antigravity) typing keeps it off until the agent restarts (for Antigravity, until you send it a prompt), so ask the agent to run `dot-agent-deck inbox fetch` or send it a prompt. [Why a message is waiting](orchestration-delivery.md#why-a-message-is-waiting) explains each `waiting: …` line on the card.
+
+**A card that reads busy with nothing from the agent for 15 minutes** says `not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.` The deck then rings anyway if the agent's box is empty and ready: that is how an agent you stopped mid-turn with Esc, which can leave its card busy, still gets its next message. On macOS or wherever the deck can't check the box, the Esc counts as typing, so ask the agent to run `dot-agent-deck inbox fetch` or send it a prompt.
 
 ### A card says `waiting for the agent to fetch it. Send it a prompt.`
 

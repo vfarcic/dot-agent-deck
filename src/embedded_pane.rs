@@ -6044,6 +6044,21 @@ impl PaneController for EmbeddedPaneController {
         })
     }
 
+    fn answer_agent_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+    ) -> Result<GatedQuery<crate::agent_permissions::AgentPermissionAnswer>, String> {
+        let client = self.client.clone();
+        let request_id = request_id.to_string();
+        self.trust_request(async move {
+            let client = client.bound_to_current().await?;
+            client
+                .answer_agent_permission(&request_id, allow, "tui")
+                .await
+        })
+    }
+
     fn daemon_rearm_file(&self, pane_id: &str) -> crate::pane::DaemonRearmFile {
         use crate::pane::DaemonRearmFile;
         let client = self.held_client(&BoundPane::held_by_controller(pane_id));

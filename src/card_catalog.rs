@@ -1659,7 +1659,23 @@ fn edit_user_catalog_at_with(
     edit: Option<&CatalogActionEdit>,
     between: impl FnOnce(),
 ) -> Result<EditableCardCatalog, String> {
-    let deadline = std::time::Instant::now() + crate::config::CONFIG_LOCK_WAIT;
+    edit_user_catalog_by(
+        path,
+        edit,
+        std::time::Instant::now() + crate::config::CONFIG_LOCK_WAIT,
+        between,
+    )
+}
+
+/// [`edit_user_catalog_at_with`] with the request's one deadline given rather
+/// than [`crate::config::CONFIG_LOCK_WAIT`] from now, so a test can set it
+/// far off or already spent instead of racing the clock (issue #2769).
+fn edit_user_catalog_by(
+    path: &std::path::Path,
+    edit: Option<&CatalogActionEdit>,
+    deadline: std::time::Instant,
+    between: impl FnOnce(),
+) -> Result<EditableCardCatalog, String> {
     let display = path.display().to_string();
     let Some(_one_at_a_time) = edit_turn_by(deadline) else {
         return Err(format!(
@@ -3483,6 +3499,12 @@ placement = \"card\" # on the card, on purpose
     /// With the editor held just after its read, `config set` waits instead of
     /// saving under it, and saves once the editor has published, merging into
     /// the editor's file: both changes land, neither refused nor lost.
+    ///
+    /// `config set` waits here as long as the editor takes to save, not
+    /// [`crate::config::CONFIG_LOCK_WAIT`]: under load the editor's save
+    /// (an fsync among them) can outlast that bound, and refusing then is
+    /// `config set`'s designed answer, which
+    /// [`config_set_refuses_when_the_config_stays_locked`] covers (issue #2769).
     #[test]
     fn a_catalog_edit_and_config_set_interleaved_after_their_reads_both_land() {
         use std::time::Duration;
@@ -3514,7 +3536,7 @@ placement = \"card\" # on the card, on purpose
                 default_command: "zsh".into(),
                 ..Default::default()
             };
-            let saved = config.save_to(&setter_path);
+            let saved = config.save_to_waiting(&setter_path, Duration::from_secs(120));
             let _ = set_tx.send(());
             saved
         });
@@ -4038,8 +4060,10 @@ placement = \"card\" # on the card, on purpose
             waited >= crate::config::CONFIG_LOCK_WAIT - std::time::Duration::from_millis(100),
             "config set waited for the other writer ({waited:?})"
         );
+        // Bounded, not unbounded: twice the wait leaves a loaded runner room
+        // to finish the refusal late (issue #2769).
         assert!(
-            waited < crate::config::CONFIG_LOCK_WAIT + std::time::Duration::from_secs(1),
+            waited < crate::config::CONFIG_LOCK_WAIT * 2,
             "the wait is bounded ({waited:?})"
         );
         assert!(refused.contains("try again"), "{refused}");
@@ -4058,55 +4082,104 @@ placement = \"card\" # on the card, on purpose
     }
 
     /// Issue #2399 final audit, section 2: the editor's bound covers the
-    /// whole request, not each wait in turn. While another writer holds the
-    /// config lock, an edit arrives and waits for it; another edit and a read
-    /// arrive meanwhile and wait for their turn against their own request's
-    /// deadline rather than queueing behind the first, so each answers within
-    /// the bound plus a small margin, the edits refused, saying to try again.
-    /// The read answers either way (it takes no file lock once it has its
-    /// turn). A read that cannot have its turn in time is answered busy.
+    /// whole request, not each wait in turn. While one edit has its turn and
+    /// holds the config lock, another edit and a read arrive and are answered
+    /// busy, saying to try again, by their own request's deadline while the
+    /// first is still going, rather than queueing behind it. A request whose
+    /// deadline is spent by the time it has its turn tries the lock once
+    /// instead of waiting a fresh bound, and a read that cannot have its turn
+    /// in time is answered busy.
+    ///
+    /// Issue #2769: what each request is measured against is an event (the
+    /// first one still going) or a deadline the test sets, not how long a
+    /// loaded runner took to run threads past a wall-clock bound. Waiting a
+    /// held lock out is [`an_edit_refuses_when_the_config_stays_locked`]'s.
     #[test]
     fn a_held_lock_bounds_every_editor_request_that_arrives_meanwhile() {
         use std::time::{Duration, Instant};
         let dir = crate::test_temp::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, EDITED_CONFIG).unwrap();
-        let held = crate::config::lock_config_edit(&path, Duration::ZERO)
-            .expect("the test takes the lock");
-        let request = |name: Option<&'static str>| {
+
+        // The first request has its turn and the config lock, and stays
+        // between its read and its save until the test lets it go.
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let first = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let deploy = CatalogActionEdit::Add {
+                    action: input("deploy"),
+                };
+                let far = Instant::now() + Duration::from_secs(60);
+                edit_user_catalog_by(&path, Some(&deploy), far, || {
+                    read_tx.send(()).unwrap();
+                    let _ = go_rx.recv_timeout(Duration::from_secs(30));
+                })
+            })
+        };
+        read_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the first request had its turn and read the file");
+        let others = [Some("release"), None].map(|name| {
             let path = path.clone();
             std::thread::spawn(move || {
                 let edit = name.map(|name| CatalogActionEdit::Add {
                     action: input(name),
                 });
-                let began = Instant::now();
-                let answer = edit_user_catalog_at(&path, edit.as_ref());
-                (name, answer, began.elapsed())
+                (name, edit_user_catalog_at(&path, edit.as_ref()))
             })
-        };
-        let first = request(Some("deploy"));
-        std::thread::sleep(Duration::from_millis(300));
-        let others = [request(Some("release")), request(None)];
-        let bound = crate::config::CONFIG_LOCK_WAIT + Duration::from_secs(1);
-        for handle in std::iter::once(first).chain(others) {
-            let (name, answer, took) = handle.join().unwrap();
+        });
+        for handle in others {
+            let (name, answer) = handle.join().unwrap();
             let what = name.unwrap_or("the read");
-            assert!(took < bound, "{what} answered after {took:?}");
-            match (name, answer) {
-                (Some(_), Ok(_)) => panic!("{what} saved while the lock was held"),
-                (_, Err(refused)) => assert!(refused.contains("try again"), "{what}: {refused}"),
-                (None, Ok(_)) => {}
-            }
+            let busy = answer.expect_err(&format!("{what} had its turn while the first went on"));
+            assert!(
+                busy.contains("busy") && busy.contains("try again"),
+                "{what}: {busy}"
+            );
         }
+        assert!(
+            !first.is_finished(),
+            "the others were answered while the first still went on, not after it"
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), EDITED_CONFIG);
+        go_tx.send(()).unwrap();
+        first.join().unwrap().expect("the first saves");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(resolve(Some(&saved)).action("deploy").is_some(), "{saved}");
+
+        // A deadline spent before the lock wait starts: one try, refused. A
+        // fresh bound for the lock wait would take the whole of it.
+        let held = crate::config::lock_config_edit(&path, Duration::ZERO)
+            .expect("the test takes the lock again");
+        let release = CatalogActionEdit::Add {
+            action: input("release"),
+        };
+        let began = Instant::now();
+        let refused = edit_user_catalog_by(&path, Some(&release), began, || {})
+            .expect_err("a spent deadline refuses the edit");
+        let took = began.elapsed();
+        assert!(refused.contains("stayed locked"), "{refused}");
+        assert!(
+            took < crate::config::CONFIG_LOCK_WAIT,
+            "the lock wait counted from the request's deadline ({took:?})"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         drop(held);
 
+        // A read whose turn does not come by its deadline is answered busy,
+        // at once: waiting past a spent deadline would take the whole bound.
         let turn = EDIT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let began = Instant::now();
-        let busy = edit_user_catalog_at(&path, None).expect_err("a read with no turn is busy");
+        let busy = edit_user_catalog_by(&path, None, began, || {})
+            .expect_err("a read with no turn is busy");
         let took = began.elapsed();
         drop(turn);
-        assert!(took < bound, "the read answered after {took:?}");
+        assert!(
+            took < crate::config::CONFIG_LOCK_WAIT,
+            "the turn wait ended at the request's deadline ({took:?})"
+        );
         assert!(
             busy.contains("busy") && busy.contains("try again"),
             "{busy}"

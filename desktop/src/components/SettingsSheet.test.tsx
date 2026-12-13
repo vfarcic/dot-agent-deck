@@ -8,7 +8,7 @@ import { SettingsSheet } from "./SettingsSheet";
 /**
  * The section column's two states (PRD #803 M3).
  *
- * These render the sheet directly rather than through `ControlDeck`, because
+ * These render the sheet directly rather than through `DeckShell`, because
  * the property under test is about the registry's *length* and the real
  * registry has exactly one row. Passing stub sections is what makes the
  * two-section layout reachable today: without it, "the column comes back when a

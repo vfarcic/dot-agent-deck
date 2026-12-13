@@ -1821,6 +1821,98 @@ fn docs_screenshot_self_upgrade() {
     write_page("self-upgrade", &page);
 }
 
+/// Scenario: Start the deck as a v0.47.0 copy installed as a downloaded binary
+/// in a folder it can write, beside a v0.46.0 release resource collector, with
+/// a fake release server offering v0.47.0 for both. The footer badge names the
+/// collector; pressing `u` opens the upgrade dialog at the collector's own
+/// question, with Cancel selected, and that frame is written as
+/// `collector-upgrade-tui.html` (issue #2465).
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_collector_upgrade() {
+    use fake_releases::{
+        FakeReleases, cli_asset, collector_asset, collector_script, release_script, sha256_hex,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(collector_name) = collector_asset() else {
+        println!("SKIP: the collector ships for Linux only");
+        return;
+    };
+    html_dir();
+    // As in `docs_screenshot_self_upgrade`: a `/tmp` folder whose path is as
+    // long as the displayed one, so swapping it in moves no cell. The
+    // collector's path starts with the CLI's, so one swap covers both.
+    const TAIL: &str = "/bin/dot-agent-deck";
+    const RANDOM: usize = 6;
+    let prefix_len = SELF_UPGRADE_DISPLAY_EXE.len() - "/tmp/".len() - RANDOM - TAIL.len();
+    let install = tempfile::Builder::new()
+        .prefix(&"dad-docs-collector"[..prefix_len])
+        .rand_bytes(RANDOM)
+        .tempdir_in("/tmp")
+        .expect("create the scene's install folder");
+    let exe = install.path().join("bin/dot-agent-deck");
+    let exe_text = exe.to_str().expect("UTF-8 path").to_string();
+    assert_eq!(
+        exe_text.chars().count(),
+        SELF_UPGRADE_DISPLAY_EXE.chars().count(),
+        "the install path must be as long as the one displayed"
+    );
+    std::fs::create_dir_all(exe.parent().unwrap()).expect("create the install's bin folder");
+    std::fs::write(&exe, b"#!/bin/sh\necho current\n").expect("write the installed copy");
+    let beside = exe.with_file_name("dot-agent-deck-collector");
+    std::fs::write(&beside, collector_script(SELF_UPGRADE_RUNNING)).expect("write the collector");
+    std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o755))
+        .expect("make the collector executable");
+
+    let asset = release_script(SELF_UPGRADE_LATEST);
+    let collector = collector_script(SELF_UPGRADE_LATEST);
+    let manifest = format!(
+        "{}  {}\n{}  {collector_name}\n",
+        sha256_hex(&asset),
+        cli_asset(),
+        sha256_hex(&collector)
+    );
+    let server = FakeReleases::start_with(
+        SELF_UPGRADE_LATEST,
+        asset,
+        vec![(collector_name.to_string(), collector)],
+        manifest,
+    );
+    let system_root = install.path().join("system");
+    let deck = launch_with(|mut builder| {
+        for (key, value) in server.env(&exe, SELF_UPGRADE_LATEST) {
+            builder = builder.with_env(key, value);
+        }
+        builder.with_env(
+            "DOT_AGENT_DECK_TEST_SYSTEM_ROOT",
+            system_root.to_str().expect("UTF-8 path"),
+        )
+    });
+    deck.wait_for_string("No active agents");
+    deck.wait_for_string("u to upgrade");
+    deck.send_keys(b"u");
+
+    let page = deck.capture_screen_when("collector-upgrade", |screen| {
+        let grid = screen.contents();
+        (grid.contains(&format!(
+            "Resource collector (dot-agent-deck-collector): update available: v{SELF_UPGRADE_LATEST} (current: v{SELF_UPGRADE_RUNNING})"
+        )) && grid.contains("Upgrading it leaves the CLI as it is.")
+            && grid.contains(&format!(
+                "Upgrade the resource collector (dot-agent-deck-collector) to v{SELF_UPGRADE_LATEST}?"
+            ))
+            && grid.contains("> Cancel"))
+        .then(|| render_page(screen, "collector-upgrade (TUI)", &RenderOptions::default()))
+    });
+    let page = page.replace(&exe_text, SELF_UPGRADE_DISPLAY_EXE);
+    let temp_root = install.path().to_str().expect("UTF-8 path");
+    assert!(
+        !page.contains(temp_root),
+        "no part of the scene's temp path reaches the image"
+    );
+    write_page("collector-upgrade", &page);
+}
+
 /// The `remote-add-cli` scene's host, which plays a remote machine: a stand-in
 /// `ssh` runs each remote command in `/bin/sh` under the scene's own HOME
 /// there, and relays a `-L` forward to the daemon that HOME's service runs.
@@ -3776,5 +3868,159 @@ fn docs_screenshot_saved_team_later_start() {
             && grid.matches("ClaudeCode").count() == TEAM_ROLES.len()
             && !grid.contains("No agent")
             && !grid.contains("was not started again")
+    });
+}
+
+/// The folder the stop-question scenes show for the asking agent, set as its
+/// label so no temp path reaches the image; the desktop half shows the same.
+const AGENT_PERMISSION_FOLDER: &str = "/home/dev/storefront";
+/// The asking pane's name in both halves of the scenes.
+const AGENT_PERMISSION_PANE: &str = "coder";
+
+/// PRD #1886 part B: a deck whose `coder` agent has just run `daemon stop`,
+/// with the one-time "Let agents stop the deck?" question open in the TUI.
+/// The stand-in waits for its label to be set, then runs the deck's own
+/// `daemon stop` from inside its pane, as an agent does, and sleeps.
+fn agent_permission_question() -> TuiDeck {
+    html_dir();
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    let trigger = deck.home_dir().join("ask-to-stop");
+    let command = format!(
+        "while [ ! -e {trigger} ]; do sleep 0.1; done; {bin} daemon stop; exec sleep 600",
+        trigger = shell_word(&trigger),
+        bin = shell_word(common::contained_deck_binary()),
+    );
+    let cwd = deck.home_dir().to_string_lossy().into_owned();
+    let start: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op":"start-agent",
+            "command": common::capability_export_command(&command),
+            "cwd": cwd, "rows": 40, "cols": 120, "agent_type": "claude_code",
+            "env": [["DOT_AGENT_DECK_PANE_ID", AGENT_PERMISSION_PANE]],
+            "display_name": AGENT_PERMISSION_PANE}))
+        .expect("a start-agent request");
+    let started = common::attach_request_on(deck.attach_socket_path(), &start)
+        .expect("start the stand-in agent");
+    assert!(started.ok, "stand-in spawn: {:?}", started.error);
+    let id = started.id.expect("the started agent's id");
+    let label: dot_agent_deck::daemon_protocol::AttachRequest =
+        serde_json::from_value(serde_json::json!({"op":"set-agent-label", "id": id,
+            "display_name": AGENT_PERMISSION_PANE, "cwd": AGENT_PERMISSION_FOLDER}))
+        .expect("a set-agent-label request");
+    let labelled = common::attach_request_on(deck.attach_socket_path(), &label)
+        .expect("label the stand-in agent");
+    assert!(labelled.ok, "label: {:?}", labelled.error);
+    std::fs::write(&trigger, b"").expect("release the stand-in's stop");
+    deck.wait_for_string("Let agents stop the deck?");
+    deck
+}
+
+/// The question as it opens, Keep it to me focused.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_prompt() {
+    let deck = agent_permission_question();
+    capture(&deck, "agent-permission-prompt", |grid| {
+        grid.contains("Let agents stop the deck?")
+            && grid.contains(&format!("An agent in pane “{AGENT_PERMISSION_PANE}”"))
+            && grid.contains(&format!("Folder: “{AGENT_PERMISSION_FOLDER}”"))
+            && grid.contains("Keep it to me")
+            && grid.contains("Let agents stop the deck ")
+            && grid.contains("k keep it to me")
+    });
+}
+
+/// Scenario: An agent in pane `coder` runs `daemon stop` and the one-time
+/// Let agents stop the deck? question opens; the terminal is then shrunk to
+/// 40 columns by 6 rows, too small for the pane and folder rows, both
+/// choices and the key hints. The prompt shows "Enlarge the terminal to
+/// answer." and Esc decide later instead of a partial question (PR #2733
+/// audit P2).
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_too_small() {
+    let mut deck = agent_permission_question();
+    deck.resize(40, 6);
+    capture(&deck, "agent-permission-too-small", |grid| {
+        grid.contains("Enlarge the terminal")
+            && grid.contains("Esc decide later")
+            && !grid.contains("Keep it to me")
+    });
+}
+
+/// Hold the open question until its keys arm, so the next key answers it.
+fn arm_agent_permission_question(deck: &TuiDeck) {
+    deck.wait_until_grid_then_hold(
+        "stop question while its keys arm",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + std::time::Duration::from_millis(300),
+        |grid| grid.contains("Let agents stop the deck?"),
+    );
+}
+
+/// The Let agents stop the deck button as the prompt draws it.
+const AGENT_PERMISSION_ALLOW_BUTTON: &str = "[ Let agents stop the deck ]";
+
+/// Scenario: An agent in pane `coder` runs `daemon stop` and the one-time
+/// Let agents stop the deck? question opens; once its keys arm, `k` is
+/// pressed. The question closes and the status line says stopping the deck
+/// stays with the user.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_kept() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"k");
+    capture(&deck, "agent-permission-kept", |grid| {
+        grid.contains("Stopping the deck stays with you.")
+            && !grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_PANE)
+    });
+}
+
+/// Scenario: The `coder` agent's `daemon stop` opens the Let agents stop the
+/// deck? question; once its keys arm, `Tab` is pressed. The focus moves from
+/// Keep it to me to Let agents stop the deck, and nothing is answered yet.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_allow_focused() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"\t");
+    let focused = |deck: &TuiDeck| {
+        deck.visible_text_cell_styles(AGENT_PERMISSION_ALLOW_BUTTON)
+            .is_some_and(|cells| {
+                cells
+                    .iter()
+                    .all(|cell| cell.bgcolor == vt100::Color::Idx(3))
+            })
+    };
+    assert!(
+        common::wait_until(common::child_boot_budget(), || focused(&deck)),
+        "Tab must move the focus to Let agents stop the deck"
+    );
+    capture(&deck, "agent-permission-allow-focused", |grid| {
+        grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_ALLOW_BUTTON)
+            && grid.contains("[ Keep it to me ]")
+    });
+    assert!(
+        focused(&deck),
+        "the focus must stay on Let agents stop the deck"
+    );
+}
+
+/// Scenario: The `coder` agent's `daemon stop` opens the Let agents stop the
+/// deck? question; once its keys arm, `a` is pressed. The question closes and
+/// the status line says agents may now stop the deck.
+#[test]
+#[ignore = "docs screenshot capture; run with `cargo docs-screenshots`"]
+fn docs_screenshot_agent_permission_allowed() {
+    let deck = agent_permission_question();
+    arm_agent_permission_question(&deck);
+    deck.send_keys(b"a");
+    capture(&deck, "agent-permission-allowed", |grid| {
+        grid.contains("Agents may now stop the deck.")
+            && !grid.contains("Let agents stop the deck?")
+            && grid.contains(AGENT_PERMISSION_PANE)
     });
 }

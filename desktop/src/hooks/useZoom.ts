@@ -18,7 +18,7 @@
  * `run()`'s `setup` hook in `src-tauri/src/lib.rs`, so the window is already at
  * the right level before any of this code runs and the user never sees a jump
  * from 100%. The split, and the argument against it, is in
- * `prds/744-desktop-zoom-text-size.md`.
+ * `https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/744-desktop-zoom-text-size.md`.
  *
  * # Two writers, one level
  *

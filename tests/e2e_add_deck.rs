@@ -289,7 +289,7 @@ fn remote_setup_005_dropped_reply_reports_an_unconfirmed_start() {
     );
 }
 
-/// Scenario: With a sandbox daemon running, run remote setup with an explicit stand-in command from a directory outside HOME. A single add-deck pane starts in HOME, receives its briefing, and the CLI tells the user where the agent is.
+/// Scenario: With a sandbox daemon running, run remote setup with an explicit stand-in command from a directory outside HOME. A single add-deck pane starts in HOME, receives its briefing, and the CLI tells the user where the agent is. Then run it again with a command that exits a second after it starts: the CLI fails, says the agent stopped as soon as it started and names the command, instead of pointing the user at a dashboard that has nothing to open.
 #[spec("remote/setup/001")]
 #[test]
 fn remote_setup_001_starts_a_local_briefed_agent_in_home() {
@@ -337,6 +337,33 @@ fn remote_setup_001_starts_a_local_briefed_agent_in_home() {
     assert_eq!(
         inbox_view::messages(&daemon.attach_socket, pane_id).len(),
         1
+    );
+
+    // Reported 2026-12-07: an agent whose command fails as it launches (the
+    // reporter's `devbox run agent` in HOME) outlives the daemon's acceptance of
+    // the start by a moment. The second of sleep keeps it alive past the
+    // briefing's post, which the daemon refuses for an agent already gone.
+    let dying = "sh -c 'sleep 1; exit 3'";
+    let output = daemon.run_deck_cli(outside.path(), &["remote", "setup", "--command", dying]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "an agent that stopped as it launched is not a started agent; stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("stopped as soon as it started") && stderr.contains(dying),
+        "remote setup must say the agent stopped and name its command: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        !stdout.contains("Open it on the dashboard"),
+        "remote setup must not point at a dashboard with nothing to open: {stdout}"
+    );
+    let records = daemon.agent_records();
+    assert_eq!(
+        records.len(),
+        1,
+        "only the first, running agent is left: {records:?}"
     );
 }
 

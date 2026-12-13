@@ -70,8 +70,8 @@ fn refused(outcome: &VoiceOutcome) -> &str {
     }
 }
 
-/// Scenario: say "open the overview and then the tester" on the Daemons
-/// screen, answered as two steps each asked for by its own words. The answer
+/// Scenario: say "open the overview and then the tester" on the agent
+/// dashboard, answered as two steps each asked for by its own words. The answer
 /// is a chain of both steps, each with the screen it was judged on and its
 /// own report, and one sentence reporting both.
 #[tokio::test]
@@ -87,7 +87,7 @@ async fn voice_chain_a_valid_chain_is_answered_with_its_steps() {
         )
         .judging("open the overview", "open_overview", true)
         .judging("the tester", "open_agent", true);
-    let outcome = run(&resolver, Screen::Deck, said).await;
+    let outcome = run(&resolver, Screen::Overview, said).await;
     let VoiceOutcome::Chain {
         steps, sentence, ..
     } = &outcome
@@ -101,7 +101,7 @@ async fn voice_chain_a_valid_chain_is_answered_with_its_steps() {
     assert_eq!(
         shape,
         [
-            ("open_overview", Screen::Deck, "open the overview"),
+            ("open_overview", Screen::Overview, "open the overview"),
             ("open_agent", Screen::Overview, "the tester"),
         ]
     );
@@ -184,7 +184,7 @@ async fn voice_chain_each_step_is_grounded_in_its_own_words() {
         .judging(said, "open_agent", true)
         .judging("open the overview", "open_overview", true)
         .judging("the tester", "open_agent", false);
-    let outcome = run(&resolver, Screen::Deck, said).await;
+    let outcome = run(&resolver, Screen::Overview, said).await;
     let sentence = refused(&outcome);
     assert!(
         sentence.contains("step 2 (\u{201c}the tester\u{201d}) could not run"),
@@ -237,7 +237,7 @@ async fn voice_chain_no_agent_is_named_after_a_daemon_switch() {
         )
         .judging("switch to the build box", "switch_deck", true)
         .judging("the tester", "open_agent", true);
-    let outcome = run(&resolver, Screen::Deck, said).await;
+    let outcome = run(&resolver, Screen::Overview, said).await;
     let sentence = refused(&outcome);
     assert!(
         sentence.contains("has not shown its agents yet"),
@@ -245,17 +245,17 @@ async fn voice_chain_no_agent_is_named_after_a_daemon_switch() {
     );
 }
 
-/// Scenario: "open the overview or the deck" answered as two steps is
+/// Scenario: "open the overview or the settings" answered as two steps is
 /// refused for its contrast word, whatever the meaning check says.
 #[tokio::test]
 async fn voice_chain_a_contrast_word_never_yields_two_steps() {
-    let said = "open the overview or the deck";
+    let said = "open the overview or the settings";
     let resolver = StubResolver::new()
         .answering(
             said,
             chain(vec![
                 step("open_overview", "open the overview", &[]),
-                step("open_deck", "or the deck", &[]),
+                step("open_settings", "or the settings", &[]),
             ]),
         )
         .judging_everything(true);
@@ -301,7 +301,7 @@ async fn voice_chain_one_listed_step_is_a_single_command() {
         said,
         IntentAnswer::new("open_overview").with_steps(vec![step("open_overview", said, &[])]),
     );
-    let outcome = run(&resolver, Screen::Deck, said).await;
+    let outcome = run(&resolver, Screen::Overview, said).await;
     assert!(
         matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == "open_overview"),
         "{outcome:?}"
@@ -454,7 +454,7 @@ async fn voice_chain_an_ambiguous_step_pauses_the_chain_on_a_choice() {
     let outcome = handle_utterance(
         &resolver,
         table(),
-        Screen::Deck,
+        Screen::Overview,
         &fleet,
         &decks(),
         None,
@@ -476,8 +476,8 @@ async fn voice_chain_an_ambiguous_step_pauses_the_chain_on_a_choice() {
     );
 }
 
-/// Scenario: "show me the overview, then stop the tester" on the Daemons
-/// screen. The stop may be the last step, and it is answered as the same
+/// Scenario: "show me the overview, then stop the tester" on the agent
+/// dashboard. The stop may be the last step, and it is answered as the same
 /// confirmation opener a stop said on its own is, so nothing stops until the
 /// user confirms by hand.
 #[tokio::test]
@@ -493,7 +493,7 @@ async fn voice_chain_a_stop_as_the_last_step_ends_at_its_confirmation() {
         )
         .judging("show me the overview", "open_overview", true)
         .judging("stop the tester", "stop_agent", true);
-    let outcome = run(&resolver, Screen::Deck, said).await;
+    let outcome = run(&resolver, Screen::Overview, said).await;
     let VoiceOutcome::Chain { steps, .. } = &outcome else {
         panic!("expected a chain, got {outcome:?}");
     };
@@ -518,7 +518,7 @@ async fn voice_chain_steps_under_a_none_top_level_are_still_judged() {
         )
         .judging("open the overview", "open_overview", true)
         .judging("the tester", "open_agent", true);
-    let outcome = run(&resolver, Screen::Deck, said).await;
+    let outcome = run(&resolver, Screen::Overview, said).await;
     assert!(matches!(outcome, VoiceOutcome::Chain { .. }), "{outcome:?}");
 }
 

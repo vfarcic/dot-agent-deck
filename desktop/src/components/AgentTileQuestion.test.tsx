@@ -26,11 +26,10 @@ function liveAgent(overrides: Partial<DtoAgent>): AgentSession {
 }
 
 function tile(agent: AgentSession) {
-  return render(<AgentTile agent={agent} presentation="tile" showDetails={false} mode="live"
-    selected={false} tab="terminal" evidence={[]} onSelect={vi.fn()}
+  return render(<AgentTile agent={agent} mode="live"
+    tab="terminal"
     onTabChange={vi.fn()} onTerminalInput={vi.fn(async () => {})}
-    onTerminalResize={vi.fn(async () => {})} onEvidenceSelect={vi.fn()}
-    onRename={vi.fn(async () => {})} />);
+    onTerminalResize={vi.fn(async () => {})} />);
 }
 
 const QUESTION = {

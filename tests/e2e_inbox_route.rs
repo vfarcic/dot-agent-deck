@@ -103,6 +103,126 @@ fn delegate_053_each_delegate_names_and_reaches_its_own_orchestration_s_worker()
     }
 }
 
+/// Scenario: Start an orchestration whose `coder` is `clear = true`, delegate it a task and let its worker take it. The orchestrator then runs the real `delegate --addendum` CLI: it exits 0 naming the addendum and the task it adds to, the worker is not restarted, and the same agent fetches the addendum from the orchestrator. After the worker reports the task once, a second `--addendum` is refused with nothing sent, and `--addendum` with `--supersede` is rejected by the CLI (issue #1784).
+#[spec("orchestration/delegate/054")]
+#[test]
+fn delegate_054_addendum_cli_reaches_the_working_agent_without_restarting_it() {
+    const ADDENDUM: &str = "ROUTE-ADDENDUM-1784: also cover the empty input";
+    let daemon = daemon_unbound(&[]);
+    let (orch, old) = route::team(&daemon, true);
+    let task = route::delegate(&daemon, &orch, route::TASK, false);
+    // `clear = true`: the delegate itself starts a fresh worker for the task.
+    let successor = std::cell::RefCell::new(None);
+    assert!(
+        common::wait_until(WAIT, || {
+            *successor.borrow_mut() = daemon
+                .agent_records()
+                .into_iter()
+                .find(|r| r.pane_id_env.as_deref() == Some(&old.id) && r.id != old.agent)
+                .map(|r| r.id);
+            successor.borrow().is_some()
+        }),
+        "precondition: the clear = true delegate must start the task's worker"
+    );
+    let worker = route::observe(&daemon, &successor.into_inner().unwrap());
+    assert_eq!(route::count(&daemon, &worker, 1)[0]["id"], task);
+    route::fetched(&daemon, &worker, &task, route::TASK, "the orchestrator");
+
+    let out = route::cli_output(
+        &daemon,
+        &orch,
+        daemon.cwd(),
+        &[
+            "delegate",
+            "--to",
+            "coder",
+            "--addendum",
+            "--task",
+            ADDENDUM,
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "delegate --addendum must succeed for a worker working on a task: stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("Addendum ") && stderr.contains(&format!("adding to task {task}")),
+        "the CLI must name the addendum and the task it adds to: stderr={stderr}"
+    );
+    // Not restarted: no third agent takes the pane.
+    assert!(
+        !common::wait_until(Duration::from_millis(500), || daemon
+            .agent_records()
+            .into_iter()
+            .any(|r| r.pane_id_env.as_deref() == Some(&old.id)
+                && r.id != old.agent
+                && r.id != worker.agent)),
+        "--addendum must not restart a clear = true worker"
+    );
+    let messages = route::count(&daemon, &worker, 2);
+    let addendum = messages
+        .iter()
+        .find(|m| m["id"] != task.as_str())
+        .and_then(|m| m["id"].as_str())
+        .expect("the addendum's message")
+        .to_string();
+    let block = route::fetched(&daemon, &worker, &addendum, ADDENDUM, "the orchestrator");
+    assert!(
+        block.contains(&format!("work-done --task-id {task}")),
+        "the addendum must tell the worker to report the original task: {block}"
+    );
+
+    // One report, for the task: the addendum is part of it.
+    route::report(&daemon, &worker, &task, route::REPORT);
+    let late = route::cli_output(
+        &daemon,
+        &orch,
+        daemon.cwd(),
+        &[
+            "delegate",
+            "--to",
+            "coder",
+            "--addendum",
+            "--task",
+            ADDENDUM,
+        ],
+    );
+    let late_err = String::from_utf8_lossy(&late.stderr);
+    assert!(
+        !late.status.success() && late_err.contains("nothing to add to"),
+        "an addendum for a worker that owes nothing must be refused: stderr={late_err}"
+    );
+    let extra: Vec<_> = route::messages(&daemon, &worker)
+        .into_iter()
+        .filter(|m| m["id"] != task.as_str() && m["id"] != addendum.as_str())
+        .collect();
+    assert!(
+        extra.is_empty(),
+        "a refused addendum posts nothing: {extra:?}"
+    );
+    let both = route::cli_output(
+        &daemon,
+        &orch,
+        daemon.cwd(),
+        &[
+            "delegate",
+            "--to",
+            "coder",
+            "--addendum",
+            "--supersede",
+            "--task",
+            ADDENDUM,
+        ],
+    );
+    assert!(
+        !both.status.success()
+            && String::from_utf8_lossy(&both.stderr).contains("cannot be used with"),
+        "--addendum and --supersede must not combine: stderr={}",
+        String::from_utf8_lossy(&both.stderr)
+    );
+}
+
 /// Scenario: Complete a commissioned task from a synthetic worker. Its report is saved and reaches the recorded orchestrator generation as exactly one Untrusted-framed inbox message, fetched by the orchestrator's own pane CLI.
 #[spec("orchestration/delegate/003")]
 #[test]

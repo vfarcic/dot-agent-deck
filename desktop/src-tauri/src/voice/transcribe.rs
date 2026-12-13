@@ -2615,6 +2615,39 @@ mod tests {
         }
     }
 
+    /// Scenario: the voice check on its own, before any backend reply is held
+    /// to it. Each non-speech sound that clears the audio gate holds no frame
+    /// of voice at all, and each short command, loud or quiet, holds at least
+    /// twice the voice the check asks for. The end-to-end test above stays
+    /// green even when this check lets a breath through, because a later guard
+    /// catches the artefact; this one fails instead (earshot 2.0 at a threshold
+    /// of 0.5 let a breath, a beep and a burst through).
+    #[test]
+    fn voice_transcribe_non_speech_holds_no_voice() {
+        for (sound, audio) in non_speech() {
+            let measure = human_voice::measure(&audio);
+            assert_eq!(
+                measure.voice,
+                Duration::ZERO,
+                "{sound} (peak score {})",
+                measure.peak_score
+            );
+        }
+        for (seed, (said, fixture)) in COMMANDS.iter().enumerate() {
+            for (level, peak, room) in [
+                ("loud", 3_000.0, 120.0),
+                ("quiet", 800.0, 80.0),
+                ("very quiet", 400.0, 64.0),
+            ] {
+                let voice = human_voice::measure(&spoken(fixture, peak, room, seed as u32)).voice;
+                assert!(
+                    voice >= human_voice::MIN_VOICE * 2,
+                    "{said} ({level}): {voice:?}"
+                );
+            }
+        }
+    }
+
     /// One utterance from `fixtures/speech/`: real (synthesised) speech
     /// scaled so its loudest 20 ms reaches `peak`, inside `room` of room tone
     /// with 600 ms before it and 900 ms after — what a finished segment holds.
@@ -2864,10 +2897,10 @@ mod tests {
     /// and the local container answers with its own word timing — measured
     /// 2026-10-20 for this fixture, "Please" starting 0.36 s before the voice
     /// does. Every word is timed on the voice and eight words fit in it, so
-    /// the sentence is heard word for word.
+    /// the sentence is heard word for word — loud, quiet and very quiet, so a
+    /// voice check that scores quiet speech lower cannot drop timed words.
     #[tokio::test]
     async fn voice_transcribe_real_dictation_with_the_local_models_timing_is_heard() {
-        let audio = spoken(COMMANDS[14].1, 3_000.0, 120.0, 4);
         let reply = timed_reply(
             &[(" Please add a unit test for the parser.", 0.24, 2.54)],
             &[
@@ -2881,13 +2914,20 @@ mod tests {
                 (" parser.", 2.3, 2.54),
             ],
         );
-        let result = handle_audio(&StubTranscriber::replying(&reply), &audio).await;
-        assert_eq!(
-            result.transcript().map(Transcript::text),
-            Some("Please add a unit test for the parser."),
-            "{:?}",
-            result.outcome
-        );
+        for (level, peak, room) in [
+            ("loud", 3_000.0, 120.0),
+            ("quiet", 800.0, 80.0),
+            ("very quiet", 400.0, 64.0),
+        ] {
+            let audio = spoken(COMMANDS[14].1, peak, room, 4);
+            let result = handle_audio(&StubTranscriber::replying(&reply), &audio).await;
+            assert_eq!(
+                result.transcript().map(Transcript::text),
+                Some("Please add a unit test for the parser."),
+                "{level}: {:?}",
+                result.outcome
+            );
+        }
     }
 
     /// Scenario: the user says "Stop." and the backend adds "Thank you." after

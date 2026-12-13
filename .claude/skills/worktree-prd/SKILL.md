@@ -8,7 +8,7 @@ user-invocable: true
 
 Create a git worktree with a descriptive branch name based on the PRD title.
 
-Since issue #1591 a new PRD lives in its GitHub issue ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md)), so the title comes from the file when one exists and from the issue otherwise.
+A PRD lives in its GitHub issue ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md)), so the title comes from the issue.
 
 ## Workflow
 
@@ -25,7 +25,7 @@ If the PRD title is already known from conversation context, pass both number an
 bash .claude/skills/worktree-prd/create.sh [number] "[title]"
 ```
 
-Otherwise let the script look it up — from `prds/[number]-*.md` when that file exists, and from issue #[number]'s title otherwise:
+Otherwise let the script look it up from issue #[number]'s title:
 ```bash
 bash .claude/skills/worktree-prd/create.sh [number]
 ```

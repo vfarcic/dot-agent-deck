@@ -49,8 +49,6 @@ function runtimeOf(star: Partial<DeckRuntimeState>): DeckRuntimeState {
     resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    listProjects: vi.fn(async () => ({ projects: [] })),
-    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
     setZoom: vi.fn(async (level: number) => level),
     getSettings: vi.fn(async () => ({ settings: structuredClone(settings), path: "/tmp/desktop.toml" })),
     saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
@@ -269,9 +267,9 @@ describe("the star reminder in the app", () => {
     expect(starPromptChoose).toHaveBeenCalledExactlyOnceWith("dismiss");
   });
 
-  /** Scenario: the user stars from the reminder on the deck screen. The app shows the sentence the runtime answers, as the TUI's status line does, until it is dismissed. */
+  /** Scenario: the user stars from the reminder on the dashboard. The app shows the sentence the runtime answers, as the TUI's status line does, until it is dismissed. */
   it("shows Star's sentence in the toast", async () => {
-    render(<DeckShell runtime={runtimeOf({ starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => STAR_THANKS) })} initialView={{ kind: "deck" }} />);
+    render(<DeckShell runtime={runtimeOf({ starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => STAR_THANKS) })} initialView={{ kind: "overview" }} />);
     fireEvent.click(within(await screen.findByTestId("star-prompt-dialog")).getByRole("button", { name: `s ${STAR}` }), { detail: 1 });
     const toast = await screen.findByTestId("star-toast");
     expect(toast).toHaveTextContent(STAR_THANKS);
@@ -299,11 +297,11 @@ describe("the star reminder in the app", () => {
     const starPromptLaunch = vi.fn(async () => true);
     const connected = runtimeOf({ starPromptLaunch });
     const down = { ...connected, snapshot: { ...connected.snapshot, connection: { ...connected.snapshot.connection, status: "disconnected" as const } } };
-    const { rerender } = render(<DeckShell runtime={down} initialView={{ kind: "deck" }} />);
+    const { rerender } = render(<DeckShell runtime={down} initialView={{ kind: "overview" }} />);
     await waitFor(() => expect(starPromptLaunch).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByTestId("star-prompt-dialog")).toBeNull();
-    rerender(<DeckShell runtime={connected} initialView={{ kind: "deck" }} />);
+    rerender(<DeckShell runtime={connected} initialView={{ kind: "overview" }} />);
     expect(await screen.findByTestId("star-prompt-dialog")).toBeVisible();
   });
 

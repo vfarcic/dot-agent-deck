@@ -373,6 +373,7 @@ fn probe_011_a_withdrawal_after_the_section_undoes_the_composed_fence() {
     gate.probe_queued(Arc::clone(&claim));
     let ctx = StartCtx {
         boundary: dot_agent_deck::composer_probe::planner::Boundary::Ground,
+        escape_since: None,
         retired: false,
         now: Instant::now(),
     };

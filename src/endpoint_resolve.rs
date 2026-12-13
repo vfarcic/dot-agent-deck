@@ -489,6 +489,38 @@ pub async fn prepare_bind_endpoints(
     }
 }
 
+/// The per-user endpoint directory a daemon about to start may bind a socket
+/// of its own in, made ready: [`crate::platform::paths::fallback_endpoint_dir`]
+/// when it is ours or absent, otherwise the relocated directory
+/// [`prepare_bind_endpoints`] would choose, by the same decision under the
+/// same lock ([`choose_fallback_dir`]).
+///
+/// For the agent endpoint's short fallback (PRD #1886, design 4.3): a client
+/// path whose `-agent` sibling would not fit gets its agent endpoint here, and
+/// that must never be a directory another user owns (PR #2733 review, Qodo).
+/// The answer depends on filesystem state, so the daemon calls this **once**,
+/// at startup, and carries the path it builds from it to the bind, the
+/// recovery and the panes' environment rather than asking again.
+#[cfg(unix)]
+pub async fn prepare_owned_endpoint_dir() -> std::io::Result<PathBuf> {
+    let primary_dir = crate::platform::paths::fallback_endpoint_dir();
+    let uid = crate::platform::paths::current_uid();
+    let dir = primary_dir.clone();
+    let lock_root = crate::daemon::lock_root(None);
+    match on_blocking_pool(move || choose_fallback_dir(&dir, uid, &lock_root)).await? {
+        Some((dir, reason)) => {
+            tracing::warn!(
+                "this deck's agent endpoint is in {} instead of {}: {} (issue #1173)",
+                dir.display(),
+                primary_dir.display(),
+                reason.describe()
+            );
+            Ok(dir)
+        }
+        None => Ok(primary_dir),
+    }
+}
+
 /// Decide where the fallback arm binds and make that directory, as **one**
 /// operation under the relocation lock: `Some((relocated, why))`, or `None`
 /// once the per-uid directory itself is ready.

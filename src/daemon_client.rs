@@ -1711,6 +1711,44 @@ pub fn trust_requests_of(
     )
 }
 
+/// PRD #1886 part B (design 7.5): the one-time confirmation's state a `Hello`
+/// reply carries, as a client keeps it (labels bounded again, finding 7).
+/// `None` from a daemon that does not advertise
+/// [`crate::daemon_protocol::CAP_AGENT_PERMISSIONS`]: a client then shows no
+/// question.
+pub fn agent_permissions_of(
+    resp: &AttachResponse,
+) -> Option<crate::agent_permissions::AgentPermissionState> {
+    if !DaemonCapabilities::from_hello(resp).supports(crate::daemon_protocol::CAP_AGENT_PERMISSIONS)
+    {
+        return None;
+    }
+    Some(
+        crate::agent_permissions::AgentPermissionState {
+            revision: resp.agent_permission_revision.unwrap_or_default(),
+            permissions: resp.agent_permissions.clone().unwrap_or_default(),
+            requests: resp.agent_permission_requests.clone().unwrap_or_default(),
+        }
+        .sanitized(),
+    )
+}
+
+/// PRD #1886 part B: a held [`AttachRequest::WatchAgentPermissions`]
+/// connection. While it lives, the daemon counts this client as one that can
+/// ask the question; dropping it tells the daemon the client went away.
+pub struct AgentPermissionWatch {
+    rd: TransportReadHalf,
+    _wr: TransportWriteHalf,
+}
+
+impl AgentPermissionWatch {
+    /// Resolves when the daemon closes the connection (it stopped, or was
+    /// replaced), so the holder can open another.
+    pub async fn closed(&mut self) {
+        while let Ok(Some(_)) = read_frame(&mut self.rd).await {}
+    }
+}
+
 /// PRD #1885: the answer of a trust request, or its refusal.
 fn project_trust_answer(
     resp: AttachResponse,
@@ -3221,58 +3259,6 @@ impl DaemonClient {
         project_trust_answer(resp, "approve-project-trust")
     }
 
-    /// Issue #824 — write the `command` (and, when given, `agent`) of each of
-    /// `roles` into orchestration `orchestration` of the project config in
-    /// `path`, provided the file is still the bytes `expected_revision` names
-    /// (the [`crate::project_trust::ProjectTrustView::config_revision`] of the
-    /// view the caller read) and the orchestration's text is approved. Answers
-    /// the trust view of the new text, which reads `changed` until the caller
-    /// approves it with [`Self::approve_project_trust`] — or `None` when the
-    /// daemon wrote the file but could not read the new text back, which the
-    /// caller reads again with [`Self::project_trust_state`]. A refusal is an
-    /// `Err` whose message leads with the daemon's code; nothing was written.
-    ///
-    /// **Withholds unless the daemon advertises
-    /// [`crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS`]**, answering
-    /// [`GatedQuery::Unsupported`] without sending anything: an older daemon
-    /// cannot write a project config.
-    pub async fn set_project_role_commands(
-        &self,
-        path: &str,
-        orchestration: &str,
-        expected_revision: &str,
-        roles: Vec<crate::project_config_write::RoleCommandEdit>,
-    ) -> Result<GatedQuery<Option<crate::project_trust::ProjectTrustView>>, ClientError> {
-        if !self
-            .capabilities()
-            .await?
-            .supports(crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS)
-        {
-            return Ok(GatedQuery::Unsupported);
-        }
-        let (mut rd, mut wr) = self.admitted_connect().await?;
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::SetProjectRoleCommands {
-                path: path.to_string(),
-                orchestration: orchestration.to_string(),
-                expected_revision: expected_revision.to_string(),
-                roles,
-            },
-        )
-        .await?;
-        if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "set-project-role-commands failed".to_string()),
-            ));
-        }
-        // Issue #824 (Qodo): `ok` with no view is a write whose new text the
-        // daemon could not read back — written, not refused.
-        Ok(GatedQuery::Answered(resp.project_trust))
-    }
-
     /// Issue #2330 — the daemon's pending in-deck approval requests, from one
     /// `Hello` exchange. `Ok(None)` from a daemon that does not advertise
     /// [`crate::daemon_protocol::CAP_TRUST_REQUESTS`], which raises none; a
@@ -3292,6 +3278,105 @@ impl DaemonClient {
         )
         .await?;
         Ok(trust_requests_of(&resp))
+    }
+
+    /// Issue #2330 and PRD #1886 part B — the in-deck approval requests and
+    /// the one-time stop question's state, read from ONE `Hello` exchange, so
+    /// a subscriber seeds both with a single round trip rather than one each.
+    pub async fn request_seeds(
+        &self,
+    ) -> Result<
+        (
+            Option<crate::daemon_protocol::TrustRequestList>,
+            Option<crate::agent_permissions::AgentPermissionState>,
+        ),
+        ClientError,
+    > {
+        let (mut rd, mut wr) = self.connect().await?;
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::Hello {
+                client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+                client_build_version: None,
+                follow_on: false,
+            },
+        )
+        .await?;
+        Ok((trust_requests_of(&resp), agent_permissions_of(&resp)))
+    }
+
+    /// PRD #1886 part B — the person answered the "Let agents stop the deck?"
+    /// question `request_id` names: `allow` lets agents stop the deck.
+    /// `answered_in` is `tui` or `desktop`. Answers the stored answer, which
+    /// is another client's when that one answered first (`already_answered`).
+    /// A question that is no longer open is an error only when nothing is
+    /// stored; otherwise the stored answer comes back.
+    ///
+    /// **Withholds unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_AGENT_PERMISSIONS`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn answer_agent_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        answered_in: &str,
+    ) -> Result<GatedQuery<crate::agent_permissions::AgentPermissionAnswer>, ClientError> {
+        if !self
+            .capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_AGENT_PERMISSIONS)
+        {
+            return Ok(GatedQuery::Unsupported);
+        }
+        let (mut rd, mut wr) = self.admitted_connect().await?;
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::AnswerAgentPermission {
+                request_id: request_id.to_string(),
+                key: crate::control_plane::PermissionKey::StopDeck,
+                allow,
+                answered_in: Some(answered_in.to_string()),
+            },
+        )
+        .await?;
+        match (resp.ok, resp.agent_permission_answer) {
+            (_, Some(answer)) => Ok(GatedQuery::Answered(answer)),
+            (true, None) => Err(ClientError::Malformed(
+                "answer-agent-permission reply carried no answer".into(),
+            )),
+            (false, None) => Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "answer-agent-permission failed".into()),
+            )),
+        }
+    }
+
+    /// PRD #1886 part B — hold a [`AgentPermissionWatch`] for as long as this
+    /// client can show the question. [`GatedQuery::Unsupported`] from a daemon
+    /// that does not advertise
+    /// [`crate::daemon_protocol::CAP_AGENT_PERMISSIONS`], with nothing sent
+    /// but the `Hello`.
+    pub async fn watch_agent_permissions(
+        &self,
+    ) -> Result<GatedQuery<AgentPermissionWatch>, ClientError> {
+        if !self
+            .fresh_capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_AGENT_PERMISSIONS)
+        {
+            return Ok(GatedQuery::Unsupported);
+        }
+        let (mut rd, mut wr) = self.admitted_connect().await?;
+        let resp = issue_command(&mut rd, &mut wr, &AttachRequest::WatchAgentPermissions).await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "watch-agent-permissions failed".into()),
+            ));
+        }
+        Ok(GatedQuery::Answered(AgentPermissionWatch { rd, _wr: wr }))
     }
 
     /// Issue #2330 — the user declined in-deck approval request `id`, shown with
@@ -6187,6 +6272,12 @@ impl EventSubscription {
                         // `trust_requests_of` does for `Hello`.
                         Ok(BroadcastMsg::TrustRequests(list)) => {
                             return Ok(Some(BroadcastMsg::TrustRequests(list.sanitized())));
+                        }
+                        // PRD #1886 part B (finding 7): the question's labels
+                        // come from an agent's pane; bounded again here, as
+                        // `agent_permissions_of` does for `Hello`.
+                        Ok(BroadcastMsg::AgentPermissions(state)) => {
+                            return Ok(Some(BroadcastMsg::AgentPermissions(state.sanitized())));
                         }
                         // Issue #1965: an exited role carries the pane's last
                         // output, which is untrusted text bound for a card;
@@ -11182,62 +11273,6 @@ start = true
                 "only the handshake may reach a daemon without the capability"
             );
         }
-    }
-
-    /// Issue #824: a daemon whose `Hello` does not name `project-role-commands`
-    /// — one advertising the trust verbs, and one advertising nothing — is
-    /// sent no write; the helper answers `Unsupported`. One that names it is
-    /// sent the frame.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn set_project_role_commands_is_withheld_unless_advertised() {
-        let edit = || {
-            vec![crate::project_config_write::RoleCommandEdit {
-                name: "coder".into(),
-                command: "claude".into(),
-                agent: None,
-            }]
-        };
-        for hello in [
-            hello_advertising(&[crate::daemon_protocol::CAP_PROJECT_TRUST]),
-            AttachResponse::hello(PROTOCOL_VERSION),
-        ] {
-            let (dir, path, server, ops) = restart_fake_daemon(hello).await;
-            let client = DaemonClient::new(path);
-            let result = client
-                .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
-                .await
-                .expect("a withheld request is an outcome, not an error");
-            server.await.unwrap();
-            drop(dir);
-            assert_eq!(result, GatedQuery::Unsupported);
-            assert_eq!(
-                *ops.lock().unwrap(),
-                vec!["hello".to_string()],
-                "only the handshake may reach a daemon without the capability"
-            );
-        }
-
-        let (dir, path, server, ops) = restart_fake_daemon(hello_advertising(&[
-            crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS,
-        ]))
-        .await;
-        let client = DaemonClient::new(path);
-        // The scripted daemon answers `ok` with no trust view: the daemon's
-        // way of saying the file was written but not read back (issue #824).
-        let result = client
-            .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
-            .await;
-        server.await.unwrap();
-        drop(dir);
-        assert!(
-            matches!(result, Ok(GatedQuery::Answered(None))),
-            "{result:?}"
-        );
-        assert_eq!(
-            *ops.lock().unwrap(),
-            vec!["hello".to_string(), "set-project-role-commands".to_string()],
-        );
     }
 
     /// PRD #1487: with the capability, the helper decides from its own fresh

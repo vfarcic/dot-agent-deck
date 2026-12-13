@@ -206,7 +206,6 @@ pub(crate) const TEXT_CLASSES: &[TextClass] = &[
             Pattern::File("CONTRIBUTING.md"),
             Pattern::File("MAINTAINERS.md"),
             Pattern::File("README.md"),
-            Pattern::Under("prds/"),
         ],
         root_tests: &[],
         root_lib_modules: &[],
@@ -794,7 +793,7 @@ mod tests {
         for path in [
             "docs/example.rs",
             ".claude/skills/x/Cargo.toml",
-            "prds/build.rs",
+            "changelog.d/build.rs",
         ] {
             assert!(
                 matches!(classify(path), Verdict::Full(_)),
@@ -853,13 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn a_prd_or_claude_md_change_runs_the_xtask_tests() {
+    fn a_claude_md_or_changelog_change_runs_the_xtask_tests() {
         assert_eq!(
-            commands(&paths(&[
-                "prds/1575-x.md",
-                "CLAUDE.md",
-                "changelog.d/1.misc.md"
-            ])),
+            commands(&paths(&["CLAUDE.md", "changelog.d/1.misc.md"])),
             vec![xtask()]
         );
     }
@@ -871,6 +866,8 @@ mod tests {
             "scripts/link-gate.sh",
             "tests/CATALOG.md",
             ".claude/settings.json",
+            // `prds/` was mapped text until issue #1821 removed the directory.
+            "prds/1575-x.md",
             "docs",
             "something-new.txt",
         ] {

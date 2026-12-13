@@ -34,10 +34,15 @@ const FAKE_SUDO: &str = "#!/usr/bin/env bash\nexec \"$@\"\n";
 
 const FAKE_APT_GET: &str = "#!/usr/bin/env bash\nexit 0\n";
 
-/// Logs the head of the mirror list, or with no list the first `URIs:` of the
-/// deb822 sources file, or `-` when there is neither, and exits with the next
-/// of `FAKE_OUTCOMES`.
+/// For a download attempt, logs the head of the mirror list, or with no list
+/// the first `URIs:` of the deb822 sources file, or `-` when there is neither,
+/// and exits with the next of `FAKE_OUTCOMES`. The index refresh after a mirror
+/// change runs under `timeout` too; it records `refresh` in `$FAKE_DIR/refresh`
+/// and succeeds without taking an outcome.
 const FAKE_TIMEOUT: &str = r#"#!/usr/bin/env bash
+case " $* " in
+  *" update "*) echo refresh >> "$FAKE_DIR/refresh"; exit 0 ;;
+esac
 n=$(( $(cat "$FAKE_DIR/count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FAKE_DIR/count"
 if [ -f "$APT_PREFETCH_MIRRORS" ]; then
@@ -146,6 +151,14 @@ fn apt_prefetch_001_a_stalled_first_mirror_that_is_not_azure_is_dropped() {
     assert!(r.out.status.success(), "{}", r.stdout());
     assert_eq!(r.used(), [EC2, ARCHIVE]);
     assert_eq!(r.mirrors_left(), [ARCHIVE, SECURITY]);
+    // The refresh after the mirror change runs under `timeout` (Qodo on #2723).
+    assert_eq!(
+        fs::read_to_string(r.dir.path().join("refresh"))
+            .unwrap_or_default()
+            .lines()
+            .count(),
+        1
+    );
     assert!(
         r.stdout().contains(&format!("dropped {EC2}")),
         "{}",

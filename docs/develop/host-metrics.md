@@ -1,6 +1,6 @@
 # Host metrics
 
-PRD #1258 (complete; the PRD is `prds/done/1258-resource-aware-decks.md`). The daemon reports the machine it runs on (disk per watched role, load per core, memory) through one capability-gated attach verb, and judges each reading with a health level. The TUI's **Host of this deck** overlay (`m`) and the desktop Dashboard's per-daemon **Host** button and popover both read it. The user-facing page is [`docs/session-management.md`](../session-management.md#check-the-machine-a-deck-runs-on); this page covers the mechanism.
+PRD #1258 (complete; the PRD is [`prds/done/1258-resource-aware-decks.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/1258-resource-aware-decks.md)). The daemon reports the machine it runs on (disk per watched role, load per core, memory) through one capability-gated attach verb, and judges each reading with a health level. The TUI's **Host of this deck** overlay (`m`) and the desktop Dashboard's per-daemon **Host** button and popover both read it. The user-facing page is [`docs/session-management.md`](../session-management.md#check-the-machine-a-deck-runs-on); this page covers the mechanism.
 
 ## The sampler
 

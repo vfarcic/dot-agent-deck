@@ -282,6 +282,14 @@ impl SpillLedger {
         }
     }
 
+    /// Whether the body saved for message `message` is held for a task
+    /// (issue #1784: an addendum's body is held for its task).
+    pub fn holds_task(&self, message: &str) -> bool {
+        self.owned
+            .iter()
+            .any(|spill| spill.task.is_some() && spill.message.as_deref() == Some(message))
+    }
+
     /// Release the task bodies held for `pane_id` that `retired` selects, by
     /// message id and the worker's agent: they settle at the next
     /// [`Self::reclaim`] once their messages are not live.

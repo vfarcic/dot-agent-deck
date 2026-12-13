@@ -786,6 +786,11 @@ pub enum ClaimState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartCtx {
     pub boundary: crate::composer_probe::planner::Boundary,
+    /// Issue #2385: since when the stream has stood at a lone ESC, while
+    /// `boundary` is [`crate::composer_probe::planner::Boundary::Escape`]: a
+    /// probe reads its boundary through
+    /// [`crate::composer_probe::planner::Boundary::for_probe`].
+    pub escape_since: Option<Instant>,
     pub retired: bool,
     pub now: Instant,
 }

@@ -40,7 +40,6 @@ What you can do by voice:
 | Dashboard | Open Settings or New agent; [add a deck on another machine](daemons.md#add-a-deck-on-another-machine) ("add a deck", or "add a deck using codex" to start that installed agent without the picker); switch daemon ("switch daemon to build", "select all daemons"); open an agent's pane or card ([Naming an agent](voice-commands.md#naming-an-agent)); show only the agents that need you ("only the ones that need me"); open a daemon's [Card actions](agent-cards-catalog.md#the-card-actions-editor) ("open card actions on build box"); open [Host figures](voice-commands.md#checking-a-daemons-machine) or [the counters](voice-commands.md#checking-the-counters); [scroll](voice-commands.md#scrolling-the-dashboard) and [filter](voice-commands.md#filtering-the-dashboard); open an agent's [pull request](voice-commands.md#pull-requests); [generate a config](voice-commands.md#generating-a-config); [send a saved task](voice-commands.md#interrupted-work); stop an agent or close an orchestration (you confirm by hand) |
 | New agent dialog | Choose the daemon; open a directory, go up, use the one shown; [filter directories](voice-commands.md#filtering-directories); choose a Mode chip or the agent to run; set the Name; [set the Command](voice-commands.md#setting-the-command); start; discard |
 | An agent's pane | Switch between its [Card tab](agent-cards.md#the-card-tab) and terminal ("show the card", "back to the terminal"); move to the next or previous agent, or the next that needs you; [type into its prompt](voice-typing.md#typing-into-an-agent) and [typing mode](voice-typing.md#typing-mode); [interrupt, clear or scratch that](voice-typing.md#interrupt-clear-and-scratch-that); [answer its question](voice-typing.md#answering-an-agents-question). With typing off: open Card actions, [scroll](voice-commands.md#scrolling-an-agents-pane), open [a pull request](voice-commands.md#pull-requests), [generate a config](voice-commands.md#generating-a-config), or say "stop" or "close this agent" to ask to close it (you confirm by hand) |
-| Daemons screen | [Retry or cancel a deck message](voice-commands.md#retrying-or-cancelling-a-deck-message); turn pages |
 | Pull request page | [Scroll, open in the browser, close](voice-commands.md#pull-requests) |
 | Review project commands | [Approve and start, or cancel](voice-commands.md#approving-project-commands) |
 | Star reminder, Antigravity notice | [Answer the star reminder](voice-commands.md#the-star-reminder) or [the Antigravity notice](voice-commands.md#the-antigravity-notice) |
@@ -55,7 +54,7 @@ Say what you want the way you would say it to a person. The app goes by meaning,
 
 **Before a command runs, the app checks that your words ask for it.** If not, nothing happens and the row says what it would have done, often with a phrasing that works: *Heard: “…” — nothing in that asks to stop an agent, so nothing was done; try “stop tester”.* The check can be wrong, so look at what happened; that is also why stopping an agent waits for you to confirm and typing into an agent shows a countdown. If the Commands service is slow or unreachable, the command is refused: *could not check that this asks to …, so nothing was done.*
 
-**Some actions must be asked for on their own:** sending the agent's prompt, discarding the New agent form, starting or stopping typing mode, interrupting, clearing the prompt, "scratch that", turning reading on or off, silencing the app, and, in the New agent dialog, closing it or going back to the Daemons screen. "send it, the meeting is at noon" is refused with *needs to be said on its own*. Typing is the other way round: start by asking to type, and the rest of the sentence is typed.
+**Some actions must be asked for on their own:** sending the agent's prompt, discarding the New agent form, starting or stopping typing mode, interrupting, clearing the prompt, "scratch that", turning reading on or off, silencing the app, and, in the New agent dialog, closing it. "send it, the meeting is at noon" is refused with *needs to be said on its own*. Typing is the other way round: start by asking to type, and the rest of the sentence is typed.
 
 ## Several commands in one sentence
 
@@ -65,7 +64,7 @@ You can ask for up to three things in one sentence, joined by "and", "then", "af
 - **If a part cannot run when its turn comes**, the chain stops there, and the row says which parts ran.
 - **A part that matches several things** pauses on a [numbered choice](voice-commands.md#when-a-command-matches-several-things); choosing goes on with the rest. Only one part per sentence may pause.
 - **Undo** reverses the whole sentence when every part only moved the view; otherwise no Undo is offered.
-- **Order.** Opening the dashboard, Daemons screen or an agent, switching daemons, and choosing the Mode, agent or Name can come before another part; after switching daemons, name agents in a separate command. Anything else (opening Settings or New agent, a directory, stopping an agent) must come last. Starting an agent, sending, discarding, typing and the other on-their-own actions cannot be combined: in "type run the tests and then commit", everything after "type" is typed.
+- **Order.** Opening the dashboard or an agent, switching daemons, and choosing the Mode, agent or Name can come before another part; after switching daemons, name agents in a separate command. Anything else (opening Settings or New agent, a directory, stopping an agent) must come last. Starting an agent, sending, discarding, typing and the other on-their-own actions cannot be combined: in "type run the tests and then commit", everything after "type" is typed.
 - **Words that weigh options** ("or", "not", "instead", "rather than", "except", "but", "without") make one command: "open settings, not the overview" is refused. Two values where only one can be chosen, such as "make it a dispatcher and a reviewer", become a numbered choice when both are on screen.
 
 ## Settings → Voice
@@ -75,7 +74,7 @@ You can ask for up to three things in one sentence, joined by "and", "then", "af
 | **Speech** | **On this machine — speech container, no key** (endpoint must be on this machine), or **OpenAI — needs an OpenAI API key**, which sends your audio to OpenAI. | On this machine |
 | **Commands** | **OpenAI-compatible API — needs that provider's API key**, or **Anthropic API — needs an Anthropic API key**. | OpenAI-compatible API |
 | **Endpoint**, **Model** | Each service's URL and model. Choosing a service fills them in (table below). An endpoint must be `https`, or `http` to this machine (`localhost`, `127.x.x.x`, `::1`). | See below |
-| **Language** | The language you speak. Commands are English, so another language is for dictating prompts, and commands may then be misheard. **Auto-detect** lets the Speech service guess each time. A model ending in `.en`, such as the default `Systran/faster-whisper-tiny.en`, understands only English; choose a multilingual one such as `Systran/faster-whisper-small`. | English |
+| **Language** | The language you speak. Commands are English, so another language is for dictating prompts, and commands may then be misheard. **Auto-detect** lets the Speech service guess each time. A model ending in `.en`, such as the default `Systran/faster-whisper-tiny.en`, understands only English; choose a multilingual one such as `Systran/faster-whisper-small`, or OpenAI's `gpt-transcribe`. | English |
 | **Max tokens** | The longest answer the Commands model may give, 64 to 32768. Raise it if a reasoning model's answers come back cut off. | 4096 |
 | **Send on-screen names** | **On** sends the names on screen so "open the tester" finds the agent, daemon or folder you name. **Off** keeps them on this computer, and commands that need one are refused. | On |
 | **Reading**, **Speech source**, **Read-aloud route**, **Read-aloud model**, **Read-aloud voice** | [Reading Agents Aloud](voice-reading.md#turn-reading-on) and [Where the voice comes from](voice-reading.md#where-the-voice-comes-from). | Off, Auto, Auto, empty, empty |
@@ -140,7 +139,7 @@ What went wrong is shown beside the Voice button. Area-specific problems are on 
 | "could not check that this asks to …" | Check the Commands settings and your connection, then say it again. |
 | Commands that name agents or directories never work | Set **Send on-screen names** to **On**, or say the number. |
 | Commands misheard since you changed **Language** | Set **Language** back to **English** while you give commands. |
-| Another language comes back as English or nonsense | Choose a multilingual Speech model, such as `Systran/faster-whisper-small`. |
+| Another language comes back as English or nonsense | Choose a multilingual Speech model, such as `Systran/faster-whisper-small` or OpenAI's `gpt-transcribe`. |
 | A paused command was answered in two halves | Say it again with a shorter pause. |
 | Nothing happened and nothing is shown | It was taken for noise: say it again louder or at a steadier pace. |
 | Answers are cut off with a reasoning model | Raise **Max tokens**. |
@@ -178,7 +177,7 @@ Moved to [Voice Commands](voice-commands.md#generating-a-config).
 
 ### Retrying or cancelling a deck message
 
-Moved to [Voice Commands](voice-commands.md#retrying-or-cancelling-a-deck-message).
+Moved to [Deck message delivery](../orchestration-delivery.md#retry-or-cancel-a-message).
 
 ### Approving project commands
 

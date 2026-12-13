@@ -32,7 +32,7 @@ describe("dismissing the list of spoken commands", () => {
    */
   it("offers the dismissal to a dispatch that runs before the list has rendered", async () => {
     const channel: VoicePanelChannel = { current: undefined };
-    render(<VoiceControlPanel runtime={runtime()} screen="deck" onDispatch={vi.fn()} channel={channel} />);
+    render(<VoiceControlPanel runtime={runtime()} screen="overview" onDispatch={vi.fn()} channel={channel} />);
     expect(channel.current?.showVoiceCommands).toBeTypeOf("function");
     expect(channel.current?.dismissVoiceOverlay).toBeUndefined();
 
