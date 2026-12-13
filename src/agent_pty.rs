@@ -9755,6 +9755,13 @@ pub struct AgentPtyRegistry {
         { crate::lock_rank::LEAF },
         crate::dispatched_units::DispatchedUnits,
     >,
+    /// PRD #1590: where an answer to a follow-up goes. See
+    /// [`crate::unit_follow_up`]. A leaf: never held with
+    /// `dispatched_units`.
+    reply_routes: crate::lock_rank::RankedMutex<
+        { crate::lock_rank::LEAF },
+        crate::unit_follow_up::ReplyRoutes,
+    >,
     /// PRD #2374: the agent cards' reports, delivery state and revisions.
     /// See [`crate::agent_cards`].
     agent_cards: crate::agent_cards::CardStore,
@@ -12419,6 +12426,9 @@ impl AgentPtyRegistry {
             attach_endpoint: Mutex::new(AttachEndpoint::NotConfigured),
             dispatched_units: crate::lock_rank::RankedMutex::new(
                 crate::dispatched_units::DispatchedUnits::default(),
+            ),
+            reply_routes: crate::lock_rank::RankedMutex::new(
+                crate::unit_follow_up::ReplyRoutes::default(),
             ),
             agent_cards: crate::agent_cards::CardStore::default(),
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
@@ -23266,6 +23276,20 @@ impl AgentPtyRegistry {
     /// Issue #2620: the presses queued to be typed into agents' input boxes.
     pub fn typed_deliveries(&self) -> &crate::typed_delivery::TypedDeliveryStore {
         &self.typed_deliveries
+    }
+
+    /// PRD #1590: the routes answers to follow-ups take. Held only for pure
+    /// reads and updates of [`crate::unit_follow_up::ReplyRoutes`]; never
+    /// across an await, with `dispatched_units`, or while taking the registry
+    /// lock.
+    pub fn reply_routes(
+        &self,
+    ) -> crate::lock_rank::RankedGuard<
+        '_,
+        { crate::lock_rank::LEAF },
+        crate::unit_follow_up::ReplyRoutes,
+    > {
+        self.reply_routes.lock_recovering()
     }
 
     pub fn dispatched_units(

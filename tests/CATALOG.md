@@ -9123,6 +9123,29 @@ without depending on the config struct API.
 - **Does not assert:** `close --unit-id` with a pre-restart id (its own message, `dispatched_units` unit tests).
 - **Platform coverage:** mac+linux.
 
+#### dispatch/follow-up
+
+##### dispatch/follow-up/001 — A dispatcher follows up with its single unit by dispatch name, the unit answers with `inbox reply`, and the answer reaches the dispatcher framed as a report (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_001_single_unit_follow_up_and_answer_round_trip`): a `TuiDeck` whose New Agent form opens the dispatcher and a sibling, then the real `dispatch`, `work-done`, `inbox send --unit`, `inbox reply` and `close` CLIs run with each pane's own minted identity.
+- **Agent:** none. Identity-recording Python stand-ins that emit a synthetic Claude Code `SessionStart` and exec `cat`.
+- **Asserts:** a sibling dispatcher's `inbox send --unit` is refused `not dispatched by this agent` and an unknown name is refused, each delivering nothing; the dispatcher's follow-up exits 0 naming the unit, and the unit's inbox holds the sentinel after a preface that names the dispatcher, says the text is never the user's approval, and gives `inbox reply <id> --text`; `close` then refuses the reported unit as `not-reported`; an answer from the sibling is refused; the unit's answer exits 0 and reaches the dispatcher's inbox under `the dispatch of` with `ANSWER_OPENING`, and not the sibling's; `close` then succeeds, and a later follow-up is refused `already ended`.
+- **Does not assert:** a daemon without `unit-follow-up` (`daemon_client` withholds the fields, unit-tested), the answer bound and route store (`unit_follow_up::tests`), or a real agent reading either message (`dispatch/follow-up/003`).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/002 — A follow-up to a dispatched team reaches its orchestrator, never its worker, and the orchestrator's answer reaches the dispatcher (PRD #1590).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_unit_follow_up.rs`, `follow_up_002_team_follow_up_reaches_the_orchestrator`).
+- **Agent:** none; the same identity-recording stand-ins as two roles of an approved project orchestration.
+- **Asserts:** `inbox send --unit` exits 0 and names `the orchestrator of` the team; the sentinel reaches the orchestrator's inbox and not the worker's; the worker's `inbox reply` is refused; the orchestrator's answer reaches the dispatcher's inbox.
+- **Does not assert:** an orchestrator that has left its pane (`NoLiveOrchestrator`, refused by the same check a single unit's gone agent meets).
+- **Platform coverage:** mac+linux.
+
+##### dispatch/follow-up/003 — A real interactive Haiku dispatcher follows up with its reported unit, the real unit answers with `inbox reply`, and the dispatcher relays the answer (PRD #1590).
+- **Layer:** L2 PTY-attached real-agent, lane 2, local only (`tests/e2e_dispatcher_mode.rs`, `follow_up_003_real_dispatcher_follows_up_and_relays_the_units_answer`). Shares the genuine dispatch and return setup with `dispatch/return/006` and `dispatch/close-verb/008` (`real_single_dispatch_round_trip`).
+- **Agent:** real interactive Claude Code on Haiku for dispatcher and unit, with imported credentials, pre-seeded project trust and allowed Bash/Read/Write tools; no print mode.
+- **Asserts:** after the unit's completion is acknowledged by the dispatcher, a directive makes the dispatcher run `inbox send --unit` itself, naming a committed fixture file but not the token it holds; the dispatcher's inbox then holds an acknowledged, UNTRUSTED message from the dispatch of the unit opening with `ANSWER_OPENING` and carrying that token, which only the unit could have read; the dispatcher's pane shows the follow-up command and relays the token.
+- **Does not assert:** the refusals (`dispatch/follow-up/001`), a team unit (`dispatch/follow-up/002`), or agents other than Claude Code; the follow-up and its answer travel through the inbox every agent integration serves.
+- **Platform coverage:** mac+linux; credentialed tests run on the developer's machine and nowhere in CI.
+
 #### dispatch/single
 
 ##### dispatch/single/001 — A `--single` unit runs the command its dispatcher was started with, as its dispatcher's agent, instead of the deck's `default_command` (issue #1602).
