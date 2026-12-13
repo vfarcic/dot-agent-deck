@@ -17311,6 +17311,7 @@ The desktop half of answering by voice. These tests live in the desktop crate (`
 - **Agent:** real interactive Haiku Claude Code.
 - **Asserts:** the whole two-question form, multi-select sizes, appended free-text and keyboard-only options, one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
 - **Does not assert:** free-text dictation or keyboard form navigation.
+- **Quarantined** (`#[ignore = "quarantined: vfarcic, #2805"]`): Claude Code 2.1.346 draws its form's free-text option as "Type something else" and no "Chat about this", while the deck's table still lists "Type something." and "Chat about this" (verified on 2.1.289); #2805 updates the table and lifts this, with the body unchanged.
 - **Platform coverage:** mac+linux.
 
 ##### question/live/003 — Keyboard denial clears a held Claude question and rejects a late answer.

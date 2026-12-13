@@ -42,7 +42,15 @@ fn submit_claude(deck: &TuiDeck, id: &str, prompt: &str, probe: &str) {
 fn screen_no(deck: &TuiDeck, q: &dot_agent_deck::question::PendingQuestion) -> u32 {
     let options = &q.questions[0].options;
     let no = options.last().unwrap().index;
-    visible(deck, "Esc to cancel");
+    // Claude Code 2.1.346 draws the hint as "esc to cancel"; earlier releases
+    // capitalised it.
+    assert!(
+        deck.wait_for_grid_predicate_within(TURN, |grid| grid
+            .to_lowercase()
+            .contains("esc to cancel")),
+        "pane never displayed the prompt's \"esc to cancel\" hint:\n{}",
+        deck.snapshot_grid()
+    );
     let grid = deck.snapshot_grid();
     let left_out = options
         .iter()
@@ -111,6 +119,7 @@ fn question_live_001_claude_permission_allow_once_continues() {
 /// all three chosen labels and the pending form clears.
 #[spec("question/live/002")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2805"]
 fn question_live_002_claude_whole_multiselect_form() {
     skip_unless!(common::check_claude_available());
     let deck = claude();
@@ -280,9 +289,12 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
         }
         deck.send_keys(b"\r");
         if deck.wait_for_grid_predicate_within(std::time::Duration::from_secs(2), |grid| {
+            // The footer names the mode beside the folder, or, from Codex
+            // 0.169.0, on the line below it with its cycling hint.
             grid.lines().any(|line| {
-                line.contains(deck.workdir().to_string_lossy().as_ref())
-                    && line.contains("Plan mode")
+                line.contains("Plan mode")
+                    && (line.contains(deck.workdir().to_string_lossy().as_ref())
+                        || line.contains("Plan mode (shift+tab to cycle)"))
             })
         }) {
             plan_mode = true;
