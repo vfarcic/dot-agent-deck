@@ -122,7 +122,10 @@ Then act on exactly one outcome, and report it with the evidence (commit SHAs, `
 - **Scope that grew or shrank**: features landed since the PRD was written that its milestones do not account for (new code its change has to cover, a CI job switched off so nothing has tested its area since), or that make a milestone unnecessary.
 - **Dependencies whose state changed**: an issue or PRD it waits on that has landed, closed or been superseded, or a premise in its Problem section that no longer holds.
 
-When the plan no longer fits, **update the PRD before writing code**: post a `### PRD decision — YYYY-MM-DD` comment saying what changed and what the work now is ([`issue-prd.md`](issue-prd.md)), and change the body's milestones to match, so the issue describes the work actually being done. When the change is a product decision rather than a correction (a milestone dropped, a scope traded), put it to the user first. When it fits, say so in one line of the report.
+**This step only reads.** When the plan no longer fits, write down what changed and what the work now is, and apply it in Step 3 once the claim holds ("Apply the Fit update"), so a run that turns out to collide with another worker's claim has changed nothing on their issue. When it fits, say so in one line of the report. Sort each change into one of two kinds:
+
+- **A correction** keeps the PRD's goal and scope and brings the plan up to date with the code: a file or function that moved, a milestone that already landed, a dependency now satisfied. It is applied without asking.
+- **A product decision** changes what the PRD delivers: a milestone dropped or added, a scope traded, a premise that no longer holds. Run interactively, put it to the user and wait. In a run with nobody to ask (`/prd-full`, a dispatched unit), take the option you can argue, say so in the decision comment, and name it at the top of the PR body, so the person who reviews the PR decides it before anything merges; stop for the user instead where proceeding either way would waste the run. This is an exception to `/prd-full`'s rule against pausing.
 
 ### Readiness
 
@@ -169,6 +172,10 @@ For documentation-first PRDs:
 - **A claim that does not read back** is reported to the user before going on; `issue-claim`'s "Backing out of a claim that did not hold" says what to remove.
 
 The claim needs no release once the issue closes (`/prd-close`, or the PR that closes it), because selection reads open issues only. A PRD worked by hand across several PRs keeps its claim between them; if you stop before the issue closes, release it with `issue-claim`'s "Release", or the queues will report it as `claimed, possibly stale` after three days.
+
+### Apply the Fit update
+
+Once the claim holds, yours or your dispatcher's, apply what Step 2's Fit check found, before writing code. Read the issue again first, since it may have changed while you checked. Post a `### PRD decision — YYYY-MM-DD` comment saying what changed and what the work now is ([`issue-prd.md`](issue-prd.md)), and change every section of the body that the change affects, as [`/prd-update-decisions`](../prd-update-decisions/SKILL.md) does: the milestones, and the Scope, Success Criteria and Dependencies wherever they still name the old plan, so no section requires what the decision removed. A correction that only changes where something lives is recorded in the comment and the sections that name it, and leaves the rest alone. Then go over Step 2's Readiness again against the updated body.
 
 ### Git Branch Management
 

@@ -552,7 +552,11 @@ lifecycle, and it covers what /prd-full does not.
   (.claude/skills/prd-start/SKILL.md, "Relevance") is your FIRST delegation:
   one worker verifies the PRD and each milestone against origin/main and
   reports the outcome with its evidence (commit SHAs, file:line, PR numbers),
-  so the code reading stays out of your context. Fully landed or obsolete:
+  so the code reading stays out of your context. The same worker runs Step 2's
+  Fit check ("Fit") and reports each correction and product decision it finds.
+  Apply them as prd-start's "Apply the Fit update" says, and read the PRD
+  again, BEFORE you build your test plan; a product decision follows that
+  Fit section's rule for a run with nobody to ask. Fully landed or obsolete:
   close it with that evidence and delegate no implementation. /prd-close asks
   for a yes/no before closing; under dispatch nobody is there to answer, so
   the worker's evidence IS that answer, and you do not wait for one. A PRD
