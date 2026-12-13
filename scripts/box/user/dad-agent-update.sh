@@ -36,8 +36,10 @@
 #     left aside is put back by the next run;
 #   - a failed upgrade warns and leaves the agent where it was.
 # One line per agent goes to stdout (the journal) and to $LOG, naming the
-# version moved from and to. It always exits 0 once it has run: a failure is a
-# warning, never a failed unit.
+# version moved from and to. A failed upgrade is a warning and the run exits 0;
+# a run stopped mid-way (TERM, INT, HUP) exits 143, which
+# dad-agent-update.service counts as success. The unit still fails when systemd
+# gives up on the run at its TimeoutStartSec, or when the script cannot start.
 set -u
 
 DRY_RUN="${DRY_RUN:-0}"

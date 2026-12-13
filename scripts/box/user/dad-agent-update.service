@@ -6,4 +6,7 @@ Type=oneshot
 # Each install has its own 20-minute deadline; this backstops the whole run.
 TimeoutStartSec=2h
 Nice=10
+# A run stopped mid-way (systemctl stop, a logout's HUP) puts back what it moved
+# aside and exits 143: an expected stop, not a failed unit.
+SuccessExitStatus=143
 ExecStart=%h/.local/bin/dad-agent-update

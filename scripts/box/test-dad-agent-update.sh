@@ -300,8 +300,11 @@ check stranded-working "sa-oc: 2.5.1 is current"
 # A run stopped while installing puts the working copy back.
 LATEST2__standin_cli=2.5.3 SLOW__standin_cli=3 "$U" > "$W/stopped.out" 2>&1 & RUN=$!
 for _ in $(seq 100); do [ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && break; sleep 0.05; done
-kill -TERM "$RUN"; wait "$RUN" 2>/dev/null
+kill -TERM "$RUN"; wait "$RUN" 2>/dev/null; RC=$?
 OUT=$(cat "$W/stopped.out")
+# A stop exits 143, and the unit counts exactly that as success.
+[ "$RC" = 143 ] && grep -qx 'SuccessExitStatus=143' "$HERE/user/dad-agent-update.service" \
+  && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [stopped]: exit $RC, or the unit does not count 143 as success"; }
 check stopped "WARNING stopped mid-upgrade; restored $W/sa-oc/node_modules"
 OUT=$("$U" --dry-run); check stopped "sa-oc: 2.5.1 is current"
 
