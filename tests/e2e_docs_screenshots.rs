@@ -4747,8 +4747,9 @@ fn substrate_team_checkout(deck: &TuiDeck, role: &str) -> PathBuf {
 
 /// Scenario: Start the team on a committed project, with the coder and the
 /// reviewer each in a checkout of it in Substrate, attach a second TUI to the
-/// deck, and in it press Ctrl+W on the team's tab and choose Close. Every
-/// role's work is saved first; then the reviewer's checkout breaks before its
+/// deck, and in it press Ctrl+W on the team's tab and choose Close. The work
+/// of each role in Substrate (the coder and the reviewer; the orchestrator
+/// runs locally) is saved first; then the reviewer's checkout breaks before its
 /// stop, so its stop is refused for its work, and the orchestrator's stop
 /// never answers (the fixture's stand-in between that TUI and the daemon).
 /// Capture the dialog asking about the reviewer's work with Stop anyway, and
