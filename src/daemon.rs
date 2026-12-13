@@ -7635,6 +7635,11 @@ async fn run_hook_loop_with_limits(
     // Issue #1664: the order connections are accepted in, so one session's
     // events apply in the order they were sent.
     let event_order = crate::hook_event_order::HookEventOrder::new(limits.event_order_wait);
+    // Issue #2795: the order restore-warning notices are broadcast in, taken
+    // while the event that decided one still holds its turn, so that turn can
+    // be handed back before the notice's file I/O and a same-pane notice
+    // still goes out in the order its event was applied.
+    let notice_order = Arc::new(tokio::sync::Mutex::new(()));
     // Whether the cap is currently holding, so the warning below fires on the
     // transition into saturation rather than once per waiting connection.
     let mut at_cap = false;
@@ -7662,6 +7667,7 @@ async fn run_hook_loop_with_limits(
                 // Issue #1664: taken here, in accept order, before the task
                 // that may run ahead of an earlier connection's is spawned.
                 let mut event_order_ticket = Some(event_order.admit());
+                let notice_order = Arc::clone(&notice_order);
                 let hold_limit = Arc::clone(&hold_limit);
                 let state = state.clone();
                 let event_tx = event_tx.clone();
@@ -10169,6 +10175,17 @@ async fn run_hook_loop_with_limits(
                                 line_read_at,
                             )
                             .await;
+                            // Issue #2795: the event is applied, so the events
+                            // and questions of its session or pane behind it
+                            // go ahead now rather than after the notice's file
+                            // I/O below. The notice keeps its place among
+                            // notices through `notice_order`, taken before the
+                            // turn goes.
+                            let notice_turn = match launch_notice {
+                                Some(_) => Some(Arc::clone(&notice_order).lock_owned().await),
+                                None => None,
+                            };
+                            drop(event_turn.take());
                             // After the event, so an attached client already
                             // holds the card the notice is for; under the
                             // state's write guard, so a
@@ -10197,6 +10214,7 @@ async fn run_hook_loop_with_limits(
                                 let _guard = state.write().await;
                                 let _ = event_tx.send(BroadcastMsg::RestoreWarning(notice));
                             }
+                            drop(notice_turn);
                             drop(hook_receipt);
                         } else {
                             // PRD #1666 part 3 (Q87): on a registered composer

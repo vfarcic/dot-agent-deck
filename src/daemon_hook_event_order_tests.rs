@@ -438,3 +438,147 @@ async fn ingest_011_an_unproven_line_does_not_hold_back_a_genuine_event_of_anoth
     );
     registry.shutdown_all();
 }
+
+/// A held Claude Code `question` for `pane`, its `PermissionRequest` of
+/// `session`, presenting `token`: what the hook sends for a permission prompt.
+fn held_question(session: &str, pane: &str, token: &str) -> String {
+    let mut event = crate::event::AgentEvent {
+        session_id: session.to_string(),
+        agent_type: crate::event::AgentType::ClaudeCode,
+        event_type: crate::event::EventType::PermissionRequest,
+        tool_name: Some("Bash".to_string()),
+        tool_detail: None,
+        cwd: None,
+        timestamp: chrono::Utc::now(),
+        user_prompt: None,
+        metadata: std::collections::HashMap::new(),
+        pane_id: Some(pane.to_string()),
+        agent_id: None,
+        agent_version: None,
+        schema_version: None,
+        live_target: None,
+        background: None,
+        background_revision: None,
+    };
+    let question = crate::question::claude_permission_request(
+        "q-ordered".to_string(),
+        "Bash",
+        None,
+        Some("touch x".into()),
+        None,
+        None,
+        1,
+        None,
+    )
+    .question;
+    event.set_question(&question);
+    let line = serde_json::to_string(&DaemonMessage::Question(Box::new(
+        crate::event::QuestionSignal {
+            pane_id: pane.to_string(),
+            token: Some(token.to_string()),
+            event,
+            hold: true,
+            ack: false,
+            confirm_hold: true,
+        },
+    )))
+    .expect("serialize a question");
+    format!("{line}\n")
+}
+
+/// Scenario: Drive the hook loop over a real socket for a pane the daemon spawned. Its Claude Code `UserPromptSubmit` is sent on a connection the daemon accepts first, and the held `PermissionRequest` question that follows it on a connection accepted after, but the question is written first and the prompt only once the daemon has had the chance to apply the question. The question must still be the pane's pending one after both are applied, and its producer must be told it is held: a prompt applied after it would have cleared it (issue #2795).
+#[spec("hooks/ingest/012")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ingest_012_a_held_question_waits_for_the_prompt_its_pane_sent_before_it() {
+    use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, SpawnOptions};
+    use tokio::io::AsyncBufReadExt;
+    const PANE: &str = "pane-question-order";
+    const SESSION: &str = "question-order";
+    let registry = Arc::new(AgentPtyRegistry::new());
+    let agent = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("/bin/sh"),
+            env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), PANE.to_string())],
+            agent_type: None,
+            ..SpawnOptions::default()
+        })
+        .expect("spawn the pane's agent");
+    let token = registry
+        .hook_token_of(&agent)
+        .expect("the pane's capability");
+    let deck = Loop::start_with(limits(), registry.clone()).await;
+    let claude_event = |event_type: &str, prompt: Option<&str>| {
+        let line = serde_json::json!({
+            "session_id": SESSION, "agent_type": "claude_code",
+            "event_type": event_type, "timestamp": "2026-12-13T12:00:00Z",
+            "metadata": {}, "pane_id": PANE, "token": token,
+            "user_prompt": prompt,
+        });
+        format!("{line}\n")
+    };
+    send(deck.connect().await, &claude_event("session_start", None)).await;
+    assert!(
+        deck.wait_applied(SESSION, 1, Duration::from_secs(10)).await,
+        "the session's start must be applied"
+    );
+
+    let prompt = deck.connect().await;
+    let mut question = deck.connect().await;
+    question
+        .write_all(held_question(SESSION, PANE, &token).as_bytes())
+        .await
+        .expect("write the held question");
+    // Room for the daemon to apply the question ahead of the prompt, as it
+    // did before the question was ordered.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    send(
+        prompt,
+        &claude_event("thinking", Some("the prompt before the question")),
+    )
+    .await;
+
+    let mut reply = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::io::BufReader::new(&mut question).read_line(&mut reply),
+    )
+    .await
+    .expect("the producer must hear back")
+    .expect("read the producer's reply");
+    let reply: crate::question::QuestionReply =
+        serde_json::from_str(reply.trim()).expect("a question reply");
+    assert!(
+        deck.wait_applied(SESSION, 3, Duration::from_secs(10)).await,
+        "the prompt and the question must both be applied, got {:?}",
+        deck.applied(SESSION).await
+    );
+    assert_eq!(
+        reply.outcome,
+        crate::question::ReplyOutcome::Held,
+        "the question must be held, not released by the prompt sent before it: {reply:?}"
+    );
+    assert_eq!(
+        deck.state
+            .read()
+            .await
+            .pending_question_id_on_pane(PANE)
+            .as_deref(),
+        Some("q-ordered"),
+        "the question must still be pending after the prompt sent before it"
+    );
+    // The question's turn covered its apply, not its hold: an event of the
+    // pane sent while it is still held is applied without waiting for an
+    // answer.
+    send(
+        deck.connect().await,
+        &claude_event("waiting_for_input", None),
+    )
+    .await;
+    assert!(
+        deck.wait_applied(SESSION, 4, Duration::from_secs(10)).await,
+        "an event sent while the question is held must not wait for its answer, got {:?}",
+        deck.applied(SESSION).await
+    );
+    drop(question);
+    registry.shutdown_all();
+}
