@@ -13,9 +13,13 @@
 //! Named for units rather than for closing, because the sibling PRD #1590
 //! (follow-up work for a unit) resolves and authorizes against the same record.
 //! Invariant recorded for it here: a follow-up that delivers new work into a
-//! unit must reset [`DispatchedUnit::completed_at_ms`] before the delivery,
-//! because a completion mark from an earlier task says nothing about a later
-//! one.
+//! unit must make it count as unreported before the delivery, because a
+//! completion mark from an earlier task says nothing about a later one. PRD
+//! #1590 keeps that as [`DispatchedUnit::pending_follow_ups`] rather than by
+//! clearing [`DispatchedUnit::completed_at_ms`]: each follow-up is held open
+//! and settled on its own, so concurrent follow-ups, a failed send and a
+//! report already on its way cannot clear or restore one another's state.
+//! [`DispatchedUnit::is_reported`] reads both.
 //!
 //! Like [`crate::dispatch_return`] it is pure data: no locks, no I/O and no
 //! registry access, so every rule is asserted directly rather than through
@@ -315,7 +319,20 @@ pub struct DispatchedUnit {
     /// When an attested terminal `work-done --done` from the authorized
     /// terminal generation arrived. `None` until then.
     pub completed_at_ms: Option<i64>,
+    /// PRD #1590: the follow-ups sent to the unit that it has not answered
+    /// yet, by message id. While any is pending the unit counts as not
+    /// reported, whatever [`Self::completed_at_ms`] says (the invariant in the
+    /// module note); each answer settles only its own follow-up.
+    pub pending_follow_ups: Vec<String>,
     pub state: UnitState,
+}
+
+impl DispatchedUnit {
+    /// Whether the unit has reported and has no follow-up left unanswered:
+    /// what a close without `--force` requires.
+    pub fn is_reported(&self) -> bool {
+        self.completed_at_ms.is_some() && self.pending_follow_ups.is_empty()
+    }
 }
 
 /// What [`DispatchedUnits`] keeps of an ended unit: enough to say "already
@@ -441,6 +458,7 @@ impl DispatchedUnits {
             kind: unit.kind,
             dispatched_at_ms: unit.dispatched_at_ms,
             completed_at_ms: None,
+            pending_follow_ups: Vec::new(),
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
@@ -468,6 +486,7 @@ impl DispatchedUnits {
             kind: unit.kind,
             dispatched_at_ms: unit.dispatched_at_ms,
             completed_at_ms: None,
+            pending_follow_ups: Vec::new(),
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
@@ -563,23 +582,31 @@ impl DispatchedUnits {
         }
     }
 
-    /// PRD #1590: a follow-up is about to hand unit `id` new work, so its
-    /// reported mark is cleared first (the invariant in the module note).
-    /// Answers the mark it had (`Some(None)` when it had not reported), or
-    /// `None` when the unit is not live.
-    pub fn reopen(&mut self, id: &str) -> Option<Option<i64>> {
-        let unit = self.get_mut(id)?;
-        Some(unit.completed_at_ms.take())
+    /// PRD #1590: a follow-up `message_id` is about to hand unit `id` new
+    /// work, so the unit counts as unreported until it is settled. Refused
+    /// unless the unit is live and running: a close that has begun
+    /// ([`Self::begin_closing`]) takes no new work, and one that has not
+    /// begun sees the follow-up pending when it re-checks the unit. Answers
+    /// whether it was admitted.
+    #[must_use]
+    pub fn admit_follow_up(&mut self, id: &str, message_id: &str) -> bool {
+        let Some(unit) = self.get_mut(id) else {
+            return false;
+        };
+        if unit.state != UnitState::Running {
+            return false;
+        }
+        if !unit.pending_follow_ups.iter().any(|m| m == message_id) {
+            unit.pending_follow_ups.push(message_id.to_string());
+        }
+        true
     }
 
-    /// PRD #1590: put back the mark [`Self::reopen`] cleared, when the
-    /// follow-up it was cleared for was not delivered after all. Keeps a mark
-    /// set meanwhile.
-    pub fn restore_mark(&mut self, id: &str, at_ms: i64) {
-        if let Some(unit) = self.get_mut(id)
-            && unit.completed_at_ms.is_none()
-        {
-            unit.completed_at_ms = Some(at_ms);
+    /// PRD #1590: follow-up `message_id` to unit `id` was answered, or was
+    /// never delivered, or can no longer be answered. Settles that one only.
+    pub fn settle_follow_up(&mut self, id: &str, message_id: &str) {
+        if let Some(unit) = self.get_mut(id) {
+            unit.pending_follow_ups.retain(|m| m != message_id);
         }
     }
 
@@ -972,27 +999,51 @@ pub fn default_refusals(facts: &TargetFacts) -> Vec<(RefusalReason, String)> {
 mod tests {
     use super::*;
 
-    /// PRD #1590: a follow-up clears a reported unit's mark, and a follow-up
-    /// that was not delivered puts it back.
+    /// PRD #1590: a follow-up holds a reported unit open until that
+    /// follow-up's own answer, whatever else happens meanwhile.
     #[test]
-    fn a_follow_up_reopens_a_reported_unit_and_an_undelivered_one_restores_it() {
+    fn a_pending_follow_up_keeps_a_unit_unreported_until_its_own_answer_settles_it() {
         let mut units = DispatchedUnits::with_epoch("e");
         let id = units.register(single("probe", "disp", "unit-pane", "unit-agent"));
-        assert_eq!(units.reopen(&id), Some(None), "not yet reported");
         units.mark_completed_unit(&id, 7);
-        assert_eq!(units.reopen(&id), Some(Some(7)));
-        assert_eq!(units.get(&id).unwrap().completed_at_ms, None);
-        units.restore_mark(&id, 7);
-        assert_eq!(units.get(&id).unwrap().completed_at_ms, Some(7));
-        units.reopen(&id);
-        units.mark_completed_unit(&id, 9);
-        units.restore_mark(&id, 7);
-        assert_eq!(
-            units.get(&id).unwrap().completed_at_ms,
-            Some(9),
-            "a mark set meanwhile is kept"
+        assert!(units.get(&id).unwrap().is_reported());
+        assert!(units.admit_follow_up(&id, "m-a"));
+        assert!(units.admit_follow_up(&id, "m-b"));
+        assert!(
+            !units.get(&id).unwrap().is_reported(),
+            "new work is pending"
         );
-        assert_eq!(units.reopen("u-e-404"), None, "not live");
+        // A report already on its way when the follow-up went in sets the mark
+        // it would have set anyway, and settles no follow-up.
+        units.mark_completed_unit(&id, 8);
+        assert!(!units.get(&id).unwrap().is_reported());
+        // Answering A (even again, as a correction) settles A alone.
+        units.settle_follow_up(&id, "m-a");
+        units.settle_follow_up(&id, "m-a");
+        assert!(!units.get(&id).unwrap().is_reported(), "B is still pending");
+        // A send whose post was refused settles only its own entry.
+        assert!(units.admit_follow_up(&id, "m-refused"));
+        units.settle_follow_up(&id, "m-refused");
+        assert_eq!(units.get(&id).unwrap().pending_follow_ups, ["m-b"]);
+        units.settle_follow_up(&id, "m-b");
+        assert!(units.get(&id).unwrap().is_reported());
+        assert_eq!(units.get(&id).unwrap().completed_at_ms, Some(7));
+    }
+
+    /// PRD #1590 (Qodo on PR #2786): a follow-up is admitted against the live
+    /// state, so once a close has begun it is refused, and one admitted first
+    /// is what the close's re-check reads.
+    #[test]
+    fn a_closing_or_ended_unit_admits_no_follow_up() {
+        let mut units = DispatchedUnits::with_epoch("e");
+        let id = units.register(single("probe", "disp", "unit-pane", "unit-agent"));
+        units.mark_completed_unit(&id, 7);
+        let prior = units.begin_closing(&id).unwrap();
+        assert!(!units.admit_follow_up(&id, "m-1"));
+        units.abort_closing(&id, prior);
+        assert!(units.admit_follow_up(&id, "m-1"));
+        assert!(!units.get(&id).unwrap().is_reported());
+        assert!(!units.admit_follow_up("u-e-404", "m-2"), "not live");
     }
 
     fn single(name: &str, dispatcher: &str, pane: &str, agent: &str) -> NewUnit {

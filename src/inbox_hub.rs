@@ -7170,6 +7170,20 @@ pub fn post_to_live(
     post_live(registry, to, content, None)
 }
 
+/// PRD #1590: [`post_to_live`] that also requires `also()` under the inbox's
+/// lock, right before the message goes in: for a message posted on behalf of
+/// an agent, whose generation must still hold its pane too. A refusal removes
+/// a body saved for it.
+pub(crate) fn post_to_live_while(
+    registry: &crate::agent_pty::AgentPtyRegistry,
+    to: Recipient,
+    content: Content,
+    also: &dyn Fn() -> bool,
+) -> Result<MessageId, String> {
+    post_live_keeping_where(registry, to, content, None, None, Some(also))
+        .map_err(|(error, _)| error)
+}
+
 /// PR #1735 second review: [`post_to_live`] for the deck's answer to a
 /// request the agent made itself, into the room `reservation` held for it
 /// ([`InboxHub::post_reserved_reply`]): neither the agent's own backlog nor
@@ -7230,6 +7244,18 @@ fn post_live_keeping(
     reservation: Option<ReplyReservation>,
     accepted: Option<crate::report_recovery::AcceptedReport>,
 ) -> Result<MessageId, (String, Option<ReplyReservation>)> {
+    post_live_keeping_where(registry, to, content, reservation, accepted, None)
+}
+
+/// [`post_live_keeping`] that also requires `also()` at the final check.
+fn post_live_keeping_where(
+    registry: &crate::agent_pty::AgentPtyRegistry,
+    to: Recipient,
+    content: Content,
+    reservation: Option<ReplyReservation>,
+    accepted: Option<crate::report_recovery::AcceptedReport>,
+    also: Option<&dyn Fn() -> bool>,
+) -> Result<MessageId, (String, Option<ReplyReservation>)> {
     if let Some(agent) = to.agent_id.as_deref()
         && registry.pane_current_agent_id(&to.pane_id).as_deref() != Some(agent)
     {
@@ -7263,7 +7289,10 @@ fn post_live_keeping(
     // PR #1735 fifth review (N4): sampled above, separated from the insertion
     // by the body's saving, and so asked again under the inbox's lock. A
     // refusal removes the saved body and gives a reservation's room back.
-    let live = || registry.pane_current_agent_id(&to.pane_id).as_deref() == to.agent_id.as_deref();
+    let live = || {
+        also.is_none_or(|also| also())
+            && registry.pane_current_agent_id(&to.pane_id).as_deref() == to.agent_id.as_deref()
+    };
     let id = match reservation {
         Some(reservation) => hub.post_reserved_reply_where_recorded(
             reservation,

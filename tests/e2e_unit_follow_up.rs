@@ -354,7 +354,9 @@ fn sent_id(output: &Output) -> String {
 /// which reports completion. A sibling dispatcher's `inbox send --unit` is
 /// refused, the dispatcher's own follow-up reaches the unit with a reply
 /// command, `close` then treats the unit as unreported until the unit answers
-/// with `inbox reply`, and the answer reaches the dispatcher framed as a report.
+/// with `inbox reply` every follow-up it was sent (answering only the first of
+/// two, even twice, does not do), and the answer reaches the dispatcher framed
+/// as a report.
 #[spec("dispatch/follow-up/001")]
 #[test]
 fn follow_up_001_single_unit_follow_up_and_answer_round_trip() {
@@ -427,8 +429,28 @@ fn follow_up_001_single_unit_follow_up_and_answer_round_trip() {
         "the answer reached only the dispatcher"
     );
 
-    // Answering restored the reported mark, so the unit closes normally, and
-    // a follow-up to the closed unit is refused with the reason.
+    // Greptile on PR #2786: answering one follow-up settles that one only. A
+    // second follow-up keeps the unit unreported however often the first is
+    // answered again.
+    let second = "follow-up-1590-second-41bd";
+    let output = test.send(&dispatcher, "fu-single", second);
+    assert_exit("a second follow-up", &output, 0);
+    let second_id = sent_id(&output);
+    test.wait_inbox_contains(&unit, second);
+    let output = test.reply(&unit, &id, "a correction to the first answer");
+    assert_exit("a second answer to the first follow-up", &output, 0);
+    let output = test.close(&dispatcher, &["fu-single", "--json"]);
+    assert_exit("close with the second follow-up unanswered", &output, 1);
+    assert!(
+        output_text(&output).contains("not-reported"),
+        "{}",
+        output_text(&output)
+    );
+    let output = test.reply(&unit, &second_id, "the second answer");
+    assert_exit("the answer to the second follow-up", &output, 0);
+
+    // Every follow-up is answered, so the unit closes normally, and a
+    // follow-up to the closed unit is refused with the reason.
     let output = test.close(&dispatcher, &["fu-single"]);
     assert_exit("close after the answer", &output, 0);
     let output = test.send(&dispatcher, "fu-single", "too late");

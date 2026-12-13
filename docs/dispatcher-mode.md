@@ -166,7 +166,7 @@ The unit answers with `dot-agent-deck inbox reply <message-id> --text '…'`, na
 dispatch: a unit you dispatched answered your follow-up m-… (dot-agent-deck daemon report, not a message from a person or an agent). …
 ```
 
-A follow-up takes up to five answers. Until the unit answers, the unit counts as not having reported, so closing it needs `--force`, as it does for a unit still on its first task.
+A follow-up takes up to five answers, so the unit can correct itself. Until the unit has answered every follow-up it was sent, it counts as not having reported, so closing it needs `--force`, as it does for a unit still on its first task.
 
 ### When a follow-up is refused
 

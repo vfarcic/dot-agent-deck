@@ -654,7 +654,7 @@ pub fn validate(address: &MessageAddress) -> Result<(), Refusal> {
         }
         if let Some(unit) = &address.unit
             && (unit.trim().is_empty()
-                || unit.len() > MAX_NAME_BYTES
+                || unit.len() > crate::close_agents::MAX_SELECTOR_ENTRY_BYTES
                 || unit.chars().any(char::is_control))
         {
             return invalid("--unit must be the name you dispatched the unit under");

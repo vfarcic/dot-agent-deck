@@ -965,7 +965,7 @@ async fn facts(
         });
     (
         TargetFacts {
-            unit_reported: unit.map(|u| u.completed_at_ms.is_some()),
+            unit_reported: unit.map(DispatchedUnit::is_reported),
             statuses: statuses.iter().flatten().cloned().collect(),
             background,
             still_settling,
@@ -1019,8 +1019,10 @@ fn base_target(
             out.unit_id = Some(unit.id.clone());
             out.name = Some(unit.name.clone());
             out.kind = unit.kind.label().to_string();
-            out.reported = Some(unit.completed_at_ms.is_some());
-            out.completed_at_ms = unit.completed_at_ms;
+            out.reported = Some(unit.is_reported());
+            // PRD #1590: a unit with a follow-up still pending is not reported,
+            // and shows no completion time for the work it has not finished.
+            out.completed_at_ms = unit.completed_at_ms.filter(|_| unit.is_reported());
             out.dispatched_at_ms = Some(unit.dispatched_at_ms);
             out.worktree = Some(unit.worktree.to_string_lossy().into_owned());
             out.branch = Some(unit.branch.clone());
