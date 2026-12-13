@@ -3628,7 +3628,13 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
 
     let mark = launch.activity_mark().unwrap();
     assert!(launch.try_sleep_since(mark), "nothing since");
-    wait_link(&launch, LinkState::Asleep);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while launch.link_state() != LinkState::Asleep {
+        assert!(Instant::now() < deadline, "the quiet host never slept");
+        // Queued output can cancel an accepted request before suspension.
+        launch.try_sleep();
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(sleeper.count("suspend-end"), 1);
     drop((child, writer, reader));
 }
