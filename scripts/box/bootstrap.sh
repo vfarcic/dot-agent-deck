@@ -457,6 +457,32 @@ eval "$(awk -v po="$PATH_OPEN" -v pc="$PATH_CLOSE" '$0 == po { on = 1 } on { pri
 
 # -------- 5. agents and the deck --------------------------------------------
 
+# Retire the dad-agent-update timer an earlier version of this script
+# installed (issue #2806: the updater now runs after a release instead). This
+# runs before any agent install below, because a run the timer already started
+# may have OpenCode's node_modules moved aside: `systemctl --user stop` on the
+# service waits for that run to exit, and its TERM handler puts the copy back.
+# The unit files are removed only once the user manager confirms the timer is
+# disabled and the service stopped, so a failure leaves them for the next run
+# of this script to retry, and says so.
+if [ -e "$CLEANUP_UNIT_DIR/dad-agent-update.timer" ] || [ -e "$CLEANUP_UNIT_DIR/dad-agent-update.service" ]; then
+  systemctl --user stop dad-agent-update.timer dad-agent-update.service >/dev/null 2>&1 || true
+  systemctl --user disable dad-agent-update.timer >/dev/null 2>&1 || true
+  if systemctl --user show-environment >/dev/null 2>&1 &&
+     ! systemctl --user is-active --quiet dad-agent-update.timer &&
+     ! systemctl --user is-active --quiet dad-agent-update.service &&
+     ! systemctl --user is-enabled --quiet dad-agent-update.timer; then
+    rm -f "$CLEANUP_UNIT_DIR/dad-agent-update.timer" "$CLEANUP_UNIT_DIR/dad-agent-update.service"
+    if systemctl --user daemon-reload; then
+      echo "dad-agent-update: retired the old timer; run dad-agent-update after a release instead"
+    else
+      echo "  warning: removed the old dad-agent-update units, but systemctl --user daemon-reload failed; run it by hand"
+    fi
+  else
+    echo "  warning: could not stop and disable the old dad-agent-update timer in the systemd --user manager; its unit files are kept so the next run retries. By hand: systemctl --user disable --now dad-agent-update.timer; systemctl --user stop dad-agent-update.service"
+  fi
+fi
+
 step "agents"
 [ -x "$HOME/.local/bin/claude" ]    || curl -fsSL https://claude.ai/install.sh | bash
 # OpenCode 2.x on PATH (PRD #2050): this repo's agents run OpenCode 2.
@@ -568,16 +594,10 @@ fi
 # is installed in, skipping an agent while any process of it runs. Claude Code
 # updates itself. It is run by hand after a release (the tag-release skill's
 # last step), not on a schedule: the box almost always has agents running, so a
-# timer would rarely find one idle. An earlier version installed a timer for it;
-# a box that still has one gets it removed here.
-# docs/develop/box-agent-updates.md says what it does and leaves alone.
+# timer would rarely find one idle. The timer an earlier
+# version installed is retired at the start of this layer, before any agent is
+# installed. docs/develop/box-agent-updates.md says what it does and leaves alone.
 install -m 0755 "$HERE/user/dad-agent-update.sh" "$HOME/.local/bin/dad-agent-update"
-if [ -e "$CLEANUP_UNIT_DIR/dad-agent-update.timer" ] || [ -e "$CLEANUP_UNIT_DIR/dad-agent-update.service" ]; then
-  systemctl --user disable --now dad-agent-update.timer >/dev/null 2>&1 || true
-  rm -f "$CLEANUP_UNIT_DIR/dad-agent-update.timer" "$CLEANUP_UNIT_DIR/dad-agent-update.service"
-  systemctl --user daemon-reload || true
-  echo "dad-agent-update: removed the old timer; run dad-agent-update after a release instead"
-fi
 # Devin's installer ends by running `devin setup`, an interactive login, which
 # fails without a terminal. The install itself is complete by then, so feed it
 # no input and judge by whether the binary landed.
