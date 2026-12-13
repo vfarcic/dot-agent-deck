@@ -1339,9 +1339,9 @@ mod tests {
         assert_eq!(api.count("DELETE", &format!("{BASE}/{name}")), 1);
     }
 
-    /// Cancelled while it waits for the signer, the attempt leaves the
-    /// request's name in the outstanding record for the caller to report,
-    /// and its guard deletes the request in the background, which clears it.
+    /// Scenario: Cancel an identity request once the fake API receives its
+    /// signer read. Its name stays available until its guard deletes the
+    /// request in the background, which clears the outstanding record.
     #[tokio::test]
     async fn a_cancelled_attempt_names_its_outstanding_request() {
         let api = FakeApi::start(move |method, path, _, body| match (method, path) {
@@ -1353,18 +1353,23 @@ mod tests {
         })
         .await;
         let outstanding = OutstandingRequest::default();
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(500),
-            request_router_identity_tracked(&api.kube, Duration::from_secs(30), &outstanding),
-        )
-        .await;
-        assert!(
-            cancelled.is_err(),
-            "the attempt finished before it was cancelled"
-        );
-        let name = posted_name(&api);
+        let (name, item) = {
+            let attempt =
+                request_router_identity_tracked(&api.kube, Duration::from_secs(30), &outstanding);
+            tokio::pin!(attempt);
+            tokio::select! {
+                result = &mut attempt => panic!("the attempt finished before it was cancelled: {result:?}"),
+                request = async {
+                    assert!(api.wait_for("POST", BASE, 1).await, "no identity create");
+                    let name = posted_name(&api);
+                    let item = format!("{BASE}/{name}");
+                    assert!(api.wait_for("GET", &item, 1).await, "no pending signer read");
+                    (name, item)
+                } => request,
+            }
+            // Dropping the pinned attempt cancels the pending signer read.
+        };
         assert_eq!(outstanding.name().as_deref(), Some(name.as_str()));
-        let item = format!("{BASE}/{name}");
         assert!(
             api.wait_for("DELETE", &item, 1).await,
             "no background delete"
