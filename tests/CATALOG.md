@@ -20009,7 +20009,7 @@ The order of the daemons' sections on the desktop Dashboard. Desktop-only: the T
 ##### desktop/deck-order/003 — Dragging a deck's handle onto another deck moves it there.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/DeckOrder.test.tsx`).
 - **Agent:** none; synthetic fleet, drag events fired by hand with a fake `dataTransfer` and a stubbed section box.
-- **Asserts:** a drop on the upper half of a section lands the dragged deck before it and on the lower half after it; the section under the pointer is marked with the drop side while dragging; a drag of something that is not a deck (no deck drag type) moves nothing.
+- **Asserts:** a drop on the upper half of a section lands the dragged deck before it and on the lower half after it; the section under the pointer is marked with the drop side while dragging, the mark stays while the pointer moves within that section and goes when it leaves it; a drag of something that is not a deck (no deck drag type) moves nothing.
 - **Does not assert:** a real engine's drag gesture (`desktop/deck-order/008`).
 - **Platform coverage:** jsdom on Node.
 

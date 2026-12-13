@@ -2261,6 +2261,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       dragged: draggingDeck === deckId,
       dropMark: dropping && deckDrop?.deckId === deckId ? deckDrop.half : undefined,
       onDragOverHalf: dropping ? (half) => setDeckDrop((current) => (current?.deckId === deckId && current.half === half ? current : { deckId, half })) : undefined,
+      onDragLeave: dropping ? () => setDeckDrop((current) => (current?.deckId === deckId ? undefined : current)) : undefined,
       onDrop: dropping ? (half) => {
         const others = movableDeckIds.filter((id) => id !== draggingDeck);
         const to = others.indexOf(deckId) + (half === "after" ? 1 : 0);
@@ -3044,6 +3045,8 @@ interface DeckMoveControls {
   dropMark?: "before" | "after";
   /** Present while ANOTHER daemon is being dragged: this section takes the drop. */
   onDragOverHalf?: (half: "before" | "after") => void;
+  /** The pointer left this section: its drop mark goes, so no line is left where a drop would do nothing. */
+  onDragLeave?: () => void;
   onDrop?: (half: "before" | "after") => void;
 }
 
@@ -3176,6 +3179,13 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
         move.onDragOverHalf?.(dropHalf(event.currentTarget, event.clientY));
+      } : undefined}
+      onDragLeave={move?.onDragLeave ? (event) => {
+        // A move between this section's own children fires a leave too; only
+        // a pointer that went somewhere outside it clears the mark.
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        move.onDragLeave?.();
       } : undefined}
       onDrop={move?.onDrop ? (event) => {
         if (!event.dataTransfer.types.includes(DECK_DRAG_TYPE)) return;

@@ -38,14 +38,26 @@ describe("the saved deck order (issue #2801)", () => {
     expect(moveDeckInOrder(["a"], ["a", "b"], "b", "up")).toEqual(["b", "a"]);
   });
 
-  /// Scenario: read back a saved order written by hand or by another build: duplicates, non-strings and empty ids are dropped, garbage reads as no order, and a list longer than the cap keeps its newest ids.
-  it("reads back only what is usable, and caps the length", () => {
+  /// Scenario: read back a saved order written by hand or by another build: duplicates, non-strings and empty ids are dropped, garbage reads as no order, and a list longer than the cap is read whole, since cutting it on read could drop a deck on screen.
+  it("reads back only what is usable, and does not cut a long list", () => {
     expect(readStoredDeckOrder(JSON.stringify({ decks: ["a", 3, "", "a", "b"] }))).toEqual(["a", "b"]);
     expect(readStoredDeckOrder("not json")).toEqual([]);
     expect(readStoredDeckOrder(JSON.stringify(["a"]))).toEqual([]);
     expect(readStoredDeckOrder(null)).toEqual([]);
     const long = Array.from({ length: DECK_ORDER_MAX + 5 }, (_, at) => `d${at}`);
-    expect(readStoredDeckOrder(JSON.stringify({ decks: long }))).toEqual(long.slice(5));
+    expect(readStoredDeckOrder(JSON.stringify({ decks: long }))).toEqual(long);
+  });
+
+  /// Scenario: a full saved order meets a new deck. It lets go of the oldest decks not shown, never one on screen; and with more decks shown than the cap, recording them twice adds nothing the second time, so the dashboard settles instead of rotating its sections on every render.
+  it("past the cap, lets go of decks not shown and settles with more decks shown than the cap", () => {
+    const old = Array.from({ length: DECK_ORDER_MAX }, (_, at) => `old${at}`);
+    expect(withNewDecks(old, ["old0", "new"])).toEqual(["old0", ...old.slice(2), "new"]);
+
+    const shown = Array.from({ length: DECK_ORDER_MAX + 1 }, (_, at) => `d${at}`);
+    const recorded = withNewDecks(["gone"], shown);
+    expect(recorded).toEqual(shown);
+    expect(withNewDecks(recorded, shown)).toBe(recorded);
+    expect(arrangeDecks(shown, (id) => id, recorded)).toEqual(shown);
   });
 
   /// Scenario: save an order and read it back. It is kept in local storage under its own key, so it outlives the window.

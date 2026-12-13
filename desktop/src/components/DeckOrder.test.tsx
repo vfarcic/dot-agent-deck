@@ -216,6 +216,13 @@ function dragAt(kind: "dragOver" | "drop", element: HTMLElement, dataTransfer: u
   fireEvent(element, event);
 }
 
+/** The pointer leaving `element` for `next`: jsdom's drag events carry no `relatedTarget`, so it is set by hand. */
+function leaveFor(element: HTMLElement, next: Element | null) {
+  const event = createEvent.dragLeave(element);
+  Object.defineProperty(event, "relatedTarget", { value: next });
+  fireEvent(element, event);
+}
+
 /** Pretend `element` is laid out 100px tall from y=100, so its halves are 100–150 and 150–200. */
 function laidOut(element: HTMLElement) {
   vi.spyOn(element, "getBoundingClientRect").mockReturnValue({ top: 100, bottom: 200, height: 100, left: 0, right: 800, width: 800, x: 0, y: 100, toJSON: () => ({}) } as DOMRect);
@@ -247,6 +254,26 @@ describe("moving a deck on the dashboard (issue #2801)", () => {
     dragAt("dragOver", section(ALPHA), back, 180);
     expect(section(ALPHA)).toHaveAttribute("data-drop", "after");
     dragAt("drop", section(ALPHA), back, 180);
+    expect(shownOrder()).toEqual(ALL);
+  });
+
+  /** Scenario: Three decks are on the dashboard. The user drags the last deck over the top of the middle one, so a line marks where it would land, then moves within that section and out of it again; the line stays while the pointer is inside the section and goes once it leaves, so no line is left where letting go would do nothing. */
+  it("desktop/deck-order/003: the drop line goes when the pointer leaves the section", () => {
+    showFleet([deck(LOCAL), deck(ALPHA), deck(BETA)]);
+    const data = dragData();
+    fireEvent.dragStart(within(section(BETA)).getByTestId("daemon-drag-handle"), { dataTransfer: data });
+    const target = section(ALPHA);
+    laidOut(target);
+    dragAt("dragOver", target, data, 120);
+    expect(target).toHaveAttribute("data-drop", "before");
+    leaveFor(target, within(target).getByTestId("daemon-drag-handle"));
+    expect(target).toHaveAttribute("data-drop", "before");
+    leaveFor(target, section(BETA));
+    expect(target).not.toHaveAttribute("data-drop");
+    dragAt("dragOver", target, data, 180);
+    expect(target).toHaveAttribute("data-drop", "after");
+    leaveFor(target, null);
+    expect(target).not.toHaveAttribute("data-drop");
     expect(shownOrder()).toEqual(ALL);
   });
 

@@ -32,7 +32,11 @@ import { modeScopedKey } from "./bridge";
  * save can be missing from one arrival, and dropping either would send it to
  * the bottom when it came back. The cost is that a deck removed in Settings and
  * added again later returns to where it was. The list is capped at
- * {@link DECK_ORDER_MAX} ids, and the oldest are what a full list lets go of.
+ * {@link DECK_ORDER_MAX} ids: when a new deck would take it past that, it lets
+ * go of the oldest ids of decks NOT shown. A deck on screen is never let go
+ * of, because the next render would record it again, last, and the sections
+ * would rotate on every render; so with more decks shown than the cap, the
+ * list holds every shown deck and nothing else.
  *
  * Kept in `localStorage`, so it survives a restart of the app, and per runtime
  * mode, so the browser preview's fixture decks never mix with real ones.
@@ -45,20 +49,23 @@ export const DECK_ORDER_MAX = 200;
 /** Where a deck is moved: one place up or down, or to a position in the order shown. */
 export type DeckMove = "up" | "down" | { to: number };
 
-/** A saved order read back: the strings, each once, at most {@link DECK_ORDER_MAX} of them; anything unreadable is no order. */
+/** A saved order read back: the strings, each once; anything unreadable is no order. Not capped here: a cap on read could drop a deck on screen, which the next render records again (see {@link withNewDecks}). */
 export function readStoredDeckOrder(raw: string | null): string[] {
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
     const ids = parsed && typeof parsed === "object" && Array.isArray((parsed as { decks?: unknown }).decks) ? (parsed as { decks: unknown[] }).decks : [];
-    return capped([...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0))]);
+    return [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0))];
   } catch {
     return [];
   }
 }
 
-function capped(order: readonly string[]): string[] {
-  return order.length > DECK_ORDER_MAX ? order.slice(order.length - DECK_ORDER_MAX) : [...order];
+/** `order` cut to {@link DECK_ORDER_MAX} ids by letting go of the oldest ids not in `shown`; every shown id stays, even past the cap. */
+function capped(order: readonly string[], shown: ReadonlySet<string>): string[] {
+  let spare = order.length - DECK_ORDER_MAX;
+  if (spare <= 0) return [...order];
+  return order.filter((id) => shown.has(id) || spare-- <= 0);
 }
 
 /**
@@ -80,11 +87,16 @@ export function arrangeDecks<T>(decks: readonly T[], idOf: (deck: T) => string |
   return [...known.map((entry) => entry.deck), ...rest];
 }
 
-/** `order` with every id in `ids` it does not hold yet added last, in the order given; the same array when there is none. */
+/**
+ * `order` with every id in `ids` (the decks shown) it does not hold yet added
+ * last, in the order given; the same array when there is none. Past the cap it
+ * lets go of the oldest decks not shown, never of one in `ids`, so a second
+ * call with the same `ids` adds nothing and the order settles.
+ */
 export function withNewDecks(order: readonly string[], ids: readonly (string | undefined)[]): readonly string[] {
   const held = new Set(order);
   const added = ids.filter((id): id is string => id !== undefined && !held.has(id) && (held.add(id), true));
-  return added.length ? capped([...order, ...added]) : order;
+  return added.length ? capped([...order, ...added], new Set(ids.filter((id): id is string => id !== undefined))) : order;
 }
 
 /**
@@ -135,7 +147,7 @@ export function currentDeckOrder(): readonly string[] {
 
 /** Replace the saved deck order, and tell every screen showing it. */
 export function setDeckOrder(order: readonly string[]): void {
-  const raw = JSON.stringify({ decks: capped(order) });
+  const raw = JSON.stringify({ decks: order });
   memory = raw;
   try {
     window.localStorage.setItem(DECK_ORDER_STORAGE_KEY, raw);
