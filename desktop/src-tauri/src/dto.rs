@@ -1672,8 +1672,9 @@ pub enum DesktopAction {
         #[serde(default)]
         work: ClosingWork,
         /// PRD #2662 M5b, with [`ClosingWork::Discard`]: the agents whose
-        /// loss the person was shown and stopped anyway. Every other agent's
-        /// stop still saves its work first (Qodo, PR #2732).
+        /// loss the person was shown and stopped anyway. The stop of any other
+        /// agent in Substrate on a project still saves its work first (Qodo,
+        /// PR #2732).
         #[serde(default)]
         discard: Vec<String>,
     },
@@ -1695,8 +1696,9 @@ pub enum DesktopAction {
         #[serde(default)]
         work: ClosingWork,
         /// PRD #2662 M5b, with [`ClosingWork::Discard`]: the roles whose loss
-        /// the person was shown and stopped anyway, by agent id. Every other
-        /// role's stop still saves its work first (Qodo, PR #2732).
+        /// the person was shown and stopped anyway, by agent id. The stop of
+        /// any other role in Substrate on a project still saves its work first
+        /// (Qodo, PR #2732).
         #[serde(default)]
         discard: Vec<String>,
     },
@@ -1767,8 +1769,8 @@ pub enum ClosingWork {
     /// [`DesktopActionError::UnsavedWork`], and nothing is stopped.
     Save,
     /// The person was told what is lost, and chose Stop anyway: the work of
-    /// the agents the action's `discard` names is lost, and every other
-    /// agent's stop saves first.
+    /// the agents the action's `discard` names is lost, and the stop of any
+    /// other agent in Substrate on a project saves its work first.
     Discard,
 }
 

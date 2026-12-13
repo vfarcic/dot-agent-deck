@@ -13090,7 +13090,7 @@ fn close_tab_by_index(
     tab_manager: &mut TabManager,
     how: crate::pane::CloseHow,
 ) -> Vec<unsaved_view::Loss> {
-    close_tab_by_index_each(idx, ui, state, tab_manager, &|_| how)
+    close_tab_by_index_each(idx, ui, state, tab_manager, &|_| how.clone())
 }
 
 /// [`close_tab_by_index`], each pane closed as `how` says for it.
@@ -13156,13 +13156,22 @@ fn close_tab_by_index_each(
             // caller asks about, apart from those that failed otherwise,
             // which the status line reports (Qodo, PR #2732): one failure of
             // another kind does not hide the question.
-            let (refused, others): (Vec<_>, Vec<_>) = outcome
-                .failed
-                .iter()
-                .partition(|(id, e)| unsaved_view::refused_for(id, e).is_some());
+            // Audit AQ-1: each refusal names the agent it was for, which a
+            // Stop anyway is bound to.
+            let refused_by = |id: &str| {
+                outcome
+                    .refused_by
+                    .iter()
+                    .find(|(pane, _)| pane == id)
+                    .map(|(_, agent)| agent)
+            };
+            let (refused, others): (Vec<_>, Vec<_>) = outcome.failed.iter().partition(|(id, e)| {
+                refused_by(id)
+                    .is_some_and(|agent| unsaved_view::refused_for(id, agent, e).is_some())
+            });
             lost = refused
                 .iter()
-                .filter_map(|(id, e)| unsaved_view::refused_for(id, e))
+                .filter_map(|(id, e)| unsaved_view::refused_for(id, refused_by(id)?, e))
                 .collect();
             if outcome.is_clean() {
                 ui.status_message = Some(("Closed tab".to_string(), std::time::Instant::now()));
@@ -13608,13 +13617,15 @@ fn dispatch_action(
             let work = std::mem::take(&mut ui.close_confirm.work);
             let how = crate::pane::CloseHow {
                 keep_worktree: asked_to_keep || ui.close_confirm.keep_worktree,
-                discard_work: false,
+                discard: Vec::new(),
             };
             // PRD #2662 M5b (Qodo, PR #2732): Stop anyway loses the work of
-            // the panes the dialog named, and no other's.
+            // the agents the dialog named, and no other's; the close's stops
+            // check each agent they reach against them (audit AQ-1), so one
+            // that took over a named pane meanwhile is saved first.
             let how_for = |pane: &str| crate::pane::CloseHow {
-                discard_work: work.discards(pane),
-                ..how
+                discard: work.discards(pane),
+                ..how.clone()
             };
             // PRD #2662 M5b: what a stop was refused for, asked about below.
             let mut lost = Vec::new();
@@ -13721,8 +13732,8 @@ fn dispatch_action(
                         Err(PaneError::Refused(msg)) => {
                             ui.status_message = Some((msg, std::time::Instant::now()));
                         }
-                        Err(e) if unsaved_view::refused_for(&pane_id, &e.to_string()).is_some() => {
-                            lost.extend(unsaved_view::refused_for(&pane_id, &e.to_string()));
+                        Err(PaneError::UnsavedWork { agent, message }) => {
+                            lost.extend(unsaved_view::refused_for(&pane_id, &agent, &message));
                         }
                         Err(e) => {
                             tracing::warn!(

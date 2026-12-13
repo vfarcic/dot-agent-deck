@@ -1460,7 +1460,7 @@ impl TabManager {
         index: usize,
         how: crate::pane::CloseHow,
     ) -> Result<CloseTabOutcome, TabError> {
-        self.close_tab_each(index, &|_| how)
+        self.close_tab_each(index, &|_| how.clone())
     }
 
     /// [`Self::close_tab_with`], each pane closed as `how` says for it.

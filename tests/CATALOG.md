@@ -6553,9 +6553,9 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Platform coverage:** mac+linux.
 
 ##### lifecycle/stop/016 — A replacement-agent stop timeout retains the pane and surfaces the timeout.
-- **Layer:** L1 (real `EmbeddedPaneController` against a stateful synthetic Unix-socket daemon, with a seven-second test-side hang ceiling).
+- **Layer:** L1 (real `EmbeddedPaneController` against a stateful synthetic Unix-socket daemon, with a fifty-second test-side hang ceiling).
 - **Agent:** none (the stale original agent returns exact NotFound, ListAgents reports replacement B, and B's StopAgent never replies).
-- **Asserts:** close reaches B, exercises the real five-second stop timeout, surfaces the timeout, retains the pane for retry, and emits no unverified-close warning instead of absorbing the timeout into slot churn.
+- **Asserts:** close reaches B, exercises the real stop timeout of a stop that may save its agent's work (40 s since PRD #2662 M5b's audit AQ-2; five seconds before), surfaces the timeout, retains the pane for retry, and emits no unverified-close warning instead of absorbing the timeout into slot churn.
 - **Does not assert:** presentation of the surfaced error in the TUI status row; OS-level process termination.
 - **Platform coverage:** mac+linux.
 

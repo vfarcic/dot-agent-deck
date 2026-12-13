@@ -81,6 +81,25 @@ describe("the work of an agent in Substrate", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   });
 
+  /** Scenario: a close is asked about one agent's work, and Stop anyway is refused in its turn with work another agent would lose. The second question's Stop anyway names only the agent that question asked about, so an agent asked about in an earlier round is not discarded unasked, as in the TUI. */
+  it("substrate/work/003: a second Stop anyway names only the agents its own question asked about", async () => {
+    const LATER = "The agent's work since 11:52 is not saved, and stopping it now loses it.";
+    const runAction = vi.fn<DeckRuntimeState["runAction"]>(async (action) => {
+      if (action.type !== "stop_agent") return { ok: true };
+      if (action.work === "save") throw new UnsavedWorkError([LOST], ["1"]);
+      if (runAction.mock.calls.length === 2) throw new UnsavedWorkError([LATER], ["9"]);
+      return { ok: true };
+    });
+    await shown([inSubstrate("1")], runAction);
+    fireEvent.click(within(row("1")).getByTestId("overview-stop-agent"));
+    await act(async () => { fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close agent" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: STOP_ANYWAY })); });
+    expect(runAction).toHaveBeenLastCalledWith(expect.objectContaining({ work: "discard", discard: ["1"] }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(LATER);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: STOP_ANYWAY })); });
+    expect(runAction).toHaveBeenLastCalledWith(expect.objectContaining({ work: "discard", discard: ["9"] }));
+  });
+
   /** Scenario: close an agent that runs here. Its stop says nothing about work, as before. */
   it("substrate/work/003: a local agent's close does not ask for its work", async () => {
     const { runAction } = await shown([agentOf("3")]);

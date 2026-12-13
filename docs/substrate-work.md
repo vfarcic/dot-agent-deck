@@ -18,7 +18,8 @@ The sandbox clones the project from its remote over HTTPS, so:
 - The remote has to be on a git host the agent can reach. An SSH remote (`git@github.com:owner/repo.git`) is cloned from `https://github.com/owner/repo.git`. `github.com` is allowed by default; add another host to `git_hosts`.
 - A private repository needs `git_token_secret`: see [Credentials and Network for Agents in Substrate](substrate-credentials.md).
 - When the project has several remotes, the sandbox clones from the first one on a host the agent may reach.
-- A repository with no remote the sandbox can reach is sent whole from the deck's machine.
+- A repository with no HTTPS or SSH remote (none at all, or only a local path or another kind of URL) is sent whole from the deck's machine. A shallow clone cannot be sent whole, so its start is refused until you run `git fetch --unshallow` or add an HTTPS or SSH remote, and a whole repository past [the size limit](#the-size-limit) is refused too.
+- When every HTTPS or SSH remote is on a host the agent's network does not allow, the start is refused with a message that names the host. Add that host to `git_hosts`, or to the role's `network`, and start the agent again: the deck does not send the whole repository instead.
 
 If the checkout fails, the agent does not start, and its pane shows git's reason.
 
@@ -51,7 +52,7 @@ Your branches, your files and your index do not change. The work is kept under n
 | `refs/dot-agent-deck/substrate/<pane>/<branch>` | The agent's branch `<branch>`, such as `…/main` or `…/fix/login`. |
 | `refs/dot-agent-deck/substrate/<pane>/HEAD` | The agent's commits when it is on no branch. |
 | `refs/dot-agent-deck/substrate/<pane>/wip` | What the agent has not committed yet, new files included, as one commit. |
-| `refs/dot-agent-deck/substrate/<pane>/claimed` | The deck's mark that this place belongs to this agent, so two agents' work does not land in one place. It points at one of the agent's commits; leave it, or delete it with the rest. |
+| `refs/dot-agent-deck/substrate/<pane>/claimed` | The deck's mark that this place belongs to this agent, so two agents' work does not land in one place. It points at one of the agent's commits, never at its uncommitted changes; leave it, or delete it with the rest. |
 
 The agent's card and row say how recent it is, in the TUI and the desktop app: `Work saved 2m ago`, or `Work not saved since 14:02:` and the reason. The deck tries a failed save again by itself.
 

@@ -10,6 +10,7 @@ use std::time::Duration;
 use super::*;
 use crate::agent_pty::LinkView;
 use crate::daemon_client::{ClientError, GatedQuery};
+use crate::pane::DiscardConsent;
 
 /// Longer than the deck's own wait for the work, so its answer arrives.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(40);
@@ -29,9 +30,11 @@ pub enum ClosingWork {
     /// All of it is in the deck's repository.
     Saved,
     /// What closing loses, one per agent. Stop anyway loses the work of
-    /// these panes alone (Qodo, PR #2732): another pane's agent in Substrate
-    /// is still saved before its stop, which is refused if its work does not
-    /// come back.
+    /// these agents alone (Qodo, PR #2732): another agent in Substrate is
+    /// still saved before its stop, which is refused if its work does not
+    /// come back. So is one that took over a named pane while the question
+    /// was open (audit AQ-1), which the close's stops tell apart by its id
+    /// and its daemon process.
     Lost(Vec<Loss>),
 }
 
@@ -40,14 +43,24 @@ pub enum ClosingWork {
 pub struct Loss {
     /// The pane the agent runs in.
     pub pane: String,
+    /// The agent whose work it is, by its id and daemon process.
+    pub agent: DiscardConsent,
     /// One sentence on what is lost.
     pub lost: String,
 }
 
 impl ClosingWork {
-    /// Whether Stop anyway loses `pane`'s work, which the person was told.
-    pub fn discards(&self, pane: &str) -> bool {
-        matches!(self, Self::Lost(losses) if losses.iter().any(|loss| loss.pane == pane))
+    /// The agents in `pane` whose work Stop anyway loses, which the person
+    /// was told.
+    pub fn discards(&self, pane: &str) -> Vec<DiscardConsent> {
+        match self {
+            Self::Lost(losses) => losses
+                .iter()
+                .filter(|loss| loss.pane == pane)
+                .map(|loss| loss.agent.clone())
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -67,13 +80,25 @@ pub(super) fn save_first(
     target: &CloseTarget,
     keep_worktree: bool,
 ) -> bool {
-    let agents: Vec<(String, String)> = panes
+    // The agent asked about, with the daemon process its card was learned
+    // from, which a Stop anyway is bound to (audit AQ-1).
+    let incarnation = |pane: &str| {
+        snapshot
+            .sessions
+            .values()
+            .find(|card| card.pane_id.as_deref() == Some(pane))
+            .map(|card| card.incarnation.clone())
+    };
+    let agents: Vec<(String, String, DiscardConsent)> = panes
         .iter()
         .filter_map(|pane| Some((pane, snapshot.pane_placements.get(pane)?)))
         .filter(|(_, (_, placement))| {
             !placement.runs_in.is_local() && placement.link != LinkView::Failed
         })
-        .map(|(pane, (agent, _))| (pane.clone(), agent.clone()))
+        .map(|(pane, (agent, _))| {
+            let consent = DiscardConsent::new(agent.clone(), incarnation(pane).as_ref());
+            (pane.clone(), agent.clone(), consent)
+        })
         .collect();
     let Some(link) = ui.substrate.link.clone().filter(|_| !agents.is_empty()) else {
         return false;
@@ -81,11 +106,15 @@ pub(super) fn save_first(
     let (tx, rx) = mpsc::channel();
     link.runtime.spawn(async move {
         let mut saving = tokio::task::JoinSet::new();
-        for (pane, agent) in agents {
+        for (pane, agent, consent) in agents {
             let client = link.client.clone();
             saving.spawn(async move {
                 let lost = lost_by(&client, &agent).await?;
-                Some(Loss { pane, lost })
+                Some(Loss {
+                    pane,
+                    agent: consent,
+                    lost,
+                })
             });
         }
         let _ = tx.send(saving.join_all().await.into_iter().flatten().collect());
@@ -163,11 +192,12 @@ fn arm(
     arm_close_confirmation(ui, prompt, target, scope, ClosePreview::default());
 }
 
-/// What a stop of `pane` that failed with `error` would have lost; `None`
-/// when that is not why it failed.
-pub(super) fn refused_for(pane: &str, error: &str) -> Option<Loss> {
+/// What the stop of `agent` in `pane` that failed with `error` would have
+/// lost; `None` when that is not why it failed.
+pub(super) fn refused_for(pane: &str, agent: &DiscardConsent, error: &str) -> Option<Loss> {
     crate::daemon_protocol::unsaved_work_in(error).map(|lost| Loss {
         pane: pane.to_string(),
+        agent: agent.clone(),
         lost: lost.to_string(),
     })
 }

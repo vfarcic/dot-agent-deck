@@ -1,11 +1,11 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamCloseAlsoFails, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom, UnsavedWorkError } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
 import { NO_WORKTREE_CLOSE_REPORT, worktreeKeptNotice, type WorktreeCloseReport } from "./worktreeClose";
 import { agentKey, boundAgentKey } from "./agentKey";
-import { workFromDto } from "./agentWork";
+import { discardsWorkOf, workFromDto } from "./agentWork";
 import { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN } from "./agentIdentity";
 import { getTerminal } from "./terminalRegistry";
 import { applyHandoffEvent, mapDaemonEvent, metadataOf, MAX_LIVE_EVIDENCE, type DaemonHookEvent } from "./daemonEvents";
@@ -4331,11 +4331,10 @@ class FixtureDeckBridge implements DeckBridge {
     if (action.type === "start_orchestration") return this.startOrchestration(action);
     if ((action.type === "stop_agent" || action.type === "stop_orchestration") && (action.work === "save" || action.work === "discard")) {
       /* PRD #2662 M5b: the crate's refusal, in the crate's words, for an agent whose work did not come back and whose loss the person has not accepted. */
-      const discard = action.work === "discard" ? (action.discard ?? []) : [];
       const ids = action.type === "stop_agent" ? [action.agentId] : action.roles.map((role) => role.agentId);
-      const losing = this.connectedDeck(action.deckId).agents.filter((agent) => ids.includes(agent.id) && agent.workError && !discard.includes(agent.id));
+      const losing = this.connectedDeck(action.deckId).agents.filter((agent) => ids.includes(agent.id) && agent.workError && !discardsWorkOf(action, agent.id));
       const lost = losing.map((agent) => `None of the agent's work is saved (${agent.workError}), and stopping it now loses all of it.`);
-      if (lost.length > 0) throw new UnsavedWorkError(lost, losing.map((agent) => agent.id));
+      if (lost.length > 0) throw new UnsavedWorkError(lost, losing.map((agent) => agent.id), action.type === "stop_orchestration" ? substrateTeamCloseAlsoFails(action.roles) : undefined);
     }
     if (action.type === "stop_agent") return this.stopAgents(action.deckId, [{ agentId: action.agentId, name: action.agentId }]);
     if (action.type === "stop_orchestration") return this.stopAgents(action.deckId, action.roles);

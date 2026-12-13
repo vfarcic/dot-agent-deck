@@ -18,6 +18,16 @@ export const STOP_ANYWAY = "Stop anyway";
 /** What the close's button says while the deck brings the work back. */
 export const SAVING_WORK = "Saving its work…";
 
+/**
+ * Whether a close sent as `action` loses `agentId`'s work: only Stop anyway
+ * (`work: "discard"`) whose `discard` names that agent, as the crate's
+ * `StopHow::new` reads it. A Stop anyway that names no agent loses nothing,
+ * so its stop saves first and the deck refuses it again.
+ */
+export function discardsWorkOf(action: { work?: "save" | "discard"; discard?: readonly string[] }, agentId: string): boolean {
+  return action.work === "discard" && (action.discard ?? []).includes(agentId);
+}
+
 /** A moment (Unix seconds) as a time, with its day when that is not `now`'s. */
 function clock(at: number, now: number): string {
   const two = (value: number) => String(value).padStart(2, "0");

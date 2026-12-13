@@ -7,7 +7,7 @@ use tokio::sync::RwLock;
 
 use super::tests::{default_ui, make_session};
 use super::*;
-use crate::pane::{BoundPane, CloseHow, PaneDirection, PaneInfo, RenameOutcome};
+use crate::pane::{BoundPane, CloseHow, DiscardConsent, PaneDirection, PaneInfo, RenameOutcome};
 use crate::project_config::OrchestrationRoleConfig;
 use crate::ui::unsaved_view::Loss;
 
@@ -15,13 +15,17 @@ const LOST: &str =
     "the agent's work since 14:02 is not saved (why), and stopping it now loses that work";
 
 /// Refuses to stop `busy`'s agents unless their work may be lost, and records
-/// every stop as it was sent.
+/// every stop as it was sent. Each pane runs agent `agent-<pane>` until
+/// [`Self::replace`] puts another there; a stop discards the work of the
+/// agent it reaches only when the close names that agent, as the deck's
+/// pane controller decides it ([`CloseHow::discards`]).
 struct WorkingPanes {
     next: Mutex<usize>,
     busy: Vec<String>,
     /// Panes whose stop fails for a reason other than unsaved work.
     broken: Vec<String>,
     stops: Mutex<Vec<(String, CloseHow)>>,
+    replaced: Mutex<HashMap<String, String>>,
 }
 
 impl WorkingPanes {
@@ -35,7 +39,27 @@ impl WorkingPanes {
             busy: busy.iter().map(|pane| pane.to_string()).collect(),
             broken: broken.iter().map(|pane| pane.to_string()).collect(),
             stops: Mutex::new(Vec::new()),
+            replaced: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The agent running in `pane` now.
+    fn agent_in(&self, pane: &str) -> String {
+        self.replaced
+            .lock()
+            .unwrap()
+            .get(pane)
+            .cloned()
+            .unwrap_or_else(|| agent_of(pane))
+    }
+
+    /// Another agent, `agent`, takes over `pane`, as a `clear = true`
+    /// delegate's respawn does.
+    fn replace(&self, pane: &str, agent: &str) {
+        self.replaced
+            .lock()
+            .unwrap()
+            .insert(pane.to_string(), agent.to_string());
     }
 
     fn stops(&self) -> Vec<(String, CloseHow)> {
@@ -52,19 +76,26 @@ impl PaneController for WorkingPanes {
         Ok(format!("role-{n}"))
     }
     fn close_pane_how(&self, pane: &str, how: CloseHow) -> Result<(), PaneError> {
-        self.stops.lock().unwrap().push((pane.to_string(), how));
+        self.stops
+            .lock()
+            .unwrap()
+            .push((pane.to_string(), how.clone()));
         if self.broken.iter().any(|broken| broken == pane) {
             return Err(PaneError::CommandFailed(format!(
                 "stop-agent timed out for pane {pane}"
             )));
         }
-        if how.discard_work || !self.busy.iter().any(|busy| busy == pane) {
+        let agent = self.agent_in(pane);
+        if how.discards(&agent, None) || !self.busy.iter().any(|busy| busy == pane) {
             return Ok(());
         }
         let refused = crate::daemon_protocol::STOP_ERR_UNSAVED_WORK;
-        Err(PaneError::CommandFailed(format!(
-            "stop-agent failed for pane {pane}: daemon returned error: {refused}{LOST}"
-        )))
+        Err(PaneError::UnsavedWork {
+            agent: DiscardConsent::new(agent, None),
+            message: format!(
+                "stop-agent failed for pane {pane}: daemon returned error: {refused}{LOST}"
+            ),
+        })
     }
     fn close_card_how(&self, card: &BoundPane, how: CloseHow) -> Result<(), PaneError> {
         self.close_pane_how(&card.pane_id, how)
@@ -121,12 +152,31 @@ fn confirm(
     );
 }
 
-/// What the dialog says closing `pane` loses.
-fn loss(pane: &str) -> Loss {
+/// The agent a pane runs until another takes it over.
+fn agent_of(pane: &str) -> String {
+    format!("agent-{pane}")
+}
+
+/// Stop anyway for the agent first in `pane`.
+fn anyway(pane: &str) -> CloseHow {
+    CloseHow {
+        discard: vec![DiscardConsent::new(agent_of(pane), None)],
+        ..CloseHow::default()
+    }
+}
+
+/// What the dialog says closing `pane` loses of `agent`'s work.
+fn loss_of(pane: &str, agent: &str) -> Loss {
     Loss {
         pane: pane.to_string(),
+        agent: DiscardConsent::new(agent, None),
         lost: LOST.to_string(),
     }
+}
+
+/// What the dialog says closing `pane` loses.
+fn loss(pane: &str) -> Loss {
+    loss_of(pane, &agent_of(pane))
 }
 
 fn asked_again(ui: &UiState, pane: &str) {
@@ -167,13 +217,61 @@ fn work_003_a_stop_refused_after_the_save_asks_again() {
 
     let lost = ui.close_confirm.work.clone();
     confirm(&mut ui, &panes, &mut tabs, &state, lost);
-    let anyway = CloseHow {
-        discard_work: true,
-        ..CloseHow::default()
-    };
-    assert_eq!(panes.stops(), [("p1".to_string(), anyway)]);
+    assert_eq!(panes.stops(), [("p1".to_string(), anyway("p1"))]);
     assert_eq!(ui.mode, UiMode::Normal);
     assert!(!state.blocking_read().sessions.contains_key("s1"));
+}
+
+/// Scenario: A person closes the card of an agent in Substrate whose stop is refused, so the dialog asks about that agent's work. While it is open, another agent takes over the pane, as a `clear = true` delegate's respawn does. Stop anyway does not lose the new agent's work: its stop saves first, and when the deck refuses it the dialog asks about the new agent's work in its turn (audit AQ-1).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_stop_anyway_keeps_the_work_of_an_agent_that_took_over_the_pane() {
+    let panes = WorkingPanes::new(&["p1"]);
+    let mut tabs = TabManager::new(panes.clone());
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut card = make_session(SessionStatus::Working);
+    card.session_id = "s1".to_string();
+    card.pane_id = Some("p1".to_string());
+    state.blocking_write().sessions.insert("s1".into(), card);
+    let mut ui = default_ui();
+    let snapshot = state.blocking_read().clone();
+    let filtered: Vec<(&String, &SessionState)> = snapshot.sessions.iter().collect();
+    dispatch_action(
+        Action::CloseSelected,
+        &mut ui,
+        &*panes,
+        &state,
+        &mut tabs,
+        &snapshot,
+        &filtered,
+        Some("s1"),
+        Rect::new(0, 0, 120, 30),
+    );
+    confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
+    panes.stops();
+    asked_again(&ui, "p1");
+
+    panes.replace("p1", "agent-p1-next");
+    let lost = ui.close_confirm.work.clone();
+    confirm(&mut ui, &panes, &mut tabs, &state, lost);
+    assert_eq!(
+        panes.stops(),
+        [("p1".to_string(), anyway("p1"))],
+        "the close names the agent it was asked about, not the pane"
+    );
+    assert_eq!(
+        ui.mode,
+        UiMode::CloseConfirm,
+        "the new agent is asked about"
+    );
+    assert_eq!(
+        ui.close_confirm.work,
+        ClosingWork::Lost(vec![loss_of("p1", "agent-p1-next")])
+    );
+    assert!(
+        state.blocking_read().sessions.contains_key("s1"),
+        "the card stays with the new agent"
+    );
 }
 
 /// Scenario: A person closes an orchestration's tab. One role's stop is refused for work that did not come back, and the other role stops. The tab stays with the refused role and the dialog asks about its work; confirming closes the tab.
@@ -225,7 +323,7 @@ fn work_003_a_tab_whose_role_is_refused_after_the_save_asks_again() {
     let stops = panes.stops();
     assert_eq!(stops.len(), 1, "only the role left: {stops:?}");
     assert!(
-        stops[0].0 == "role-2" && stops[0].1.discard_work,
+        stops[0].0 == "role-2" && stops[0].1.discards(&agent_of("role-2"), None),
         "{stops:?}"
     );
     assert_eq!(tabs.tab_count(), 1);
@@ -293,14 +391,10 @@ fn work_003_stop_anyway_loses_only_the_work_the_dialog_named() {
         &state,
         ClosingWork::Lost(vec![loss("role-1")]),
     );
-    let discard = CloseHow {
-        discard_work: true,
-        ..CloseHow::default()
-    };
     assert_eq!(
         panes.stops(),
         [
-            ("role-1".to_string(), discard),
+            ("role-1".to_string(), anyway("role-1")),
             ("role-2".to_string(), CloseHow::default())
         ]
     );

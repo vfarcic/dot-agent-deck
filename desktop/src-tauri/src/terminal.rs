@@ -3815,6 +3815,35 @@ mod tests {
         assert_eq!(other.limit(), crate::SAVE_WORK_TIMEOUT);
     }
 
+    /// Scenario: A person presses Stop anyway on an agent card whose close was refused for unsaved work. The app sends the payload the card sends (the card tests in `AgentCardsReview.test.tsx` and `AgentCardsBatch.test.tsx` pin the same JSON), and the stop it makes discards that agent's work; the same press without the agent named in `discard` would save first and be refused again.
+    #[test]
+    fn work_003_a_cards_stop_anyway_payload_discards_its_agent() {
+        let stop_of = |payload: serde_json::Value| -> crate::StopHow {
+            match serde_json::from_value(payload).expect("the card's payload decodes") {
+                crate::dto::DesktopAction::StopAgent {
+                    agent_id,
+                    keep_worktree,
+                    work,
+                    discard,
+                    ..
+                } => crate::StopHow::new(keep_worktree, work, &discard, &agent_id),
+                _ => panic!("not a stop"),
+            }
+        };
+        let card = serde_json::json!({
+            "type": "stop_agent", "deckId": "local", "agentId": "7", "incarnation": "i-1",
+            "keepWorktree": true, "work": "discard", "discard": ["7"],
+        });
+        let anyway = stop_of(card.clone());
+        assert!(anyway.discard_work && anyway.keep_worktree, "{anyway:?}");
+        let mut unnamed = card;
+        unnamed.as_object_mut().unwrap().remove("discard");
+        assert!(
+            !stop_of(unnamed).discard_work,
+            "an unnamed agent's work is kept"
+        );
+    }
+
     /// Scenario: the app waits for a card's close, and a batch of closes, at least as long as the deck may take to bring the agents' work back. Any other press keeps its own wait.
     #[cfg(unix)]
     #[test]

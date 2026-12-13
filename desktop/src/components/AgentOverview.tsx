@@ -1101,8 +1101,11 @@ async function closeSavingWork(title: string, action: CloseAction, send: (action
   } catch (cause) {
     if (!(cause instanceof UnsavedWorkError)) return;
     // Stop anyway loses the work of the agents this question names, and no
-    // other's (Qodo, PR #2732): an agent whose work came back keeps saving.
-    const discard = [...new Set([...(action.discard ?? []), ...cause.lostBy])];
+    // other's (Qodo, PR #2732): an agent whose work came back keeps saving,
+    // and so does one an earlier round asked about that this one does not
+    // name, which the TUI's close dialog does too. One that already stopped
+    // in that round is not found again, which the crate counts as stopped.
+    const discard = [...new Set(cause.lostBy)];
     return {
       again: {
         title,

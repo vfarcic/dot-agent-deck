@@ -826,7 +826,7 @@ fn stop_015_replacement_error_retains_pane() {
     );
 }
 
-/// Scenario: Let replacement B take over after the original agent disappears, then leave B's StopAgent request unanswered past the close timeout. Closing must return a timeout error, retain the pane for retry, and never absorb the timeout into the slot-churn warning path.
+/// Scenario: Let replacement B take over after the original agent disappears, then leave B's StopAgent request unanswered past the close timeout. Closing must return a timeout error, retain the pane for retry, and never absorb the timeout into the slot-churn warning path. B's stop never discards its work, so it waits as long as the deck's save of that work may take (PRD #2662 M5b, audit AQ-2), about 40 s.
 #[spec("lifecycle/stop/016")]
 #[test]
 fn stop_016_replacement_timeout_retains_pane() {
@@ -834,12 +834,13 @@ fn stop_016_replacement_timeout_retains_pane() {
     let (runtime, controller, pane_id) = controller_for(&daemon);
 
     let (_runtime, controller, pane_id, result, elapsed) =
-        close_with_deadline(runtime, controller, pane_id, Duration::from_secs(7));
+        close_with_deadline(runtime, controller, pane_id, Duration::from_secs(50));
     let error = result.expect_err("a replacement StopAgent timeout must remain visible");
 
     assert!(
-        elapsed >= Duration::from_millis(4_500),
-        "the test must exercise the real replacement StopAgent timeout: {elapsed:?}"
+        elapsed >= Duration::from_millis(39_500),
+        "the test must exercise the real replacement StopAgent timeout, a saving stop's: \
+         {elapsed:?}"
     );
     assert!(
         error.to_string().contains("timed out"),
