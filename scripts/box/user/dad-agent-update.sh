@@ -18,14 +18,18 @@
 # resolves into.
 #
 # For each agent:
-#   - an agent with any process running (its executable or a script argument
-#     resolves into its package, or the process is named after it) is skipped
-#     and tried again next run: replacing an install under a running agent can
-#     break it mid-session;
-#   - an agent already on npm's `latest` is left alone; OpenCode is held to the
-#     major it has (the deck's support for a new major comes first);
-#   - a prefix the user cannot write is installed with `sudo -n`, as bootstrap
-#     installs it (DAD_AGENT_UPDATE_SUDO=0 skips it instead);
+#   - an agent with any process running, or a prefix another install is
+#     changing (bootstrap.sh, install-pinned-opencode.sh, an `npm --prefix`
+#     naming it), is skipped and tried again next run: replacing an install
+#     under a running agent can break it mid-session;
+#   - an agent already on its newest release is left alone, once its binary
+#     answers `--version` with that release; OpenCode follows the newest release
+#     in the major it has (the deck's support for a new major comes first);
+#   - with npm's ignore-scripts set nothing is installed, since OpenCode's
+#     postinstall puts its binary in place;
+#   - a root-owned global prefix is installed with `sudo -n npm`, root's own
+#     npm, as bootstrap installs it (DAD_AGENT_UPDATE_SUDO=0 skips it instead);
+#   - an install gets INSTALL_TIMEOUT (20m) before it is stopped;
 #   - a failed upgrade warns and leaves the agent where it was.
 # One line per agent goes to stdout (the journal) and to $LOG, naming the
 # version moved from and to. It always exits 0 once it has run: a failure is a
@@ -45,7 +49,8 @@ LOG="${LOG:-$HOME/.local/state/dad-agent-update.log}"
 SUDO_OK="${DAD_AGENT_UPDATE_SUDO:-1}"
 mkdir -p "$(dirname "$LOG")"
 
-# One run at a time: a manual run while the timer's is going waits for nothing.
+# One run of this script at a time; installs by bootstrap.sh and
+# install-pinned-opencode.sh are detected per agent (busy_pids).
 exec 9>"$LOG.lock"
 flock -n 9 || { echo "dad-agent-update: another run holds $LOG.lock; nothing done"; exit 0; }
 
@@ -79,35 +84,93 @@ pkg_version() {
   sed -En '0,/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*/s//\1/p' "$1/package.json" 2>/dev/null
 }
 
-# Whether version $1 is older than $2.
+# Whether version $1 is older than $2, by semver precedence: the X.Y.Z cores
+# compare numerically, and a prerelease (X.Y.Z-rc.1) is older than its release,
+# which GNU `sort -V` alone gets backwards.
 older() {
-  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
+  local a=$1 b=$2 ac=${1%%-*} bc=${2%%-*}
+  [ "$a" = "$b" ] && return 1
+  if [ "$ac" = "$bc" ]; then
+    case "$a" in *-*) ;; *) return 1 ;; esac
+    case "$b" in *-*) ;; *) return 0 ;; esac
+    [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n1)" = "$a" ]
+    return
+  fi
+  [ "$(printf '%s\n%s\n' "$ac" "$bc" | sort -V | head -n1)" = "$ac" ]
 }
 
-# PIDs of processes of the agent installed in package dir $1, named $2: a
-# process whose executable resolves into the package (a native binary), one
-# with an absolute argument that resolves into it (a node script, started
-# through its bin link), or one named after the agent. Erring towards "running"
-# only delays an upgrade by a day.
-running_pids() {
-  local pkg=$1 name=$2 p pid exe arg
+# Whether argument $1 of process dir $2 names a script that installs agents on
+# this box: bootstrap.sh (recognised by the updater beside it) or CI's pinned
+# OpenCode installer. A relative path is read against the process's cwd.
+installer_arg() {
+  local arg=$1 p=$2 abs
+  case "$arg" in */bootstrap.sh|bootstrap.sh|*/install-pinned-opencode.sh|install-pinned-opencode.sh) ;; *) return 1 ;; esac
+  case "$arg" in /*) abs=$arg ;; *) abs="$(readlink "$p/cwd" 2>/dev/null)/$arg" ;; esac
+  case "$abs" in
+    */install-pinned-opencode.sh) [ -f "$abs" ] ;;
+    *) [ -f "${abs%/*}/user/dad-agent-update.sh" ] ;;
+  esac
+}
+
+# PIDs of processes that make it unsafe to replace the agent installed in
+# package dir $1 under prefix $2, named $3:
+#   - a process of the agent: its executable resolves into the package (a
+#     native binary), an absolute argument resolves into it (a node script,
+#     started through its bin link), or its name is the agent's;
+#   - another install into the same prefix: an argument that is the prefix
+#     itself (`npm install --prefix <prefix>`, `--prefix=<prefix>`);
+#   - bootstrap.sh or scripts/install-pinned-opencode.sh, which install agents
+#     without naming a prefix.
+# Each signal is read on its own, so a process whose executable link cannot be
+# read (another user's) is still judged by its name and command line. Erring
+# towards "busy" only delays an upgrade to the next run.
+busy_pids() {
+  local pkg=$1 prefix=$2 name=$3 p pid exe comm arg
+  # Every readable executable link in one pass; the rest is read with shell
+  # builtins, so a scan of a few hundred processes forks almost nothing.
+  local -A exes=()
+  while read -r p exe; do exes[${p#/proc/}]=$exe; done \
+    < <(find /proc/[0-9]*/exe -maxdepth 0 -printf '%h %l\n' 2>/dev/null)
   for p in /proc/[0-9]*; do
     pid=${p#/proc/}
     [ "$pid" = "$$" ] && continue
-    exe=$(readlink "$p/exe" 2>/dev/null) || continue
-    case "$exe" in "$pkg"/*) echo "$pid"; continue ;; esac
-    [ "$(cat "$p/comm" 2>/dev/null)" = "$name" ] && { echo "$pid"; continue; }
+    case "${exes[$pid]:-}" in "$pkg"/*) echo "$pid"; continue ;; esac
+    comm=; read -r comm 2>/dev/null < "$p/comm"
+    [ "$comm" = "$name" ] && { echo "$pid"; continue; }
+    [ -r "$p/cmdline" ] || continue
     while IFS= read -r -d '' arg; do
       case "$arg" in
-        /*) case "$(readlink -f -- "$arg" 2>/dev/null)" in "$pkg"/*) echo "$pid"; break ;; esac ;;
+        "$prefix"|"--prefix=$prefix"|"$pkg"/*) echo "$pid"; break ;;
+        /*) if [ -L "$arg" ]; then
+              case "$(readlink -f -- "$arg" 2>/dev/null)" in "$pkg"/*) echo "$pid"; break ;; esac
+            fi ;;
       esac
-    done < "$p/cmdline" 2>/dev/null
+      installer_arg "$arg" "$p" && { echo "$pid"; break; }
+    done 2>/dev/null < "$p/cmdline"
   done
+}
+
+# The newest release npm offers for $pkg: its `latest` tag, or with a major
+# given, the newest release in that major (a range, so no prerelease).
+newest() {
+  local pkg=$1 major=${2:-} spec=$1
+  [ -n "$major" ] && spec="$pkg@$major"
+  PATH="$path" "$npm" view "$spec" version --json 2>/dev/null \
+    | grep -oE '"[^"]+"' | tr -d '"' | sort -V | tail -n1
+}
+
+# Whether the agent at $1 answers `--version` with a line holding version $2.
+answers() {
+  local reported
+  reported=$(PATH="$path" timeout 60 "$1" --version 2>/dev/null </dev/null | head -n1)
+  case "$reported" in *"$2"*) return 0 ;; esac
+  echo "${reported:-nothing}"
+  return 1
 }
 
 # update NAME PACKAGE [hold-major]
 update() {
-  local name=$1 pkg=$2 hold=${3:-} bin real prefix pkgdir mode npm have latest pids
+  local name=$1 pkg=$2 hold=${3:-} bin real prefix pkgdir mode have latest pids said
   local -a cmd
   if ! bin=$(agent_bin "$name"); then
     say "$name: not installed; skipped"
@@ -125,70 +188,80 @@ update() {
 
   # The npm that installed a global prefix lives in it when that prefix is a
   # Node install of its own (Codex's ~/.local/lib/nodejs); otherwise PATH's.
-  npm=${NPM:-}
+  local npm=${NPM:-} path="$PATH"
   if [ -z "$npm" ]; then
     if [ "$mode" = global ] && [ -x "$prefix/bin/npm" ]; then npm="$prefix/bin/npm"; else npm=npm; fi
   fi
-  local path="$PATH"
   [ "$npm" = "$prefix/bin/npm" ] && path="$prefix/bin:$PATH"
 
-  if ! latest=$(PATH="$path" "$npm" view "$pkg" version 2>/dev/null) || [ -z "$latest" ]; then
-    say "WARNING $name: could not read $pkg's latest release from npm; still $have"
+  latest=$(newest "$pkg" "${hold:+${have%%.*}}")
+  if [ -z "$latest" ]; then
+    say "WARNING $name: could not read $pkg's newest release from npm; still $have"
     return
   fi
   if ! older "$have" "$latest"; then
-    say "$name: $have is current"
-    return
-  fi
-  if [ -n "$hold" ] && [ "${latest%%.*}" != "${have%%.*}" ]; then
-    say "$name: $have is the newest it follows; $latest is a new major, which waits for the deck's support"
+    # Up to date on paper; a package whose postinstall puts the platform binary
+    # in place (OpenCode) can still be a placeholder, so ask the binary.
+    if said=$(answers "$bin" "$have"); then
+      say "$name: $have is current"
+    else
+      say "WARNING $name: $have is installed but \`$name --version\` reports '$said'; reinstall $pkg@$have in $prefix (npm's ignore-scripts may have left its postinstall out)"
+    fi
     return
   fi
 
-  pids=$(running_pids "$pkgdir" "$name" | sort -un | paste -sd, -)
+  pids=$(busy_pids "$pkgdir" "$prefix" "$name" | sort -un | paste -sd, -)
   if [ -n "$pids" ]; then
-    say "$name: $have -> $latest skipped, running as pid $pids; next run tries again"
+    say "$name: $have -> $latest skipped, busy (pid $pids: the agent running, or an install in progress); next run tries again"
+    return
+  fi
+  # npm's ignore-scripts would leave OpenCode's platform binary out: skip
+  # before touching the working install rather than replace it with one that
+  # cannot start.
+  if [ "$(PATH="$path" "$npm" config get ignore-scripts 2>/dev/null)" = true ]; then
+    say "WARNING $name: $have -> $latest skipped, npm's ignore-scripts is set and the install would leave its postinstall out"
     return
   fi
 
-  if [ "$mode" = global ]; then
-    cmd=("$npm" install -g --prefix "$prefix" --no-fund --no-audit "$pkg@$latest")
-  else
-    cmd=("$npm" install --prefix "$prefix" --no-save --no-fund --no-audit "$pkg@$latest")
-  fi
   local target=$prefix
   [ "$mode" = global ] && target="$prefix/lib/node_modules"
-  if [ ! -w "$target" ]; then
-    if [ "$SUDO_OK" != 0 ] && sudo -n true 2>/dev/null; then
-      cmd=(sudo -n env "PATH=$path" "${cmd[@]}")
+  if [ -w "$target" ]; then
+    if [ "$mode" = global ]; then
+      cmd=("$npm" install -g --prefix "$prefix" --no-fund --no-audit "$pkg@$latest")
     else
-      say "WARNING $name: $have -> $latest skipped, $target is not writable and sudo -n is unavailable (or DAD_AGENT_UPDATE_SUDO=0); run: sudo ${cmd[*]}"
-      return
+      cmd=("$npm" install --prefix "$prefix" --no-save --no-fund --no-audit "$pkg@$latest")
     fi
+  elif [ "$mode" = global ] && [ "$SUDO_OK" != 0 ] && sudo -n true 2>/dev/null; then
+    # As bootstrap installs it: root's own npm from sudo's secure_path, never
+    # an npm, node or PATH the user chose.
+    cmd=(sudo -n npm install -g --prefix "$prefix" --no-fund --no-audit "$pkg@$latest")
+  else
+    say "WARNING $name: $have -> $latest skipped, $target is not writable and sudo -n is unavailable (or DAD_AGENT_UPDATE_SUDO=0); run: sudo npm install -g --prefix $prefix $pkg@$latest"
+    return
   fi
 
   if [ "$DRY_RUN" = 1 ]; then
     say "$name: would upgrade $have -> $latest: ${cmd[*]}"
     return
   fi
+  # A hung install (a lifecycle script waiting on something) must not hold the
+  # lock forever: give it a deadline, then move on to the next agent.
   local out
-  if ! out=$(PATH="$path" "${cmd[@]}" 2>&1); then
-    say "WARNING $name: upgrade $have -> $latest failed; now $(pkg_version "$pkgdir"): $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
+  if ! out=$(PATH="$path" timeout -k 1m "${INSTALL_TIMEOUT:-20m}" "${cmd[@]}" 2>&1); then
+    say "WARNING $name: upgrade $have -> $latest failed or timed out; now $(pkg_version "$pkgdir"): $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
     return
   fi
-  local now reported
+  local now
   now=$(pkg_version "$pkgdir")
   if [ "$now" != "$latest" ]; then
     say "WARNING $name: upgrade $have -> $latest left $now installed"
     return
   fi
-  # A package whose postinstall puts the platform binary in place (OpenCode)
-  # is not usable when npm held install scripts back; ask the binary itself.
-  reported=$(PATH="$path" timeout 60 "$bin" --version 2>/dev/null </dev/null | head -n1)
-  case "$reported" in
-    *"$latest"*) say "$name: upgraded $have -> $latest" ;;
-    *) say "WARNING $name: upgraded $have -> $latest, but \`$name --version\` reports '${reported:-nothing}' (npm ignore-scripts set? $(PATH="$path" "$npm" config get ignore-scripts 2>/dev/null))" ;;
-  esac
+  if said=$(answers "$bin" "$latest"); then
+    say "$name: upgraded $have -> $latest"
+  else
+    say "WARNING $name: upgraded $have -> $latest, but \`$name --version\` reports '$said'"
+  fi
 }
 
 # NAME:PACKAGE[:hold-major] entries, space-separated; the variable lets a test

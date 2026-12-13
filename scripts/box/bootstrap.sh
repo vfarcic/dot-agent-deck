@@ -481,10 +481,18 @@ OPENCODE_2_BIN="$OPENCODE_2_DIR/node_modules/.bin/opencode"
 OC_BIN="$HOME/.opencode/bin/opencode"
 oc_major() { "$OC_BIN" --version 2>/dev/null | head -n1 | sed 's/^opencode //; s/^v//; s/\..*//'; }
 oc2_version() { "$OPENCODE_2_BIN" --version 2>/dev/null | head -n1 | sed 's/^opencode //; s/^v//'; }
-# Whether the prefix holds OpenCode 2.x at the pin or newer.
+# Whether the prefix holds OpenCode 2.x at the pin or newer, by semver
+# precedence: a prerelease (2.4.6-rc.1) is older than its release, which GNU
+# `sort -V` alone gets backwards.
 oc2_at_pin() {
   local v; v=$(oc2_version)
-  [ -n "$v" ] && [ "${v%%.*}" = 2 ] && [ "$(printf '%s\n%s\n' "$OPENCODE_2_VERSION" "$v" | sort -V | head -n1)" = "$OPENCODE_2_VERSION" ]
+  [ -n "$v" ] && [ "${v%%.*}" = 2 ] || return 1
+  local vc=${v%%-*} pc=${OPENCODE_2_VERSION%%-*}
+  if [ "$vc" = "$pc" ]; then
+    case "$v" in *-*) return 1 ;; esac
+    return 0
+  fi
+  [ "$(printf '%s\n%s\n' "$pc" "$vc" | sort -V | head -n1)" = "$pc" ]
 }
 install_opencode_2() {
   if ! oc2_at_pin; then

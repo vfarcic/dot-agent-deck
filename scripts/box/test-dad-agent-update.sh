@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Checks scripts/box/user/dad-agent-update.sh (issue #2806) against stand-in
+# agents and a stand-in npm, without touching any real agent or the registry:
+#
+#   bash scripts/box/test-dad-agent-update.sh
+#
+# It also checks bootstrap.sh's OpenCode 2.x pin floor (`oc2_at_pin`). Linux
+# only (the updater reads /proc). The stand-ins carry names no real process
+# has, because the updater's running check reads the real /proc. Nothing in
+# CI runs it; run it after changing either script. Exits non-zero on a failure.
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+U="$HERE/user/dad-agent-update.sh"
+W=$(mktemp -d); trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
+mkdir -p "$W/tools" "$W/shim"
+
+# Stand-in npm. `view <pkg>[@major] version --json` answers from
+# LATEST_<pkg> / LATEST<major>_<pkg> (non-alphanumerics as _); `install`
+# writes the version into the package.json it would install, or fails when
+# FAIL_<pkg> is set; `config get ignore-scripts` answers IGNORE_SCRIPTS.
+cat > "$W/tools/npm" <<'NPM'
+#!/usr/bin/env bash
+key() { echo "$1" | tr -c 'a-zA-Z0-9\n' _; }
+case "$1" in
+  view)
+    spec=$2; major=
+    case "$spec" in @*@*|[!@]*@*) pkg=${spec%@*}; major=${spec##*@} ;; *) pkg=$spec ;; esac
+    if [ -n "$major" ]; then v=LATEST${major}_$(key "$pkg"); else v=LATEST_$(key "$pkg"); fi
+    [ -n "${!v:-}" ] && printf '"%s"\n' "${!v}"; exit 0 ;;
+  config) echo "${IGNORE_SCRIPTS:-false}"; exit 0 ;;
+  install)
+    shift; g=0; prefix=; spec=
+    while [ $# -gt 0 ]; do case "$1" in -g) g=1;; --prefix) prefix=$2; shift;; -*) ;; *) spec=$1;; esac; shift; done
+    pkg=${spec%@*}; ver=${spec##*@}
+    f=FAIL_$(key "$pkg"); [ -n "${!f:-}" ] && { echo "npm ERR! stand-in failure for $pkg" >&2; exit 1; }
+    if [ $g = 1 ]; then d=$prefix/lib/node_modules/$pkg; else d=$prefix/node_modules/$pkg; fi
+    [ -w "$d" ] || { echo "EACCES $d" >&2; exit 1; }
+    printf '{\n\t"name": "%s",\n\t"version": "%s"\n}\n' "$pkg" "$ver" > "$d/package.json"
+    rm -f "$d/BROKEN"
+    echo "npm install $spec into $prefix" >> "$NPM_CALLS"; exit 0 ;;
+esac
+exit 1
+NPM
+chmod +x "$W/tools/npm"
+
+# mkagent NAME PKG MODE(global|local) VERSION: a package whose bin answers
+# --version from its package.json (nothing while a BROKEN file is there) and
+# otherwise sleeps; prints the bin dir to put on PATH.
+mkagent() {
+  local name=$1 pkg=$2 mode=$3 ver=$4 prefix=$W/$1 d
+  if [ "$mode" = global ]; then d=$prefix/lib/node_modules/$pkg; else d=$prefix/node_modules/$pkg; fi
+  mkdir -p "$d/bin" "$prefix/bin"
+  printf '{\n  "name": "%s",\n  "version": "%s",\n  "dependencies": { "x": { "version": "9.9.9" } }\n}\n' "$pkg" "$ver" > "$d/package.json"
+  cat > "$d/bin/cli.sh" <<CLI
+#!/usr/bin/env bash
+if [ "\${1:-}" = --version ]; then
+  [ -e "$d/BROKEN" ] && exit 1
+  sed -En '0,/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*/s//\\1/p' "$d/package.json"; exit 0
+fi
+sleep "\${1:-60}"
+CLI
+  chmod +x "$d/bin/cli.sh"
+  ln -sfn "$d/bin/cli.sh" "$prefix/bin/$name"
+  echo "$prefix/bin"
+}
+P1=$(mkagent sa-codex @standin/codex global 0.169.0)
+P2=$(mkagent sa-pi @standin/pi global 1.8.0)
+P3=$(mkagent sa-oc @standin/cli local 2.2.7)
+# A deck telemetry launcher first on PATH, which the updater must look past.
+printf '#!/bin/sh\n# Written by dot-agent-deck: stand-in shim\nexit 99\n' > "$W/shim/sa-codex"; chmod +x "$W/shim/sa-codex"
+export PATH="$W/shim:$P1:$P2:$P3:$W/tools:/usr/bin:/bin"
+export NPM="$W/tools/npm" NPM_CALLS=$W/npm-calls LOG=$W/log
+export DAD_AGENT_UPDATE_AGENTS="sa-codex:@standin/codex sa-pi:@standin/pi sa-oc:@standin/cli:hold-major"
+export LATEST__standin_codex=0.177.4 LATEST__standin_pi=1.10.0 LATEST2__standin_cli=2.5.1 LATEST__standin_cli=2.5.1
+: > "$NPM_CALLS"
+OC_PKG="$W/sa-oc/node_modules/@standin/cli"
+
+pass=0 fail=0
+check() { if grep -qF -- "$2" <<< "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); printf 'FAIL [%s]: expected %s in:\n%s\n' "$1" "$2" "$OUT"; fi; }
+nocalls() { if [ -s "$NPM_CALLS" ]; then fail=$((fail+1)); echo "FAIL [$1]: npm installed:"; cat "$NPM_CALLS"; else pass=$((pass+1)); fi; : > "$NPM_CALLS"; }
+# start CMD...: runs CMD in the background and waits until /proc shows it.
+start() { "$@" & BG=$!; for _ in $(seq 50); do [ -r "/proc/$BG/cmdline" ] && [ -n "$(tr -d '\0' < "/proc/$BG/cmdline")" ] && break; sleep 0.05; done; sleep 0.2; }
+stop() { kill "$BG" 2>/dev/null; wait "$BG" 2>/dev/null; }
+
+OUT=$("$U" --dry-run)
+check dry "sa-codex: would upgrade 0.169.0 -> 0.177.4"
+check dry "sa-pi: would upgrade 1.8.0 -> 1.10.0"
+check dry "sa-oc: would upgrade 2.2.7 -> 2.5.1"
+check dry "(dry run)"
+nocalls dry
+
+# A node-style process: an absolute argument resolving into the package.
+start "$W/sa-pi/bin/sa-pi" 30
+OUT=$("$U" --dry-run)
+check running-node "sa-pi: 1.8.0 -> 1.10.0 skipped, busy (pid $BG"
+check running-node "sa-codex: would upgrade"
+stop; nocalls running-node
+
+# A native process: its executable inside the package.
+cp /bin/sleep "$OC_PKG/bin/sleep"
+start "$OC_PKG/bin/sleep" 30
+OUT=$("$U" --dry-run)
+check running-native "sa-oc: 2.2.7 -> 2.5.1 skipped, busy (pid $BG"
+stop
+
+# Another install into the same prefix, and bootstrap.sh running.
+start bash -c 'sleep 30; :' x --prefix "$W/sa-oc"
+OUT=$("$U" --dry-run); check prefix-install "sa-oc: 2.2.7 -> 2.5.1 skipped, busy (pid $BG"
+stop
+mkdir -p "$W/box/user"; touch "$W/box/user/dad-agent-update.sh"; printf 'sleep 30\n' > "$W/box/bootstrap.sh"
+start bash "$W/box/bootstrap.sh"
+OUT=$("$U" --dry-run); check bootstrap "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid $BG"
+stop; nocalls busy
+
+chmod a-w "$W/sa-pi/lib/node_modules"
+OUT=$(DAD_AGENT_UPDATE_SUDO=0 "$U" --dry-run)
+check read-only "WARNING sa-pi: 1.8.0 -> 1.10.0 skipped, $W/sa-pi/lib/node_modules is not writable"
+chmod u+w "$W/sa-pi/lib/node_modules"; nocalls read-only
+
+OUT=$(IGNORE_SCRIPTS=true "$U")
+check ignore-scripts "WARNING sa-oc: 2.2.7 -> 2.5.1 skipped, npm's ignore-scripts is set"
+nocalls ignore-scripts
+
+OUT=$(FAIL__standin_codex=1 "$U")
+check failed "WARNING sa-codex: upgrade 0.169.0 -> 0.177.4 failed or timed out; now 0.169.0"
+check failed "sa-pi: upgraded 1.8.0 -> 1.10.0"
+check failed "sa-oc: upgraded 2.2.7 -> 2.5.1"
+
+OUT=$("$U")
+check next-run "sa-codex: upgraded 0.169.0 -> 0.177.4"
+check next-run "sa-pi: 1.10.0 is current"
+check next-run "sa-oc: 2.5.1 is current"
+
+# OpenCode follows the newest release in its major, not npm's latest.
+OUT=$(LATEST__standin_cli=3.0.0 LATEST2__standin_cli=2.5.2 "$U" --dry-run)
+check hold-major "sa-oc: would upgrade 2.5.1 -> 2.5.2"
+OUT=$(LATEST__standin_cli=3.0.0 "$U" --dry-run)
+check hold-major "sa-oc: 2.5.1 is current"
+
+# An install whose binary does not answer is not reported current.
+touch "$OC_PKG/BROKEN"
+OUT=$("$U" --dry-run); check broken "WARNING sa-oc: 2.5.1 is installed but"
+rm -f "$OC_PKG/BROKEN"
+
+# Semver precedence: an installed prerelease is older than its release.
+printf '{\n  "version": "2.5.2-rc.1"\n}\n' > "$OC_PKG/package.json"
+OUT=$(LATEST2__standin_cli=2.5.2 "$U" --dry-run); check prerelease "sa-oc: would upgrade 2.5.2-rc.1 -> 2.5.2"
+printf '{\n  "version": "2.5.1"\n}\n' > "$OC_PKG/package.json"
+
+OUT=$(cat "$LOG"); check log "sa-codex: upgraded 0.169.0 -> 0.177.4"
+OUT=$(DAD_AGENT_UPDATE_AGENTS="sa-none:@x/y" "$U" --dry-run); check missing "sa-none: not installed; skipped"
+
+# bootstrap.sh's floor: the pin or newer within 2.x stays, anything else is replaced.
+eval "$(sed -n '/^oc2_at_pin() {/,/^}/p' "$HERE/bootstrap.sh")"
+OPENCODE_2_VERSION=2.4.6
+for c in ":install" "2.2.7:install" "2.4.6-rc.1:install" "2.4.6:keep" "2.5.1:keep" "2.10.0:keep" "3.0.0:install" "1.19.6:install"; do
+  ver=${c%%:*} want=${c##*:}
+  oc2_version() { echo "$ver"; }
+  if oc2_at_pin; then got=keep; else got=install; fi
+  if [ "$got" = "$want" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL [floor]: '$ver' -> $got, want $want"; fi
+done
+
+echo "dad-agent-update checks: pass=$pass fail=$fail"
+[ "$fail" = 0 ]

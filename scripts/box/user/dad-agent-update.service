@@ -3,5 +3,7 @@ Description=Upgrade the box's npm-installed agent CLIs (Codex, Pi, OpenCode) to 
 
 [Service]
 Type=oneshot
+# Each install has its own 20-minute deadline; this backstops the whole run.
+TimeoutStartSec=2h
 Nice=10
 ExecStart=%h/.local/bin/dad-agent-update

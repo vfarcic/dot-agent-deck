@@ -22,12 +22,17 @@ The maintainer's dev box runs the real-agent tests (lane 2, [`e2e-lanes.md`](e2e
 For each of Codex, Pi and OpenCode, one run:
 
 1. Finds the agent's executable on `PATH`, looking past the deck's telemetry launchers, and resolves it into its npm package. An agent that is not installed, or not installed from npm, is reported and left alone.
-2. Reads the installed version from the package's `package.json` and npm's `latest` release with `npm view`. A current agent is left alone. OpenCode is held to the major it has, because the deck's support for a new OpenCode major comes before the box runs it, and the install directory is named for major 2.
-3. **Skips the agent while any process of it is running**, and tries again on the next run. Replacing an install under a running agent can break it mid-session, and the box runs many agents at once. A process counts as the agent's when its executable is inside the package (Codex's and OpenCode's native binaries), when an absolute argument resolves into it (Pi and Codex's `node` launchers), or when its process name is the agent's name. A process started between this check and the install is not seen.
-4. Installs `<package>@<latest>` into the prefix the agent lives in: `npm install -g --prefix <prefix>` for a global install, `npm install --prefix <prefix> --no-save` for OpenCode's. It uses the `npm` inside the prefix when the prefix is a Node install of its own, as Codex's is. A prefix the user cannot write is installed with `sudo -n`, as bootstrap installs it; `DAD_AGENT_UPDATE_SUDO=0` in the service's environment makes it warn and skip instead.
-5. Checks that `package.json` now names the new version and that `<agent> --version` reports it. The second check catches a package whose postinstall puts the platform binary in place (OpenCode's) when npm's `ignore-scripts` held it back.
+2. Reads the installed version from the package's `package.json`, and the newest release from npm: the `latest` tag for Codex and Pi, and for OpenCode the newest release within the major it has (`npm view @opencode/cli@2`), because the deck's support for a new OpenCode major comes before the box runs it and the install directory is named for major 2. Versions compare by semver precedence, so an installed prerelease is older than its release. An agent on its newest release is reported current once its binary answers `--version` with that release; one whose binary does not answer is a warning to reinstall it by hand, not "current".
+3. **Skips the agent while it is busy**, and tries again on the next run. Replacing an install under a running agent can break it mid-session, and the box runs many agents at once. It is busy while:
+   - a process of it runs: one whose executable is inside the package (Codex's and OpenCode's native binaries), one with an absolute argument that resolves into it (Pi's and Codex's `node` launchers), or one with the agent's process name. Each is checked on its own, so another user's process, whose executable link cannot be read, is still caught by its name or command line;
+   - another install is changing the same prefix: a process with the prefix as an argument (`npm install --prefix <prefix>`), or `scripts/box/bootstrap.sh` or `scripts/install-pinned-opencode.sh` running.
 
-A failed upgrade is a warning, never a failed unit: it logs the error and the version still installed, and leaves the agent there. Two runs never overlap (a lock next to the log).
+   A process started between this check and the end of the install is not seen. The window is the install's own duration; closing it would need staging the new release beside the old one and switching atomically, which npm's in-place install does not offer.
+4. Skips every install, with a warning, while npm's `ignore-scripts` is set: OpenCode's postinstall puts its binary in place, so the install would replace a working OpenCode with one that cannot start.
+5. Installs `<package>@<newest>` into the prefix the agent lives in: `npm install -g --prefix <prefix>` for a global install, `npm install --prefix <prefix> --no-save` for OpenCode's. It uses the `npm` inside the prefix when the prefix is a Node install of its own, as Codex's is. A global prefix the user cannot write (Pi's `/usr/local`) is installed with `sudo -n npm`: root's own `npm` from sudo's `secure_path`, as bootstrap installs it, never an `npm`, `node` or `PATH` of the user's. `DAD_AGENT_UPDATE_SUDO=0` in the service's environment makes it warn and skip instead. Each install gets 20 minutes (`INSTALL_TIMEOUT`) before it is stopped, and the service gets two hours.
+6. Checks that `package.json` now names the new version and that `<agent> --version` reports it.
+
+A failed or timed-out upgrade is a warning, never a failed unit: it logs the error and the version still installed, and the next agent is tried. Two runs of the updater never overlap (a lock next to the log).
 
 ### Reading what it did
 
@@ -35,9 +40,9 @@ Each run writes one line per agent to the journal and to `~/.local/state/dad-age
 
 ```text
 2026-12-13T16:02:11+00:00 codex: upgraded 0.169.0 -> 0.177.4
-2026-12-13T16:02:13+00:00 pi: 1.8.0 -> 1.10.0 skipped, running as pid 3579656; next run tries again
+2026-12-13T16:02:13+00:00 pi: 1.8.0 -> 1.10.0 skipped, busy (pid 3579656: the agent running, or an install in progress); next run tries again
 2026-12-13T16:02:15+00:00 opencode: 2.5.1 is current
-2026-12-13T20:01:40+00:00 WARNING codex: upgrade 0.177.4 -> 0.178.0 failed; now 0.177.4: npm ERR! ...
+2026-12-13T20:01:40+00:00 WARNING codex: upgrade 0.177.4 -> 0.178.0 failed or timed out; now 0.177.4: npm ERR! ...
 ```
 
 ```bash
@@ -61,4 +66,15 @@ Two pins name an OpenCode release: `OPENCODE_2_VERSION` and `OPENCODE_1_VERSION`
 
 ## Testing a change to the updater
 
-Do not run a real upgrade against the box's agents to test a change: other sessions are using them. `dad-agent-update --dry-run` against the real installs is safe. For the upgrade paths, point the script at stand-ins: `DAD_AGENT_UPDATE_AGENTS` takes space-separated `name:package[:hold-major]` entries in place of the three agents, `NPM` names the `npm` to run, and `LOG` moves the log. Give the stand-ins names no real process has, because the running check reads the real `/proc`. Issue #2806's pull request describes the stand-in run it was checked with: a fake `npm`, a global and a local stand-in prefix, a deck launcher shim ahead on `PATH`, and a stand-in process of each kind for the running check.
+Do not run a real upgrade against the box's agents to test a change: other sessions are using them. Two things are safe:
+
+- `dad-agent-update --dry-run` against the real installs, which reads versions and processes and installs nothing.
+- `bash scripts/box/test-dad-agent-update.sh`, which runs the updater against stand-in agents and a stand-in `npm` in a temporary directory, and checks bootstrap's OpenCode floor. It covers:
+  - the dry run;
+  - each kind of busy process (the agent running, another install, bootstrap running);
+  - a read-only prefix with sudo turned off, and `ignore-scripts`;
+  - a failed install, then the next run;
+  - OpenCode's major hold, an install whose binary does not answer, and a prerelease;
+  - the log.
+
+  It takes about half a minute, reads the real `/proc`, and nothing in CI runs it, so run it after changing either script. The updater's test hooks are `DAD_AGENT_UPDATE_AGENTS` (space-separated `name:package[:hold-major]` entries in place of the three agents), `NPM` (the `npm` to run) and `LOG`.
