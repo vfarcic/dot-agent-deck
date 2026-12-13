@@ -1480,6 +1480,17 @@ pub const CAP_SUBSTRATE_NETWORK: &str = "substrate-network";
 /// `Hello` named this, so no [`PROTOCOL_VERSION`] bump. Unix only, beside [`CAP_SUBSTRATE_AGENTS`].
 pub const CAP_SUBSTRATE_WORK: &str = "substrate-work";
 
+/// Capability string for PRD #2662 M5c's **Set up Substrate…** guide: the
+/// daemon answers [`AttachRequest::ListKubeContexts`] and
+/// [`AttachRequest::DiscoverSubstrate`], which propose the guide's Cluster
+/// and Addresses steps. A client sends either only to a daemon whose `Hello`
+/// named this ([`crate::daemon_client::DaemonClient::list_kube_contexts`],
+/// [`crate::daemon_client::DaemonClient::discover_substrate`]); without it the
+/// guide asks for those steps as typed fields. No [`PROTOCOL_VERSION`] bump.
+/// Unix only, beside [`CAP_SUBSTRATE_AGENTS`]: the guide is offered on a
+/// deck that can run Substrate agents.
+pub const CAP_SUBSTRATE_SETUP: &str = "substrate-setup";
+
 /// PRD #2662 M5b: how a stop refused because the agent's last work did not
 /// come back starts ([`AttachRequest::StopAgent`]); the sentence after it
 /// says what the stop would lose. A client that knows it asks whether to stop
@@ -1857,6 +1868,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_VIEWER_SHOWN,
     CAP_SUBSTRATE_NETWORK,
     CAP_SUBSTRATE_WORK,
+    CAP_SUBSTRATE_SETUP,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -4315,6 +4327,26 @@ pub enum AttachRequest {
     /// kubeconfig are read; one while two checks already run is refused too. **Withheld unless the daemon advertises
     /// [`CAP_SUBSTRATE_SETTINGS`].**
     TestSubstrateConnection,
+    /// PRD #2662 M5c: the contexts of a kubeconfig on the daemon's machine,
+    /// for the **Set up Substrate…** guide's Cluster step: `kubeconfig`
+    /// when given (a path there), else the saved `kubeconfig` setting, else
+    /// the daemon's `KUBECONFIG` or `~/.kube/config`. Reads only; the reply
+    /// rides on [`AttachResponse::kube_contexts`]. A person's: an agent
+    /// caller is refused by PRD #1886's gate. **Withheld unless the daemon
+    /// advertises [`CAP_SUBSTRATE_SETUP`].**
+    ListKubeContexts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kubeconfig: Option<String>,
+    },
+    /// PRD #2662 M5c: the control API and router addresses the cluster the
+    /// saved `kubeconfig` and `context` reach exposes (NodePort or
+    /// LoadBalancer Services of `ate-system`), for the guide's Addresses
+    /// step. Reads only, and saves nothing; the reply rides on
+    /// [`AttachResponse::substrate_discovery`], a failure there as a note.
+    /// A person's: an agent caller is refused by PRD #1886's gate, before
+    /// the kubeconfig is read. **Withheld unless the daemon advertises
+    /// [`CAP_SUBSTRATE_SETUP`].**
+    DiscoverSubstrate,
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -5667,6 +5699,14 @@ pub struct AttachResponse {
     /// as `<its name>: <what is lost>`. Additive and optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost_work: Option<Vec<String>>,
+    /// PRD #2662 M5c: the answer to [`AttachRequest::ListKubeContexts`].
+    /// Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kube_contexts: Option<crate::substrate::discovery::KubeContexts>,
+    /// PRD #2662 M5c: the answer to [`AttachRequest::DiscoverSubstrate`].
+    /// Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substrate_discovery: Option<crate::substrate::discovery::SubstrateDiscovery>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -10344,6 +10384,32 @@ async fn handle_connection(
             } else {
                 None
             };
+            // PRD #2662 M5c: a plain start that names no place runs where the
+            // deck's `default_runs_in` says, when the deck can offer
+            // Substrate now. A New agent form start (`remember_command`)
+            // names its place by the form's choice, a client that knows
+            // Local sending it as `runs_in` or, from a client predating
+            // `default_runs_in`, by omitting it, so it is left alone, as are
+            // a role (MD-O1: a role without `runs_in` stays local), a mode, a
+            // prepared start and a restore, which keep the place they had.
+            let runs_in = if runs_in.is_none()
+                && tab_membership.is_none()
+                && authoring_kind.is_none()
+                && client_seeded_kind.is_none()
+                && !remember_command
+                && !from_snapshot
+                && prepared_token.is_none()
+            {
+                Some(
+                    tokio::task::spawn_blocking(
+                        crate::substrate::placement::default_for_unnamed_start,
+                    )
+                    .await
+                    .unwrap_or_default(),
+                )
+            } else {
+                runs_in
+            };
             let in_substrate = match role_runs_in {
                 Some(placed) => placed == RunsIn::Substrate,
                 None => runs_in == Some(RunsIn::Substrate),
@@ -11566,6 +11632,52 @@ async fn handle_connection(
                 AttachResponse::err(
                     "another Substrate connection check is running on this deck; test again when it has finished",
                 )
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::ListKubeContexts { kubeconfig } => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let env = crate::substrate::check::CheckEnv::from_process();
+            let resp = tokio::task::spawn_blocking(move || {
+                let settings = crate::substrate::settings::load_from(
+                    &crate::substrate::settings::settings_path(),
+                )
+                .unwrap_or_default();
+                let files = crate::substrate::discovery::kubeconfig_files(
+                    kubeconfig.as_deref(),
+                    &settings,
+                    env.kubeconfig_env.as_deref(),
+                    env.home.as_deref(),
+                );
+                crate::substrate::discovery::kube_contexts(&files)
+            })
+            .await
+            .map(|contexts| AttachResponse {
+                kube_contexts: Some(contexts),
+                ..AttachResponse::ok()
+            })
+            .unwrap_or_else(|_| AttachResponse::err("reading the kubeconfig did not finish"));
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::DiscoverSubstrate => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let path = crate::substrate::settings::settings_path();
+            let resp = match tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path)
+            })
+            .await
+            {
+                Ok(Ok(settings)) => {
+                    let env = crate::substrate::check::CheckEnv::from_process();
+                    AttachResponse {
+                        substrate_discovery: Some(
+                            crate::substrate::discovery::discover(&settings, &env).await,
+                        ),
+                        ..AttachResponse::ok()
+                    }
+                }
+                Ok(Err(reason)) => AttachResponse::err(reason),
+                Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
             };
             write_resp(&mut stream, &resp).await?
         }

@@ -16,6 +16,7 @@
 //! context = "kind-dad-substrate-2662"
 //! atespace = "dot-agent-deck-abcdefgh"
 //! image = "registry.example.com/deck-agent@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+//! default_runs_in = "substrate"
 //!
 //! [size]
 //! cpu = "2"
@@ -33,6 +34,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::daemon_protocol::RunsIn;
 
 /// The file's name, beside the daemon's `config.toml`.
 pub const SETTINGS_FILE: &str = "substrate.toml";
@@ -74,6 +77,7 @@ pub const KEYS: &[&str] = &[
     "checkout.max_bundle",
     "checkout.import_memory",
     "sleep_after",
+    "default_runs_in",
 ];
 
 /// The keys a connection needs before the check can pass. `image` is among
@@ -132,6 +136,9 @@ pub fn describe(key: &str) -> &'static str {
         "checkout.max_bundle" => {
             "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
         }
+        "default_runs_in" => {
+            "Where this deck's New agent starts an agent unless you choose otherwise: local (this machine) or substrate. Orchestration roles keep their own runs_in. Default: local."
+        }
         "checkout.import_memory" => {
             "The memory at which the deck stops the git processes that read an agent's work back into your repository, counted together on the deck's machine (2Gi), or 0 for no limit; the save is then refused. It is a stop threshold, not a ceiling: git can use more before the deck sees it, more so on a busy machine."
         }
@@ -180,6 +187,10 @@ pub struct SubstrateSettings {
     /// PRD #2662 M5b: the `[checkout]` table.
     #[serde(default, skip_serializing_if = "CheckoutSettings::is_empty")]
     pub checkout: CheckoutSettings,
+    /// PRD #2662 M5c: where a new agent runs when its start names no place,
+    /// `local` or `substrate` ([`default_runs_in`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_runs_in: Option<String>,
 }
 
 /// PRD #2662 M5b: the `[checkout]` table.
@@ -255,6 +266,7 @@ impl SubstrateSettings {
             "sleep_after" => self.sleep_after.as_deref(),
             "checkout.max_bundle" => self.checkout.max_bundle.as_deref(),
             "checkout.import_memory" => self.checkout.import_memory.as_deref(),
+            "default_runs_in" => self.default_runs_in.as_deref(),
             _ => None,
         }
     }
@@ -280,6 +292,7 @@ impl SubstrateSettings {
             "sleep_after" => &mut self.sleep_after,
             "checkout.max_bundle" => &mut self.checkout.max_bundle,
             "checkout.import_memory" => &mut self.checkout.import_memory,
+            "default_runs_in" => &mut self.default_runs_in,
             _ => return None,
         })
     }
@@ -357,6 +370,33 @@ fn unknown_key(key: &str) -> String {
     )
 }
 
+/// PRD #2662 M5c: `value` as a place, or why it is refused.
+pub fn parse_runs_in(value: &str) -> Result<RunsIn, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "local" => Ok(RunsIn::Local),
+        "substrate" => Ok(RunsIn::Substrate),
+        _ => Err(format!("{value:?} is not local or substrate")),
+    }
+}
+
+/// The word `default_runs_in` stores for `place`.
+pub fn runs_in_word(place: RunsIn) -> &'static str {
+    match place {
+        RunsIn::Local => "local",
+        RunsIn::Substrate => "substrate",
+    }
+}
+
+/// PRD #2662 M5c: where a new agent whose start names no place runs, by
+/// `default_runs_in`: [`RunsIn::Local`] when it is unset or not valid.
+pub fn default_runs_in(settings: &SubstrateSettings) -> RunsIn {
+    settings
+        .default_runs_in
+        .as_deref()
+        .and_then(|v| parse_runs_in(v).ok())
+        .unwrap_or_default()
+}
+
 /// The default atespace of the deck whose id is `deck_id`.
 pub fn default_atespace(deck_id: &str) -> String {
     format!("{ATESPACE_PREFIX}{deck_id}")
@@ -392,6 +432,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "checkout.import_memory" if value == "0" => Ok(value.to_string()),
         "checkout.import_memory" => parse_bytes(value).map(|_| value.to_string()),
         "sleep_after" => parse_sleep_after(value).map(|_| value.to_string()),
+        "default_runs_in" => parse_runs_in(value).map(|place| runs_in_word(place).to_string()),
         _ => Err(unknown_key(key)),
     }
 }
@@ -712,6 +753,101 @@ pub struct SettingEntry {
     pub source: SettingSource,
     pub required: bool,
     pub description: String,
+    /// PRD #2662 M5c: the step of the **Set up Substrate…** guide that asks
+    /// for this key ([`step_of`]), so both clients group and order the guide
+    /// the same way. Absent for a key the guide does not ask for (sizes,
+    /// network, checkout, sleep), which only the settings form shows, and
+    /// from a daemon predating the guide. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<SetupStep>,
+}
+
+/// PRD #2662 M5c: one step of the **Set up Substrate…** guide, as the daemon
+/// serves it. `order` counts from 1 in the order the guide shows the steps;
+/// `title` is the word both clients show for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupStep {
+    pub order: u32,
+    pub title: String,
+}
+
+/// PRD #2662 M5c: one step of the guide with the sentence that introduces it,
+/// as [`SubstrateSettingsView::steps`] lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupStepInfo {
+    pub order: u32,
+    pub title: String,
+    /// What the step asks, in one sentence.
+    pub intro: String,
+}
+
+/// The guide's steps, in order: each one's title and what it asks. The last
+/// one asks for no setting: it runs the connection check.
+pub const SETUP_STEPS: &[(&str, &str)] = &[
+    (
+        "Cluster",
+        "Which kubeconfig and context on the deck's machine reach the cluster that runs Substrate.",
+    ),
+    (
+        "Addresses",
+        "Where the deck's daemon reaches Substrate's control API and router; the deck proposes what it finds in the cluster.",
+    ),
+    (
+        "Atespace",
+        "The atespace that holds this deck's agents; the default is named from the deck.",
+    ),
+    (
+        "Image",
+        "The container image an agent runs in, pinned by digest (name@sha256:…).",
+    ),
+    (
+        "Credentials",
+        "The Kubernetes Secrets that hold the agents' model and git keys. Each is optional; an agent whose key is not named here cannot reach its provider.",
+    ),
+    (
+        "Where agents run",
+        "Where do this deck's new agents run by default?",
+    ),
+    (
+        "Test connection",
+        "Check the connection from the deck's machine. Finish once the check passes, or save without testing.",
+    ),
+];
+
+/// The guide step that asks for `key`, or `None` for a key it does not ask
+/// for.
+pub fn step_of(key: &str) -> Option<SetupStep> {
+    let order = match key {
+        "kubeconfig" | "context" | "token_file" => 1,
+        "control_api" | "router" => 2,
+        "atespace" => 3,
+        "image" => 4,
+        "anthropic_key_secret" | "openai_key_secret" | "git_token_secret" | "git_hosts" => 5,
+        "default_runs_in" => 6,
+        _ => return None,
+    };
+    Some(step(order))
+}
+
+fn step(order: u32) -> SetupStep {
+    let (title, _) = SETUP_STEPS[(order - 1) as usize];
+    SetupStep {
+        order,
+        title: title.to_string(),
+    }
+}
+
+/// [`SETUP_STEPS`] as the view lists them.
+pub fn setup_steps() -> Vec<SetupStepInfo> {
+    SETUP_STEPS
+        .iter()
+        .zip(1u32..)
+        .map(|((title, intro), order)| SetupStepInfo {
+            order,
+            title: (*title).to_string(),
+            intro: (*intro).to_string(),
+        })
+        .collect()
 }
 
 /// The settings as the daemon answers them to a client.
@@ -724,6 +860,11 @@ pub struct SubstrateSettingsView {
     /// could not read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// PRD #2662 M5c: the steps of the **Set up Substrate…** guide, in
+    /// order ([`SETUP_STEPS`]). Empty from a daemon predating the guide.
+    /// Additive and optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<SetupStepInfo>,
 }
 
 impl SubstrateSettingsView {
@@ -753,6 +894,7 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
         "checkout.import_memory" => Some(DEFAULT_IMPORT_MEMORY.into()),
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
+        "default_runs_in" => Some(runs_in_word(RunsIn::Local).into()),
         _ => None,
     }
 }
@@ -775,6 +917,7 @@ fn has_default(key: &str) -> bool {
             | "checkout.import_memory"
             | "git_hosts"
             | "network.defaults"
+            | "default_runs_in"
     )
 }
 
@@ -800,6 +943,7 @@ pub fn view(
                 source,
                 required: REQUIRED.contains(key),
                 description: describe(key).to_string(),
+                step: step_of(key),
             }
         })
         .collect();
@@ -807,6 +951,7 @@ pub fn view(
         file: file.display().to_string(),
         entries,
         problems,
+        steps: setup_steps(),
     }
 }
 

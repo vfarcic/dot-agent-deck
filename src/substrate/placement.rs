@@ -11,6 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::daemon_protocol::RunsIn;
+
 /// What [`crate::new_agent_options::NewAgentOptions::substrate`] carries: the
 /// deck can start an agent in Substrate, with this image and size.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +23,26 @@ pub struct SubstrateOffer {
     pub image: Option<String>,
     /// The size each agent gets, as the person reads it (`2 CPU, 4Gi`).
     pub size: String,
+    /// PRD #2662 M5c: where this deck's New agent places an agent unless the
+    /// person chooses otherwise (`default_runs_in`). Both clients preselect it
+    /// in **Run in** and mark it "(this deck's default)". **An additive
+    /// optional field**: a daemon predating it omits it, and a client then
+    /// preselects Local, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_runs_in: Option<RunsIn>,
+}
+
+/// PRD #2662 M5c: why a deck that can run agents in Substrate cannot offer
+/// it yet, on [`crate::new_agent_options::NewAgentOptions::substrate_setup`].
+/// Both clients then offer **Set up Substrate…** in New agent's **Run in**.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum SetupState {
+    /// None of the required settings is saved.
+    NotSetUp,
+    /// Some are saved; `missing` names the required keys still unset and any
+    /// saved key whose value the daemon refuses.
+    Incomplete { missing: Vec<String> },
 }
 
 /// The refusal a Substrate start gets when it carries what M2 does not place
@@ -46,15 +68,73 @@ pub fn offer() -> Option<SubstrateOffer> {
     if !cfg!(unix) {
         return None;
     }
+    let loaded = super::settings::load_from(&super::settings::settings_path());
     #[cfg(all(unix, feature = "e2e"))]
     if crate::agent_link::direct::enabled() {
+        let settings = loaded.unwrap_or_default();
         return Some(SubstrateOffer {
             image: None,
             size: "direct host".to_string(),
+            default_runs_in: Some(super::settings::default_runs_in(&settings)),
         });
     }
-    let settings = super::settings::load_from(&super::settings::settings_path()).ok()?;
-    offer_for(&settings)
+    offer_for(&loaded.ok()?)
+}
+
+/// PRD #2662 M5c: the deck's offer and, when it cannot offer Substrate on a
+/// daemon that can run Substrate agents, why ([`SetupState`]). Exactly one is
+/// `Some` on Unix; both are `None` elsewhere. Blocking, like [`offer`].
+pub fn offer_or_setup() -> (Option<SubstrateOffer>, Option<SetupState>) {
+    if !cfg!(unix) {
+        return (None, None);
+    }
+    match offer() {
+        Some(offer) => (Some(offer), None),
+        None => {
+            let state = match super::settings::load_from(&super::settings::settings_path()) {
+                Ok(settings) => setup_state(&settings),
+                // A file the daemon cannot read: the guide still opens, and
+                // the settings form names the problem.
+                Err(why) => Some(SetupState::Incomplete {
+                    missing: vec![why],
+                }),
+            };
+            (None, state)
+        }
+    }
+}
+
+/// PRD #2662 M5c: [`SetupState`] for `settings`, or `None` when they are
+/// complete and valid (the deck offers Substrate).
+pub fn setup_state(settings: &super::settings::SubstrateSettings) -> Option<SetupState> {
+    let missing = settings.missing_required();
+    let problems = settings.problems();
+    if missing.is_empty() && problems.is_empty() {
+        return None;
+    }
+    let none_saved = missing.len() == super::settings::REQUIRED.len() && problems.is_empty();
+    if none_saved {
+        return Some(SetupState::NotSetUp);
+    }
+    let mut keys: Vec<String> = missing.iter().map(|k| (*k).to_string()).collect();
+    for problem in problems {
+        let key = problem.split(':').next().unwrap_or("").to_string();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Some(SetupState::Incomplete { missing: keys })
+}
+
+/// PRD #2662 M5c: where a start that names no place runs: the deck's
+/// `default_runs_in` when the deck can offer Substrate now, else
+/// [`RunsIn::Local`], as New agent places it when it shows no **Run in**.
+/// Blocking: it reads the settings file.
+pub fn default_for_unnamed_start() -> RunsIn {
+    match offer() {
+        Some(offer) => offer.default_runs_in.unwrap_or_default(),
+        None => RunsIn::Local,
+    }
 }
 
 /// [`offer`]'s projection of `settings`, testable without a file.
@@ -66,6 +146,7 @@ pub fn offer_for(settings: &super::settings::SubstrateSettings) -> Option<Substr
     Some(SubstrateOffer {
         image: resolved.image,
         size: size_label(resolved.cpu_millicores, resolved.memory_bytes),
+        default_runs_in: Some(super::settings::default_runs_in(settings)),
     })
 }
 

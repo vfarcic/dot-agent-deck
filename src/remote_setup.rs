@@ -199,7 +199,9 @@ pub async fn run(
                  daemon, in {home}.\nOpen it on the dashboard: in the TUI (`dot-agent-deck`) it is \
                  the card named \"{DISPLAY_NAME}\", and in the desktop app it is on the \
                  Dashboard. Answer its questions there: it asks for the machine's address, the \
-                 user to log in as and a name for the deck.\n"
+                 user to log in as and a name for the deck.\nTo run this deck's agents in \
+                 Substrate: `dot-agent-deck connect <name>` then `dot-agent-deck substrate \
+                 setup`.\n"
             ),
             stderr: String::new(),
             success: true,

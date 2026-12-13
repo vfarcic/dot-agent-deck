@@ -1,0 +1,354 @@
+//! PRD #2662 M5c: what the **Set up Substrate…** guide proposes, read on the
+//! daemon's machine: the kubeconfig contexts it can use ([`kube_contexts`])
+//! and the addresses of Substrate's control API and router that the cluster
+//! exposes ([`discover`]).
+//!
+//! Both answer requests a client sends only to a daemon that advertises
+//! [`crate::daemon_protocol::CAP_SUBSTRATE_SETUP`]; a client without them
+//! falls back to typed fields. Both are a person's: an agent caller is
+//! refused by PRD #1886's gate before either reads a kubeconfig. Neither
+//! writes a setting: the guide saves what the person confirms.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use yaml_rust2::YamlLoader;
+
+use super::kube::{self, KubeClient};
+use super::settings::SubstrateSettings;
+
+/// The namespace Substrate installs into.
+pub const SUBSTRATE_NAMESPACE: &str = "ate-system";
+/// The `app` label of Substrate's control API pods.
+pub const CONTROL_API_APP: &str = "ate-api-server";
+/// The `app` label of Substrate's router pods.
+pub const ROUTER_APP: &str = "atenet-router";
+/// The router port the deck's daemon connects to.
+pub const ROUTER_PORT_NAME: &str = "connect-tls";
+/// How long discovery may take, connecting included.
+pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The contexts of the kubeconfig the guide's Cluster step reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KubeContexts {
+    /// The files read, in `KUBECONFIG`'s merge order.
+    pub files: Vec<String>,
+    /// Every context they name, first occurrence first.
+    pub contexts: Vec<String>,
+    /// The merged `current-context`, when one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// Why a file could not be read, one sentence each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+}
+
+/// What the cluster exposes for the guide's Addresses step. Each address is
+/// a proposal: the person confirms or types another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstrateDiscovery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_api: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<String>,
+    /// What the person should know about the proposal (nothing found, or
+    /// how an address was chosen), one sentence each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// The kubeconfig files to read: `explicit` (a path the person typed, `~/`
+/// expanded against `home`), else the settings' `kubeconfig`, else the
+/// daemon's lookup.
+pub fn kubeconfig_files(
+    explicit: Option<&str>,
+    settings: &SubstrateSettings,
+    kubeconfig_env: Option<&str>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let chosen = explicit
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| settings.kubeconfig.clone());
+    let chosen = chosen.map(|value| match (value.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(value),
+    });
+    kube::kubeconfig_paths(chosen.as_deref(), kubeconfig_env, home)
+}
+
+/// The contexts the kubeconfig `files` name. Blocking: it reads them.
+pub fn kube_contexts(files: &[PathBuf]) -> KubeContexts {
+    let mut out = KubeContexts {
+        files: files.iter().map(|p| p.display().to_string()).collect(),
+        ..KubeContexts::default()
+    };
+    let several = files.len() > 1;
+    for path in files {
+        let bytes = match kube::read_regular_file(path, kube::MAX_KUBECONFIG_BYTES) {
+            Ok(bytes) => bytes,
+            // kubectl skips a missing file in a merged KUBECONFIG.
+            Err(e) if several && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                out.problems
+                    .push(format!("{} could not be read: {e}", path.display()));
+                continue;
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let (contexts, current) = match contexts_in(&text) {
+            Ok(found) => found,
+            Err(why) => {
+                out.problems.push(format!("{}: {why}", path.display()));
+                continue;
+            }
+        };
+        if out.current.is_none() {
+            out.current = current;
+        }
+        for name in contexts {
+            if !out.contexts.contains(&name) {
+                out.contexts.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// The context names and the `current-context` of one kubeconfig's `text`.
+pub fn contexts_in(text: &str) -> Result<(Vec<String>, Option<String>), String> {
+    let docs = YamlLoader::load_from_str(text).map_err(|_| "it is not valid YAML".to_string())?;
+    let Some(doc) = docs.first() else {
+        return Ok((Vec::new(), None));
+    };
+    let contexts = doc["contexts"]
+        .as_vec()
+        .map(|list| {
+            list.iter()
+                .filter_map(|c| c["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let current = doc["current-context"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok((contexts, current))
+}
+
+/// The addresses `services` (a `ServiceList` of [`SUBSTRATE_NAMESPACE`]) and
+/// `nodes` (a `NodeList`) propose. A `LoadBalancer` Service's address wins
+/// over a `NodePort` one; a `NodePort` is reached at the first node's
+/// `InternalIP`.
+pub fn propose(services: &serde_json::Value, nodes: &serde_json::Value) -> SubstrateDiscovery {
+    let node_ip = nodes["items"].as_array().and_then(|items| {
+        items.iter().find_map(|node| {
+            node["status"]["addresses"].as_array()?.iter().find_map(|a| {
+                (a["type"] == "InternalIP")
+                    .then(|| a["address"].as_str().map(str::to_string))
+                    .flatten()
+            })
+        })
+    });
+    let mut out = SubstrateDiscovery::default();
+    let items = services["items"].as_array().cloned().unwrap_or_default();
+    for (app, port_name) in [(CONTROL_API_APP, None), (ROUTER_APP, Some(ROUTER_PORT_NAME))] {
+        let mut best: Option<(u8, String)> = None;
+        for svc in &items {
+            if svc["spec"]["selector"]["app"] != app {
+                continue;
+            }
+            let Some(port) = pick_port(svc, port_name) else {
+                continue;
+            };
+            let candidate = match svc["spec"]["type"].as_str() {
+                Some("LoadBalancer") => {
+                    let ingress = &svc["status"]["loadBalancer"]["ingress"][0];
+                    ingress["ip"]
+                        .as_str()
+                        .or_else(|| ingress["hostname"].as_str())
+                        .and_then(|host| port["port"].as_u64().map(|p| (2, join(host, p))))
+                }
+                Some("NodePort") => node_ip.as_deref().and_then(|ip| {
+                    port["nodePort"].as_u64().map(|p| (1, join(ip, p)))
+                }),
+                _ => None,
+            };
+            if let Some(candidate) = candidate
+                && best.as_ref().is_none_or(|(rank, _)| candidate.0 > *rank)
+            {
+                best = Some(candidate);
+            }
+        }
+        let found = best.map(|(_, address)| address);
+        if app == CONTROL_API_APP {
+            out.control_api = found;
+        } else {
+            out.router = found;
+        }
+    }
+    if out.control_api.is_none() || out.router.is_none() {
+        out.notes.push(format!(
+            "The cluster exposes {} outside it through no NodePort or LoadBalancer Service in {SUBSTRATE_NAMESPACE}; type the address the deck's machine reaches it at.",
+            match (out.control_api.is_none(), out.router.is_none()) {
+                (true, true) => "neither the control API nor the router",
+                (true, false) => "no control API",
+                _ => "no router",
+            }
+        ));
+    }
+    out
+}
+
+/// The port of `svc` named `name`, or its first port when `name` is `None`.
+fn pick_port<'a>(svc: &'a serde_json::Value, name: Option<&str>) -> Option<&'a serde_json::Value> {
+    let ports = svc["spec"]["ports"].as_array()?;
+    match name {
+        None => ports.first(),
+        Some(name) => ports
+            .iter()
+            .find(|p| p["name"] == name || p["targetPort"] == name),
+    }
+}
+
+/// `host:port`, with an IPv6 host in brackets.
+fn join(host: &str, port: u64) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// Ask the cluster the settings name for Substrate's addresses. Never an
+/// error: a failure is a note, and the guide falls back to typed fields.
+pub async fn discover(settings: &SubstrateSettings, env: &super::check::CheckEnv) -> SubstrateDiscovery {
+    let failed = |why: String| SubstrateDiscovery {
+        notes: vec![format!("The deck could not look in the cluster: {why}. Type the addresses instead.")],
+        ..SubstrateDiscovery::default()
+    };
+    let resolved = super::settings::resolve(settings, "", env.home.as_deref());
+    let paths = kube::kubeconfig_paths(
+        resolved.kubeconfig.as_deref(),
+        env.kubeconfig_env.as_deref(),
+        env.home.as_deref(),
+    );
+    let context = resolved.context.clone();
+    let loaded =
+        tokio::task::spawn_blocking(move || kube::load_kubeconfigs(&paths, context.as_deref()))
+            .await;
+    let cfg = match loaded {
+        Ok(Ok(cfg)) => cfg,
+        Ok(Err(e)) => return failed(e.to_string()),
+        Err(_) => return failed("reading the kubeconfig did not finish".into()),
+    };
+    let lookup = async {
+        let kube = KubeClient::connect(&cfg).await?;
+        let services = kube
+            .get(
+                &format!("/api/v1/namespaces/{SUBSTRATE_NAMESPACE}/services"),
+                "listing Substrate's Services",
+            )
+            .await?;
+        // A person without node read rights still gets LoadBalancer
+        // addresses.
+        let nodes = kube
+            .get("/api/v1/nodes", "listing the cluster's nodes")
+            .await
+            .unwrap_or_default();
+        Ok::<_, kube::KubeError>(propose(&services, &nodes))
+    };
+    match tokio::time::timeout(DISCOVERY_TIMEOUT, lookup).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => failed(e.to_string()),
+        Err(_) => failed(format!(
+            "the cluster did not answer within {}s",
+            DISCOVERY_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn contexts_are_listed_with_the_current_one() {
+        let (names, current) = contexts_in(
+            "apiVersion: v1\ncurrent-context: b\ncontexts:\n- name: a\n  context: {cluster: x}\n- name: b\n  context: {cluster: y}\n",
+        )
+        .unwrap();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(current.as_deref(), Some("b"));
+        assert!(contexts_in(": : :\n\t-").is_err());
+    }
+
+    #[test]
+    fn merged_files_skip_a_missing_one_and_keep_the_first_current_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one");
+        let two = dir.path().join("two");
+        std::fs::write(&one, "current-context: a\ncontexts:\n- name: a\n").unwrap();
+        std::fs::write(&two, "current-context: b\ncontexts:\n- name: b\n- name: a\n").unwrap();
+        let found = kube_contexts(&[one.clone(), dir.path().join("missing"), two]);
+        assert_eq!(found.contexts, ["a", "b"]);
+        assert_eq!(found.current.as_deref(), Some("a"));
+        assert!(found.problems.is_empty(), "{found:?}");
+        let alone = kube_contexts(&[dir.path().join("missing")]);
+        assert_eq!(alone.problems.len(), 1, "{alone:?}");
+    }
+
+    #[test]
+    fn a_typed_kubeconfig_wins_over_the_saved_one() {
+        let mut settings = SubstrateSettings::default();
+        settings.apply("kubeconfig", "/saved/config").unwrap();
+        let home = Path::new("/home/me");
+        assert_eq!(
+            kubeconfig_files(Some("~/typed"), &settings, None, Some(home)),
+            [PathBuf::from("/home/me/typed")]
+        );
+        assert_eq!(
+            kubeconfig_files(None, &settings, None, Some(home)),
+            [PathBuf::from("/saved/config")]
+        );
+        assert_eq!(
+            kubeconfig_files(None, &SubstrateSettings::default(), None, Some(home)),
+            [PathBuf::from("/home/me/.kube/config")]
+        );
+    }
+
+    #[test]
+    fn node_ports_and_load_balancers_propose_addresses() {
+        let services = json!({"items": [
+            {"spec": {"type": "ClusterIP", "selector": {"app": "ate-api-server"},
+                      "ports": [{"port": 443}]}},
+            {"spec": {"type": "NodePort", "selector": {"app": "ate-api-server"},
+                      "ports": [{"name": "grpc", "port": 443, "nodePort": 30443}]}},
+            {"spec": {"type": "NodePort", "selector": {"app": "atenet-router"},
+                      "ports": [{"name": "connect-tls", "port": 8444, "targetPort": "connect-tls", "nodePort": 30844}]}},
+        ]});
+        let nodes = json!({"items": [{"status": {"addresses": [
+            {"type": "Hostname", "address": "node"},
+            {"type": "InternalIP", "address": "172.18.0.2"}]}}]});
+        let found = propose(&services, &nodes);
+        assert_eq!(found.control_api.as_deref(), Some("172.18.0.2:30443"));
+        assert_eq!(found.router.as_deref(), Some("172.18.0.2:30844"));
+        assert!(found.notes.is_empty());
+
+        let services = json!({"items": [
+            {"spec": {"type": "LoadBalancer", "selector": {"app": "atenet-router"},
+                      "ports": [{"name": "connect-tls", "port": 8444, "nodePort": 31000}]},
+             "status": {"loadBalancer": {"ingress": [{"ip": "fd00::5"}]}}},
+            {"spec": {"type": "NodePort", "selector": {"app": "atenet-router"},
+                      "ports": [{"name": "connect-tls", "port": 8444, "nodePort": 30844}]}},
+        ]});
+        let found = propose(&services, &nodes);
+        assert_eq!(found.router.as_deref(), Some("[fd00::5]:8444"));
+        assert_eq!(found.control_api, None);
+        assert!(found.notes[0].contains("no control API"), "{found:?}");
+    }
+}

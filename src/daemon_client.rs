@@ -6177,6 +6177,64 @@ impl DaemonClient {
         }
     }
 
+    /// PRD #2662 M5c: the contexts of the kubeconfig at `kubeconfig` on the
+    /// daemon's machine (`None`: the saved setting, else the daemon's
+    /// lookup), for the **Set up Substrate…** guide. **Withheld unless the
+    /// daemon advertises [`crate::daemon_protocol::CAP_SUBSTRATE_SETUP`]**:
+    /// [`GatedQuery::Unsupported`] then, and the guide asks for a typed
+    /// context.
+    pub async fn list_kube_contexts(
+        &self,
+        kubeconfig: Option<&str>,
+    ) -> Result<GatedQuery<crate::substrate::discovery::KubeContexts>, ClientError> {
+        let req = AttachRequest::ListKubeContexts {
+            kubeconfig: kubeconfig.map(str::to_string),
+        };
+        match self
+            .substrate_request_gated(
+                &req,
+                "list-kube-contexts",
+                crate::daemon_protocol::CAP_SUBSTRATE_SETUP,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => {
+                resp.kube_contexts.map(GatedQuery::Answered).ok_or_else(|| {
+                    ClientError::Malformed("the daemon answered no kubeconfig contexts".into())
+                })
+            }
+        }
+    }
+
+    /// PRD #2662 M5c: the control API and router addresses the cluster of
+    /// the saved kubeconfig and context exposes, as proposals for the
+    /// **Set up Substrate…** guide. **Withheld unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_SUBSTRATE_SETUP`]**:
+    /// [`GatedQuery::Unsupported`] then, and the guide asks for typed
+    /// addresses.
+    pub async fn discover_substrate(
+        &self,
+    ) -> Result<GatedQuery<crate::substrate::discovery::SubstrateDiscovery>, ClientError> {
+        match self
+            .substrate_request_gated(
+                &AttachRequest::DiscoverSubstrate,
+                "discover-substrate",
+                crate::daemon_protocol::CAP_SUBSTRATE_SETUP,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => {
+                resp.substrate_discovery
+                    .map(GatedQuery::Answered)
+                    .ok_or_else(|| {
+                        ClientError::Malformed("the daemon answered no Substrate discovery".into())
+                    })
+            }
+        }
+    }
+
     /// Stop agent `id`. On a gated handle the request goes only to a daemon
     /// admitted on its own connection (PRD #1666 part 2): agent ids are a
     /// per-daemon counter, so a replacement the client would refuse may hold an
