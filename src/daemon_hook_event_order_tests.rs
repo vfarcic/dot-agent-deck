@@ -582,3 +582,36 @@ async fn ingest_012_a_held_question_waits_for_the_prompt_its_pane_sent_before_it
     drop(question);
     registry.shutdown_all();
 }
+
+/// A restore-warning notice for `agent` at `revision`.
+fn notice(agent: &str, revision: u64) -> crate::launch_mark::RestoreWarningNotice {
+    crate::launch_mark::RestoreWarningNotice {
+        pane_id: format!("pane-{agent}"),
+        agent_id: agent.to_string(),
+        restore_warning: None,
+        revision,
+    }
+}
+
+/// Issue #2795: an agent's restore-warning notices can reach the broadcast out
+/// of order once an event hands its turn back before its notice's file I/O;
+/// one older than a notice already broadcast for the same agent is dropped,
+/// and other agents' notices are not affected.
+#[test]
+fn a_stale_restore_notice_is_not_broadcast_after_a_newer_one() {
+    let mut sent = std::collections::HashMap::new();
+    assert!(newest_restore_notice(&mut sent, &notice("1", 3)));
+    assert!(
+        !newest_restore_notice(&mut sent, &notice("1", 2)),
+        "an older notice finishing after a newer one must not be broadcast"
+    );
+    assert!(
+        !newest_restore_notice(&mut sent, &notice("1", 3)),
+        "the same notice is broadcast once"
+    );
+    assert!(
+        newest_restore_notice(&mut sent, &notice("2", 1)),
+        "another agent's notice is judged against its own"
+    );
+    assert!(newest_restore_notice(&mut sent, &notice("1", 4)));
+}
