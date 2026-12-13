@@ -186,8 +186,12 @@ answers() {
   return 1
 }
 
-# Where a non-global prefix's working node_modules waits during an upgrade.
+# Where a non-global prefix's working node_modules waits during an upgrade:
+# a complete tree, moved there by one rename, and the only name ever restored.
 MOVED=node_modules.dad-agent-update-prev
+# Where a tree goes to be deleted: renamed out of $MOVED first, so a deletion
+# cut short leaves a fragment under a name nothing restores.
+TRASH=node_modules.dad-agent-update-old
 # The prefix whose node_modules is moved aside right now, for the trap.
 PENDING=
 
@@ -195,6 +199,12 @@ PENDING=
 restore_moved() {
   [ -d "$1/$MOVED" ] || return 0
   rm -rf -- "$1/node_modules" && mv -- "$1/$MOVED" "$1/node_modules"
+}
+# Delete prefix $1's moved-aside node_modules: rename it to $TRASH, then remove.
+discard_moved() {
+  rm -rf -- "$1/$TRASH"
+  [ -d "$1/$MOVED" ] || return 0
+  mv -- "$1/$MOVED" "$1/$TRASH" && rm -rf -- "$1/$TRASH"
 }
 # Stopped mid-upgrade (systemctl stop, Ctrl-C): put the working copy back.
 # A stop this cannot catch (SIGKILL, a power cut) is repaired by the next run.
@@ -232,21 +242,39 @@ update() {
     return
   fi
   real=$(readlink -m -- "$bin")
-  # A run stopped mid-upgrade left this prefix's node_modules moved aside
-  # (this run holds the lock, so no other run is mid-install): put it back.
-  local stranded=
+  # A run killed mid-upgrade left this non-global prefix's node_modules moved
+  # aside (this run holds the lock, so no other run of it is mid-install).
+  local lp= path="$PATH" said pids
   case "$real" in
-    */node_modules/.bin/*) stranded=${real%%/node_modules/.bin/*} ;;
+    */node_modules/.bin/*) lp=${real%%/node_modules/.bin/*} ;;
     */lib/node_modules/*) ;;
-    */node_modules/"$pkg"/*) stranded=${real%%/node_modules/"$pkg"/*} ;;
+    */node_modules/"$pkg"/*) lp=${real%%/node_modules/"$pkg"/*} ;;
   esac
-  if [ -n "$stranded" ] && [ -d "$stranded/$MOVED" ]; then
-    if [ "$DRY_RUN" = 1 ]; then
-      say "WARNING $name: would restore $stranded/node_modules, left moved aside by a stopped run"
-    elif restore_moved "$stranded"; then
-      say "WARNING $name: restored $stranded/node_modules, left moved aside by a stopped run"
+  if [ -n "$lp" ] && [ -d "$lp/$TRASH" ] && [ "$DRY_RUN" != 1 ]; then
+    rm -rf -- "$lp/$TRASH"
+  fi
+  if [ -n "$lp" ] && [ -d "$lp/$MOVED" ]; then
+    # Another installer (bootstrap, install-pinned-opencode) may be rebuilding
+    # node_modules right now: touch nothing until it is done.
+    pids=$(busy_pids "$lp/node_modules/$pkg" "$lp" "$name" | sort -un | paste -sd, -)
+    if [ -n "$pids" ]; then
+      say "$name: $lp/$MOVED left by a stopped run waits, busy (pid $pids); next run tries again"
+      return
+    fi
+    if [ -d "$lp/node_modules" ] && said=$(answers "$bin" "$(pkg_version "$lp/node_modules/$pkg")"); then
+      # Something reinstalled it since, and it works: keep that, drop the copy.
+      if [ "$DRY_RUN" = 1 ]; then
+        say "$name: would discard $lp/$MOVED left by a stopped run; the install there works"
+      else
+        discard_moved "$lp"
+        say "$name: discarded $lp/$MOVED left by a stopped run; the install there works"
+      fi
+    elif [ "$DRY_RUN" = 1 ]; then
+      say "WARNING $name: would restore $lp/node_modules, left moved aside by a stopped run"
+    elif restore_moved "$lp"; then
+      say "WARNING $name: restored $lp/node_modules, left moved aside by a stopped run"
     else
-      say "WARNING $name: could NOT restore $stranded/node_modules from $stranded/$MOVED"
+      say "WARNING $name: could NOT restore $lp/node_modules from $lp/$MOVED"
       return
     fi
   fi
@@ -262,7 +290,7 @@ update() {
 
   # The npm that installed a global prefix lives in it when that prefix is a
   # Node install of its own (Codex's ~/.local/lib/nodejs); otherwise PATH's.
-  local npm=${NPM:-} path="$PATH"
+  local npm=${NPM:-}
   if [ -z "$npm" ]; then
     if [ "$mode" = global ] && [ -x "$prefix/bin/npm" ]; then npm="$prefix/bin/npm"; else npm=npm; fi
   fi
@@ -338,6 +366,7 @@ update() {
   local prev=
   if [ "$mode" = local ] && [ -d "$prefix/node_modules" ]; then
     prev="$prefix/$MOVED"
+    rm -rf -- "$prefix/$TRASH"
     PENDING=$prefix
     if ! mv -- "$prefix/node_modules" "$prev"; then
       PENDING=
@@ -359,8 +388,10 @@ update() {
     fi
   fi
   if [ -z "$problem" ]; then
+    # Out of the restorable name by one rename before anything is deleted.
+    [ -n "$prev" ] && mv -- "$prev" "$prefix/$TRASH"
     PENDING=
-    [ -n "$prev" ] && rm -rf -- "$prev"
+    [ -n "$prev" ] && rm -rf -- "$prefix/$TRASH"
     say "$name: upgraded $have -> $latest"
     return
   fi

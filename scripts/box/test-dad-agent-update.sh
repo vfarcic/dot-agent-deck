@@ -176,6 +176,25 @@ OUT=$("$U")
 check stranded "WARNING sa-oc: restored $W/sa-oc/node_modules, left moved aside by a stopped run"
 check stranded "sa-oc: 2.5.1 is current"
 
+# ... but not while another installer is rebuilding that prefix.
+mv "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"
+start bash -c 'sleep 30; :' x --prefix "$W/sa-oc"
+OUT=$("$U")
+check stranded-busy "sa-oc: $W/sa-oc/node_modules.dad-agent-update-prev left by a stopped run waits, busy (pid $BG)"
+[ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [stranded-busy]: the copy was touched"; }
+stop
+mv "$W/sa-oc/node_modules.dad-agent-update-prev" "$W/sa-oc/node_modules"
+
+# A copy left aside beside a working install (reinstalled since) is dropped,
+# not restored over it; a half-deleted old tree is never restored.
+cp -a "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"
+printf '{\n  "version": "1.0.0"\n}\n' > "$W/sa-oc/node_modules.dad-agent-update-prev/@standin/cli/package.json"
+mkdir -p "$W/sa-oc/node_modules.dad-agent-update-old/fragment"
+OUT=$("$U")
+check stranded-working "sa-oc: discarded $W/sa-oc/node_modules.dad-agent-update-prev left by a stopped run; the install there works"
+check stranded-working "sa-oc: 2.5.1 is current"
+[ ! -e "$W/sa-oc/node_modules.dad-agent-update-prev" ] && [ ! -e "$W/sa-oc/node_modules.dad-agent-update-old" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [stranded-working]: leftovers remain"; ls "$W/sa-oc"; }
+
 # A run stopped while installing puts the working copy back.
 LATEST2__standin_cli=2.5.3 SLOW__standin_cli=3 "$U" > "$W/stopped.out" 2>&1 & RUN=$!
 for _ in $(seq 100); do [ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && break; sleep 0.05; done
