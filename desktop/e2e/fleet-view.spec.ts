@@ -404,6 +404,37 @@ test("desktop/fleet-view/015 — open, refresh, unowned rows and not-answering a
   await expect(dispatcher.getByRole("button", { name: "Hold #2523", exact: true })).toBeEnabled();
 });
 
+/// Scenario: read the agent that belongs to no dispatcher in the Table view, then open Fleet. Under "Agents with no dispatcher" its row has the Table view's columns, its cells side by side and the Table row's height, below the column legend (issue #2782).
+test("desktop/fleet-view/015 — unowned rows are the Table view's rows", async ({ page }) => {
+  await dashboard(page, true);
+  const measure = (row: ReturnType<Page["locator"]>) => row.evaluate((el) => {
+    const cells = [...el.children] as HTMLElement[];
+    const style = getComputedStyle(el);
+    return {
+      columns: style.gridTemplateColumns === "none" ? 0 : style.gridTemplateColumns.split(" ").length,
+      cells: cells.length,
+      // One per column when the cells sit side by side; one in all when they stack.
+      lefts: new Set(cells.map((cell) => Math.round(cell.getBoundingClientRect().left))).size,
+      height: Math.round(el.getBoundingClientRect().height),
+    };
+  });
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const unowned = page.getByTestId("fleet-view-unowned");
+  const fleetRow = unowned.locator(".overview-row").first();
+  await expect(fleetRow).toBeVisible();
+  const rowId = await fleetRow.getAttribute("data-testid");
+  const inFleet = await measure(fleetRow);
+  const fleetLegend = await unowned.locator(".overview-legend").count();
+  await page.getByRole("radio", { name: "Table", exact: true }).click();
+  const tableRow = page.getByTestId("overview-table-region").getByTestId(rowId!);
+  await expect(tableRow).toBeVisible();
+  const inTable = await measure(tableRow);
+  expect(inTable.columns).toBeGreaterThan(1);
+  expect(inTable.lefts).toBe(inTable.cells);
+  expect(inFleet, "the Fleet row must be drawn as the same agent's Table row").toEqual(inTable);
+  expect(fleetLegend).toBe(1);
+});
+
 /// Scenario: open Fleet, make the fixture dispatcher busy and press the round-three Hold prompt. Exactly its displayed text, source id and revision reach the fixture dispatcher once; the receipt says it was typed into its input box and waits because the dispatcher is busy, with that same text, its time and a Cancel, and a pushed acknowledgement changes it to delivered.
 test("desktop/fleet-view/016 — a PromptButton sends its label exactly and shows delivery", async ({ page }) => {
   await dashboard(page, true);

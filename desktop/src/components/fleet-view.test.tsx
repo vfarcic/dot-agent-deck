@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentOverview } from "./AgentOverview";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { OVERVIEW_MODE_STORAGE_KEY, readOverviewMode } from "../lib/agentCards";
-import { ASKED_AT, COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, messagesWith, roundThreeViews } from "../test/fleetView";
+import { ASKED_AT, COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, messagesWith, roundThreeViews, type FleetViews } from "../test/fleetView";
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -84,6 +84,36 @@ describe("desktop/fleet-view — the dispatcher's view on the dashboard", () => 
       expect(within(dispatcher()).getByTestId("fleet-view-header").textContent).not.toMatch(/composed \d\d:/i);
       await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledWith(PANE, false));
     }
+  });
+
+  /// Scenario: read the Table view's column template, then open Fleet on a deck whose agent belongs to no dispatcher. That agent's rows under "Agents with no dispatcher" sit in the Table view's own scrolling track, with the same column template and the one column legend, so they line up as they do in Table (issue #2782).
+  it("desktop/fleet-view/005: the unowned agents are drawn with the Table view's column template and legend", () => {
+    draw();
+    const table = screen.getByTestId("overview-table-region").querySelector<HTMLElement>(".overview-table-track")!;
+    const template = table.style.getPropertyValue("--overview-grid");
+    const legend = [...table.querySelectorAll(".overview-legend > span")].map((cell) => cell.textContent);
+    expect(template).not.toBe("");
+    openFleet();
+    const rows = screen.getByTestId("fleet-view-unowned");
+    const track = rows.querySelector<HTMLElement>(".overview-table-region > .overview-table-track");
+    expect(track, "the unowned rows must sit in the Table view's track, which publishes the column template").not.toBeNull();
+    expect(track!.style.getPropertyValue("--overview-grid")).toBe(template);
+    expect([...track!.querySelectorAll(".overview-legend > span")].map((cell) => cell.textContent)).toEqual(legend);
+    expect(within(track!).getByText("Hand started agent").closest(".overview-row")).not.toBeNull();
+  });
+
+  /// Scenario: open Fleet on a stale listing whose dispatchers are one still waiting for its first view, one the deck could not draw, and one with a view. "Agents with no dispatcher" comes after every one of those dispatchers' views, never above them (issue #2782).
+  it("desktop/fleet-view/005: the unowned agents stay below every dispatcher's view, loading and stale ones included", () => {
+    const views = fleetViews() as FleetViews & { stale?: string };
+    views.stale = "the deck timed out";
+    const loading = { ...structuredClone(views.dispatchers[0]), dispatcherPaneId: "pane-loading-dispatcher", agentId: "loading", name: "Loading dispatcher", view: null };
+    const refused = { ...structuredClone(views.dispatchers[0]), dispatcherPaneId: "pane-refused-dispatcher", agentId: "refused", name: "Refused dispatcher", view: null, refused: "too deep" };
+    views.dispatchers = [loading, refused, views.dispatchers[0]];
+    draw(fleetRuntime(views));
+    openFleet();
+    expect(screen.getByTestId("fleet-view-stale")).toBeTruthy();
+    const order = [...screen.getByTestId("fleet-view").querySelectorAll<HTMLElement>("[data-testid^='fleet-view-dispatcher-'], [data-testid='fleet-view-unowned']")].map((node) => node.dataset.testid);
+    expect(order).toEqual(["fleet-view-dispatcher-pane-loading-dispatcher", "fleet-view-dispatcher-pane-refused-dispatcher", `fleet-view-dispatcher-${PANE}`, "fleet-view-unowned"]);
   });
 
   /// Scenario: the dispatcher supplied the round-three catalog composition. Its board, pictures, decisions and working section are drawn instead of predefined agent cards.

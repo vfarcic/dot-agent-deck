@@ -533,6 +533,15 @@ pub fn process_table(roots: &[i32]) -> Option<Vec<super::ProcessInfo>> {
 /// deadline is the caller's: a timed-out sample means "no opinion", never "not
 /// busy".
 pub async fn process_table_async(roots: &[i32]) -> Option<Vec<super::ProcessInfo>> {
+    process_table_async_timed(roots)
+        .await
+        .map(|sampled| sampled.table)
+}
+
+/// Issue #2779: [`process_table_async`], with the wall-clock time the process
+/// rows were read, taken when the bulk `ps` has answered and before the
+/// command-line phase ([`super::SampledTable`]).
+pub(super) async fn process_table_async_timed(roots: &[i32]) -> Option<super::SampledTable> {
     // `output()` forces `stdout`/`stderr` to pipes (tokio, unlike `std`, leaves
     // `stdin` alone — hence the explicit null), and `wait_with_output` drains
     // both concurrently, so the captured-and-discarded stderr cannot deadlock.
@@ -543,10 +552,14 @@ pub async fn process_table_async(roots: &[i32]) -> Option<Vec<super::ProcessInfo
         .output()
         .await
         .ok()?;
+    let rows_read_ms = Some(chrono::Utc::now().timestamp_millis());
     let mut table = table_from_ps_output(output.status.success(), &output.stdout)?;
     let wanted = super::command_line_targets(&table, roots);
     if wanted.is_empty() {
-        return Some(table);
+        return Some(super::SampledTable {
+            table,
+            rows_read_ms,
+        });
     }
     let argv = match tokio::process::Command::new("ps")
         .args(PS_COMMAND_LINE_ARGS)
@@ -561,7 +574,10 @@ pub async fn process_table_async(roots: &[i32]) -> Option<Vec<super::ProcessInfo
         Err(_) => std::collections::HashMap::new(),
     };
     super::fill_command_lines(&mut table, &wanted, &argv);
-    Some(table)
+    Some(super::SampledTable {
+        table,
+        rows_read_ms,
+    })
 }
 
 // ---------------------------------------------------------------------------
