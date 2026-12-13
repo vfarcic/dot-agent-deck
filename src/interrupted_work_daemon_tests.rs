@@ -405,7 +405,9 @@ fn journal_restore_287_a_reclaim_leaves_a_worktree_the_restart_restore_starts_an
 /// claimed was started in a folder reached through a symlink inside a clean,
 /// deck-owned worktree that leads out of it: a reclaim of the worktree is
 /// refused `being-restored`, and the worktree and its symlink stay, so the
-/// agent can still reach its folder.
+/// agent can still reach its folder; so is a reclaim when the folder was
+/// recorded as an alias outside the worktree that leads to that symlink.
+/// Once the restore settled, the worktree can be reclaimed.
 #[spec::spec("journal/restore/287")]
 #[test]
 fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_through() {
@@ -418,6 +420,14 @@ fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_thr
         std::fs::create_dir(&outside).unwrap();
         let link = wt.join("link");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // Tracked, so the worktree is clean and otherwise reclaimable.
+        for args in [&["add", "link"][..], &["commit", "-qm", "link"][..]] {
+            let out = crate::git_env::fixture_git(&wt, &root_dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
         let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
@@ -437,7 +447,9 @@ fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_thr
             .into_iter()
             .map(|entry| (claimed.clone(), entry))
             .collect();
-        registry.auto_restore().set_status_for_test(status, folders);
+        registry
+            .auto_restore()
+            .set_status_for_test(status.clone(), folders);
         let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             outcome.refusal.as_ref().map(|r| r.reason),
@@ -449,6 +461,36 @@ fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_thr
             "the symlink stays"
         );
         assert!(closes(&registry).is_empty());
+
+        // An alias outside the worktree that leads to the symlink inside
+        // it: the worktree is still a directory reopening the folder visits.
+        let alias = root_dir.join("alias");
+        std::os::unix::fs::symlink(&link, &alias).unwrap();
+        let through = crate::auto_restore::reached_through(&alias);
+        assert!(through.contains(&wt), "{through:?}");
+        assert!(through.contains(&outside), "{through:?}");
+        let folders = through
+            .into_iter()
+            .map(|entry| (claimed.clone(), entry))
+            .collect();
+        registry
+            .auto_restore()
+            .set_status_for_test(status.clone(), folders);
+        let outcome = reclaim(&registry, root.to_string(), true, false).await;
+        assert_eq!(
+            outcome.refusal.as_ref().map(|r| r.reason),
+            Some(RefusalReason::BeingRestored),
+            "through an alias: {outcome:?}"
+        );
+
+        // Control: with nothing pending the same worktree is reclaimable.
+        let mut settled = status;
+        settled.phase = AutoRestorePhase::Settled;
+        registry
+            .auto_restore()
+            .set_status_for_test(settled, Vec::new());
+        let dry = reclaim(&registry, root.to_string(), true, false).await;
+        assert_eq!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
     });
 }
 

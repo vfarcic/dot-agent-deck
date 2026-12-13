@@ -588,24 +588,78 @@ impl AutoRestore {
     }
 }
 
-/// PR #2785 review: the canonical form of `cwd` and of each of its
-/// ancestors, as far as each resolves: every directory reopening `cwd`
-/// passes through, a symlink inside a worktree that leads out of it
-/// included (its parent is inside), so a reclaim of a worktree holding any
-/// of them would leave the agent no way back to its folder. Blocking.
+/// PR #2785 review: every directory reopening `cwd` looks a name up in,
+/// as a component-by-component resolution visits them, symlink targets
+/// expanded where they are met (an alias outside a worktree leading to a
+/// symlink inside it included), plus the folder it resolves to; each is
+/// canonical, being reached through no symlink. A reclaim of a worktree
+/// holding any of them would leave the agent no way back to its folder.
+/// Resolution stops at the first entry it cannot read or that is not a
+/// directory, keeping what it visited. Blocking.
 pub(crate) fn reached_through(cwd: &Path) -> Vec<PathBuf> {
-    let mut entries: Vec<PathBuf> = Vec::new();
-    for ancestor in cwd.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        if let Ok(canonical) = std::fs::canonicalize(ancestor)
-            && !entries.contains(&canonical)
-        {
-            entries.push(canonical);
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+    /// As many symlinks as Linux follows in one lookup.
+    const MAX_HOPS: usize = 40;
+    fn push_front(pending: &mut VecDeque<OsString>, path: &Path) {
+        for component in path.components().rev() {
+            match component {
+                Component::Normal(name) => pending.push_front(name.to_os_string()),
+                Component::ParentDir => pending.push_front(OsString::from("..")),
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            }
         }
     }
-    entries
+    let mut visited: Vec<PathBuf> = Vec::new();
+    let mut visit = |dir: &Path| {
+        if !visited.iter().any(|seen| seen == dir) {
+            visited.push(dir.to_path_buf());
+        }
+    };
+    let Some(root) = cwd.ancestors().last().filter(|_| cwd.has_root()) else {
+        return visited;
+    };
+    let mut chain = vec![root.to_path_buf()];
+    let mut pending = VecDeque::new();
+    push_front(&mut pending, cwd);
+    let mut hops = 0;
+    while let Some(name) = pending.pop_front() {
+        if name == ".." {
+            // Every directory in `chain` was reached through no symlink, so
+            // its parent in the chain is its real one.
+            if chain.len() > 1 {
+                chain.pop();
+            }
+            continue;
+        }
+        let current = chain.last().expect("the root is never popped").clone();
+        visit(&current);
+        let at = current.join(&name);
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            return visited;
+        };
+        if meta.file_type().is_symlink() {
+            hops += 1;
+            let Ok(target) = std::fs::read_link(&at) else {
+                return visited;
+            };
+            if hops > MAX_HOPS {
+                return visited;
+            }
+            if target.has_root() {
+                chain.truncate(1);
+            }
+            push_front(&mut pending, &target);
+            continue;
+        }
+        if !meta.is_dir() {
+            return visited;
+        }
+        chain.push(at);
+    }
+    visit(chain.last().expect("the root is never popped"));
+    visited
 }
 
 /// Issue #2780: the attempts an automatic restore may still bring back.
