@@ -134,12 +134,9 @@ pub struct CloseHow {
     /// Issue #1958: keep the dispatched worktree.
     pub keep_worktree: bool,
     /// PRD #2662 M5b: stop an agent in Substrate although its last work did
-    /// not come back, which the person was told.
+    /// not come back, which the person was told. A stop without it may first
+    /// bring the agent's work back, which takes as long as a save does.
     pub discard_work: bool,
-    /// PRD #2662 M5b: agents in Substrate were asked for their work before
-    /// this close. A stop asks again for what one did since, which takes as
-    /// long as a save does.
-    pub saves_work: bool,
 }
 
 /// Issue #1958: [`close_panes_concurrently`], keeping the dispatched worktree
@@ -152,7 +149,16 @@ pub fn close_panes_concurrently_with(
     pane_ids: &[String],
     how: CloseHow,
 ) -> CloseTabOutcome {
-    let close = move |id: &str| controller.close_pane_how(id, how);
+    close_panes_concurrently_each(controller, pane_ids, &|_| how)
+}
+
+/// [`close_panes_concurrently_with`], each pane closed as `how` says for it.
+pub fn close_panes_concurrently_each(
+    controller: &dyn PaneController,
+    pane_ids: &[String],
+    how: &(dyn Fn(&str) -> CloseHow + Sync),
+) -> CloseTabOutcome {
+    let close = move |id: &str| controller.close_pane_how(id, how(id));
     let mut outcome = CloseTabOutcome::default();
     match pane_ids {
         [] => {}

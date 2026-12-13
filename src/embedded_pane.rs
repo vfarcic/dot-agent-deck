@@ -3544,16 +3544,41 @@ const CREATE_PANE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const CTRL_W_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// PRD #2662 M5b: the same for a stop that may first bring the agent's work
-/// back, which the daemon gives 30 s (`STOP_LIMIT`). A save that ended just
-/// before counts, so this is spent only on an agent that went on working.
+/// back, which the daemon gives 30 s (`STOP_LIMIT`).
 const SAVING_STOP_TIMEOUT: Duration = Duration::from_secs(40);
 
-/// How long a close waits for one stop sent as `how` says.
+/// How long a close waits for one stop sent as `how` says. The daemon saves
+/// the work of an agent in Substrate on a project before a stop that does not
+/// discard it, and the placement the client has heard of may be out of date
+/// (Qodo, PR #2732), so only a discarding stop gets the shorter wait.
 fn stop_timeout(how: CloseHow) -> Duration {
-    if how.saves_work && !how.discard_work {
-        SAVING_STOP_TIMEOUT
-    } else {
+    if how.discard_work {
         CTRL_W_STOP_TIMEOUT
+    } else {
+        SAVING_STOP_TIMEOUT
+    }
+}
+
+#[cfg(test)]
+mod stop_timeout_tests {
+    use super::{CTRL_W_STOP_TIMEOUT, CloseHow, SAVING_STOP_TIMEOUT, stop_timeout};
+    use spec::spec;
+
+    /// Scenario: A close is sent before the client has heard where the agent runs, so it did not ask for the agent's work first. Its stop still waits as long as the deck's save takes, since the deck saves the work of an agent in Substrate before a stop that does not discard it; only a stop that discards it waits the shorter time.
+    #[spec("substrate/work/003")]
+    #[test]
+    fn work_003_a_stop_that_may_save_waits_as_long_as_the_save() {
+        assert_eq!(stop_timeout(CloseHow::default()), SAVING_STOP_TIMEOUT);
+        let keep = CloseHow {
+            keep_worktree: true,
+            ..CloseHow::default()
+        };
+        assert_eq!(stop_timeout(keep), SAVING_STOP_TIMEOUT);
+        let discard = CloseHow {
+            discard_work: true,
+            ..CloseHow::default()
+        };
+        assert_eq!(stop_timeout(discard), CTRL_W_STOP_TIMEOUT);
     }
 }
 

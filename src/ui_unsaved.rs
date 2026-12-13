@@ -28,15 +28,34 @@ pub enum ClosingWork {
     Unasked,
     /// All of it is in the deck's repository.
     Saved,
-    /// What closing loses, one sentence per agent.
-    Lost(Vec<String>),
+    /// What closing loses, one per agent. Stop anyway loses the work of
+    /// these panes alone (Qodo, PR #2732): another pane's agent in Substrate
+    /// is still saved before its stop, which is refused if its work does not
+    /// come back.
+    Lost(Vec<Loss>),
+}
+
+/// What closing loses of one agent's work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loss {
+    /// The pane the agent runs in.
+    pub pane: String,
+    /// One sentence on what is lost.
+    pub lost: String,
+}
+
+impl ClosingWork {
+    /// Whether Stop anyway loses `pane`'s work, which the person was told.
+    pub fn discards(&self, pane: &str) -> bool {
+        matches!(self, Self::Lost(losses) if losses.iter().any(|loss| loss.pane == pane))
+    }
 }
 
 /// A close waiting for its agents' work.
 pub(super) struct SavingClose {
     target: CloseTarget,
     keep_worktree: bool,
-    rx: mpsc::Receiver<Vec<String>>,
+    rx: mpsc::Receiver<Vec<Loss>>,
 }
 
 /// Ask for the work of every agent in Substrate among `panes` before
@@ -48,13 +67,13 @@ pub(super) fn save_first(
     target: &CloseTarget,
     keep_worktree: bool,
 ) -> bool {
-    let agents: Vec<String> = panes
+    let agents: Vec<(String, String)> = panes
         .iter()
-        .filter_map(|pane| snapshot.pane_placements.get(pane))
-        .filter(|(_, placement)| {
+        .filter_map(|pane| Some((pane, snapshot.pane_placements.get(pane)?)))
+        .filter(|(_, (_, placement))| {
             !placement.runs_in.is_local() && placement.link != LinkView::Failed
         })
-        .map(|(agent, _)| agent.clone())
+        .map(|(pane, (agent, _))| (pane.clone(), agent.clone()))
         .collect();
     let Some(link) = ui.substrate.link.clone().filter(|_| !agents.is_empty()) else {
         return false;
@@ -62,9 +81,12 @@ pub(super) fn save_first(
     let (tx, rx) = mpsc::channel();
     link.runtime.spawn(async move {
         let mut saving = tokio::task::JoinSet::new();
-        for agent in agents {
+        for (pane, agent) in agents {
             let client = link.client.clone();
-            saving.spawn(async move { lost_by(&client, &agent).await });
+            saving.spawn(async move {
+                let lost = lost_by(&client, &agent).await?;
+                Some(Loss { pane, lost })
+            });
         }
         let _ = tx.send(saving.join_all().await.into_iter().flatten().collect());
     });
@@ -141,10 +163,13 @@ fn arm(
     arm_close_confirmation(ui, prompt, target, scope, ClosePreview::default());
 }
 
-/// What a stop that failed with `error` would have lost; `None` when that is
-/// not why it failed.
-pub(super) fn refused_for(error: &str) -> Option<String> {
-    crate::daemon_protocol::unsaved_work_in(error).map(str::to_string)
+/// What a stop of `pane` that failed with `error` would have lost; `None`
+/// when that is not why it failed.
+pub(super) fn refused_for(pane: &str, error: &str) -> Option<Loss> {
+    crate::daemon_protocol::unsaved_work_in(error).map(|lost| Loss {
+        pane: pane.to_string(),
+        lost: lost.to_string(),
+    })
 }
 
 /// The deck refused a stop since its agent did something after its work came
@@ -155,7 +180,7 @@ pub(super) fn ask_again(
     tabs: &TabManager,
     target: CloseTarget,
     keep_worktree: bool,
-    lost: Vec<String>,
+    lost: Vec<Loss>,
 ) {
     arm(
         ui,
@@ -174,7 +199,7 @@ pub(super) fn lines(work: &ClosingWork, width: usize) -> Vec<String> {
     };
     let mut lines: Vec<String> = lost
         .iter()
-        .flat_map(|sentence| blocked_view::wrap(&capitalized(sentence), width))
+        .flat_map(|loss| blocked_view::wrap(&capitalized(&loss.lost), width))
         .collect();
     lines.push(String::new());
     lines

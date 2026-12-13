@@ -1100,13 +1100,16 @@ async function closeSavingWork(title: string, action: CloseAction, send: (action
     await send(action);
   } catch (cause) {
     if (!(cause instanceof UnsavedWorkError)) return;
+    // Stop anyway loses the work of the agents this question names, and no
+    // other's (Qodo, PR #2732): an agent whose work came back keeps saving.
+    const discard = [...new Set([...(action.discard ?? []), ...cause.lostBy])];
     return {
       again: {
         title,
         body: cause.lost.join(" "),
         label: STOP_ANYWAY,
         busyLabel: "Stopping…",
-        action: () => closeSavingWork(title, { ...action, work: "discard" }, send),
+        action: () => closeSavingWork(title, { ...action, work: "discard", discard }, send),
       },
     };
   }

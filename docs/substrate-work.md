@@ -17,6 +17,7 @@ The sandbox clones the project from its remote over HTTPS, so:
 
 - The remote has to be on a git host the agent can reach. An SSH remote (`git@github.com:owner/repo.git`) is cloned from `https://github.com/owner/repo.git`. `github.com` is allowed by default; add another host to `git_hosts`.
 - A private repository needs `git_token_secret`: see [Credentials and Network for Agents in Substrate](substrate-credentials.md).
+- When the project has several remotes, the sandbox clones from the first one on a host the agent may reach.
 - A repository with no remote the sandbox can reach is sent whole from the deck's machine.
 
 If the checkout fails, the agent does not start, and its pane shows git's reason.
@@ -39,7 +40,7 @@ The setting is a stop threshold, not a ceiling: the deck checks git's memory whi
 
 ## Where the agent's work goes
 
-The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is busy, and when the agent exits or you stop it, and it tries a save before the agent goes to sleep; the card shows whether that save worked. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
+The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is awake, so files a program it runs writes come back too, and when the agent exits or you stop it, and it tries a save before the agent goes to sleep; the card shows whether that save worked. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
 
 A program the agent runs can write a file without printing anything, so the deck does not take an earlier save for the agent's work as it is now. A fetch, a close and a stop or restart of the daemon each ask the agent's sandbox again, even right after a save, and wake a sleeping agent for it first. When it cannot be woken, they say so with the reason, and what is not saved: its work since its last save, or all of it when nothing was saved yet.
 
@@ -87,7 +88,7 @@ git for-each-ref --format='delete %(refname)' refs/dot-agent-deck/substrate/<pan
 
 ## Closing an agent whose work is not saved
 
-Closing an agent, or its whole orchestration, saves its work first, which can take up to 30 seconds. If that fails, the close asks again: it says since when the work is not saved and why, and offers **Stop anyway** and **Cancel**. **Stop anyway** deletes the sandbox with the work that is not saved. Closing an agent from its card in the desktop app, or several at once, asks in the same way. `dot-agent-deck close` refuses instead, with `unsaved-work`, and `--force` closes it all the same.
+Closing an agent, or its whole orchestration, saves its work first, which can take up to 30 seconds. If that fails, the close asks again: it says since when the work is not saved and why, and offers **Stop anyway** and **Cancel**. **Stop anyway** deletes the sandbox with the work that is not saved; in an orchestration, it loses only the work of the agents the question named, and any other agent's work is still saved before it stops. Closing an agent from its card in the desktop app, or several at once, asks in the same way. `dot-agent-deck close` refuses instead, with `unsaved-work`, and `--force` closes it all the same.
 
 ## What survives a crash
 

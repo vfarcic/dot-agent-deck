@@ -52,13 +52,13 @@ describe("the work of an agent in Substrate", () => {
     expect(screen.getByTestId("work-line-9")).toHaveTextContent("Work saved 2m ago");
   });
 
-  /** Scenario: close an agent in Substrate whose work does not come back. The confirmation says it is saving the work, and then asks again with what the close loses and Stop anyway; Cancel sends nothing more. Closing again and choosing Stop anyway stops the agent, having said that its work may be lost. */
+  /** Scenario: close an agent in Substrate whose work does not come back. The confirmation says it is saving the work, and then asks again with what the close loses and Stop anyway; Cancel sends nothing more. Closing again and choosing Stop anyway stops the agent, naming it as the one whose work may be lost. */
   it("substrate/work/003: a close that would lose work asks again before it stops the agent", async () => {
     let refuse!: () => void;
     const runAction = vi.fn<DeckRuntimeState["runAction"]>(async (action) => {
       if (action.type === "stop_agent" && action.work === "save") {
         await new Promise<void>((resolve) => { refuse = resolve; });
-        throw new UnsavedWorkError([LOST]);
+        throw new UnsavedWorkError([LOST], ["1"]);
       }
       return { ok: true };
     });
@@ -77,7 +77,7 @@ describe("the work of an agent in Substrate", () => {
 
     await close();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: STOP_ANYWAY })); });
-    expect(runAction).toHaveBeenLastCalledWith({ type: "stop_agent", deckId: "deck-a", agentId: "1", incarnation: "process-a", work: "discard" });
+    expect(runAction).toHaveBeenLastCalledWith({ type: "stop_agent", deckId: "deck-a", agentId: "1", incarnation: "process-a", work: "discard", discard: ["1"] });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   });
 

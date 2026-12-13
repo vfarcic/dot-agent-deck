@@ -9,6 +9,7 @@ use super::tests::{default_ui, make_session};
 use super::*;
 use crate::pane::{BoundPane, CloseHow, PaneDirection, PaneInfo, RenameOutcome};
 use crate::project_config::OrchestrationRoleConfig;
+use crate::ui::unsaved_view::Loss;
 
 const LOST: &str =
     "the agent's work since 14:02 is not saved (why), and stopping it now loses that work";
@@ -18,14 +19,21 @@ const LOST: &str =
 struct WorkingPanes {
     next: Mutex<usize>,
     busy: Vec<String>,
+    /// Panes whose stop fails for a reason other than unsaved work.
+    broken: Vec<String>,
     stops: Mutex<Vec<(String, CloseHow)>>,
 }
 
 impl WorkingPanes {
     fn new(busy: &[&str]) -> Arc<Self> {
+        Self::with_broken(busy, &[])
+    }
+
+    fn with_broken(busy: &[&str], broken: &[&str]) -> Arc<Self> {
         Arc::new(Self {
             next: Mutex::new(0),
             busy: busy.iter().map(|pane| pane.to_string()).collect(),
+            broken: broken.iter().map(|pane| pane.to_string()).collect(),
             stops: Mutex::new(Vec::new()),
         })
     }
@@ -45,6 +53,11 @@ impl PaneController for WorkingPanes {
     }
     fn close_pane_how(&self, pane: &str, how: CloseHow) -> Result<(), PaneError> {
         self.stops.lock().unwrap().push((pane.to_string(), how));
+        if self.broken.iter().any(|broken| broken == pane) {
+            return Err(PaneError::CommandFailed(format!(
+                "stop-agent timed out for pane {pane}"
+            )));
+        }
         if how.discard_work || !self.busy.iter().any(|busy| busy == pane) {
             return Ok(());
         }
@@ -108,12 +121,17 @@ fn confirm(
     );
 }
 
-fn asked_again(ui: &UiState) {
+/// What the dialog says closing `pane` loses.
+fn loss(pane: &str) -> Loss {
+    Loss {
+        pane: pane.to_string(),
+        lost: LOST.to_string(),
+    }
+}
+
+fn asked_again(ui: &UiState, pane: &str) {
     assert_eq!(ui.mode, UiMode::CloseConfirm, "the close asks again");
-    assert_eq!(
-        ui.close_confirm.work,
-        ClosingWork::Lost(vec![LOST.to_string()])
-    );
+    assert_eq!(ui.close_confirm.work, ClosingWork::Lost(vec![loss(pane)]));
 }
 
 /// Scenario: A person closes the card of an agent in Substrate. Its work comes back, the agent goes on working, and the stop is refused because the rest did not. The close dialog opens again with what the stop loses instead of an error line, and confirming it stops the agent, saying its work may be lost.
@@ -143,12 +161,8 @@ fn work_003_a_stop_refused_after_the_save_asks_again() {
     );
 
     confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
-    let saving = CloseHow {
-        saves_work: true,
-        ..CloseHow::default()
-    };
-    assert_eq!(panes.stops(), [("p1".to_string(), saving)]);
-    asked_again(&ui);
+    assert_eq!(panes.stops(), [("p1".to_string(), CloseHow::default())]);
+    asked_again(&ui, "p1");
     assert!(state.blocking_read().sessions.contains_key("s1"));
 
     let lost = ui.close_confirm.work.clone();
@@ -204,7 +218,7 @@ fn work_003_a_tab_whose_role_is_refused_after_the_save_asks_again() {
     confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
     assert_eq!(panes.stops().len(), 2);
     assert_eq!(tabs.tab_count(), 2, "the tab stays with the refused role");
-    asked_again(&ui);
+    asked_again(&ui, "role-2");
 
     let lost = ui.close_confirm.work.clone();
     confirm(&mut ui, &panes, &mut tabs, &state, lost);
@@ -215,4 +229,100 @@ fn work_003_a_tab_whose_role_is_refused_after_the_save_asks_again() {
         "{stops:?}"
     );
     assert_eq!(tabs.tab_count(), 1);
+}
+
+/// Two roles, `role-1` and `role-2`, in a tab of their own.
+fn two_roles(panes: &Arc<WorkingPanes>) -> TabManager {
+    let mut tabs = TabManager::new(panes.clone());
+    let role = |name: &str, start: bool| OrchestrationRoleConfig {
+        agent: None,
+        name: name.to_string(),
+        command: "cat".to_string(),
+        start,
+        description: None,
+        prompt_template: None,
+        clear: false,
+        runs_in: Default::default(),
+        network: Vec::new(),
+        env_passthrough: Vec::new(),
+    };
+    let team = OrchestrationConfig {
+        default: false,
+        name: "team".to_string(),
+        roles: vec![role("orchestrator", true), role("coder", false)],
+    };
+    tabs.open_orchestration_tab(&team, "/work", None, None, (24, 80))
+        .expect("opens");
+    tabs
+}
+
+/// Arm the close of the active tab.
+fn armed_tab_close(
+    ui: &mut UiState,
+    panes: &WorkingPanes,
+    tabs: &mut TabManager,
+    state: &SharedState,
+) {
+    dispatch_action(
+        Action::CloseSelected,
+        ui,
+        panes,
+        state,
+        tabs,
+        &AppState::default(),
+        &[],
+        None,
+        Rect::new(0, 0, 120, 30),
+    );
+}
+
+/// Scenario: A person closes an orchestration's tab. The dialog asks about the work role-1 would lose, while role-2, whose work came back before, goes on working. Stop anyway loses role-1's work alone: role-2's stop still saves first, and when the deck refuses it the dialog asks about role-2's work instead of losing it unasked.
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_stop_anyway_loses_only_the_work_the_dialog_named() {
+    let panes = WorkingPanes::new(&["role-2"]);
+    let mut tabs = two_roles(&panes);
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut ui = default_ui();
+    armed_tab_close(&mut ui, &panes, &mut tabs, &state);
+
+    confirm(
+        &mut ui,
+        &panes,
+        &mut tabs,
+        &state,
+        ClosingWork::Lost(vec![loss("role-1")]),
+    );
+    let discard = CloseHow {
+        discard_work: true,
+        ..CloseHow::default()
+    };
+    assert_eq!(
+        panes.stops(),
+        [
+            ("role-1".to_string(), discard),
+            ("role-2".to_string(), CloseHow::default())
+        ]
+    );
+    assert_eq!(tabs.tab_count(), 2, "the tab stays with role-2");
+    asked_again(&ui, "role-2");
+}
+
+/// Scenario: A person closes an orchestration's tab. One role's stop is refused for work that did not come back, and the other role's stop times out. The status line reports the time-out, and the close dialog still asks about the refused role's work.
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_another_failure_beside_a_refusal_still_asks_about_the_work() {
+    let panes = WorkingPanes::with_broken(&["role-1"], &["role-2"]);
+    let mut tabs = two_roles(&panes);
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut ui = default_ui();
+    armed_tab_close(&mut ui, &panes, &mut tabs, &state);
+
+    confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
+    asked_again(&ui, "role-1");
+    let (status, _) = ui.status_message.clone().expect("the time-out is reported");
+    assert!(
+        status.contains("timed out") && status.contains("1 could not be stopped"),
+        "{status}"
+    );
 }

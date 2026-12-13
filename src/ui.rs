@@ -13080,15 +13080,27 @@ fn hit_test_card(card_rects: &[(usize, Rect)], col: u16, row: u16) -> Option<usi
 /// Issue #1958: `how.keep_worktree` asks the daemon, on every role's stop, to keep
 /// the dispatched worktree the tab's roles share.
 ///
-/// PRD #2662 M5b: answers what the panes it did not close would lose, when
-/// that is the one reason they were refused.
+/// PRD #2662 M5b: answers what the panes refused for unsaved work would
+/// lose, whatever else failed beside them.
+#[cfg(test)]
 fn close_tab_by_index(
     idx: usize,
     ui: &mut UiState,
     state: &SharedState,
     tab_manager: &mut TabManager,
     how: crate::pane::CloseHow,
-) -> Vec<String> {
+) -> Vec<unsaved_view::Loss> {
+    close_tab_by_index_each(idx, ui, state, tab_manager, &|_| how)
+}
+
+/// [`close_tab_by_index`], each pane closed as `how` says for it.
+fn close_tab_by_index_each(
+    idx: usize,
+    ui: &mut UiState,
+    state: &SharedState,
+    tab_manager: &mut TabManager,
+    how: &(dyn Fn(&str) -> crate::pane::CloseHow + Sync),
+) -> Vec<unsaved_view::Loss> {
     let mut lost = Vec::new();
     // PRD #1790 Stage 4: which team this tab is, as its panes are saved and
     // as the tab has remembered it, so a carried saved orchestration of it is
@@ -13113,7 +13125,7 @@ fn close_tab_by_index(
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-    match tab_manager.close_tab_with(idx, how) {
+    match tab_manager.close_tab_each(idx, how) {
         Ok(outcome) => {
             if outcome.is_clean() {
                 consume_saved_teams_of_closed_tab(ui, &closing_teams);
@@ -13140,18 +13152,24 @@ fn close_tab_by_index(
                 ui.pane_declared_agent.remove(id);
             }
             ui.forget_closed_orchestration_tabs(tab_manager);
-            // PRD #2662 M5b: refused for nothing but unsaved work, which the
-            // caller asks about.
-            let refused: Option<Vec<String>> = outcome
+            // PRD #2662 M5b: the stops refused for unsaved work, which the
+            // caller asks about, apart from those that failed otherwise,
+            // which the status line reports (Qodo, PR #2732): one failure of
+            // another kind does not hide the question.
+            let (refused, others): (Vec<_>, Vec<_>) = outcome
                 .failed
                 .iter()
-                .map(|(_, e)| unsaved_view::refused_for(e))
+                .partition(|(id, e)| unsaved_view::refused_for(id, e).is_some());
+            lost = refused
+                .iter()
+                .filter_map(|(id, e)| unsaved_view::refused_for(id, e))
                 .collect();
             if outcome.is_clean() {
                 ui.status_message = Some(("Closed tab".to_string(), std::time::Instant::now()));
-            } else if let Some(refused) = refused {
-                lost = refused;
+            } else if others.is_empty() {
+                // Only unsaved work held it up: the dialog asks about it.
             } else if outcome.closed.is_empty()
+                && refused.is_empty()
                 && outcome
                     .failed
                     .iter()
@@ -13165,12 +13183,8 @@ fn close_tab_by_index(
                     std::time::Instant::now(),
                 ));
             } else {
-                let first_err = outcome
-                    .failed
-                    .first()
-                    .map(|(_, e)| e.as_str())
-                    .unwrap_or("");
-                for (id, e) in &outcome.failed {
+                let first_err = others.first().map(|(_, e)| e.as_str()).unwrap_or("");
+                for (id, e) in &others {
                     tracing::warn!(
                         pane_id = %id,
                         error = %e,
@@ -13184,7 +13198,7 @@ fn close_tab_by_index(
                 // already vanished, leaving the advice to retry with nothing to
                 // retry on. Closing is not transactional, so name both halves:
                 // what went, and what stayed.
-                let failed = outcome.failed.len();
+                let failed = others.len();
                 let closed = outcome.closed.len();
                 ui.status_message = Some((
                     format!(
@@ -13594,8 +13608,13 @@ fn dispatch_action(
             let work = std::mem::take(&mut ui.close_confirm.work);
             let how = crate::pane::CloseHow {
                 keep_worktree: asked_to_keep || ui.close_confirm.keep_worktree,
-                discard_work: matches!(work, ClosingWork::Lost(_)),
-                saves_work: work == ClosingWork::Saved,
+                discard_work: false,
+            };
+            // PRD #2662 M5b (Qodo, PR #2732): Stop anyway loses the work of
+            // the panes the dialog named, and no other's.
+            let how_for = |pane: &str| crate::pane::CloseHow {
+                discard_work: work.discards(pane),
+                ..how
             };
             // PRD #2662 M5b: what a stop was refused for, asked about below.
             let mut lost = Vec::new();
@@ -13657,7 +13676,7 @@ fn dispatch_action(
                 // live in such a tab — which is why the dialog said "this tab
                 // and all its panes" either way.
                 Some(ClosePlan::Tab { index }) => {
-                    lost = close_tab_by_index(index, ui, state, tab_manager, how);
+                    lost = close_tab_by_index_each(index, ui, state, tab_manager, &how_for);
                 }
                 // Plain dashboard pane — close just this one and inspect the
                 // result. PRD #92 F4: preserve the card / session on failure so
@@ -13678,7 +13697,7 @@ fn dispatch_action(
                             .map(|card| card.incarnation.clone())
                             .unwrap_or_default(),
                     );
-                    match pane.close_card_how(&card, how) {
+                    match pane.close_card_how(&card, how_for(&pane_id)) {
                         Ok(()) => {
                             let mut st = state.blocking_write();
                             st.sessions.remove(&session_id);
@@ -13702,8 +13721,8 @@ fn dispatch_action(
                         Err(PaneError::Refused(msg)) => {
                             ui.status_message = Some((msg, std::time::Instant::now()));
                         }
-                        Err(e) if unsaved_view::refused_for(&e.to_string()).is_some() => {
-                            lost.extend(unsaved_view::refused_for(&e.to_string()));
+                        Err(e) if unsaved_view::refused_for(&pane_id, &e.to_string()).is_some() => {
+                            lost.extend(unsaved_view::refused_for(&pane_id, &e.to_string()));
                         }
                         Err(e) => {
                             tracing::warn!(
