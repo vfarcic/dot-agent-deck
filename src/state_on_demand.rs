@@ -538,8 +538,11 @@ impl Restoring {
 /// How long a delegate to a name the automatic restore is bringing back waits
 /// for that name to be registered again ([`hold_for_restoring_targets`]).
 /// The delegate CLI waits [`crate::hook::DELEGATE_REPLY_TIMEOUT`] (5s) for
-/// its whole answer, and the delegate path itself may wait up to three of
-/// those seconds for its posts, so the hold stays well under the rest.
+/// its whole answer from a daemon that starts no instances, and the delegate
+/// path itself may wait up to three of those seconds for its posts, so the
+/// hold stays well under the rest. It runs before any instance is started
+/// (review on PR #2778, F2), whose own time
+/// [`crate::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT`] covers.
 pub(super) const RESTORING_TARGET_HOLD: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The names among `targets` that `restoring` says are still coming back,
@@ -838,37 +841,59 @@ pub(super) async fn start_on_demand_instances(
             }
         }
     }
-    if started.is_empty() {
-        return Err(Box::new(DelegateResponse {
-            error: Some(
-                failures
-                    .iter()
-                    .map(|failure| failure.error.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            ),
-            unresolved_roles: signal.to.clone(),
-            ..Default::default()
-        }));
-    }
-    // Every delegate to a role name starts a new instance, so a role named
-    // twice in one signal still starts one: the duplicates collapse here, as
-    // the ordinary path collapses them for a role started at open.
-    let mut to: Vec<String> = Vec::with_capacity(signal.to.len());
-    for requested in &signal.to {
-        let target = started
-            .iter()
-            .find(|(role, _)| role == requested)
-            .map_or(requested, |(_, name)| name);
-        if !to.contains(target) {
-            to.push(target.clone());
+    match targets_after_starts(&signal.to, &started, &failures) {
+        Some(to) => signal.to = to,
+        None => {
+            return Err(Box::new(DelegateResponse {
+                error: Some(
+                    failures
+                        .iter()
+                        .map(|failure| failure.error.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ),
+                unresolved_roles: signal.to.clone(),
+                ..Default::default()
+            }));
         }
     }
-    signal.to = to;
     Ok(OnDemandStart {
         signal,
         start_failures: failures,
     })
+}
+
+/// The targets a delegate is routed to once its on-demand starts are done:
+/// `to` with each role in `started` replaced by its instance's name. `None`
+/// when nothing is left to route: every target was a role whose start failed.
+///
+/// Review (PR #2778, F3): a target that was not a start (a running instance
+/// named for a follow-up) is still routed when every start failed;
+/// the failed roles stay in the list, for the ordinary path to report as
+/// unresolved alongside the reasons in `failures`.
+fn targets_after_starts(
+    to: &[String],
+    started: &[(String, String)],
+    failures: &[crate::event::InstanceStartFailure],
+) -> Option<Vec<String>> {
+    let failed = |target: &String| failures.iter().any(|failure| &failure.role == target);
+    if started.is_empty() && to.iter().all(failed) {
+        return None;
+    }
+    // Every delegate to a role name starts a new instance, so a role named
+    // twice in one signal still starts one: the duplicates collapse here, as
+    // the ordinary path collapses them for a role started at open.
+    let mut routed: Vec<String> = Vec::with_capacity(to.len());
+    for requested in to {
+        let target = started
+            .iter()
+            .find(|(role, _)| role == requested)
+            .map_or(requested, |(_, name)| name);
+        if !routed.contains(target) {
+            routed.push(target.clone());
+        }
+    }
+    Some(routed)
 }
 
 /// What every instance one delegate starts shares.
@@ -1100,6 +1125,7 @@ async fn register_started_instance(
             role_index,
             role_name: name.clone(),
             is_start_role: false,
+            on_demand_instance: true,
         }],
         context_path: None,
     }));
@@ -1476,8 +1502,16 @@ async fn close_instance(
     state: &SharedState,
     event_tx: &broadcast::Sender<BroadcastMsg>,
 ) -> Result<(), String> {
-    let Some(agent_id) = registry.pane_current_agent_id(pane_id) else {
-        // Its agent already ended: only the registration is left.
+    // Review (PR #2778): a crashed instance, or one whose termination is
+    // unconfirmed, still holds its pane with a retained generation, which the
+    // live-only lookup misses. It takes the same guarded stop as a live one,
+    // so the generation is removed, its open task is dropped and attached
+    // clients are told the pane is gone.
+    let Some(agent_id) = registry
+        .pane_current_agent_id(pane_id)
+        .or_else(|| registry.agent_id_for_pane_any(pane_id))
+    else {
+        // No generation is left on the pane: only the registration is.
         state.write().await.unregister_pane(pane_id);
         return Ok(());
     };
@@ -2252,6 +2286,96 @@ mod tests {
         .unwrap_err();
         assert!(refused.contains("was closed"), "{refused}");
         assert!(!registry.agent_is_live(&agent_id), "the orphan was stopped");
+        let state = state.read().await;
+        assert!(!state.pane_role_map.contains_key("p1"));
+        assert!(state.on_demand_instances.of_pane("p1").is_none());
+    }
+
+    /// Review (PR #2778, F3): when every fresh start fails, a running
+    /// instance named in the same delegate is still routed, with the failed
+    /// role left for the ordinary path to report; only a delegate whose every
+    /// target failed to start is refused outright.
+    #[test]
+    fn a_failed_start_does_not_block_a_follow_up_in_the_same_delegate() {
+        let failure = |role: &str| crate::event::InstanceStartFailure {
+            role: role.into(),
+            error: format!("failed to start `{role}-2`"),
+        };
+        let to = vec!["reviewer".to_string(), "coder-1".to_string()];
+        assert_eq!(
+            targets_after_starts(&to, &[], &[failure("reviewer")]),
+            Some(to.clone()),
+            "coder-1 must still receive the task"
+        );
+        assert_eq!(
+            targets_after_starts(&["reviewer".to_string()], &[], &[failure("reviewer")]),
+            None,
+            "nothing is left to route"
+        );
+        let started = vec![("reviewer".to_string(), "reviewer-2".to_string())];
+        assert_eq!(
+            targets_after_starts(
+                &["reviewer".into(), "reviewer".into(), "coder-1".into()],
+                &started,
+                &[]
+            ),
+            Some(vec!["reviewer-2".to_string(), "coder-1".to_string()])
+        );
+    }
+
+    /// Review (PR #2778, F1): closing an instance whose agent has crashed
+    /// takes the guarded stop path, not a registration-only shortcut: the
+    /// retained generation is removed and attached clients get the pane's
+    /// removal, so the card goes.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_a_crashed_instance_removes_its_generation_and_its_card() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, mut events) = broadcast::channel(16);
+        let a = identity("a");
+        let agent_id = registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("exit 3"),
+                env: crate::spawn::pane_env("p1", false),
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("spawn a stand-in agent");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !registry.pane_occupant_has_exited("p1") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-in never exited"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(registry.pane_current_agent_id("p1").is_none());
+        {
+            let mut guard = state.write().await;
+            guard.register_orchestration_role("p0", "orchestrator", true, a.clone(), None);
+            guard.register_orchestration_role("p1", "reviewer-1", false, a.clone(), None);
+            let instance = guard
+                .on_demand_instances
+                .allocate(&a, "reviewer", &HashSet::new())
+                .unwrap();
+            guard.on_demand_instances.record("p1", instance);
+        }
+
+        close_instance("p1", &registry, &state, &event_tx)
+            .await
+            .expect("the close succeeds");
+
+        assert!(
+            registry.agent_id_for_pane_any("p1").is_none(),
+            "the crashed generation {agent_id} is still retained on the pane"
+        );
+        let mut removed = false;
+        while let Ok(msg) = events.try_recv() {
+            if let BroadcastMsg::Event(event) = msg {
+                removed |= event.is_daemon_pane_closed() && event.pane_id.as_deref() == Some("p1");
+            }
+        }
+        assert!(removed, "attached clients were not told the pane closed");
         let state = state.read().await;
         assert!(!state.pane_role_map.contains_key("p1"));
         assert!(state.on_demand_instances.of_pane("p1").is_none());

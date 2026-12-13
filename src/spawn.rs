@@ -2140,6 +2140,7 @@ pub(crate) fn surface_attach_started_agent(
                     role_index: *role_index,
                     role_name: role_name.clone(),
                     is_start_role: *is_start_role,
+                    on_demand_instance: false,
                 }],
                 // Issue #1395: stamped onto the start role's record by the
                 // caller from daemon state; `None` for every other role.
@@ -2291,6 +2292,7 @@ fn surface_spawned_orchestration(
             role_index: role.role_index,
             role_name: role.role_name.clone(),
             is_start_role: role.is_start_role,
+            on_demand_instance: false,
         })
         .collect();
     let surface = crate::event::OrchestrationSurface {

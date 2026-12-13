@@ -1874,6 +1874,7 @@ mod tests {
                 role_index,
                 role_name: role_name.into(),
                 is_start_role,
+                on_demand_instance: false,
             }
         };
         assert_eq!(
@@ -2229,6 +2230,7 @@ mod tests {
                 role_index: 0,
                 role_name: "orchestrator".into(),
                 is_start_role: true,
+                on_demand_instance: false,
             }],
             context_path: None,
         });

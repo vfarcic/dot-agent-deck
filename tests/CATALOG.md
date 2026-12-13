@@ -7700,6 +7700,33 @@ without depending on the config struct API.
 - **Does not assert:** the hold's success path within its one-second bound (unit `the_hold_ends_when_the_role_is_back_or_at_its_bound`), a declared role restored in an orchestration without `on_demand`, or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
+##### orchestration/on-demand/018 — A delegate refused while the restore registers one of its targets starts no new instance.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause, as in orchestration/on-demand/017.
+- **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
+- **Asserts:** with idle reviewer-1 open across a restart and the restore held at its registration, `delegate --to reviewer --to reviewer-1` is refused with "send it again" and no reviewer other than reviewer-1 is live; after the restore goes on, the same delegate succeeds, starts reviewer-2 (the next number, so no refused attempt took one) and reaches both reviewer-2 and reviewer-1, leaving exactly two reviewers.
+- **Test:** `on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing`.
+- **Does not assert:** a delegate whose fresh start fails (unit `a_failed_start_does_not_block_a_follow_up_in_the_same_delegate`), or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/019 — A worker closed while the restore is registering it stays closed.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause, as in orchestration/on-demand/017.
+- **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
+- **Asserts:** with idle reviewer-1 open across a restart and the restore held after its agent is published and before its role is registered, `close --pane <reviewer-1> --force` closes it; after the restore goes on and settles, `instance list --json` does not name reviewer-1 and no reviewer-1 card is visible.
+- **Test:** `on_demand_019_a_worker_closed_while_the_restore_registers_it_stays_closed`.
+- **Does not assert:** a crash, rather than a close, in that window, or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/020 — A TUI that reattaches without the project's config file keeps each instance in its own slot.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`); a second TUI attached to the first deck's running daemon.
+- **Agent:** shell orchestrator and reviewer, no agent credential.
+- **Asserts:** with reviewer-1 and reviewer-2 open, after the first TUI detaches and `.dot-agent-deck.toml` is moved away, a new TUI attached to the same daemon shows a card for each of reviewer-1 and reviewer-2, and, with reviewer-2 focused by its card's number key, Ctrl+W asks "Close this instance only?", not to close the whole tab.
+- **Test:** `on_demand_020_reconnect_without_the_project_file_keeps_each_instance`.
+- **Does not assert:** an instance started while the file is absent (the live surface's `on_demand_instance` flag; unit `a_reported_instance_keeps_its_own_slot_without_the_config`), or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
 ### Orchestration delegation
 
 #### orchestration/delegate

@@ -1149,6 +1149,11 @@ fn wait_for_restored(restored: &TuiDeck, instance: &str) {
     // The registry publishes an agent before restore finishes writing its
     // successor link and registering its role. Wait for the public restore
     // status, without running instance list (which would itself adopt it).
+    wait_for_settled(restored);
+}
+
+/// Wait until `restored`'s automatic restore reports that it has settled.
+fn wait_for_settled(restored: &TuiDeck) {
     let phase = RefCell::new(None);
     assert!(
         common::wait_until(TIMEOUT, || {
@@ -1458,6 +1463,265 @@ fn on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_los
         "the follow-up must be wrapped in the reviewer role's template: {}",
         bodies[0]
     );
+}
+
+/// Scenario: Leave reviewer-1 open and idle, restart the deck, and hold the automatic restore at reviewer-1's role registration. A delegate to both the reviewer role and reviewer-1 is refused with "send it again" and starts no new reviewer; once the restore goes on, the same delegate starts reviewer-2, the next number, and reaches both workers.
+#[test]
+#[spec("orchestration/on-demand/018")]
+fn on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing() {
+    const PAUSES: &str = "on-demand-018-pauses";
+    const SEAM: &str = "auto-restore-role-registration";
+    let mut run = launch_restartable(|config| config);
+    let deck = &run.deck;
+    open_orchestration(deck);
+    delegate(deck, 1);
+    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    report(
+        deck,
+        &first,
+        "ON_DEMAND_TASK_1",
+        "ON_DEMAND_IDLE_BEFORE_RESTART",
+    );
+    let pauses = deck.home_dir().join(PAUSES);
+    std::fs::create_dir_all(&pauses).unwrap();
+    std::fs::write(pauses.join(format!("{SEAM}.armed")), "reviewer-1").unwrap();
+
+    let restored = restart_with(
+        &mut run,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", PAUSES)],
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || pauses.join(format!("{SEAM}.reached")).exists()),
+        "fixture: the restore must reach reviewer-1's registration; live roles: {:?}",
+        roles(&restored)
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            let names: Vec<String> = roles(&restored).into_iter().map(|(n, _)| n).collect();
+            names.iter().any(|n| n == "orchestrator") && names.iter().any(|n| n == "reviewer-1")
+        }),
+        "fixture: the orchestrator and reviewer-1 must be back; live roles: {:?}",
+        roles(&restored)
+    );
+    let mixed = [
+        "delegate",
+        "--to",
+        "reviewer",
+        "--to",
+        "reviewer-1",
+        "--task",
+        "ON_DEMAND_MIXED_TASK",
+    ];
+    let early = cli(&restored, &orchestrator(&restored), &mixed);
+    early.refuses("the delegate cannot be routed while reviewer-1 is not registered");
+    assert!(
+        early.output.contains("send it again"),
+        "the refusal must ask for the delegate again; output:\n{}",
+        early.output
+    );
+    assert!(
+        !pauses.join(format!("{SEAM}.timed-out")).exists(),
+        "fixture: the pause must still hold when the delegate is answered"
+    );
+    let reviewers: Vec<String> = roles(&restored)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with("reviewer"))
+        .collect();
+    assert_eq!(
+        reviewers,
+        vec!["reviewer-1".to_string()],
+        "a refused delegate must start no new reviewer"
+    );
+
+    std::fs::write(pauses.join(format!("{SEAM}.release")), b"").unwrap();
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let again = cli(&restored, &orchestrator(&restored), &mixed);
+        if again.code == 0 {
+            break;
+        }
+        assert!(
+            again.output.contains("send it again") && std::time::Instant::now() < deadline,
+            "once the restore goes on, the delegate must go through; output:\n{}",
+            again.output
+        );
+    }
+    wait_for_instance(&restored, "reviewer-2", "ON_DEMAND_MIXED_TASK");
+    wait_for_instance(&restored, "reviewer-1", "ON_DEMAND_MIXED_TASK");
+    let reviewers: Vec<String> = roles(&restored)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with("reviewer"))
+        .collect();
+    assert_eq!(
+        reviewers.len(),
+        2,
+        "the retry must start exactly one new reviewer, and the refusals none: {reviewers:?}"
+    );
+}
+
+/// Scenario: Leave reviewer-1 open and idle, restart the deck, and hold the automatic restore once reviewer-1's agent is back but before its role is registered. Close reviewer-1's pane with the user close CLI in that moment, then let the restore go on. Once it settles, instance list does not show reviewer-1 and its card is gone, so the restore did not put back the worker the user closed.
+#[test]
+#[spec("orchestration/on-demand/019")]
+fn on_demand_019_a_worker_closed_while_the_restore_registers_it_stays_closed() {
+    const PAUSES: &str = "on-demand-019-pauses";
+    const SEAM: &str = "auto-restore-role-registration";
+    let mut run = launch_restartable(|config| config);
+    let deck = &run.deck;
+    open_orchestration(deck);
+    delegate(deck, 1);
+    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    report(
+        deck,
+        &first,
+        "ON_DEMAND_TASK_1",
+        "ON_DEMAND_IDLE_BEFORE_RESTART",
+    );
+    let pauses = deck.home_dir().join(PAUSES);
+    std::fs::create_dir_all(&pauses).unwrap();
+    std::fs::write(pauses.join(format!("{SEAM}.armed")), "reviewer-1").unwrap();
+
+    let restored = restart_with(
+        &mut run,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", PAUSES)],
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || pauses.join(format!("{SEAM}.reached")).exists()),
+        "fixture: the restore must reach reviewer-1's registration; live roles: {:?}",
+        roles(&restored)
+    );
+    let back = RefCell::new(None);
+    assert!(
+        common::wait_until(TIMEOUT, || {
+            *back.borrow_mut() = roles(&restored)
+                .into_iter()
+                .find_map(|(name, record)| (name == "reviewer-1").then_some(record));
+            back.borrow().is_some()
+        }),
+        "fixture: reviewer-1 must be back; live roles: {:?}",
+        roles(&restored)
+    );
+    let back = back.into_inner().expect("reviewer-1 is back");
+    let closed = restored.run_deck_cli(
+        restored.workdir(),
+        &[
+            "close",
+            "--pane",
+            back.pane_id_env.as_deref().unwrap(),
+            "--force",
+            "--json",
+        ],
+    );
+    assert!(
+        closed.status.success(),
+        "user close --pane must close reviewer-1 while its registration is held: {}\n{}",
+        String::from_utf8_lossy(&closed.stdout),
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || !roles(&restored)
+            .iter()
+            .any(|(name, _)| name == "reviewer-1")),
+        "the closed reviewer-1 agent remains"
+    );
+    assert!(
+        !pauses.join(format!("{SEAM}.timed-out")).exists(),
+        "fixture: the pause must still hold when the close lands"
+    );
+
+    std::fs::write(pauses.join(format!("{SEAM}.release")), b"").unwrap();
+    wait_for_settled(&restored);
+    let listed = cli(
+        &restored,
+        &orchestrator(&restored),
+        &["instance", "list", "--json"],
+    );
+    listed.succeeds("list after the restore settled");
+    assert!(
+        !listed.output.contains("reviewer-1"),
+        "the restore must not list the worker the user closed: {}",
+        listed.output
+    );
+    assert!(
+        restored.wait_for_grid_predicate_within(TIMEOUT, |grid| !has_role_card(grid, "reviewer-1")),
+        "the closed reviewer-1 must not be visible:\n{}",
+        restored.snapshot_grid()
+    );
+}
+
+/// Scenario: Delegate twice to workers that report status hooks so reviewer-1 and reviewer-2 are open, detach the TUI, move the project's .dot-agent-deck.toml away and attach a new TUI to the same daemon. Without the file, the reattached tab still shows reviewer-1 and reviewer-2 side by side, and after focusing reviewer-2 with its card's number key, Ctrl+W asks to close that instance only, not the whole tab.
+#[test]
+#[spec("orchestration/on-demand/020")]
+fn on_demand_020_reconnect_without_the_project_file_keeps_each_instance() {
+    let mut deck = launch();
+    enable_worker_status_hooks(&deck);
+    open_orchestration(&deck);
+    delegate(&deck, 1);
+    wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    delegate(&deck, 2);
+    wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
+        deck.send_keys(b"\x04");
+        deck.wait_for_absence("[Command Mode Ctrl+D]");
+    }
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert!(
+        deck.wait_for_exit_within(TIMEOUT).is_some(),
+        "the TUI must detach"
+    );
+    let config = deck.workdir().join(".dot-agent-deck.toml");
+    std::fs::rename(&config, config.with_extension("toml.away")).unwrap();
+
+    let reattached = TuiDeck::builder()
+        .with_pty_size(160, 45)
+        .with_env("HOME", deck.home_dir().to_string_lossy())
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            deck.hook_socket_path().to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            deck.attach_socket_path().to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_STATE_DIR",
+            deck.workdir().join("state").to_string_lossy(),
+        )
+        .launch_with_fixture("minimal");
+    assert!(
+        reattached.wait_for_grid_predicate_within(TIMEOUT, |grid| {
+            has_role_card(grid, "reviewer-1") && has_role_card(grid, "reviewer-2")
+        }),
+        "both instances must keep their own cards without the project file:\n{}",
+        reattached.snapshot_grid()
+    );
+    // Focus reviewer-2's pane by its card's number, as a user does with
+    // the digit keys.
+    let grid = reattached.snapshot_grid();
+    let number = grid
+        .lines()
+        .find(|line| has_role_card(line, "reviewer-2"))
+        .and_then(|line| {
+            line.split_whitespace()
+                .find_map(|word| word.parse::<u8>().ok().filter(|n| (1..=9).contains(n)))
+        })
+        .unwrap_or_else(|| panic!("reviewer-2's card has a number:\n{grid}"));
+    reattached.send_keys(number.to_string().as_bytes());
+    reattached.wait_for_string("TYPING");
+    reattached.send_keys(b"\x04"); // Ctrl+D: leave typing before closing.
+    reattached.wait_for_string("COMMAND");
+    reattached.send_keys(b"\x17"); // Ctrl+W on the instance.
+    reattached.wait_for_string("Cancel");
+    let dialog = reattached.snapshot_grid();
+    assert!(
+        dialog.contains("Close this instance only?")
+            && !dialog.contains("Close this tab and all its agents?"),
+        "Ctrl+W on reviewer-2 must offer to close that instance only:\n{dialog}"
+    );
+    reattached.send_keys(b"\x1b"); // Leave the dialog without closing.
 }
 
 /// Scenario: Open two on-demand orchestrations in one daemon and delegate to reviewer from each orchestrator. Each starts its own reviewer-1, lists only its own instances, and cannot close an instance belonging only to the other orchestration; closing the shared name stops only the caller's instance.

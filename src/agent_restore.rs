@@ -3211,23 +3211,36 @@ async fn start(
         )
         .await;
         let mut state = daemon.state.write().await;
-        state.record_orchestration_title(
-            &identity,
-            display_title.as_deref(),
-            orchestration_cwd
-                .as_deref()
-                .or(record.cwd.as_deref())
-                .unwrap_or_default(),
-        );
-        state.register_orchestration_role(
-            &pane_id,
-            role_name,
-            *is_start_role,
-            identity.clone(),
-            record.cwd.as_deref(),
-        );
-        if let Some(names) = instance_names {
-            state.adopt_restored_instances(&identity, &names);
+        // Review (PR #2778, F4): the liveness check above ran before the
+        // config read and the e2e pause, so a stop could have taken the agent
+        // down since — and a stop's own unregistration found nothing to
+        // remove then. Checked again under the guard a stop unregisters
+        // under, so a stopped agent's role and instance are not put back.
+        if !daemon.registry.agent_is_live_on_pane(&agent_id, &pane_id) {
+            tracing::info!(
+                agent_id = %agent_id,
+                "restore: the restored agent stopped before its role was registered; not \
+                 registering it"
+            );
+        } else {
+            state.record_orchestration_title(
+                &identity,
+                display_title.as_deref(),
+                orchestration_cwd
+                    .as_deref()
+                    .or(record.cwd.as_deref())
+                    .unwrap_or_default(),
+            );
+            state.register_orchestration_role(
+                &pane_id,
+                role_name,
+                *is_start_role,
+                identity.clone(),
+                record.cwd.as_deref(),
+            );
+            if let Some(names) = instance_names {
+                state.adopt_restored_instances(&identity, &names);
+            }
         }
     }
     // Review (Qodo #5): the item's works are closed by the caller once every

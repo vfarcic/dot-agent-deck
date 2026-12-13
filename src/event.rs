@@ -3888,6 +3888,14 @@ pub struct OrchestrationSurfaceRole {
     pub role_name: String,
     /// Whether this is the start (orchestrator) role.
     pub is_start_role: bool,
+    /// Issue #929 (review on PR #2778, F8): the pane holds an on-demand
+    /// instance the daemon started (`reviewer-2` at `reviewer`'s index), so a
+    /// client gives it a slot of its own without needing the project's config
+    /// file to say the orchestration is on-demand. Additive optional: an older
+    /// client ignores it and an older daemon sends none, so no
+    /// `PROTOCOL_VERSION` bump.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand_instance: bool,
 }
 
 /// PRD #220: signal sent by an agent via `dot-agent-deck dispatch`.
@@ -6254,12 +6262,14 @@ mod tests {
                     role_index: 0,
                     role_name: "orchestrator".into(),
                     is_start_role: true,
+                    on_demand_instance: false,
                 },
                 OrchestrationSurfaceRole {
                     pane_id: "sched-github-issues-0-r1".into(),
                     role_index: 1,
                     role_name: "worker".into(),
                     is_start_role: false,
+                    on_demand_instance: false,
                 },
             ],
             context_path: None,

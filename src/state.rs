@@ -621,6 +621,7 @@ fn add_listed_role_to_surface(
         role_index: *role_index,
         role_name: role_name.clone(),
         is_start_role: *is_start_role,
+        on_demand_instance: false,
     });
 }
 
@@ -13708,6 +13709,14 @@ pub async fn handle_attested_delegate(
     event_tx: &broadcast::Sender<BroadcastMsg>,
     sender_agent_id: Option<&str>,
 ) -> crate::event::DelegateResponse {
+    // Issue #929: a role the restart's restore has published but not yet
+    // registered again is waited for, briefly, rather than reported as
+    // reaching no worker. Review (PR #2778, F2): before any on-demand
+    // instance is started, so a delegate refused here has started nothing —
+    // a retry would otherwise leave one more unused worker each time.
+    if let Some(refusal) = on_demand::hold_for_restoring_targets(&signal, state, registry).await {
+        return refusal;
+    }
     // Issue #929: from an on-demand orchestration, each role named starts a
     // new instance first, and the delegate is then routed to the instances.
     let on_demand::OnDemandStart {
@@ -13725,12 +13734,6 @@ pub async fn handle_attested_delegate(
         Ok(start) => start,
         Err(response) => return *response,
     };
-    // Issue #929: a role the restart's restore has published but not yet
-    // registered again is waited for, briefly, rather than reported as
-    // reaching no worker.
-    if let Some(refusal) = on_demand::hold_for_restoring_targets(&signal, state, registry).await {
-        return refusal;
-    }
     let (guard, configs) =
         read_guard_with_project_configs(state, |s| s.delegate_config_dirs(&signal, registry)).await;
     let mut response = guard
@@ -14738,6 +14741,7 @@ pub async fn handle_spawn_role_with_state(
                 role_index: resolved.role_index,
                 role_name: signal.role.clone(),
                 is_start_role: false,
+                on_demand_instance: false,
             }],
             // Issue #1395: a spawned role is never the start role, which alone
             // carries the context path.

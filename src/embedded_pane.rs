@@ -85,6 +85,13 @@ pub struct HydratedPane {
     /// PRD #1790 PR C: why this agent will not come back after a restart, as
     /// its record says ([`crate::agent_pty::AgentRecord::restore_warning`]).
     pub restore_warning: Option<String>,
+    /// Issue #929 (review on PR #2778, F8): the daemon lists this agent among
+    /// its on-demand instances
+    /// ([`crate::daemon_client::AgentListing::on_demand_instance_agents`]), so
+    /// hydration gives it a slot of its own whether or not this client can
+    /// read the project's config file. `false` from an older daemon, which
+    /// lists none.
+    pub on_demand_instance: bool,
 }
 
 /// Commands the per-pane I/O task drains from `input_rx`. `Input` carries
@@ -2579,10 +2586,14 @@ impl EmbeddedPaneController {
         // timeout the listing is reported as failed (the user can reconnect)
         // and a debug line makes the cause observable.
         let list_client = client.clone();
-        let (records, incarnation) = match runtime.block_on(async move {
+        let (records, incarnation, instance_agents) = match runtime.block_on(async move {
             tokio::time::timeout(HYDRATE_LIST_TIMEOUT, list_client.list_agents_detailed()).await
         }) {
-            Ok(Ok(listing)) => (listing.records, listing.incarnation),
+            Ok(Ok(listing)) => (
+                listing.records,
+                listing.incarnation,
+                listing.on_demand_instance_agents,
+            ),
             Ok(Err(e)) => {
                 tracing::debug!(
                     error = %e,
@@ -2761,6 +2772,7 @@ impl EmbeddedPaneController {
                 parser_rows,
                 parser_cols,
             );
+            let on_demand_instance = instance_agents.contains(&agent_id);
             hydrated.push(HydratedPane {
                 pane_id,
                 agent_id,
@@ -2775,6 +2787,7 @@ impl EmbeddedPaneController {
                     .map(std::path::PathBuf::from),
                 incarnation: attached_on,
                 restore_warning: record.restore_warning.clone(),
+                on_demand_instance,
             });
         }
         Some(hydrated)

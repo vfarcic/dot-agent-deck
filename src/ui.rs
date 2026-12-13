@@ -3604,6 +3604,10 @@ pub struct OrchestrationRoleSlot {
     pub pane_id: String,
     pub role_name: String,
     pub is_start_role: bool,
+    /// Issue #929 (review on PR #2778, F8): the daemon reports this pane as
+    /// an on-demand instance ([`crate::embedded_pane::HydratedPane::on_demand_instance`],
+    /// [`crate::event::OrchestrationSurfaceRole::on_demand_instance`]).
+    pub on_demand_instance: bool,
 }
 
 /// Issue #523 review: the orchestrator seat of a tab rebuilt from live role
@@ -3666,13 +3670,22 @@ pub fn resolve_orch_config_for_hydration(
     if let Some(c) = local {
         return c;
     }
-    let synthesis_slots: Vec<crate::project_config::SynthesisRoleSlot> = bucket
-        .role_slots
-        .iter()
+    // Issue #929 (review on PR #2778, F8): an on-demand instance's name is
+    // not its declared role's, so it names no slot here; it still sizes the
+    // config, and comes after the declared roles' panes so one of those
+    // claims its index first.
+    let mut slots: Vec<&OrchestrationRoleSlot> = bucket.role_slots.iter().collect();
+    slots.sort_by_key(|s| s.on_demand_instance);
+    let synthesis_slots: Vec<crate::project_config::SynthesisRoleSlot> = slots
+        .into_iter()
         .map(|s| crate::project_config::SynthesisRoleSlot {
             role_index: s.role_index,
-            role_name: s.role_name.clone(),
-            is_start_role: s.is_start_role,
+            role_name: if s.on_demand_instance {
+                String::new()
+            } else {
+                s.role_name.clone()
+            },
+            is_start_role: s.is_start_role && !s.on_demand_instance,
         })
         .collect();
     crate::project_config::OrchestrationConfig::synthesize_from_bucket_metadata(
@@ -4052,6 +4065,46 @@ pub fn on_demand_instance_role(
     }
     let mut instance = declared.clone();
     instance.name = role_name.to_string();
+    Some(instance)
+}
+
+/// Issue #929 (review on PR #2778, F8): the role config of a pane the daemon
+/// reports at `role_index` under `role_name`, as an on-demand instance, or
+/// `None` when it is not one. `reported_instance` is the daemon's own word
+/// ([`OrchestrationRoleSlot::on_demand_instance`]), which decides on its own:
+/// the project's config, which this client may not be able to read (a remote
+/// daemon) or which may have been synthesised from the daemon's role names,
+/// only lends the declared role's settings when it declares the role at that
+/// index. A daemon that says nothing (an older one) leaves the decision to
+/// the config, as [`on_demand_instance_role`] makes it.
+pub fn reported_instance_role(
+    config: &crate::project_config::OrchestrationConfig,
+    role_index: usize,
+    role_name: &str,
+    reported_instance: bool,
+) -> Option<crate::project_config::OrchestrationRoleConfig> {
+    if let Some(instance) = on_demand_instance_role(config, role_index, role_name) {
+        return Some(instance);
+    }
+    if !reported_instance || role_name.is_empty() {
+        return None;
+    }
+    let mut instance = config
+        .roles
+        .get(role_index)
+        .filter(|declared| is_instance_name_of(&declared.name, role_name))
+        .cloned()
+        .unwrap_or_else(|| crate::project_config::OrchestrationRoleConfig {
+            name: String::new(),
+            command: String::new(),
+            agent: None,
+            start: false,
+            description: None,
+            prompt_template: None,
+            clear: false,
+        });
+    instance.name = role_name.to_string();
+    instance.start = false;
     Some(instance)
 }
 
@@ -4564,6 +4617,7 @@ pub fn partition_hydrated_panes(hydrated: &[HydratedPane]) -> HydrationPartition
                         pane_id: h.pane_id.clone(),
                         role_name: role_name.clone(),
                         is_start_role: *is_start_role,
+                        on_demand_instance: h.on_demand_instance,
                     });
             }
         }
@@ -6044,6 +6098,7 @@ fn surface_one_orchestration(
                 pane_id: r.pane_id.clone(),
                 role_name: r.role_name.clone(),
                 is_start_role: r.is_start_role,
+                on_demand_instance: r.on_demand_instance,
             })
             .collect(),
         // Issue #1395: the start role's surface carries the file the daemon
@@ -6140,8 +6195,12 @@ fn surface_one_orchestration(
             // index under its own name (`reviewer-2`). It gets a slot of its
             // own under that name rather than taking the role's one slot, so
             // two instances of one role show side by side.
-            let instance_role =
-                on_demand_instance_role(&orch_config, role.role_index, &role.role_name);
+            let instance_role = reported_instance_role(
+                &orch_config,
+                role.role_index,
+                &role.role_name,
+                role.on_demand_instance,
+            );
             let is_instance = instance_role.is_some();
             let role_config = instance_role
                 .as_ref()
@@ -16130,6 +16189,7 @@ fn relisted_running_panes(
                 orchestrator_context_path: None,
                 incarnation: incarnation.clone(),
                 restore_warning: record.restore_warning,
+                on_demand_instance: false,
             })
             .collect();
         if !superseded(&listing) {
@@ -18257,6 +18317,7 @@ mod saved_restore_tests {
             orchestrator_context_path: None,
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
             restore_warning: None,
+            on_demand_instance: false,
         }
     }
 
@@ -20450,9 +20511,12 @@ pub fn run_tui(
                 for slot in &bucket.role_slots {
                     let role_index = slot.role_index;
                     let pane_id = &slot.pane_id;
-                    if let Some(instance) =
-                        on_demand_instance_role(&orch_config, role_index, &slot.role_name)
-                    {
+                    if let Some(instance) = reported_instance_role(
+                        &orch_config,
+                        role_index,
+                        &slot.role_name,
+                        slot.on_demand_instance,
+                    ) {
                         instance_slots.push((instance, pane_id.clone()));
                         continue;
                     }
@@ -36744,6 +36808,7 @@ mod tests {
             pane_id: pane_id.to_string(),
             role_name: String::new(),
             is_start_role,
+            on_demand_instance: false,
         };
         let kept = |ids: &[&str]| -> Vec<Option<String>> {
             ids.iter().map(|id| Some((*id).to_string())).collect()
@@ -37685,6 +37750,7 @@ mod tests {
                     role_index: 0,
                     role_name: "orchestrator".into(),
                     is_start_role: true,
+                    on_demand_instance: false,
                 }],
                 context_path: context_path.map(str::to_string),
             };
@@ -39356,6 +39422,7 @@ mod tests {
             orchestrator_context_path: None,
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
             restore_warning: None,
+            on_demand_instance: false,
         }
     }
 
@@ -41856,12 +41923,14 @@ mod tests {
                     pane_id: "p0".into(),
                     role_name: "orchestrator".into(),
                     is_start_role: true,
+                    on_demand_instance: false,
                 },
                 OrchestrationRoleSlot {
                     role_index: 1,
                     pane_id: "p1".into(),
                     role_name: "reviewer".into(),
                     is_start_role: false,
+                    on_demand_instance: false,
                 },
             ],
             context_path: None,
@@ -57079,6 +57148,7 @@ mod tests {
                         role_index: 0,
                         role_name: "orchestrator".into(),
                         is_start_role: true,
+                        on_demand_instance: false,
                     }],
                     context_path: None,
                 });
@@ -61164,6 +61234,7 @@ mod config_drift_tests {
                     pane_id: format!("p{i}-{r}"),
                     role_name: r.to_string(),
                     is_start_role: *i == 0,
+                    on_demand_instance: false,
                 })
                 .collect(),
             context_path: None,
@@ -61339,6 +61410,55 @@ mod config_drift_tests {
     /// Issue #929: an instance surfaced at its role's index becomes a role of
     /// its own under its name; never on the orchestrator's index, under a name
     /// of another role, or with the flag off.
+    /// Review (PR #2778, F8): with no local config (a remote daemon), the
+    /// synthesised config does not name the declared slot after an instance,
+    /// and every pane the daemon reports as an instance gets a slot of its
+    /// own under its name, so two instances of one role do not collapse
+    /// into one. A daemon that reports nothing leaves the decision to the
+    /// config, as before.
+    #[test]
+    fn a_reported_instance_keeps_its_own_slot_without_the_config() {
+        let slot = |role_index: usize, role_name: &str, instance: bool| OrchestrationRoleSlot {
+            role_index,
+            pane_id: format!("p-{role_name}"),
+            role_name: role_name.into(),
+            is_start_role: role_index == 0,
+            on_demand_instance: instance,
+        };
+        let bucket = OrchestrationHydrationBucket {
+            cwd: "/remote/proj".into(),
+            orchestration_name: "team".into(),
+            display_title: None,
+            orchestration_id: "orch-test-0".into(),
+            role_slots: vec![
+                slot(1, "reviewer-1", true),
+                slot(0, "orchestrator", false),
+                slot(1, "reviewer-2", true),
+            ],
+            context_path: None,
+        };
+        let config = resolve_orch_config_for_hydration(None, &bucket);
+        assert_eq!(config.roles[0].name, "orchestrator");
+        assert!(
+            !config.roles[1].name.starts_with("reviewer-"),
+            "the declared slot is not named after an instance: {:?}",
+            config.roles[1].name
+        );
+        for name in ["reviewer-1", "reviewer-2"] {
+            let instance =
+                reported_instance_role(&config, 1, name, true).expect("an instance slot");
+            assert_eq!(instance.name, name);
+            assert!(!instance.start);
+        }
+        assert!(reported_instance_role(&config, 1, "reviewer-2", false).is_none());
+        // With the local config, the declared role lends its settings.
+        let local = on_demand_config();
+        let mut eager = local.clone();
+        eager.on_demand = false;
+        let instance = reported_instance_role(&eager, 1, "reviewer-3", true).expect("instance");
+        assert_eq!(instance.command, local.roles[1].command);
+    }
+
     #[test]
     fn on_demand_instance_role_renames_the_declared_role() {
         let local = on_demand_config();

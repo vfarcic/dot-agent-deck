@@ -24977,6 +24977,7 @@ mod spawn_tests {
             role_index,
             role_name: role_name.into(),
             is_start_role: role_index == 0,
+            on_demand_instance: false,
         }
     }
 
