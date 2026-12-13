@@ -168,10 +168,19 @@ impl Plane {
 
     fn ready(&self, pane: &str) -> Value {
         let path = self.root.path().join(format!("ready-{pane}.json"));
-        assert!(
-            common::wait_until(common::child_boot_budget(), || path.is_file()),
-            "stand-in {pane} did not start"
-        );
+        if !common::wait_until(common::child_boot_budget(), || path.is_file()) {
+            let record = self
+                .records()
+                .into_iter()
+                .find(|record| record["pane_id_env"] == pane);
+            let snapshot = record
+                .as_ref()
+                .map(|record| self.person(json!({"op":"snapshot","id":record["id"]})));
+            panic!(
+                "stand-in {pane} did not start; record={record:?}; snapshot={snapshot:?}; deck log:\n{}",
+                std::fs::read_to_string(self.root.path().join(DECK_LOG)).unwrap_or_default()
+            );
+        }
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
@@ -846,7 +855,7 @@ fn assert_directory_keys(reply: &Value) {
     }
 }
 
-/// Scenario: A pane helper connects and passes its socket descriptor to its parent, then exits and is reaped before StopAgent, a raw permission answer and shutdown are sent. Both an already accepted connection and a connection queued while the daemon is stopped must refuse, preserving the victim and daemon even when macOS recognizes the live descriptor holder; an outside person's accepted descriptor handoff can stop a separate victim.
+/// Scenario: A pane helper connects and passes its socket descriptor to its parent, then exits and is reaped before StopAgent, a raw permission answer and shutdown are sent. Both an already accepted connection and a connection queued while the daemon is stopped must refuse, preserving the victim and daemon; macOS may ask the person on queued shutdown only when the daemon logged the live holder's pid, distinct from the reaped connector's pid, as that pane's connection. An outside person's accepted descriptor handoff can stop a separate victim.
 #[spec("control-plane/origin/001")]
 #[test]
 fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
@@ -854,7 +863,7 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
     for accepted in [true, false] {
         for operation in ["stop-agent", "answer-agent-permission", "shutdown"] {
             let plane = Plane::new();
-            plane.start("handoff", false);
+            let holder = plane.start("handoff", false);
             let target = plane.start("handoff-victim", false);
             let request = handoff_request(&plane, operation, &target, accepted);
             let reaped = plane.root.path().join("reaped-handoff.json");
@@ -874,18 +883,32 @@ fn control_plane_origin_001_exited_connector_cannot_turn_into_a_client() {
             } else {
                 REFUSED
             };
-            // macOS's LOCAL_PEERPID can change to the live descriptor holder
-            // when it sends Hello. If that happens before accept, shutdown
-            // asks the person instead of using the unverified-peer refusal.
+            // Permit macOS's live-holder result only with daemon-side evidence
+            // that this connection used the holder, not the reaped connector.
             let macos_holder_refusal = cfg!(target_os = "macos")
                 && !accepted
                 && operation == "shutdown"
-                && reply["body"]["error"] == STOP_PENDING_UNATTACHED;
+                && reply["body"]["error"] == STOP_PENDING_UNATTACHED
+                && {
+                    let connector: Value =
+                        serde_json::from_slice(&std::fs::read(&reaped).unwrap()).unwrap();
+                    let holder_pid = holder["pid"].as_u64().unwrap().to_string();
+                    holder["pid"] != connector["pid"]
+                        && common::wait_until(common::child_boot_budget(), || {
+                            placement_lines(&plane).iter().any(|fields| {
+                                fields.get("peer_pid") == Some(&holder_pid)
+                                    && fields.get("endpoint").map(String::as_str) == Some("client")
+                                    && fields.get("caller_class").map(String::as_str)
+                                        == Some("agent_pane")
+                                    && fields.get("pane").map(String::as_str) == Some("handoff")
+                            })
+                        })
+                };
             if reply["kind"] != KIND_RESP
                 || reply["body"]["ok"] != false
                 || (reply["body"]["error"] != expected && !macos_holder_refusal)
             {
-                failures.push(format!("exited connector must receive an agent refusal; accepted_before_reap={accepted} operation={operation}: {reply}"));
+                failures.push(format!("exited connector must receive an agent refusal; accepted_before_reap={accepted} operation={operation}: {reply}; holder={holder}; connector={}; placements={:?}", std::fs::read_to_string(&reaped).unwrap(), placement_lines(&plane)));
                 continue;
             }
             assert!(
@@ -2611,6 +2634,7 @@ fn control_plane_consent_007_agents_cannot_answer_a_real_pending_request() {
 /// Scenario: One hundred distinct agent panes ask to stop their deck, with repeated attempts from the first caller. They share one question; Keep sends one answer notice to exactly the first sixty-four distinct callers and does not stop any pane.
 #[spec("control-plane/consent/008")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2789"]
 fn control_plane_consent_008_one_question_and_sixty_four_waiters() {
     let plane = Plane::new();
     plane.start("bounded-000", false);

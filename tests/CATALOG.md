@@ -67,7 +67,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/origin/001 — Exited connectors retain restricted authority after descriptor transfer.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane with real fork, SCM_RIGHTS and waitpid; no real agent.
-- **Asserts:** a helper connects to the client endpoint, passes its descriptor and is reaped before StopAgent, raw AnswerAgentPermission or KIND_SHUTDOWN is sent. A Hello round trip proves accept-before-reap; stopping the exact owned daemon with SIGSTOP and observing WSTOPPED forces the accept-after-reap ordering. Both Hello classes are agent; a verified pane's shutdown gets the pending sentence, other requests and an Unverified shutdown get the standard refusal, target and daemon survive and no answer entry is stored. On macOS, LOCAL_PEERPID can follow the live descriptor holder when it sends Hello, so accept-after-reap shutdown also permits the pending sentence. An outside person's accepted descriptor handoff can stop its victim.
+- **Asserts:** a helper connects to the client endpoint, passes its descriptor and is reaped before StopAgent, raw AnswerAgentPermission or KIND_SHUTDOWN is sent. A Hello round trip proves accept-before-reap; stopping the exact owned daemon with SIGSTOP and observing WSTOPPED forces the accept-after-reap ordering. Both Hello classes are agent; a verified pane's shutdown gets the pending sentence, other requests and an Unverified shutdown get the standard refusal, target and daemon survive and no answer entry is stored. On macOS, accept-after-reap shutdown permits the pending sentence only when the daemon's placement log names the live holder's pid, distinct from the reaped connector's pid, on the client endpoint as that agent pane. An outside person's accepted descriptor handoff can stop its victim.
 - **Does not assert:** the classification lookup table or mountinfo parser, a real pending confirmation (part B), pid reuse, or the Windows parent-lookup residual. The daemon pause is a test-owned process barrier, not a production hook.
 - **Platform coverage:** mac+linux.
 
@@ -192,6 +192,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 
 ##### control-plane/consent/008 — A hundred callers share one question and at most sixty-four notices.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Quarantine:** @vfarcic, [#2789](https://github.com/vfarcic/dot-agent-deck/issues/2789), expires 2026-12-20. Module concurrency reproduced `stand-in bounded-014 did not start` with QUIET load; isolated and subsequent module passes do not resolve the startup cause. Startup failures now include the pane record, screen snapshot and daemon log.
 - **Agent:** one hundred synthetic Python panes.
 - **Asserts:** repeated attempts do not consume waiter slots, all callers share a question and exactly sixty-four distinct callers receive the Keep notice once; all panes survive.
 - **Does not assert:** a hundred real agents or memory use.
