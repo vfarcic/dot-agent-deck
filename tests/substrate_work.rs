@@ -558,7 +558,7 @@ fn work_005_the_last_save_brings_back_what_the_agent_wrote_quietly_after_its_sav
     pty.child.kill().unwrap();
 }
 
-/// Scenario: An agent's work is saved, something is counted for its pane afterwards (as the end of a status hook is), and it is put to sleep. The deck's last save before it stops wakes it and asks its sandbox again, since what it wrote before the suspend is not known otherwise, and says nothing is lost.
+/// Scenario: An agent's work is saved, something is counted for its pane afterwards (as the end of a status hook is), and sleep is requested until pending link traffic settles and the host is asleep. The deck's last save before it stops wakes it and asks its sandbox again, since what it wrote before the suspend is not known otherwise, and says nothing is lost.
 #[spec("substrate/work/005")]
 #[test]
 fn work_005_an_agent_saved_before_it_slept_is_woken_for_the_last_save() {
@@ -579,8 +579,15 @@ fn work_005_an_agent_saved_before_it_slept_is_woken_for_the_last_save() {
     rt.block_on(launch.save_work(Duration::from_secs(60)))
         .unwrap();
     launch.note_activity();
-    put_to_sleep(&launch);
-    asleep(&launch);
+    let by = Instant::now() + Duration::from_secs(20);
+    while launch.link_state() != dot_agent_deck::agent_link::remote_pty::LinkState::Asleep {
+        assert!(Instant::now() < by, "{:?}", launch.link_state());
+        // An accepted ask can still be cancelled by queued link frames
+        // before suspension. Ask again as the sleep monitor would, until
+        // the host actually sleeps; the last-save assertions start there.
+        launch.try_sleep();
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     let lost = rt.block_on(launch.lost_with_the_deck(Duration::from_secs(8)));
     assert_eq!(lost, None);
