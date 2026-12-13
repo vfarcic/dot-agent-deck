@@ -1405,6 +1405,15 @@ impl TuiDeck {
                 final_env.insert(k.into(), v);
             }
         }
+        // PRD #2662: the long-lived Claude token crosses too, when the import
+        // above authorised this process's run by it — from the variable or
+        // from its file, which is why it is not an `INHERIT_PASS` entry. A run
+        // on a copied login is not handed it.
+        if CLAUDE_TOKEN_SEEDED.get() == Some(&true)
+            && let Some(token) = claude_oauth_token()
+        {
+            final_env.insert(CLAUDE_OAUTH_TOKEN_ENV.into(), token);
+        }
         for (k, v) in pinned {
             final_env.insert((*k).into(), (*v).into());
         }
@@ -4766,6 +4775,11 @@ pub fn install_credential_redaction() {
         if let Some(key) = openai_api_key() {
             ambient.push(key);
         }
+        // The long-lived Claude token, from the variable or from its file:
+        // either is a credential a deck may be handed.
+        if let Some(token) = claude_oauth_token() {
+            ambient.push(token);
+        }
         if let Ok(key) = std::env::var("GEMINI_API_KEY")
             && !key.trim().is_empty()
         {
@@ -6304,6 +6318,15 @@ pub fn check_claude_available() -> Result<(), String> {
             if claude_keychain_credentials_present() {
                 return Ok(());
             }
+            // PRD #2662: a long-lived subscription token (`claude setup-token`)
+            // is the next path, before the key: it is a subscription
+            // credential, so a run on it is not billed to the key, and it needs
+            // no lifetime margin, which is what a copied login can fail on.
+            // `import_claude_credentials` writes it into the test HOME and the
+            // launch passes it to the deck, and both are coupled to this.
+            if claude_oauth_token().is_some() {
+                return Ok(());
+            }
             // Issue #502/#785: a non-empty ANTHROPIC_API_KEY is a THIRD auth
             // path, not a replacement for the other two — note it is consulted
             // last, so a host with a usable file or Keychain item still
@@ -6363,8 +6386,11 @@ pub fn check_claude_available() -> Result<(), String> {
                 return Ok(());
             }
             Err(format!(
-                "{file_reason}{CLAUDE_KEYCHAIN_HINT} (and {ANTHROPIC_API_KEY_ENV} is unset, \
-                 empty or whitespace-only, which is the third way this check can be satisfied)"
+                "{file_reason}{CLAUDE_KEYCHAIN_HINT} (and no long-lived token is in \
+                 {CLAUDE_OAUTH_TOKEN_ENV} or the file {CLAUDE_OAUTH_TOKEN_FILE_ENV} names, \
+                 by default ~/{DEFAULT_CLAUDE_OAUTH_TOKEN_FILE}, and {ANTHROPIC_API_KEY_ENV} \
+                 is unset, empty or whitespace-only: those are the other ways this check can \
+                 be satisfied)"
             ))
         }
     }
@@ -6396,6 +6422,79 @@ pub fn anthropic_api_key() -> Option<String> {
         .filter(|key| !key.trim().is_empty())
 }
 
+/// The variable Claude Code reads a long-lived subscription token from — the
+/// one `claude setup-token` makes. A FOURTH auth path for lane 2, consulted
+/// after the two credential stores and before [`ANTHROPIC_API_KEY_ENV`]; see
+/// [`check_claude_available`]. Like the key, it is a developer's own: lane 2
+/// runs on no runner and this repository registers no test credential
+/// (CLAUDE.md rule 5).
+pub const CLAUDE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// Names the file [`claude_oauth_token`] reads when [`CLAUDE_OAUTH_TOKEN_ENV`]
+/// is unset or blank, in place of [`DEFAULT_CLAUDE_OAUTH_TOKEN_FILE`] under
+/// the host HOME. It lets a run whose `HOME` is moved away from the host's
+/// login (to prove the token alone authenticates) still find the token.
+pub const CLAUDE_OAUTH_TOKEN_FILE_ENV: &str = "DOT_AGENT_DECK_CLAUDE_OAUTH_TOKEN_FILE";
+
+/// Where the token file is by default, relative to the host HOME.
+pub const DEFAULT_CLAUDE_OAUTH_TOKEN_FILE: &str = ".config/dot-agent-deck/claude-oauth-token";
+
+/// The long-lived Claude subscription token, from [`CLAUDE_OAUTH_TOKEN_ENV`]
+/// when that is set and not blank, else from the token file
+/// ([`CLAUDE_OAUTH_TOKEN_FILE_ENV`], or [`DEFAULT_CLAUDE_OAUTH_TOKEN_FILE`]
+/// under the host HOME) when that is a regular file — a symlink is not
+/// followed, the same stance as the credential stores — holding a non-blank
+/// value. Trimmed either way: a file written by hand ends in a newline, which
+/// is not part of the token. `None` otherwise.
+///
+/// This is a secret, with [`anthropic_api_key`]'s discipline: returned only to
+/// authorise a run, to be written into a test HOME or a deck's environment and
+/// to be registered for redaction; never printed, formatted into an error or
+/// written into an artifact.
+pub fn claude_oauth_token() -> Option<String> {
+    let trimmed = |value: String| Some(value.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(token) = std::env::var(CLAUDE_OAUTH_TOKEN_ENV).ok().and_then(trimmed) {
+        return Some(token);
+    }
+    // Not `host_home()`, which panics without a HOME: this is read inside the
+    // redaction seam's `Once` too.
+    let file = std::env::var_os(CLAUDE_OAUTH_TOKEN_FILE_ENV)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(DEFAULT_CLAUDE_OAUTH_TOKEN_FILE))
+        })?;
+    std::fs::symlink_metadata(&file)
+        .is_ok_and(|meta| meta.file_type().is_file())
+        .then(|| std::fs::read_to_string(&file).ok())
+        .flatten()
+        .and_then(trimmed)
+}
+
+/// The access-only Claude Code credential document a test HOME gets from the
+/// long-lived token: the token as `claudeAiOauth.accessToken`, with no refresh
+/// token, the inference scope a `claude setup-token` token carries, and an
+/// expiry a day after `now`. That expiry is not the token's, which the harness
+/// cannot read; it only keeps Claude Code from treating the copy as spent and
+/// trying a refresh it has nothing to make it with. A token that has really
+/// expired fails at its first request, loudly. Unlike [`claude_scratch_login`],
+/// no lifetime check: the token is long-lived, which is why it is used.
+pub(crate) fn claude_token_login(token: &str, now: std::time::SystemTime) -> serde_json::Value {
+    let day = Duration::from_secs(24 * 60 * 60);
+    let expires_ms = (now + day)
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": token,
+            "expiresAt": u64::try_from(expires_ms).unwrap_or(u64::MAX),
+            "scopes": ["user:inference"],
+        }
+    })
+}
+
 /// Issue #502/#785: the OpenAI key a key-only host derives `~/.codex/auth.json`
 /// from. Nothing in the harness authenticates from it directly — codex reads
 /// the FILE, never the variable (measured: `codex exec` with the variable
@@ -6418,8 +6517,12 @@ pub(crate) const INHERIT_PASS: [&str; 3] = ["PATH", ANTHROPIC_API_KEY_ENV, "GEMI
 /// keeps out of a deck's environment: the Anthropic and Gemini keys
 /// [`INHERIT_PASS`] carries across `env_clear`, and the OpenAI key a
 /// `with_env` could add back.
-pub const AGENT_CREDENTIAL_ENV: [&str; 3] =
-    [ANTHROPIC_API_KEY_ENV, OPENAI_API_KEY_ENV, "GEMINI_API_KEY"];
+pub const AGENT_CREDENTIAL_ENV: [&str; 4] = [
+    ANTHROPIC_API_KEY_ENV,
+    OPENAI_API_KEY_ENV,
+    "GEMINI_API_KEY",
+    CLAUDE_OAUTH_TOKEN_ENV,
+];
 
 /// The ambient OpenAI API key, or `None` when unset, empty or whitespace-only.
 /// Same trim rule and same secret discipline as [`anthropic_api_key`]: returned
@@ -6504,7 +6607,9 @@ fn host_claude_api_key_rejected(key: &str) -> bool {
 /// between them cannot make them disagree. This function is still the source of
 /// the answer — it is now consulted once instead of twice.
 fn host_claude_oauth_usable() -> bool {
-    check_claude_credentials_file().is_ok() || claude_keychain_credentials_present()
+    check_claude_credentials_file().is_ok()
+        || claude_keychain_credentials_present()
+        || claude_oauth_token().is_some()
 }
 
 /// What [`import_claude_credentials`] ACTUALLY seeded, the first time it ran in
@@ -6527,6 +6632,14 @@ fn host_claude_oauth_usable() -> bool {
 /// "fresh key-only CI runner". Since #502 there is no such host: lane 2 runs
 /// in no CI job.)
 pub(crate) static CLAUDE_OAUTH_SEEDED: OnceLock<bool> = OnceLock::new();
+
+/// PRD #2662: whether [`import_claude_credentials`], the first time it ran in
+/// this process, authorised the run by the long-lived token
+/// ([`claude_oauth_token`]). The launch adds that token to a deck's
+/// environment when this is `true`, and not otherwise, so a deck whose agent
+/// runs on a copied login is not also handed a second credential to choose
+/// between.
+pub(crate) static CLAUDE_TOKEN_SEEDED: OnceLock<bool> = OnceLock::new();
 
 /// The seeding's view of "was this run authorised by OAuth?" — the import's own
 /// answer when this process has one, otherwise a fresh read.
@@ -8588,7 +8701,10 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     // Writing a spent or malformed file beside an authorising key would only
     // make the agent's choice of credential ambiguous.
     let src_creds = src_root.join(".credentials.json");
-    let key_authorises = anthropic_api_key().is_some();
+    // PRD #2662: the long-lived token comes after both stores and before the
+    // key, in the gate's order.
+    let token = claude_oauth_token();
+    let key_authorises = token.is_some() || anthropic_api_key().is_some();
     let creds_bytes = match read_credential_file_no_symlink(
         &src_creds,
         "Claude Code credentials not found at ~/.claude/.credentials.json \
@@ -8626,8 +8742,20 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     // approval decision in `seed_claude_project_trust` is taken from what was
     // actually written rather than from a second read of the host — see
     // [`CLAUDE_OAUTH_SEEDED`].
-    let seeded_oauth = creds_bytes.is_some();
+    let token = token.filter(|_| creds_bytes.is_none());
+    // The token is a subscription credential too, so a run on it counts as
+    // OAuth-backed for the key's approval: an ambient key is recorded rejected.
+    let seeded_oauth = creds_bytes.is_some() || token.is_some();
     let _ = CLAUDE_OAUTH_SEEDED.set(seeded_oauth);
+    let _ = CLAUDE_TOKEN_SEEDED.set(token.is_some());
+    if let Some(token) = &token {
+        // Registered before it is written, as the host documents are.
+        register_diagnostic_redactions([token.clone()]);
+        redactions.push(token.clone());
+        let login = claude_token_login(token, std::time::SystemTime::now());
+        let bytes = serde_json::to_vec_pretty(&login).map_err(std::io::Error::other)?;
+        write_credential_file_atomic_0o600(&dst_root.join(".credentials.json"), &bytes)?;
+    }
     if let Some(bytes) = creds_bytes {
         // Registered from the SOURCE document the copy is made from, not from a
         // second read of the host — the Keychain fallback and the API-key branch
