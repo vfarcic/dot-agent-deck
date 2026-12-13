@@ -335,22 +335,41 @@ impl BackgroundTrack {
     /// session is a command of its own.
     #[cfg(test)]
     fn observe_commands(&mut self, sessions: &HashSet<i32>, now_ms: i64) {
-        self.observe_paired_commands(sessions, &HashMap::new(), now_ms);
+        self.observe_paired_commands(sessions, &HashMap::new(), &HashMap::new(), now_ms);
     }
 
     /// D4/D5: [`Self::observe_commands`] with the sample's wrapper pairs
     /// (issue #1757), which replace the last sample's. The raw `sessions` are
     /// what the ages are kept for; the pairs only merge two of them in the
     /// displayed counts.
+    ///
+    /// Issue #2779: `first_sampled` is when the shell-activity monitor first
+    /// sampled each session for this spawn, which can be well before this
+    /// record first hears of it: the monitor records nothing for a pane with
+    /// no card yet, and between samples whose set did not change. A session's
+    /// age is the earlier of the two, so a helper the agent started with
+    /// itself (an MCP server OpenCode's server runs in a session of its own,
+    /// say) and sampled before the conversation started never reads as
+    /// started in that conversation's first turn. A session missing from it
+    /// is first seen at `now_ms`, as before.
     fn observe_paired_commands(
         &mut self,
         sessions: &HashSet<i32>,
         same_command: &HashMap<i32, i32>,
+        first_sampled: &HashMap<i32, i64>,
         now_ms: i64,
     ) {
         self.commands.retain(|sid, _| sessions.contains(sid));
         for sid in sessions {
-            self.commands.entry(*sid).or_insert(now_ms);
+            let sampled = first_sampled
+                .get(sid)
+                .copied()
+                .unwrap_or(now_ms)
+                .min(now_ms);
+            self.commands
+                .entry(*sid)
+                .and_modify(|seen| *seen = (*seen).min(sampled))
+                .or_insert(sampled);
         }
         self.same_command.clone_from(same_command);
     }
@@ -15125,7 +15144,13 @@ impl AppState {
         agent_id: &str,
         sessions: &HashSet<i32>,
     ) {
-        self.observe_sessions_with_pairs(pane_id, agent_id, sessions, &HashMap::new());
+        self.observe_sessions_with_pairs(
+            pane_id,
+            agent_id,
+            sessions,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
     }
 
     /// Issue #1678 D4/D5, #1757: record a valid sample's qualifying command
@@ -15137,17 +15162,23 @@ impl AppState {
     /// agent, or where this state is not the daemon's. Every raw session keeps its own
     /// first-seen age (the busy reading and the Waiting decision); the pairs
     /// only count a matched chain once in the displayed command count.
+    ///
+    /// Issue #2779: `first_sampled` is when the monitor first sampled each
+    /// session for this spawn (epoch ms), and dates a session this record
+    /// hears of later ([`BackgroundTrack::observe_paired_commands`]).
     pub(crate) fn observe_paired_command_sessions(
         &mut self,
         pane_id: &str,
         agent_id: &str,
         sessions: &crate::platform::proc::CommandSessions,
+        first_sampled: &HashMap<i32, i64>,
     ) {
         self.observe_sessions_with_pairs(
             pane_id,
             agent_id,
             &sessions.sessions,
             &sessions.same_command,
+            first_sampled,
         );
     }
 
@@ -15157,6 +15188,7 @@ impl AppState {
         agent_id: &str,
         sessions: &HashSet<i32>,
         same_command: &HashMap<i32, i32>,
+        first_sampled: &HashMap<i32, i64>,
     ) {
         if self.agent_ownership.is_none() {
             return;
@@ -15171,7 +15203,12 @@ impl AppState {
         if track.agent_id.as_deref() != Some(agent_id) {
             *track = BackgroundTrack::for_agent(Some(agent_id.to_string()));
         }
-        track.observe_paired_commands(sessions, same_command, Utc::now().timestamp_millis());
+        track.observe_paired_commands(
+            sessions,
+            same_command,
+            first_sampled,
+            Utc::now().timestamp_millis(),
+        );
     }
 
     /// Issue #1678 D3/D5 (A3): the `(pane, agent)` identities of every card
@@ -24754,7 +24791,12 @@ mod tests {
         state.apply_event(frame("thinking"));
         state.apply_event(frame("idle"));
         tick();
-        state.observe_paired_command_sessions(CLI_PANE, CLI_AGENT_ID, &scan(&before));
+        state.observe_paired_command_sessions(
+            CLI_PANE,
+            CLI_AGENT_ID,
+            &scan(&before),
+            &HashMap::new(),
+        );
 
         // Turn 2 has the supervisor start the inner session, and ends while it
         // runs.
@@ -24775,7 +24817,7 @@ mod tests {
             ),
             "both sessions stay raw; the pair merges them for the displayed count only"
         );
-        state.observe_paired_command_sessions(CLI_PANE, CLI_AGENT_ID, &sessions);
+        state.observe_paired_command_sessions(CLI_PANE, CLI_AGENT_ID, &sessions, &HashMap::new());
         state.apply_event(frame("idle"));
         assert_eq!(
             state.pane_status_of(CLI_PANE),
@@ -24800,7 +24842,12 @@ mod tests {
         state.apply_event(frame("session_start"));
         state.apply_event(frame("thinking"));
         tick();
-        state.observe_paired_command_sessions(CLI_PANE, CLI_AGENT_ID, &scan(&during));
+        state.observe_paired_command_sessions(
+            CLI_PANE,
+            CLI_AGENT_ID,
+            &scan(&during),
+            &HashMap::new(),
+        );
         state.apply_event(frame("idle"));
         assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting_status_1757()));
         let work = state.pane_background_of(CLI_PANE).expect("one command");
@@ -24911,6 +24958,65 @@ mod tests {
         assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting_status_1757()));
         let work = state.pane_background_of(CLI_PANE).expect("both commands");
         assert_eq!((work.commands, awaited_of(Some(work))), (2, 1));
+    }
+
+    /// Scenario: A helper session the monitor first sampled at 50 ms, before the conversation started at 100 ms, reaches the card's record only at 150 ms, inside the first turn; the turn ends at 200 ms. The card is not Waiting and the helper keeps its 50 ms age, while a command first sampled inside the turn is awaited and an earlier record is never moved later (issue #2779).
+    #[spec("status/waiting/029")]
+    #[test]
+    fn status_waiting_029_a_session_is_dated_from_its_first_sample_not_its_first_record() {
+        let report = |event_type: &str| -> AgentEvent {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "conversation", "pane_id": CLI_PANE, "agent_id": CLI_AGENT_ID,
+                "agent_type": "open_code", "event_type": event_type, "timestamp": Utc::now()
+            }))
+            .unwrap()
+        };
+        let sessions = |sids: &[i32]| -> HashSet<i32> { sids.iter().copied().collect() };
+        let mut track = BackgroundTrack::for_agent(Some(CLI_AGENT_ID.into()));
+        track.reports_turn_boundaries = true;
+        track.note_genuine_event(&report("session_start"), true, 100);
+        track.note_genuine_event(&report("thinking"), false, 110);
+        track.observe_paired_commands(
+            &sessions(&[11]),
+            &HashMap::new(),
+            &HashMap::from([(11, 50)]),
+            150,
+        );
+        track.note_genuine_event(&report("idle"), false, 200);
+        let work = track.aggregate().expect("the helper is still shown");
+        assert_eq!(
+            (work.commands, awaited_of(Some(work))),
+            (1, 0),
+            "a helper sampled before the conversation is not this turn's work"
+        );
+        assert_eq!(work.since_ms, Some(50), "it keeps its first-sampled age");
+
+        // Without the monitor's time, the record dates it as before: from now.
+        let mut unsampled = BackgroundTrack::for_agent(Some(CLI_AGENT_ID.into()));
+        unsampled.reports_turn_boundaries = true;
+        unsampled.note_genuine_event(&report("session_start"), true, 100);
+        unsampled.note_genuine_event(&report("thinking"), false, 110);
+        unsampled.observe_paired_commands(&sessions(&[11]), &HashMap::new(), &HashMap::new(), 150);
+        unsampled.note_genuine_event(&report("idle"), false, 200);
+        assert_eq!(
+            awaited_of(unsampled.aggregate()),
+            1,
+            "control: the first-record date is what read Waiting"
+        );
+
+        // A command first sampled inside the next turn is still awaited, and
+        // a first-sampled time later than the record's own never moves it on.
+        track.note_genuine_event(&report("thinking"), false, 300);
+        track.observe_paired_commands(
+            &sessions(&[11, 12]),
+            &HashMap::new(),
+            &HashMap::from([(11, 900), (12, 350)]),
+            360,
+        );
+        track.note_genuine_event(&report("idle"), false, 400);
+        let work = track.aggregate().expect("both are shown");
+        assert_eq!((work.commands, awaited_of(Some(work))), (2, 1), "12 only");
+        assert_eq!(work.since_ms, Some(50), "11 keeps its earlier age");
     }
 
     /// Scenario: A pane's turn runs from 1000 to 2000 ms and commands are first sampled at fixed times around it. A command first sampled exactly at the turn's start, or within the sampling grace after its end up to the last millisecond of it, is classified as this turn's and makes the aggregate await it; one first sampled a millisecond before the turn started, or a millisecond past the grace, is classified as an earlier turn's.

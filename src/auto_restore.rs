@@ -53,6 +53,15 @@
 //! ([`snapshot_refusal`]): in every phase, a saved workspace's start of an
 //! agent that is listed as interrupted and was not brought back is refused
 //! ([`crate::interrupted_work::AUTO_RESTORE_LISTED`]).
+//!
+//! **Not dismissed from under it** (issue #2780,
+//! [`AutoRestore::still_bringing_back`]). While planning, and while running
+//! for the agents it claimed and has no outcome for yet, a person's dismissal
+//! or reclaim of their item, or a reclaim of a worktree holding one of their
+//! folders, is refused `being-restored`: the restore reads
+//! the list again before it starts each item, and an item dismissed
+//! meanwhile would leave its agents out. An agent left out that way all the
+//! same reads `no-longer-listed`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -275,6 +284,10 @@ struct Inner {
     file: Option<RunFile>,
     stopped: bool,
     guarded: Vec<Guarded>,
+    /// Issue #2780: the directories each claimed attempt's folder is reached
+    /// through ([`reached_through`]), for a reclaim that would remove one
+    /// ([`AutoRestore::still_bringing_back`]).
+    claimed_folders: Vec<(String, Hold)>,
     /// Review R7: the agents this start brought back, by successor agent id,
     /// and what a client's start of the same agent would look like.
     successors: Vec<(String, Guarded)>,
@@ -542,6 +555,236 @@ impl AutoRestore {
         self.lock().status.as_ref().map(|status| status.phase)
     }
 
+    /// A test's own status and claimed folders, as a start in that phase
+    /// would publish them.
+    #[cfg(test)]
+    pub(crate) fn set_status_for_test(
+        &self,
+        status: AutoRestoreStatus,
+        claimed_folders: Vec<(String, PathBuf)>,
+    ) {
+        let held = claimed_folders
+            .into_iter()
+            .flat_map(|(attempt, folder)| {
+                holds_of(vec![folder])
+                    .into_iter()
+                    .map(move |hold| (attempt.clone(), hold))
+            })
+            .collect();
+        let mut inner = self.lock();
+        inner.status = Some(status);
+        inner.claimed_folders = held;
+    }
+
+    /// Issue #2780: what this start's automatic restore may still bring
+    /// back, so a person's dismissal or reclaim does not take an item, or a
+    /// folder, from under it. It does not wait for the plan (PR #2785
+    /// review): while planning it may bring back anything, and the person's
+    /// request is refused at once rather than held past its client's bound.
+    pub fn still_bringing_back(&self) -> BringingBack {
+        let inner = self.lock();
+        let mut bringing = bringing_back(inner.status.as_ref());
+        if let BringingBack::These { attempts, folders } = &mut bringing {
+            *folders = inner
+                .claimed_folders
+                .iter()
+                .filter(|(attempt, _)| attempts.contains(attempt))
+                .map(|(_, hold)| hold.clone())
+                .collect();
+        }
+        bringing
+    }
+}
+
+/// PR #2785 review: every directory reopening `cwd` looks a name up in,
+/// as a component-by-component resolution visits them, symlink targets
+/// expanded where they are met (an alias outside a worktree leading to a
+/// symlink inside it included), plus the folder it resolves to. Each is
+/// canonicalized as it is recorded: reached through no symlink, it can
+/// still be spelled in another case than its canonical form on a
+/// case-insensitive volume, which a reclaim's canonical worktree would not
+/// match (PR #2785 review). A reclaim of a worktree
+/// holding any of them would leave the agent no way back to its folder.
+/// Resolution stops at the first entry it cannot read or that is not a
+/// directory, keeping what it visited. Blocking.
+pub(crate) fn reached_through(cwd: &Path) -> Vec<PathBuf> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+    /// As many symlinks as Linux follows in one lookup.
+    const MAX_HOPS: usize = 40;
+    fn push_front(pending: &mut VecDeque<OsString>, path: &Path) {
+        for component in path.components().rev() {
+            match component {
+                Component::Normal(name) => pending.push_front(name.to_os_string()),
+                Component::ParentDir => pending.push_front(OsString::from("..")),
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            }
+        }
+    }
+    let mut visited: Vec<PathBuf> = Vec::new();
+    let mut visit = |dir: &Path| {
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !visited.contains(&dir) {
+            visited.push(dir);
+        }
+    };
+    let Some(root) = cwd.ancestors().last().filter(|_| cwd.has_root()) else {
+        return visited;
+    };
+    let mut chain = vec![root.to_path_buf()];
+    let mut pending = VecDeque::new();
+    push_front(&mut pending, cwd);
+    let mut hops = 0;
+    while let Some(name) = pending.pop_front() {
+        if name == ".." {
+            // Every directory in `chain` was reached through no symlink, so
+            // its parent in the chain is its real one.
+            if chain.len() > 1 {
+                chain.pop();
+            }
+            continue;
+        }
+        let current = chain.last().expect("the root is never popped").clone();
+        visit(&current);
+        let at = current.join(&name);
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            return visited;
+        };
+        if meta.file_type().is_symlink() {
+            hops += 1;
+            let Ok(target) = std::fs::read_link(&at) else {
+                return visited;
+            };
+            if hops > MAX_HOPS {
+                return visited;
+            }
+            if target.has_root() {
+                chain.truncate(1);
+            }
+            push_front(&mut pending, &target);
+            continue;
+        }
+        if !meta.is_dir() {
+            return visited;
+        }
+        chain.push(at);
+    }
+    visit(chain.last().expect("the root is never popped"));
+    visited
+}
+
+/// PR #2785 review: what a reclaim compares a worktree with, for one
+/// directory a pending folder is reached through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hold {
+    /// The directory, canonical: a worktree it is inside holds it.
+    Path(PathBuf),
+    /// The device and inode of the directory or of one of its ancestors: a
+    /// worktree with that identity holds it, however either path is spelled
+    /// (a case-insensitive filesystem whose canonical path keeps the case it
+    /// was given).
+    Identity(u64, u64),
+}
+
+/// Each of `dirs` as a [`Hold::Path`], and the identity of it and of each
+/// of its ancestors as a [`Hold::Identity`] (Unix only). Blocking.
+fn holds_of(dirs: Vec<PathBuf>) -> Vec<Hold> {
+    let mut holds: Vec<Hold> = Vec::new();
+    for dir in dirs {
+        #[cfg(unix)]
+        for ancestor in dir.ancestors() {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::metadata(ancestor) {
+                let hold = Hold::Identity(meta.dev(), meta.ino());
+                if !holds.contains(&hold) {
+                    holds.push(hold);
+                }
+            }
+        }
+        let hold = Hold::Path(dir);
+        if !holds.contains(&hold) {
+            holds.push(hold);
+        }
+    }
+    holds
+}
+
+/// Issue #2780: the attempts an automatic restore may still bring back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BringingBack {
+    /// Its plan is not known yet: it may bring back any item.
+    Unknown,
+    /// The attempts its plan claimed that have no outcome yet, and the
+    /// canonical directories each of their folders is reached through
+    /// ([`reached_through`]); none once it settled, held or was switched off.
+    These {
+        attempts: HashSet<String>,
+        folders: Vec<Hold>,
+    },
+}
+
+impl BringingBack {
+    /// Whether the restore may still bring back an agent of `item`.
+    pub fn holds(&self, item: &crate::interrupted_work::InterruptedItem) -> bool {
+        match self {
+            BringingBack::Unknown => true,
+            BringingBack::These { attempts, .. } => item
+                .agents
+                .iter()
+                .any(|agent| attempts.contains(agent.attempt.as_str())),
+        }
+    }
+
+    /// PR #2785 review: whether the restore may still start an agent in
+    /// `dir` (canonical, with its device and inode where known) or a folder
+    /// inside it, or one reached through a directory inside it, whichever
+    /// item that agent is of: a reclaim removes the whole directory.
+    pub fn holds_folder(&self, dir: &Path, identity: Option<(u64, u64)>) -> bool {
+        match self {
+            BringingBack::Unknown => true,
+            BringingBack::These { folders, .. } => folders.iter().any(|hold| match hold {
+                Hold::Path(folder) => folder.starts_with(dir),
+                Hold::Identity(dev, ino) => identity == Some((*dev, *ino)),
+            }),
+        }
+    }
+}
+
+/// [`AutoRestore::still_bringing_back`] from its status, folders aside. A daemon that has
+/// not started its automatic restore (`None`: no work journal, or a request
+/// in the moment before it starts) holds nothing.
+fn bringing_back(status: Option<&AutoRestoreStatus>) -> BringingBack {
+    let none = || BringingBack::These {
+        attempts: HashSet::new(),
+        folders: Vec::new(),
+    };
+    let Some(status) = status else {
+        return none();
+    };
+    match status.phase {
+        AutoRestorePhase::Planning => BringingBack::Unknown,
+        AutoRestorePhase::Running => {
+            let handled: HashSet<&str> = status
+                .outcomes
+                .iter()
+                .map(|outcome| outcome.attempt.as_str())
+                .collect();
+            BringingBack::These {
+                attempts: status
+                    .claimed
+                    .iter()
+                    .filter(|attempt| !handled.contains(attempt.as_str()))
+                    .cloned()
+                    .collect(),
+                folders: Vec::new(),
+            }
+        }
+        _ => none(),
+    }
+}
+
+impl AutoRestore {
     /// PRD #1790 §1.5: admit a client's start of `command` in `cwd`, or answer
     /// the sentence it is refused with ([`Self::refusal`]).
     ///
@@ -1960,8 +2203,20 @@ async fn run(
         .unwrap_or(false)
     };
     let mut guarded: Vec<Guarded> = Vec::new();
+    let mut claimed_folders: Vec<(String, Hold)> = Vec::new();
     for agent in items.iter().flat_map(|item| item.agents.iter()) {
-        guarded.extend(agent.guarded().await);
+        if let Some(target) = agent.guarded().await {
+            guarded.push(target);
+        }
+        if let Some(cwd) = agent.cwd.clone() {
+            let attempt = agent.attempt.to_string();
+            claimed_folders.extend(
+                blocking(move || holds_of(reached_through(Path::new(&cwd))))
+                    .await
+                    .into_iter()
+                    .map(|entry| (attempt.clone(), entry)),
+            );
+        }
     }
     {
         let mut inner = registry.auto_restore().lock();
@@ -1976,6 +2231,7 @@ async fn run(
             status.decided_runs = Some(Vec::new());
         } else {
             inner.guarded = guarded;
+            inner.claimed_folders = claimed_folders;
         }
         inner.status = Some(status);
     }
@@ -2178,12 +2434,26 @@ fn restored(agent: &Planned, successor: String) -> AutoRestoreOutcome {
 
 fn not_restored(agent: &Planned, refusal: Option<RestoreRefusal>) -> AutoRestoreOutcome {
     let refusal = refusal.unwrap_or(RestoreRefusal::Unknown);
+    // Issue #2780: `not-listed` answers a person's restore that named no
+    // listed item; for the deck's own restore it means the item left the
+    // list after the plan claimed it, which its own code says.
+    let (reason, message) = if refusal == RestoreRefusal::NotListed {
+        (
+            crate::interrupted_work::AUTO_RESTORE_REASON_NO_LONGER_LISTED.to_string(),
+            crate::interrupted_work::AUTO_RESTORE_NO_LONGER_LISTED,
+        )
+    } else {
+        (
+            code(refusal),
+            crate::interrupted_work::restore_refusal_sentence(refusal),
+        )
+    };
     AutoRestoreOutcome {
         attempt: agent.attempt.to_string(),
         name: agent.name.clone(),
         outcome: AutoRestoreOutcomeKind::NotRestored,
-        reason: Some(code(refusal)),
-        message: Some(crate::interrupted_work::restore_refusal_sentence(refusal).to_string()),
+        reason: Some(reason),
+        message: Some(message.to_string()),
         successor_agent: None,
         saved_task_held: false,
     }
@@ -2894,6 +3164,120 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
 mod tests {
     use super::*;
     use spec::spec;
+
+    fn status_in(phase: AutoRestorePhase, claimed: &[&str], handled: &[&str]) -> AutoRestoreStatus {
+        AutoRestoreStatus {
+            process: "p".into(),
+            phase,
+            claimed: claimed.iter().map(|a| a.to_string()).collect(),
+            outcomes: handled
+                .iter()
+                .map(|a| AutoRestoreOutcome {
+                    attempt: a.to_string(),
+                    name: None,
+                    outcome: AutoRestoreOutcomeKind::NotRestored,
+                    reason: None,
+                    message: None,
+                    successor_agent: None,
+                    saved_task_held: false,
+                })
+                .collect(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+        }
+    }
+
+    /// Scenario: issue #2780. While the restart's restore plans, any item may
+    /// be brought back; while it runs, the agents it claimed and has not
+    /// handled yet are, and a directory holding one of their folders is
+    /// held; once it settled, held or was switched off, and in a daemon that
+    /// never started one, none is.
+    #[spec("journal/restore/287")]
+    #[test]
+    fn journal_restore_287_what_the_restart_restore_is_still_bringing_back() {
+        let these = |attempts: &[&str]| BringingBack::These {
+            attempts: attempts.iter().map(|a| a.to_string()).collect(),
+            folders: Vec::new(),
+        };
+        assert_eq!(bringing_back(None), these(&[]));
+        assert_eq!(
+            bringing_back(Some(&status_in(AutoRestorePhase::Planning, &[], &[]))),
+            BringingBack::Unknown
+        );
+        assert_eq!(
+            bringing_back(Some(&status_in(
+                AutoRestorePhase::Running,
+                &["r/1", "r/2", "r/3"],
+                &["r/2"]
+            ))),
+            these(&["r/1", "r/3"])
+        );
+        // PR #2785 review: the folders of the pending attempts, for a
+        // reclaim of a worktree that holds one, whichever item it is of.
+        let auto = AutoRestore::default();
+        auto.set_status_for_test(
+            status_in(AutoRestorePhase::Running, &["r/1", "r/2"], &["r/2"]),
+            vec![
+                ("r/1".into(), PathBuf::from("/w/a/sub")),
+                ("r/2".into(), PathBuf::from("/w/b")),
+            ],
+        );
+        let pending = auto.still_bringing_back();
+        assert!(pending.holds_folder(Path::new("/w/a"), None));
+        assert!(pending.holds_folder(Path::new("/w/a/sub"), None));
+        assert!(!pending.holds_folder(Path::new("/w/a/sub/deeper"), None));
+        assert!(
+            !pending.holds_folder(Path::new("/w/b"), None),
+            "handled already"
+        );
+        assert!(!pending.holds_folder(Path::new("/w/ab"), None));
+        assert!(BringingBack::Unknown.holds_folder(Path::new("/anything"), None));
+        // The directories a folder is reached through: itself and each
+        // ancestor, canonical.
+        #[cfg(unix)]
+        {
+            let tmp = crate::test_temp::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            std::fs::create_dir_all(base.join("tree/sub")).unwrap();
+            std::fs::create_dir(base.join("out")).unwrap();
+            std::os::unix::fs::symlink(base.join("out"), base.join("tree/link")).unwrap();
+            let through = reached_through(&base.join("tree/link"));
+            assert!(through.contains(&base.join("out")), "{through:?}");
+            assert!(through.contains(&base.join("tree")), "{through:?}");
+            assert!(!through.contains(&base.join("tree/sub")), "{through:?}");
+            // Two spellings of one directory match by identity: a worktree
+            // whose path a pending folder's does not start with, but which is
+            // the same directory as one of that folder's ancestors.
+            use std::os::unix::fs::MetadataExt;
+            let id = |p: &Path| {
+                let meta = std::fs::metadata(p).unwrap();
+                Some((meta.dev(), meta.ino()))
+            };
+            let auto = AutoRestore::default();
+            auto.set_status_for_test(
+                status_in(AutoRestorePhase::Running, &["r/1"], &[]),
+                vec![("r/1".into(), base.join("tree/sub"))],
+            );
+            let pending = auto.still_bringing_back();
+            let elsewhere = Path::new("/another/spelling/of/tree");
+            assert!(pending.holds_folder(elsewhere, id(&base.join("tree"))));
+            assert!(!pending.holds_folder(elsewhere, id(&base.join("out"))));
+            assert!(!pending.holds_folder(elsewhere, None));
+        }
+        for phase in [
+            AutoRestorePhase::Settled,
+            AutoRestorePhase::Held,
+            AutoRestorePhase::Off,
+        ] {
+            assert_eq!(
+                bringing_back(Some(&status_in(phase, &["r/1"], &[]))),
+                these(&[]),
+                "{phase:?}"
+            );
+        }
+    }
 
     fn file(phase: AutoRestorePhase) -> RunFile {
         RunFile {

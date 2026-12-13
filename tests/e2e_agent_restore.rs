@@ -3739,6 +3739,99 @@ fn journal_restore_251_a_stop_between_a_teams_starts_leaves_the_rest_for_the_nex
     );
 }
 
+/// Scenario: Delegate a task to a synthetic team's worker and stop the deck. On the next start, pause the automatic restore once its plan claims both members and before it starts either, and dismiss the team's item from a terminal, by its id and then with `dismiss --all --yes`, as a person clearing the list would (issue #2780), and ask to reclaim it. All three are refused with the sentence saying the deck is bringing that work back; once the restore goes on, the orchestrator and the worker both come back in their conversations in the team, and the team's item leaves the list.
+#[spec("journal/restore/287")]
+#[test]
+fn journal_restore_287_a_dismissal_during_the_restart_restore_does_not_drop_the_team() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (_, worker) = decks.delegate_task(&orchestrator, "DISMISSED-TEAM-T1-287");
+    let orchestrator_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let worker_attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.stop_live();
+    let next = automatic_daemon(
+        &decks.state,
+        &decks.path,
+        &[
+            ("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "auto-race"),
+            // Time to arm the pause before the plan is read.
+            ("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "5000"),
+        ],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let seams = decks.live.home.join("auto-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(seams.join("auto-restore-plan-committed.armed"), b"").unwrap();
+    wait_restore_marker(&seams, "auto-restore-plan-committed.reached");
+    let running = decks.auto_status("running");
+    for attempt in [&orchestrator_attempt, &worker_attempt] {
+        assert!(
+            running["claimed"]
+                .as_array()
+                .is_some_and(|claimed| claimed.iter().any(|a| a == attempt.as_str())),
+            "fixture: the plan must claim both members: {running}"
+        );
+    }
+    assert_eq!(decks.starts().len(), 2, "fixture: nothing started yet");
+    let item = string(&decks.item_for(&worker_attempt), "id");
+    assert_eq!(
+        string(&decks.item_for(&orchestrator_attempt), "id"),
+        item,
+        "fixture: one item holds the team"
+    );
+    // A person clears the list while the deck is still bringing the team
+    // back: one item by its id, then every item.
+    let by_id = decks.person(&["interrupted", "dismiss", &item]);
+    let every = decks.person(&["interrupted", "dismiss", "--all", "--yes"]);
+    // Nor may a reclaim take the folder the team is about to start in.
+    let reclaim = decks.person(&["interrupted", "reclaim", &item, "--dry-run"]);
+    std::fs::write(seams.join("auto-restore-plan-committed.release"), b"").unwrap();
+    let settled = decks.auto_status("settled");
+    let outcomes = settled["outcomes"].as_array().cloned().unwrap_or_default();
+    for attempt in [&orchestrator_attempt, &worker_attempt] {
+        assert!(
+            outcomes
+                .iter()
+                .any(|o| o["attempt"] == attempt.as_str() && o["outcome"] == "restored"),
+            "a dismissal sent while the deck brings the team back must not keep {attempt} \
+             from coming back; outcomes: {settled}; dismiss by id: {}; dismiss --all: {}",
+            text(&by_id),
+            text(&every)
+        );
+    }
+    for original in [&orchestrator, &worker] {
+        let back: Vec<Value> = decks
+            .starts()
+            .into_iter()
+            .filter(|s| s["session"] == original["session"] && s["pane"] != original["pane"])
+            .collect();
+        assert_eq!(back.len(), 1, "each member comes back once: {back:?}");
+        decks.only_restart_note(&decks.wait_start(&string(&back[0], "pane")));
+    }
+    let roles = decks.person(&["roles", "--json"]);
+    exit(&roles, 0);
+    let listed = String::from_utf8_lossy(&roles.stdout);
+    assert!(
+        listed.contains("restore-team")
+            && listed.contains("coder")
+            && listed.contains("orchestrator"),
+        "both members must be back in the team: {listed}"
+    );
+    decks.assert_gone_from_list(&item);
+    for (what, out) in [
+        ("dismissal by id", &by_id),
+        ("dismissal --all", &every),
+        ("reclaim", &reclaim),
+    ] {
+        assert!(
+            !out.status.success()
+                && text(out).contains(dot_agent_deck::interrupted_work::REFUSED_BEING_RESTORED),
+            "a {what} of the team the deck is bringing back must be refused and say why: {}",
+            text(out)
+        );
+    }
+}
+
 /// Scenario: Start a synthetic team in a folder named by a symlink, delegate a task to its worker and stop the deck; pause the next start's automatic restore after the orchestrator came back and before the worker began, and stop that daemon too. On a third start, bring the orchestrator back by hand first and then the worker the stopped restore never began: the worker is not refused `directory-in-use` beside its own team's orchestrator, comes back in its conversation, and its report of the task from before the first stop reaches the orchestrator.
 #[spec("journal/restore/257")]
 #[test]

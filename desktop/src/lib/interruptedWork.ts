@@ -187,7 +187,7 @@ export interface InterruptedShow {
 type RefusalReason =
   | "agent-caller" | "bad-request" | "too-large" | "unreadable" | "incomplete-read" | "not-listed" | "ambiguous"
   | "plain-agent" | "no-worktree" | "not-linked-worktree" | "branch-mismatch" | "not-owned" | "newer-run"
-  | "owner-unconfirmed" | "still-in-use" | "in-use-unknown" | "not-recorded" | "unknown";
+  | "owner-unconfirmed" | "still-in-use" | "in-use-unknown" | "not-recorded" | "being-restored" | "unknown";
 
 interface Refusal { reason: RefusalReason | string; message: string }
 
@@ -477,6 +477,8 @@ export const REFUSED_STILL_IN_USE = "Refused: an agent is still running in its w
 export const REFUSED_IN_USE_UNKNOWN = "Refused: the deck could not tell whether an agent is still running in its worktree.";
 /** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const REFUSED_NOT_RECORDED = "Refused: the deck could not record the dismissal.";
+/** Issue #2780: a dismissal or reclaim of an item whose agents the deck is still bringing back after its restart. */
+export const REFUSED_BEING_RESTORED = "Refused: the deck is bringing this item's agents back after its restart. Once they are back, close any you do not want.";
 export const REFUSED_UNKNOWN = "Refused.";
 
 export const NOTHING_INTERRUPTED = "No interrupted work.";
@@ -648,6 +650,7 @@ const REFUSAL_SENTENCES: Record<string, string> = {
   "still-in-use": REFUSED_STILL_IN_USE,
   "in-use-unknown": REFUSED_IN_USE_UNKNOWN,
   "not-recorded": REFUSED_NOT_RECORDED,
+  "being-restored": REFUSED_BEING_RESTORED,
 };
 
 /** `refusal_sentence`; a reason this app does not know shows the daemon's own words, escaped. */
@@ -737,6 +740,8 @@ export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since thi
 export const AUTO_RESTORE_COMMAND_PROMPT = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
 /** An agent the deck would start over without knowing its old process is gone (audit A4). */
 export const AUTO_RESTORE_OLD_PROCESS_UNKNOWN = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
+/** Issue #2780: an agent whose item was no longer listed when the automatic restore came to it. */
+export const AUTO_RESTORE_NO_LONGER_LISTED = "It was no longer listed in Interrupted work when the deck came to bring it back, for example because it was dismissed in the meantime. If it is not running, start it again yourself in its folder.";
 /**
  * A client's start the deck refuses while it brings that agent back itself.
  *
@@ -795,6 +800,7 @@ export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
   let known: string | undefined;
   if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
   else if (code === "old-process-unknown") known = AUTO_RESTORE_OLD_PROCESS_UNKNOWN;
+  else if (code === "no-longer-listed") known = AUTO_RESTORE_NO_LONGER_LISTED;
   else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REASON_SENTENCES, code)) known = RESTORE_REASON_SENTENCES[code];
   else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REFUSAL_SENTENCES, code)) known = RESTORE_REFUSAL_SENTENCES[code];
   if (known !== undefined) return known;
