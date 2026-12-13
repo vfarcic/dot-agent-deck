@@ -247,17 +247,26 @@ impl Plane {
 
     fn pending_question(&self, agent: &Value) -> Value {
         let pending = RefCell::new(Value::Null);
+        let record = RefCell::new(Value::Null);
+        let shown = common::wait_until(common::child_boot_budget(), || {
+            *record.borrow_mut() = self
+                .records()
+                .into_iter()
+                .find(|r| r["id"] == agent["agent"])
+                .unwrap_or_default();
+            *pending.borrow_mut() = record.borrow()["live"]["pending_question"].clone();
+            pending.borrow().is_object()
+        });
+        // The held hook's own output names why a question did not arrive (a
+        // refused or failed hook), which the record alone cannot.
+        let pane = agent["pane"].as_str().unwrap_or_default();
+        let hook_output = std::fs::read_to_string(self.root.path().join(format!("answer-{pane}")))
+            .unwrap_or_else(|error| format!("<unreadable: {error}>"));
         assert!(
-            common::wait_until(common::child_boot_budget(), || {
-                *pending.borrow_mut() = self
-                    .records()
-                    .into_iter()
-                    .find(|r| r["id"] == agent["agent"])
-                    .map(|r| r["live"]["pending_question"].clone())
-                    .unwrap_or_default();
-                pending.borrow().is_object()
-            }),
-            "synthetic permission question must be visible to the client"
+            shown,
+            "synthetic permission question must be visible to the client; agent record: {}; \
+             held hook's output so far: {hook_output:?}",
+            record.borrow()
         );
         pending.into_inner()
     }
