@@ -19991,6 +19991,13 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
+##### substrate/setup/002 — The desktop offers setup, saves the guide, remembers the first-connect prompt and supports voice.
+- **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`, `desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; the existing fixture Substrate API and passing connection report stand in for the cluster.
+- **Asserts:** Set up Substrate opens from New agent, each guide step saves immediately, credentials can be skipped, Finish waits for a successful check and Save without testing is available, returning to New agent selects the deck default; a saved default is preselected and starts in Substrate; Add a deck's first connection offers setup once and Not now survives reconnect and remount; the three setup actions are voice-enabled, and resolved voice actions open the guide and persist the selected deck's default.
+- **Does not assert:** a native Tauri window, a real cluster, or speech recognition; the test feeds the resolved voice intent through the real shell and registry.
+- **Platform coverage:** mac+linux+windows (webview logic).
+
 ##### desktop/add-deck/007 — The picker names each agent as the product is written.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; synthetic runtime, and a read of `src/agent_registry.rs`.
@@ -22075,6 +22082,71 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a confirmed `RestartDaemon` brings the uncommitted file of an agent in the middle of a turn into its repository before it is accepted, and of the agents it stops only the one whose work could not come back is said to lose work; the CLI's and the desktop's upgrade summaries show that, with control characters removed.
 - **Does not assert:** a successor daemon starting (`daemon/upgrade`), or a save that takes the whole 8 seconds.
 - **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+#### substrate/setup
+
+##### substrate/setup/001 — New agent offers setup on an unconfigured deck and opens the guide.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`).
+- **Agent:** none.
+- **Asserts:** an empty deck has no required settings, New agent visibly offers Set up Substrate, and choosing it opens Cluster with kubeconfig without starting an agent.
+- **Does not assert:** completing the guide through the TUI; the desktop's full synthetic guide flow is `substrate/setup/002`, and daemon step persistence, a synthetic passing connection check and reopening New agent with the default are `substrate/setup/007`. Completing the full guide through the PTY awaits the guide's keyboard navigation contract.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/003 — The Substrate offer carries this deck's default placement.
+- **Layer:** fast integration (`tests/substrate_setup.rs`); setting round-trip, default and validation extend `substrate/settings/001–003`.
+- **Agent:** none.
+- **Asserts:** complete settings offer Local by default and Substrate after a person saves it; older New agent options without either setup or offer remain readable.
+- **Does not assert:** an agent start (`substrate/setup/009`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/setup/004 — The daemon serves setup step metadata and the desktop preserves it.
+- **Layer:** fast integration (`tests/substrate_setup.rs`) and Vitest (`desktop/src/lib/substrate.test.ts`).
+- **Agent:** none.
+- **Asserts:** kubeconfig and context share a step, control API and router share a step, the credential settings share a step, the six setting stages have distinct identities, and desktop normalization preserves the daemon's metadata.
+- **Does not assert:** the final serialized step schema or either guide's rendered ordering; the desktop fixture's `{order,title}` shape awaits coder/orchestrator confirmation.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/setup/005 — SetupState is additive New agent option data.
+- **Layer:** fast integration (`tests/substrate_setup.rs`).
+- **Agent:** none.
+- **Asserts:** not-set-up and incomplete states survive decoding and encoding options, without changing protocol version 12.
+- **Does not assert:** an older executable; the serde fixture uses the proposed tagged state shape, to be confirmed with the implementation.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/setup/006 — Discovery has its own capability and request variants.
+- **Layer:** fast integration (`tests/substrate_setup.rs`).
+- **Agent:** none.
+- **Asserts:** substrate-setup is advertised and ListKubeContexts and DiscoverSubstrate requests can be decoded.
+- **Does not assert:** withholding the requests against an older peer; the client methods do not exist at the RED checkpoint and need a socket-peer test when implemented.
+- **Platform coverage:** mac+linux (the capability is Unix-only).
+
+##### substrate/setup/007 — The daemon reports incomplete setup and keeps completed settings.
+- **Layer:** L2 PTY and CLI, lane 1 (`tests/e2e_substrate_setup.rs`).
+- **Agent:** none.
+- **Asserts:** empty and partially configured decks report setup state, each accepted setting is readable immediately, complete settings omit the setup offer and carry default_runs_in, the existing test-report hook supplies a successful connection check without a cluster, and reopening New agent visibly marks Substrate as this deck's default.
+- **Does not assert:** the guide's keyboard step navigation or a real connection check.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/008 — An agent cannot run the person's setup guide.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_setup.rs`).
+- **Agent:** a shell stand-in in a real sandboxed agent pane.
+- **Asserts:** substrate set is refused as a control, substrate setup enforces the person-only refusal rather than failing argument parsing, and settings remain unchanged.
+- **Does not assert:** interactive terminal prompting from a person's own shell.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/009 — Unspecified starts follow the deck default and orchestration roles keep their placement.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`).
+- **Agent:** shell stand-ins on this machine and the direct agent host; no cluster or credential.
+- **Asserts:** after default_runs_in is Substrate, a plain start without placement reports the direct host's HOME, an explicitly Local start reports the daemon's HOME, and an orchestration role without runs_in also reports the daemon's HOME.
+- **Does not assert:** a real actor or a real agent, or a CLI parser's placement projection; the daemon receives starts over its real socket.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/010 — The add-deck briefing tells the person about Substrate setup.
+- **Layer:** fast integration (`tests/substrate_setup.rs`); the CLI follow-up extends `remote/setup/001` in `tests/e2e_add_deck.rs`.
+- **Agent:** none for the briefing; a shell stand-in for remote setup.
+- **Asserts:** the agent-independent briefing names Set up Substrate without telling the agent to set settings, and remote setup's output names connect followed by substrate setup.
+- **Does not assert:** an agent acting on the new briefing or a real remote host.
+- **Platform coverage:** mac+linux; the pure briefing check also runs on windows.
 
 #### substrate/live
 

@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import reports from "../../../tests/fixtures/substrate-check-reports.json";
 import networkWords from "../../../tests/fixtures/substrate-network-words.json";
-import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, FIXTURE_NOT_SENT, FIXTURE_UNREADABLE, fixtureSubstrateApi, fixtureUnconfirmed, normalizeSetReply, substrateDeckChoices } from "./substrate";
+import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, FIXTURE_NOT_SENT, FIXTURE_UNREADABLE, fixtureSubstrateApi, fixtureUnconfirmed, normalizeSetReply, normalizeSettingsView, substrateDeckChoices } from "./substrate";
 
 const DIGEST = "sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455";
+
+/// Scenario: The daemon assigns a setting to a named guide step. Normalizing its reply keeps the daemon's step intact so the desktop guide can use the same words and order as the TUI.
+it("substrate/setup/004: preserves the daemon's setup step metadata", () => {
+  const entry = { key: "kubeconfig", source: "default", required: false, description: "Choose a kubeconfig", step: { order: 1, title: "Cluster" } };
+  const shown = normalizeSettingsView({ file: "/deck/substrate.toml", entries: [entry], problems: [] });
+  expect(shown.entries[0]).toMatchObject({ step: entry.step });
+});
 
 describe("substrateDeckChoices (PRD #2662)", () => {
   /** Scenario: with another deck listed before the selected one, the Substrate panel is offered the selected deck first, so it opens on it. */

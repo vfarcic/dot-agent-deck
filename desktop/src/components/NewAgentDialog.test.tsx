@@ -4,6 +4,7 @@ import { approvedProjectTrust } from "../test/projectTrust";
 import { createFixtureSnapshot, createFixtureStartedAgent } from "../data/fixture";
 import type { AgentSession, ConnectionView, DeckAction, DeckActionResult, DeckDirectoryListing, DeckListingOptions, DeckSnapshot, NewAgentOptions, NewAgentOrchestrations } from "../types";
 import { LaunchCleanupError } from "../lib/actionError";
+import { fixtureSubstrateApi } from "../lib/substrate";
 import { APPROVE_AND_START, approveShownReview, shownReviewToken, CHANGED_SINCE_APPROVAL, NO_REVIEW_OPEN, NOT_APPROVED_BEFORE, REVIEW_FIRST, TRUST_TEXT_CHANGED_NOTICE, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
 import { VOICE_ACTIONS, type NewAgentVoiceChannel } from "../lib/voiceActions";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
@@ -2662,13 +2663,71 @@ describe("approve_project_commands — the voice row (PRD #1885)", () => {
 describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
   const substrate = () => vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), substrate: true }));
 
-  /** Scenario: a deck that offers no Substrate shows no Run in row, and the start carries no placement. */
+  /// Scenario: Open New agent on an unconfigured deck, choose Set up Substrate, and complete each guide step. Each step is saved immediately, a successful synthetic connection check enables Finish, and the form returns with Substrate selected as this deck's default without starting an agent.
+  it("substrate/setup/002: opens Set up Substrate from an unconfigured deck", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass" });
+    const options = vi.fn(async () => {
+      const shown = await api.settings(LOCAL);
+      const complete = shown.state === "answered" && ["control_api", "router", "image"].every((key) => shown.answer.entries.some((e) => e.key === key && e.source === "set"));
+      return complete
+        ? { ...structuredClone(DECK_OPTIONS), substrate: true, defaultRunsIn: "substrate" as const }
+        : { ...structuredClone(DECK_OPTIONS), substrateSetup: { state: "not-set-up" } };
+    });
+    const runtime = { ...fakeRuntime({ newAgentOptions: options }), substrate: api };
+    renderDialog(runtime);
+    await reachForm();
+    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
+    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
+    const next = async (values: [string, string][]) => {
+      for (const [key, value] of values) fireEvent.change(await screen.findByRole("textbox", { name: key }), { target: { value } });
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      await waitFor(async () => {
+        const shown = await api.settings(LOCAL);
+        expect(shown.state).toBe("answered");
+        if (shown.state === "answered") for (const [key, value] of values) expect(shown.answer.entries.find((e) => e.key === key)?.value, `${key} is saved before Finish`).toBe(value);
+      });
+    };
+    await next([["kubeconfig", "/home/dev/.kube/setup-fixture"], ["context", "setup-fixture"]]);
+    expect(await screen.findByText("Addresses", { exact: true })).toBeVisible();
+    await next([["control_api", "api.example.test:443"], ["router", "router.example.test:443"]]);
+    expect(await screen.findByText("Atespace", { exact: true })).toBeVisible();
+    await next([["atespace", "dot-agent-deck-setup-fixture"]]);
+    expect(await screen.findByText("Image", { exact: true })).toBeVisible();
+    await next([["image", "registry.example.test/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]]);
+    expect(await screen.findByText("Credentials", { exact: true })).toBeVisible();
+    await next([]); // Every credential is optional; no real key enters the test.
+    fireEvent.click(await screen.findByRole("button", { name: "Substrate" }));
+    await next([]);
+    expect(await screen.findByRole("button", { name: "Finish" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save without testing" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Finish" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByTestId("new-agent-run-in")).toHaveTextContent("(this deck's default)");
+    expect(runtime.runAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Open New agent after this deck has chosen Substrate as its default. Substrate is already pressed and identified as this deck's default; starting without touching Run in starts there.
+  it("substrate/setup/002: preselects the deck default and starts there", async () => {
+    const options = { ...structuredClone(DECK_OPTIONS), substrate: true, defaultRunsIn: "substrate" as const };
+    const runtime = fakeRuntime({ newAgentOptions: vi.fn(async () => options) });
+    renderDialog(runtime);
+    await reachForm();
+    expect(await screen.findByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("new-agent-run-in")).toHaveTextContent("(this deck's default)");
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", runsIn: "substrate" })));
+  });
+
+  /** Scenario: a deck that offers neither Substrate nor the additive setup state shows no Run in row or setup guide, and the start carries no placement. */
   it("shows no Run in row for a deck that does not offer Substrate", async () => {
     const runtime = fakeRuntime();
     renderDialog(runtime);
     await reachForm();
     await waitFor(() => expect(runtime.newAgentOptions).toHaveBeenCalled());
     expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Set up Substrate/ })).toBeNull();
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
     expect(runtime.runAction).toHaveBeenCalledWith(expect.not.objectContaining({ runsIn: expect.anything() }));

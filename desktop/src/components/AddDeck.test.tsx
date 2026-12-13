@@ -8,6 +8,8 @@ import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceOutcomeDto } from "../lib/bridge";
 import type { DeckDirectoryListing, DeckFleet, DeckRuntimeState, NewAgentOptions } from "../types";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_STARTING, AddDeckDialog } from "./AddDeck";
+import { fixtureSubstrateApi } from "../lib/substrate";
+import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
 
@@ -19,6 +21,8 @@ vi.mock("./VoiceControlPanel", () => ({
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using codex", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "codex", label: "codex", value: "codex" }], sentence: "Adding a deck using Codex." })}>Speak named add a deck</button>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using claude", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "claude", label: "claude", value: "claude" }], sentence: "Adding a deck using Claude." })}>Speak add a deck using Claude</button>
+      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "set up Substrate", action: "open_substrate_setup", invoke: "openSubstrateSetup", params: [], sentence: "Setting up Substrate." })}>Speak set up Substrate</button>
+      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "run new agents in Substrate by default", action: "set_default_placement", invoke: "setDefaultPlacement", params: [{ name: "placement", kind: "command_text", spoken: "Substrate", label: "Substrate", value: "substrate" }], sentence: "New agents will run in Substrate." })}>Speak default placement</button>
     </>
   ),
 }));
@@ -94,6 +98,62 @@ beforeEach(() => {
 });
 
 describe("Add a deck from the Dashboard", () => {
+  /// Scenario: Add a deck, then let that newly added deck connect for the first time without Substrate settings. The app offers setup once; choosing Not now survives reconnecting and remounting the app.
+  it("substrate/setup/002: offers Substrate setup once after the new deck connects", async () => {
+    const current = runtime({ defaultCommand: "cat" }, 1);
+    current.substrate = fixtureSubstrateApi();
+    const options = { kind: "deck" as const, agents: AGENTS, authoringKinds: ["add-deck"], defaultCommand: "cat", substrateSetup: { state: "not-set-up" } };
+    current.newAgentOptions = vi.fn(async () => options);
+    const view = await mount(current);
+    fireEvent.click(addDeck());
+    await expectStart(current, "cat");
+    const added = structuredClone(createFixtureFleet("fleet")[1]);
+    added.connection = { ...added.connection, status: "connected", deckId: "deck-0000000000005c01", name: "setup-new-deck" };
+    const connected = { ...current, fleet: [...current.fleet, added] };
+    view.rerender(<DeckShell runtime={connected} initialView={{ kind: "overview" }} />);
+    const prompt = await screen.findByRole("dialog", { name: /Set up Substrate for/ });
+    expect(prompt).toHaveTextContent("setup-new-deck");
+    expect(within(prompt).getByRole("button", { name: /Set up Substrate/ })).toBeVisible();
+    fireEvent.click(within(prompt).getByRole("button", { name: "Not now" }));
+    view.rerender(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
+    await act(async () => { await Promise.resolve(); });
+    view.rerender(<DeckShell runtime={connected} initialView={{ kind: "overview" }} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByRole("dialog", { name: /Set up Substrate for/ })).toBeNull();
+    view.unmount();
+    await mount(connected);
+    expect(screen.queryByRole("dialog", { name: /Set up Substrate for/ })).toBeNull();
+  });
+
+  /// Scenario: Voice asks to set up Substrate on the selected deck. The action registry opens the same visible guide at Cluster without starting an agent.
+  it("substrate/setup/002: voice opens the guide through the registry", async () => {
+    const current = runtime({}, 1);
+    current.substrate = fixtureSubstrateApi();
+    await mount(current);
+    fireEvent.click(screen.getByRole("button", { name: "Speak set up Substrate" }));
+    expect(await screen.findByText("Cluster", { exact: true })).toBeVisible();
+    expect(current.runAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Voice chooses Substrate for new agents by default. The shared action saves default_runs_in on the selected deck rather than changing a desktop-only preference.
+  it("substrate/setup/002: voice saves the selected deck's default placement", async () => {
+    const current = runtime({}, 1);
+    const api = fixtureSubstrateApi();
+    const set = vi.spyOn(api, "set");
+    current.substrate = api;
+    await mount(current);
+    fireEvent.click(screen.getByRole("button", { name: "Speak default placement" }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith(FIXTURE_DAEMON_ID, "default_runs_in", "substrate"));
+    const saved = await api.settings(FIXTURE_DAEMON_ID);
+    expect(saved.state).toBe("answered");
+    if (saved.state === "answered") expect(saved.answer.entries.find((e) => e.key === "default_runs_in")?.value).toBe("substrate");
+  });
+
+  /// Scenario: Inspect the shared action registry. Opening setup and choosing either default placement are reachable by voice, including the placement choice inside the guide.
+  it("substrate/setup/002: registers all three setup voice actions", () => {
+    const actions = VOICE_ACTIONS as unknown as Record<string, { voice?: boolean }>;
+    for (const id of ["openSubstrateSetup", "setDefaultPlacement", "chooseDefaultPlacement"]) expect(actions[id], id).toMatchObject({ voice: true });
+  });
   /// Scenario: Open the Dashboard with one daemon, then with three configured daemons, with experimental features off. Add a deck is visible without opening a selector or Settings.
   it.each([1, 3])("shows Add a deck with %i daemons", async (count) => {
     await mount(runtime({}, count));
