@@ -213,11 +213,55 @@ fn arm(
     arm_close_confirmation(ui, prompt, target, scope, ClosePreview::default());
 }
 
+/// Whether `card` is the agent `consent` names: the same id, on the same
+/// daemon process where both name one.
+fn is_card_of(card: &SessionState, consent: &DiscardConsent) -> bool {
+    card.agent_id.as_deref() == Some(consent.agent_id.as_str())
+        && (consent.incarnation.is_unnamed()
+            || card.incarnation.is_unnamed()
+            || card.incarnation.same_process(&consent.incarnation))
+}
+
+/// Whether `pane` still runs the agent `consent` names, as far as the deck
+/// shows: its placement names no other agent, and a card in it is that
+/// agent's or none names an agent (review R9-1). Another agent can take a
+/// pane over while its work is saved, for up to [`SAVE_TIMEOUT`], and what
+/// the pane is called then is that agent's name.
+fn holds(snapshot: &AppState, pane: &str, consent: &DiscardConsent) -> bool {
+    if snapshot
+        .pane_placements
+        .get(pane)
+        .is_some_and(|(agent, _)| *agent != consent.agent_id)
+    {
+        return false;
+    }
+    let mut named = snapshot
+        .sessions
+        .values()
+        .filter(|card| card.pane_id.as_deref() == Some(pane) && card.agent_id.is_some())
+        .peekable();
+    named.peek().is_none() || named.any(|card| is_card_of(card, consent))
+}
+
+/// `name` as a line of the dialog shows it, or `None` when nothing of it is
+/// left to show.
+fn shown(name: &str) -> Option<String> {
+    Some(name.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// The roles of an orchestration tab, each as its pane and its name.
+type RolePanes = Vec<(String, String)>;
+
 /// Who each loss in `work` is about, by the id of the agent whose work it is,
-/// which is the identity its Stop anyway discards (Qodo, PR #2732): the role
-/// the pane holds in an orchestration tab, else the name the pane's card
-/// shows, else the pane's id. Two losses that would read the same name also
-/// carry their agent's id, so each line names the one agent it is about.
+/// which is the identity its Stop anyway discards (Qodo, PR #2732). While the
+/// loss's pane still runs that agent: the role the pane holds in an
+/// orchestration tab, else the name of that agent's card or of a card that
+/// names no agent, else the pane's name. Otherwise the name of that agent's
+/// card, else its id (review R9-1). A name that
+/// another loss's line or another role of the closing tab also reads carries
+/// the agent's id too (review R9-3), so each line names the one agent it is
+/// about.
 fn losers(
     ui: &UiState,
     snapshot: &AppState,
@@ -227,53 +271,84 @@ fn losers(
     let ClosingWork::Lost(lost) = work else {
         return std::collections::BTreeMap::new();
     };
-    let role = |pane: &str| {
-        tabs.tabs().iter().find_map(|tab| match tab {
-            Tab::Orchestration {
-                role_pane_ids,
-                config,
-                ..
-            } => role_pane_ids
-                .iter()
-                .position(|id| id == pane)
-                .and_then(|index| config.roles.get(index))
-                .map(|role| role.name.clone()),
-            Tab::Dashboard { .. } => None,
-        })
+    // The roles of the orchestration tab `pane` is in, by their panes.
+    let roles = |pane: &str| -> RolePanes {
+        tabs.tabs()
+            .iter()
+            .find_map(|tab| match tab {
+                Tab::Orchestration {
+                    role_pane_ids,
+                    config,
+                    ..
+                } if role_pane_ids.iter().any(|id| id == pane) => Some(
+                    role_pane_ids
+                        .iter()
+                        .zip(&config.roles)
+                        .filter_map(|(id, role)| Some((id.clone(), shown(&role.name)?)))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default()
     };
-    let card = |pane: &str| {
-        snapshot
+    // The name of a card in the loss's pane: that agent's own card, else,
+    // while the pane still runs that agent, a card that names no agent.
+    let card = |loss: &Loss, holds: bool| {
+        let mut cards: Vec<(bool, &String, &SessionState)> = snapshot
             .sessions
             .iter()
-            .filter(|(_, card)| card.pane_id.as_deref() == Some(pane))
-            .find_map(|(key, card)| {
-                ui.display_names
-                    .get(key)
-                    .cloned()
-                    .or_else(|| card.display_name.clone())
+            .filter(|(_, card)| card.pane_id.as_deref() == Some(loss.pane.as_str()))
+            .filter_map(|(key, card)| {
+                if is_card_of(card, &loss.agent) {
+                    Some((false, key, card))
+                } else {
+                    (holds && card.agent_id.is_none()).then_some((true, key, card))
+                }
             })
-            .or_else(|| ui.pane_display_names.get(pane).cloned())
+            .collect();
+        cards.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        cards.into_iter().find_map(|(_, key, card)| {
+            ui.display_names
+                .get(key)
+                .or(card.display_name.as_ref())
+                .and_then(|name| shown(name))
+        })
     };
-    let named: Vec<(String, String)> = lost
+    let named: Vec<(&Loss, String, RolePanes)> = lost
         .iter()
         .map(|loss| {
-            let name = role(&loss.pane)
-                .or_else(|| card(&loss.pane))
-                .map(|name| name.chars().filter(|c| !c.is_control()).collect::<String>())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| loss.pane.clone());
-            (loss.agent.agent_id.clone(), name)
+            let roles = roles(&loss.pane);
+            let holds = holds(snapshot, &loss.pane, &loss.agent);
+            let own_role = roles
+                .iter()
+                .find(|(pane, _)| *pane == loss.pane)
+                .map(|(_, name)| name.clone());
+            let name = own_role
+                .filter(|_| holds)
+                .or_else(|| card(loss, holds))
+                .or_else(|| {
+                    ui.pane_display_names
+                        .get(&loss.pane)
+                        .filter(|_| holds)
+                        .and_then(|name| shown(name))
+                })
+                .unwrap_or_else(|| {
+                    shown(&loss.agent.agent_id).unwrap_or_else(|| loss.agent.agent_id.clone())
+                });
+            (loss, name, roles)
         })
         .collect();
     named
         .iter()
-        .map(|(agent, name)| {
+        .map(|(loss, name, roles)| {
+            let agent = &loss.agent.agent_id;
             let shared = named
                 .iter()
-                .filter(|(other, same)| other != agent && same == name)
-                .count()
-                > 0;
-            let who = if shared {
+                .any(|(other, same, _)| other.agent.agent_id != *agent && same == name)
+                || roles
+                    .iter()
+                    .any(|(pane, role)| *pane != loss.pane && role == name);
+            let who = if shared && name != agent {
                 format!("{name} ({agent})")
             } else {
                 name.clone()

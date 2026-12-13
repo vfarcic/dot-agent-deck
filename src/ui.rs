@@ -8246,8 +8246,8 @@ pub struct CloseConfirmState {
     /// second question does not ask again.
     pub keep_worktree: bool,
     /// Who each loss in [`Self::work`] is about, by the id of the agent its
-    /// Stop anyway discards: the role, else the pane's name, else the pane
-    /// (Qodo, PR #2732). Filled when the question is armed.
+    /// Stop anyway discards: its role, else its name, else that id (Qodo, PR
+    /// #2732; review R9-1). Filled when the question is armed.
     pub losers: std::collections::BTreeMap<String, String>,
 }
 
@@ -13657,6 +13657,21 @@ fn dispatch_action(
             let plan = target
                 .as_ref()
                 .and_then(|target| resolve_close_plan(target, tab_manager, snapshot));
+            // PRD #2662 M5b (Qodo, PR #2732): a close of the whole tab asks
+            // its Stop anyway about the TAB, both after the work is saved and
+            // after a stop is refused for it. Armed from a role's card, the
+            // target is that card, which goes when that role stops while
+            // another role's work is still being saved or its stop is refused
+            // (review R9-2): the question would then be armed against nothing,
+            // and Stop anyway would close nothing.
+            let tab_target = match &plan {
+                Some(ClosePlan::Tab { index }) => tab_manager
+                    .tabs()
+                    .get(*index)
+                    .and_then(tab_id_of)
+                    .map(CloseTarget::Tab),
+                _ => None,
+            };
             // PRD #2662 M5b: agents in Substrate hand their work over first,
             // and this close comes back once they have.
             if work == ClosingWork::Unasked
@@ -13665,13 +13680,12 @@ fn dispatch_action(
                     ui,
                     snapshot,
                     &close_plan_pane_ids(plan, tab_manager),
-                    target,
+                    tab_target.as_ref().unwrap_or(target),
                     how.keep_worktree,
                 )
             {
                 return Flow::Continue;
             }
-            let mut tab_target = None;
             match plan {
                 // PRD #241 review F1: something WAS armed and it no longer
                 // resolves — its tab or its session went away while the dialog
@@ -13692,17 +13706,6 @@ fn dispatch_action(
                 // live in such a tab — which is why the dialog said "this tab
                 // and all its panes" either way.
                 Some(ClosePlan::Tab { index }) => {
-                    // PRD #2662 M5b (Qodo, PR #2732): a close of the whole tab
-                    // asks its Stop anyway about the TAB. Armed from a role's
-                    // card, the target is that card, which this close removes
-                    // when the role stops while another role's stop is refused
-                    // for its work: the question would then be armed against
-                    // nothing, and Stop anyway would close nothing.
-                    tab_target = tab_manager
-                        .tabs()
-                        .get(index)
-                        .and_then(tab_id_of)
-                        .map(CloseTarget::Tab);
                     lost = close_tab_by_index_each(index, ui, state, tab_manager, &how_for);
                 }
                 // Plain dashboard pane — close just this one and inspect the

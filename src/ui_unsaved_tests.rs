@@ -611,3 +611,218 @@ fn work_003_a_team_close_from_a_roles_card_still_asks_after_that_role_stops() {
     );
     assert_eq!(tabs.tab_count(), 1, "the tab closed");
 }
+
+/// Where an agent in Substrate runs, as the deck reports it.
+fn in_substrate() -> crate::agent_pty::PlacementView {
+    crate::agent_pty::PlacementView {
+        runs_in: crate::daemon_protocol::RunsIn::Substrate,
+        atespace: None,
+        actor: None,
+        link: crate::agent_pty::LinkView::Connected,
+        wake_error: None,
+        blocked: None,
+        network_note: None,
+        work_saved_at: None,
+        work_error: None,
+        on_project: false,
+    }
+}
+
+/// A card for `agent` in `pane`, shown as `name`.
+fn card_in(id: &str, pane: &str, agent: &str, name: Option<&str>) -> SessionState {
+    let mut card = make_session(SessionStatus::Idle);
+    card.session_id = id.to_string();
+    card.pane_id = Some(pane.to_string());
+    card.agent_id = Some(agent.to_string());
+    card.display_name = name.map(str::to_string);
+    card
+}
+
+/// Ask about `lost`, armed against `target`, as a refused stop does, and say
+/// who the line about `agent` names.
+fn who_loses(
+    snapshot: &AppState,
+    tabs: &TabManager,
+    target: CloseTarget,
+    lost: Vec<Loss>,
+    agent: &str,
+) -> Option<String> {
+    let mut ui = default_ui();
+    unsaved_view::ask_again(&mut ui, snapshot, tabs, target, false, lost);
+    assert_eq!(ui.mode, UiMode::CloseConfirm);
+    ui.close_confirm.losers.get(agent).cloned()
+}
+
+/// Scenario: A close dialog asks about the work of agent `agent-p1` in pane p1, which also carries the card of another agent that ran there, named reviewer. The line names the agent Stop anyway is for, by its own card's name, coder, and by its id when its own card has no name, and not by the other agent's card (review R9-1).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_loss_is_named_by_the_card_of_the_agent_it_is_about() {
+    let tabs = TabManager::new(WorkingPanes::new(&[]));
+    let target = CloseTarget::Session {
+        session_id: "own".to_string(),
+        agent_id: Some(agent_of("p1")),
+    };
+    let snapshot = |own: Option<&str>| {
+        let mut state = AppState::default();
+        for card in [
+            card_in("other", "p1", "agent-before", Some("reviewer")),
+            card_in("own", "p1", &agent_of("p1"), own),
+        ] {
+            state.sessions.insert(card.session_id.clone(), card);
+        }
+        state
+    };
+    let who = |own| {
+        who_loses(
+            &snapshot(own),
+            &tabs,
+            target.clone(),
+            vec![loss("p1")],
+            &agent_of("p1"),
+        )
+    };
+    assert_eq!(who(Some("coder")).as_deref(), Some("coder"));
+    assert_eq!(who(None).as_deref(), Some("agent-p1"));
+}
+
+/// Scenario: An orchestration's coder, in Substrate, is asked about for work that did not come back, and another agent takes over the coder's pane before the question opens, as a `clear = true` respawn does. The line names the agent whose work Stop anyway loses by its id, not as coder, the role the new agent now holds, whether the deck shows the new agent by its placement or by its card (review R9-1).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_loss_whose_pane_another_agent_took_over_is_named_by_its_agent() {
+    let panes = WorkingPanes::new(&[]);
+    let tabs = two_roles(&panes);
+    let team = CloseTarget::Tab(tab_id_of(&tabs.tabs()[1]).expect("the team's tab"));
+    let lost = || vec![loss("role-2")];
+    let coder = agent_of("role-2");
+
+    assert_eq!(
+        who_loses(&AppState::default(), &tabs, team.clone(), lost(), &coder).as_deref(),
+        Some("coder"),
+        "control: the pane still runs the agent"
+    );
+    let mut placed = AppState::default();
+    placed
+        .pane_placements
+        .insert("role-2".into(), ("agent-next".into(), in_substrate()));
+    assert_eq!(
+        who_loses(&placed, &tabs, team.clone(), lost(), &coder).as_deref(),
+        Some(coder.as_str())
+    );
+    let mut carded = AppState::default();
+    let next = card_in("next", "role-2", "agent-next", Some("coder"));
+    carded.sessions.insert("next".into(), next);
+    assert_eq!(
+        who_loses(&carded, &tabs, team, lost(), &coder).as_deref(),
+        Some(coder.as_str())
+    );
+}
+
+/// Scenario: A person closes the tab of an orchestration with two roles named coder. Only the second coder's stop is refused for work that did not come back. The dialog's line names that coder with its agent's id, so it is not read as the other coder's (review R9-3).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_loss_whose_role_shares_its_name_with_another_role_names_its_agent() {
+    let panes = WorkingPanes::new(&["role-2"]);
+    let mut tabs = TabManager::new(panes.clone());
+    let role = |start: bool| OrchestrationRoleConfig {
+        agent: None,
+        name: "coder".to_string(),
+        command: "cat".to_string(),
+        start,
+        description: None,
+        prompt_template: None,
+        clear: false,
+        runs_in: Default::default(),
+        network: Vec::new(),
+        env_passthrough: Vec::new(),
+    };
+    let team = OrchestrationConfig {
+        default: false,
+        name: "team".to_string(),
+        roles: vec![role(true), role(false)],
+    };
+    tabs.open_orchestration_tab(&team, "/work", None, None, (24, 80))
+        .expect("opens");
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut ui = default_ui();
+    armed_tab_close(&mut ui, &panes, &mut tabs, &state);
+
+    confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
+    asked_again(&ui, "role-2");
+    let shown = drawn(&ui.close_confirm);
+    assert!(
+        shown.contains("coder (agent-role-2): The agent's work"),
+        "{shown}"
+    );
+}
+
+/// Scenario: On the dashboard, a person selects the orchestrator's card of a two-role orchestration whose coder runs in Substrate, and closes it, which closes the whole tab. While the coder's work is being saved, the orchestrator stops and its card goes; the coder's work does not come back. The dialog asks about the whole tab, and Stop anyway stops both roles and closes the tab instead of saying nothing was closed (review R9-2).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_team_close_from_a_roles_card_keeps_its_question_while_the_work_is_saved() {
+    let panes = WorkingPanes::new(&[]);
+    let mut tabs = two_roles(&panes);
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    {
+        let mut st = state.blocking_write();
+        let card = card_in("s1", "role-1", &agent_of("role-1"), None);
+        st.sessions.insert("s1".into(), card);
+        st.pane_placements
+            .insert("role-2".into(), (agent_of("role-2"), in_substrate()));
+    }
+    assert!(tabs.switch_to(0), "the dashboard");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut ui = default_ui();
+    // No deck answers there, so the coder's work does not come back.
+    ui.substrate.link = Some(crate::embedded_pane::DaemonLink {
+        client: crate::daemon_client::DaemonClient::new(dir.path().join("no-deck.sock")),
+        runtime: runtime.handle().clone(),
+    });
+    let snapshot = state.blocking_read().clone();
+    let filtered: Vec<(&String, &SessionState)> = snapshot.sessions.iter().collect();
+    dispatch_action(
+        Action::CloseSelected,
+        &mut ui,
+        &*panes,
+        &state,
+        &mut tabs,
+        &snapshot,
+        &filtered,
+        Some("s1"),
+        Rect::new(0, 0, 120, 30),
+    );
+    assert!(
+        matches!(ui.close_confirm_target, Some(CloseTarget::Session { .. })),
+        "armed on the orchestrator's card"
+    );
+    confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Unasked);
+    assert!(
+        panes.stops().is_empty(),
+        "nothing stops while the work is saved"
+    );
+
+    state.blocking_write().sessions.remove("s1");
+    let snapshot = state.blocking_read().clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while ui.mode != UiMode::CloseConfirm {
+        assert!(std::time::Instant::now() < deadline, "the save never ended");
+        assert!(unsaved_view::drain(&mut ui, &snapshot, &tabs).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(ui.close_confirm.scope, CloseScope::Tab, "the whole tab");
+    assert!(
+        matches!(ui.close_confirm_target, Some(CloseTarget::Tab(_))),
+        "{:?}",
+        ui.close_confirm_target
+    );
+
+    let lost = ui.close_confirm.work.clone();
+    confirm(&mut ui, &panes, &mut tabs, &state, lost);
+    let stops = panes.stops();
+    assert_eq!(stops.len(), 2, "both roles stop: {stops:?}");
+    assert!(
+        stops[1].0 == "role-2" && stops[1].1.discards(&agent_of("role-2"), None),
+        "Stop anyway discards the coder's work: {stops:?}"
+    );
+    assert_eq!(tabs.tab_count(), 1, "the tab closed");
+}

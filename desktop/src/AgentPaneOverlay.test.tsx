@@ -559,6 +559,21 @@ describe("agent pane overlay", () => {
     expect(lines).toEqual(["coder (planner): Lost one.", "coder (builder): Lost two."]);
   });
 
+  /** Scenario (PRD #2662 M5b, review R9-3): both roles of an orchestration share a name, and closing it from a pane loses only the second role's work. The one loss names the role and the agent whose work it is, since the name alone would also read as the other role's. */
+  it("substrate/work/003: a loss whose role shares its name with another role of the close names its agent", async () => {
+    const { UnsavedWorkError } = await import("./lib/actionError");
+    const runAction = vi.fn<DeckRuntimeState["runAction"]>(async (action) => {
+      if (action.type === "stop_orchestration" && action.work === "save") throw new UnsavedWorkError(["Lost two."], ["builder"]);
+      return { ok: true };
+    });
+    const { rt, view } = substrateTeam(runAction, { planner: "coder", builder: "coder" });
+    render(<DeckShell runtime={rt} initialView={view} />);
+    fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
+    await act(async () => { fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close orchestration" })); });
+    const lines = within(screen.getByTestId("confirm-losses")).getAllByRole("listitem").map((line) => line.textContent);
+    expect(lines).toEqual(["coder (builder): Lost two."]);
+  });
+
   /** Scenario: an agent disappears while its close confirmation is awaiting a click. The pane and its confirmation close together, without sending the captured stop request. */
   it("dismisses an unconfirmed close when its agent retires", () => {
     const rt = runtime();

@@ -1123,9 +1123,9 @@ async function closeSavingWork(title: string, action: CloseAction, send: (action
  * PRD #2662 M5b (Qodo, PR #2732) — each loss of `cause` after the name of the
  * agent it is about, by the id Stop anyway discards it under: the role (or the
  * agent's name) the close knows that id by, else the id itself, with the id
- * beside the name where two agents the question names share one. The TUI's
- * close dialog names them the same way. A crate that names no agent leaves
- * the sentence unlabelled.
+ * beside the name where another agent the question names, or another role of
+ * the close, shares it (review R9-3). The TUI's close dialog names them the
+ * same way. A crate that names no agent leaves the sentence unlabelled.
  */
 function lossesOf(cause: UnsavedWorkError, action: CloseAction, agentName?: string): { who?: string; lost: string }[] {
   const named = new Map<string, string>(action.type === "stop_orchestration" ? action.roles.map((role) => [role.agentId, role.name]) : agentName === undefined ? [] : [[action.agentId, agentName]]);
@@ -1137,7 +1137,7 @@ function lossesOf(cause: UnsavedWorkError, action: CloseAction, agentName?: stri
   return cause.lost.map((lost, index) => {
     const one = names[index];
     if (!one) return { lost };
-    const shared = names.some((other) => other && other.agentId !== one.agentId && other.name === one.name);
+    const shared = names.some((other) => other && other.agentId !== one.agentId && other.name === one.name) || [...named].some(([agentId, name]) => agentId !== one.agentId && name === one.name);
     return { who: shared ? `${one.name} (${id(one.agentId)})` : one.name, lost };
   });
 }
