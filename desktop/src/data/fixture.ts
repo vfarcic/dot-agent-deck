@@ -898,7 +898,7 @@ function substrateTeamBlocked(scene: SubstrateTeamScene, role: string): Pick<Age
 export function substrateTeamCloseAlsoFails(roles: readonly { agentId: string; name: string }[]): string | undefined {
   if (substrateTeamScene() !== "work" || !sceneParam("close-fails", "orchestrator")) return undefined;
   const failing = roles.find((role) => role.name === "orchestrator");
-  return failing ? `could not confirm stop for 1 of ${roles.length} role(s): ${failing.name} (${failing.agentId}: timed out after 15s)` : undefined;
+  return failing ? `could not confirm stop for 1 of ${roles.length} role(s): ${failing.name} (${failing.agentId}: timed out after 40s)` : undefined;
 }
 
 /** PRD #2662 M5b — the `work` scene: the coder's work was saved after its last turn, and the reviewer's checkout is broken. */

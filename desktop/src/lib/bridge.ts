@@ -2063,7 +2063,7 @@ type DesktopRunActionDto =
   | { type: "bootstrap"; startIfMissing?: boolean }
   | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; runsIn?: "substrate" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
-  /* PRD #2662 M5b: with `work: "discard"`, `discard` names the agents whose loss the person was shown; every other agent's stop still saves first. */
+  /* PRD #2662 M5b: with `work: "discard"`, `discard` names the agents whose loss the person was shown; the stop of any other agent in Substrate on a project still saves its work first. */
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork; discard?: string[] }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean; work?: ClosingWork; discard?: string[] }
   | { type: "attach_terminal"; agentId: string; onOutput: import("@tauri-apps/api/core").Channel<ArrayBuffer>; incarnation?: string }

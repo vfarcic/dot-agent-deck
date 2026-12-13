@@ -835,9 +835,13 @@ mod tests {
         let (second, mut have_b, _) = saved_work::prepare(&repo, "p", None, &bound).unwrap();
         assert_eq!(first, second, "both chose before either wrote");
         have_a.push(seed.clone());
-        have_b.push(seed);
+        have_b.push(seed.clone());
 
-        let place = |prefix| saved_work::Place::First { prefix, pane: "p" };
+        let place = |prefix| saved_work::Place::First {
+            prefix,
+            pane: "p",
+            seed: &seed,
+        };
         let (returned, bundle) = answer(&work, &root, &have_a, DEFAULT_MAX_BUNDLE).unwrap();
         let saved_a = saved_work::keep_at(
             &repo,

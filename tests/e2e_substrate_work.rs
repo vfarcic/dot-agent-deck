@@ -248,9 +248,13 @@ fn work_002_an_agents_work_comes_back_when_its_turn_ends() {
             .clone()
     };
     let (main, wip) = (of("main"), of("wip"));
-    // The first save claimed the agent's place with one of its own commits.
+    // The first save claimed the agent's place with the commit it was sent,
+    // not with its own work (audit AQ2-1).
     let claimed = claim(&project, "work-002").expect("the first save claims the place");
-    assert!(claimed == main || claimed == wip, "{claimed} in {refs:?}");
+    assert_eq!(
+        claimed, before,
+        "the claim is the commit the agent was sent: {refs:?}"
+    );
     assert_eq!(
         git(&project, &["show", &format!("{main}:made.txt")]),
         "done"

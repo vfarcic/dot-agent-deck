@@ -3563,8 +3563,10 @@ const SAVING_STOP_TIMEOUT: Duration = Duration::from_secs(40);
 /// before a stop that does not discard it, and the placement the client has
 /// heard of may be out of date (Qodo, PR #2732), so only a discarding stop
 /// gets the shorter wait. That holds for the stop of a replacement found in
-/// the pane's slot too (audit AQ-2), which never discards: the person agreed
-/// to lose another agent's work ([`CloseHow::discards`]).
+/// the pane's slot too (audit AQ-2): one the current consent does not cover
+/// ([`CloseHow::discards`]) saves first and gets the longer wait, and one the
+/// person was asked about in a later round, and agreed to lose, gets the
+/// shorter.
 fn stop_timeout(discarding: bool) -> Duration {
     if discarding {
         CTRL_W_STOP_TIMEOUT
@@ -3686,11 +3688,12 @@ const CLOSE_SLOT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 /// round* — the `list-agents` that names the pane slot's current occupant plus
 /// the `stop-agent` sent to that occupant.
 ///
-/// PRD #2662 M5b (audit AQ-2): that stop never discards the replacement's
-/// work, so the daemon may save it first; the round affords the save's wait
+/// PRD #2662 M5b (audit AQ-2): that stop discards the replacement's work only
+/// when the current consent covers it ([`CloseHow::discards`]); otherwise the
+/// daemon may save it first. The round affords the save's wait
 /// ([`SAVING_STOP_TIMEOUT`]), and with it [`CLOSE_SLOT_RESOLVE_TOTAL_BUDGET`],
-/// so a replacement found at the end of the settle window still gets its
-/// whole save before the close gives up on it.
+/// so an unchurned replacement found at the end of the settle window still
+/// gets its whole save before the close gives up on it.
 const CLOSE_SLOT_RESOLVE_ROUND_WORST_CASE: Duration = Duration::from_millis(
     CLOSE_SLOT_LOOKUP_TIMEOUT.as_millis() as u64 + SAVING_STOP_TIMEOUT.as_millis() as u64,
 );
@@ -3823,8 +3826,9 @@ impl StopClass {
 ///
 /// PRD #2662 M5b: it discards unsaved work only when `discarding`, which the
 /// caller decides for the agent `id` on the process the client is bound to
-/// ([`CloseHow::discards`], audit AQ-1): a replacement in the pane is never
-/// the agent the person agreed to lose.
+/// ([`CloseHow::discards`], audit AQ-1): a replacement in the pane discards
+/// only when the person was asked about that agent, on that process, and
+/// agreed to lose its work.
 async fn stop_for_close(
     client: &DaemonClient,
     id: &str,
@@ -4155,9 +4159,10 @@ async fn chase_pane_slot_owner(
                 // Recorded before the stop is sent, so a deadline that cancels
                 // it mid-flight still names the agent it was for.
                 last_tried.clone_from(&id);
-                // PRD #2662 M5b (audit AQ-1, AQ-2): a replacement is not the
-                // agent whose loss the person agreed to, so its stop saves its
-                // work first, and is given as long as that takes.
+                // PRD #2662 M5b (audit AQ-1, AQ-2): a replacement the current
+                // consent does not cover saves its work first, and its stop is
+                // given as long as that takes; one the person agreed to lose
+                // in a later round is stopped discarding, with the short wait.
                 let discarding = how.discards(&id, incarnation);
                 let stop = tokio::time::timeout(
                     stop_timeout(discarding),

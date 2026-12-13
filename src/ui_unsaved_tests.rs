@@ -420,3 +420,60 @@ fn work_003_another_failure_beside_a_refusal_still_asks_about_the_work() {
         "{status}"
     );
 }
+
+/// Scenario: A close asks about the work of agent `a` in pane `p1`. Its Stop anyway names `a` on the daemon process of `a`'s own card in that pane; on that of another card in the pane when `a` has no card yet or its card names no process; and on the process of the deck's stream when no card in the pane names one. So the pane's controller, whose attachment is bound to a named process, recognises the agent it was asked about and does not ask about it a second time (review RQ2-2).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_stop_anyway_names_the_process_the_agent_runs_on_without_a_card_of_its_own() {
+    let card = |id: &str, pane: &str, agent: Option<&str>, process: Option<&str>| {
+        let mut card = make_session(SessionStatus::Idle);
+        card.session_id = id.to_string();
+        card.pane_id = Some(pane.to_string());
+        card.agent_id = agent.map(str::to_string);
+        card.incarnation = process.map(str::to_string).into();
+        card
+    };
+    let snapshot = |cards: Vec<SessionState>, stream: Option<&str>| {
+        let mut state = AppState::default();
+        for card in cards {
+            state.sessions.insert(card.session_id.clone(), card);
+        }
+        state.stream_incarnation = stream.map(str::to_string).into();
+        state
+    };
+    let named = |process: &str| crate::daemon_client::Incarnation::from(Some(process.to_string()));
+    let consent = |state: &AppState| unsaved_view::consent_for(state, "p1", "a");
+
+    // Its own card names its process, even beside an unnamed placeholder and
+    // another agent's card in the pane.
+    let own = snapshot(
+        vec![
+            card("placeholder", "p1", None, None),
+            card("old", "p1", Some("z"), Some("proc-old")),
+            card("own", "p1", Some("a"), Some("proc-a")),
+        ],
+        Some("proc-stream"),
+    );
+    assert!(consent(&own).is("a", Some(&named("proc-a"))));
+    // No card of its own: another named card in the pane.
+    let other = snapshot(
+        vec![
+            card("placeholder", "p1", None, None),
+            card("seeded", "p1", None, Some("proc-a")),
+        ],
+        Some("proc-stream"),
+    );
+    assert!(consent(&other).is("a", Some(&named("proc-a"))));
+    // No named card in the pane at all: the stream's process.
+    let none = snapshot(
+        vec![
+            card("placeholder", "p1", None, None),
+            card("elsewhere", "p2", Some("a"), Some("proc-x")),
+        ],
+        Some("proc-stream"),
+    );
+    assert!(consent(&none).is("a", Some(&named("proc-stream"))));
+    // A deck that names no process: nothing to bind to, as before.
+    let unnamed = snapshot(vec![card("placeholder", "p1", None, None)], None);
+    assert!(consent(&unnamed).is("a", None));
+}

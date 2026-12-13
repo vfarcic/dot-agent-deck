@@ -887,7 +887,7 @@ impl Core {
         let pane_for_keep = pane.clone();
         let (prefix, mut have, scratch) =
             off_the_executor(move || saved_work::prepare(&repo, &pane, had, &receiving)).await?;
-        have.push(seed);
+        have.push(seed.clone());
         have.sort();
         have.dedup();
         let (max, memory) = off_the_executor(|| {
@@ -916,11 +916,13 @@ impl Core {
         let saved = off_the_executor(move || {
             let bundle = keeping.bundle.map(|_| bundle.path());
             // Qodo, PR #2732: a first save claims the place it chose, which
-            // another deck's agent in a pane of the same id may have chosen too.
+            // another deck's agent in a pane of the same id may have chosen too,
+            // with a claim on the commit the agent was sent (audit AQ2-1).
             let place = if first {
                 saved_work::Place::First {
                     prefix: &prefix,
                     pane: &pane_for_keep,
+                    seed: &seed,
                 }
             } else {
                 saved_work::Place::Own(&prefix)

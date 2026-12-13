@@ -826,7 +826,7 @@ fn stop_015_replacement_error_retains_pane() {
     );
 }
 
-/// Scenario: Let replacement B take over after the original agent disappears, then leave B's StopAgent request unanswered past the close timeout. Closing must return a timeout error, retain the pane for retry, and never absorb the timeout into the slot-churn warning path. B's stop never discards its work, so it waits as long as the deck's save of that work may take (PRD #2662 M5b, audit AQ-2), about 40 s.
+/// Scenario: Let replacement B take over after the original agent disappears, then leave B's StopAgent request unanswered past the close timeout. Closing must return a timeout error, retain the pane for retry, and never absorb the timeout into the slot-churn warning path. Nobody agreed to lose B's work, so B's stop does not discard it and waits as long as the deck's save of that work may take (PRD #2662 M5b, audit AQ-2), about 40 s.
 #[spec("lifecycle/stop/016")]
 #[test]
 fn stop_016_replacement_timeout_retains_pane() {

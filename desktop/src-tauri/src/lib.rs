@@ -13540,6 +13540,89 @@ command = "configured-planner"
         );
     }
 
+    /// Scenario (PRD #2662 M5b, review RQ2-3): a person is asked about agent
+    /// 1's unsaved work, and while the question is open agent 1 ends and agent
+    /// 2 takes over its pane. Stop anyway reaches a scripted deck as one stop
+    /// of agent 1, discarding its work, which the deck answers "not found":
+    /// the close counts agent 1 as stopped, and agent 2, which nobody was
+    /// asked about, is sent nothing at all, so its work is kept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn work_003_stop_anyway_never_reaches_an_agent_that_replaced_the_one_asked_about() {
+        use dot_agent_deck::daemon_protocol::{
+            AttachResponse, CAP_HELLO_FOLLOW_ON, CAP_SUBSTRATE_WORK, KIND_REQ, KIND_RESP,
+            PROTOCOL_VERSION, read_frame, write_frame,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("a scratch dir for the socket");
+        let socket = dir.path().join("s");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted deck");
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+            .expect("restate 0o600 on the socket inode");
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let recorded = heard.clone();
+        let deck = tokio::spawn(async move {
+            let mut kept: Option<(
+                tokio::net::unix::OwnedReadHalf,
+                tokio::net::unix::OwnedWriteHalf,
+            )> = None;
+            loop {
+                let (mut reader, mut writer) = match kept.take() {
+                    Some(halves) => halves,
+                    None => {
+                        let Ok((stream, _peer)) = listener.accept().await else {
+                            return;
+                        };
+                        stream.into_split()
+                    }
+                };
+                let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
+                    continue;
+                };
+                let request: serde_json::Value =
+                    serde_json::from_slice(&payload).unwrap_or_default();
+                if request["op"] == "hello" {
+                    let mut reply = AttachResponse::hello(PROTOCOL_VERSION);
+                    reply.capabilities = Some(vec![
+                        CAP_SUBSTRATE_WORK.to_string(),
+                        CAP_HELLO_FOLLOW_ON.to_string(),
+                    ]);
+                    let encoded = serde_json::to_vec(&reply).expect("serialize the hello");
+                    let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
+                    if request["follow_on"] == true {
+                        kept = Some((reader, writer));
+                    }
+                    continue;
+                }
+                recorded.lock().unwrap().push(request.clone());
+                // Agent 1 ended while the person was asked; agent 2 now runs
+                // in its pane, and a stop of it would succeed.
+                let reply = if request["op"] == "stop-agent" && request["id"] == "1" {
+                    AttachResponse::err("Agent 1 not found")
+                } else {
+                    AttachResponse::err("unexpected request")
+                };
+                let encoded = serde_json::to_vec(&reply).expect("serialize the reply");
+                let _ = write_frame(&mut writer, KIND_RESP, &encoded).await;
+            }
+        });
+
+        let client = DaemonClient::new(socket);
+        let discard = vec!["1".to_string()];
+        let how = StopHow::new(false, crate::dto::ClosingWork::Discard, &discard, "1");
+        let stopped = how.stop(&client, "1").await;
+        deck.abort();
+
+        stopped.expect("an agent that ended while the person was asked counts as stopped");
+        let heard = heard.lock().unwrap().clone();
+        assert_eq!(
+            heard,
+            vec![serde_json::json!({"op": "stop-agent", "id": "1", "discard_work": true})],
+            "one stop, of the agent the person was asked about, and nothing for its replacement"
+        );
+    }
+
     /// Scenario (PRD #1223 audit V5): a configured role's start fails with its
     /// reply LOST rather than refused — the request may have reached the deck —
     /// and the reconciliation that follows lists nothing. The launch cannot say

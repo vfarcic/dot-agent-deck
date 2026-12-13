@@ -433,6 +433,48 @@ describe("agent pane overlay", () => {
     expect(screen.getByRole("region", { name: "Agent dashboard" })).toBeVisible();
   });
 
+  /**
+   * Scenario (PRD #2662 M5b, review RQ2-1): open the orchestrator of a two-role
+   * orchestration in Substrate and close it, or the whole orchestration, from
+   * its pane while its work does not come back. The question stays open and
+   * asks again with what the close loses and Stop anyway, as the dashboard's
+   * does; Stop anyway sends the same close discarding the work of the agents
+   * that question named, and once it is confirmed the pane returns to the
+   * dashboard.
+   */
+  it.each(["Close agent", "Close orchestration"])("substrate/work/003: %s from an agent's pane asks Stop anyway when the work does not come back", async (button) => {
+    const { UnsavedWorkError } = await import("./lib/actionError");
+    const { STOP_ANYWAY } = await import("./lib/agentWork");
+    const LOST = "The agent's work since 11:40 is not saved, and stopping it now loses it.";
+    const initial = runtime();
+    const tab = (roleName: string, roleIndex: number, isStartRole: boolean) => ({ kind: "orchestration" as const, orchestrationId: "orc-2662", name: "review", roleName, roleIndex, isStartRole });
+    const roles: Record<string, ReturnType<typeof tab>> = { planner: tab("planner", 0, true), builder: tab("builder", 1, false) };
+    const snapshot = { ...initial.snapshot, agents: initial.snapshot.agents.flatMap((agent) => roles[agent.id] ? [{ ...agent, incarnation: "process-a", paneId: `pane-${agent.id}`, tab: roles[agent.id], placement: "Substrate", onProject: true }] : []) };
+    const runAction = vi.fn<DeckRuntimeState["runAction"]>(async (action) => {
+      if ((action.type === "stop_agent" || action.type === "stop_orchestration") && action.work === "save") throw new UnsavedWorkError([LOST], ["planner"]);
+      return { ok: true };
+    });
+    const rt = { ...initial, snapshot, fleet: [snapshot], runAction };
+    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-a", from: "overview" as const };
+    const { rerender } = render(<DeckShell runtime={rt} initialView={view} />);
+    fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
+    await act(async () => { fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: button })); });
+    expect(runAction).toHaveBeenCalledOnce();
+    const asked = screen.getByRole("alertdialog");
+    expect(asked).toHaveTextContent(LOST);
+    expect(screen.getByTestId("agent-pane-overlay")).toBeVisible();
+    await act(async () => { fireEvent.click(within(asked).getByRole("button", { name: STOP_ANYWAY })); });
+    const discarding = button === "Close agent"
+      ? { type: "stop_agent", deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-a", work: "discard", discard: ["planner"] }
+      : { type: "stop_orchestration", deckId: FIXTURE_DAEMON_ID, roles: [{ agentId: "planner", name: "planner", incarnation: "process-a" }, { agentId: "builder", name: "builder", incarnation: "process-a" }], work: "discard", discard: ["planner"] };
+    expect(runAction).toHaveBeenLastCalledWith(discarding);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    const ended = { ...snapshot, agents: button === "Close agent" ? snapshot.agents.filter((agent) => agent.id !== "planner") : [] };
+    rerender(<DeckShell runtime={{ ...rt, snapshot: ended, fleet: [ended] }} initialView={view} />);
+    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Agent dashboard" })).toBeVisible();
+  });
+
   /** Scenario: an agent disappears while its close confirmation is awaiting a click. The pane and its confirmation close together, without sending the captured stop request. */
   it("dismisses an unconfirmed close when its agent retires", () => {
     const rt = runtime();

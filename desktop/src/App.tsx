@@ -1187,10 +1187,16 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     const overviewAgent = toOverviewAgent(paneAgent);
     // Issue #2436: a role of an orchestration is also offered closing the whole orchestration.
     const question = stopAgentConfirmation(overviewAgent, paneDeck.connection, runtime.runAction, stopped, runtime.previewWorktreeClose, orchestrationOf(overviewAgent, paneDeck.agents.map(toOverviewAgent)));
-    const tracked = (stop: ConfirmAction) => async (choice: ConfirmChoice) => {
+    // PRD #2662 M5b (review RQ2-1): the dialog reads the action's outcome, so
+    // a close refused for work it would lose asks Stop anyway here as on the
+    // dashboard; that next close is tracked the same way.
+    const tracked = (stop: ConfirmAction): ConfirmAction => async (choice: ConfirmChoice) => {
       const attempt = { view: agentView };
       stoppingAttempt.current = attempt;
-      try { await stop(choice); } finally { if (stoppingAttempt.current === attempt) stoppingAttempt.current = undefined; }
+      try {
+        const outcome = await stop(choice);
+        return outcome && "again" in outcome ? { again: { ...outcome.again, action: tracked(outcome.again.action) } } : outcome;
+      } finally { if (stoppingAttempt.current === attempt) stoppingAttempt.current = undefined; }
     };
     // Issue #2436: closing the whole orchestration is a stop of this agent too, tracked the same way.
     setAgentStopConfirm({ ...question, ownerView: agentView, action: tracked(question.action), ...(question.alternative ? { alternative: { ...question.alternative, action: tracked(question.alternative.action) } } : {}) });

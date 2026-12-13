@@ -845,6 +845,7 @@ pub trait PaneController: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     // M2.11 fixup 6 — pin the typed `RenameOutcome::applied` constructor
     // semantics. These tests are what makes the constructor a meaningful
@@ -852,6 +853,36 @@ mod tests {
     // route raw user input through one function and trust the three
     // documented outcomes, instead of repeating the trim + validation
     // dance and risking divergence (PRD #76 M2.11 fixup-5 auditor LOW).
+
+    /// Scenario: Stop anyway's consent names agent `a` on daemon process `proc-1`. It covers `a` on `proc-1` only: not `a` on another process (a restarted daemon reusing the id), not another agent on `proc-1`, and not `a` on an attachment that names no process; a consent learned where no process was named covers `a` only where none is named either (PRD #2662 M5b, review RQ2-3).
+    #[spec("substrate/work/003")]
+    #[test]
+    fn work_003_a_discard_consent_covers_its_agent_on_its_process_only() {
+        use crate::daemon_client::Incarnation;
+        let process = |id: &str| Incarnation::from(Some(id.to_string()));
+        let consent = DiscardConsent::new("a", Some(&process("proc-1")));
+        assert!(consent.is("a", Some(&process("proc-1"))));
+        assert!(
+            !consent.is("a", Some(&process("proc-2"))),
+            "another process"
+        );
+        assert!(!consent.is("b", Some(&process("proc-1"))), "another agent");
+        assert!(
+            !consent.is("a", None),
+            "an attachment that names no process"
+        );
+        assert!(
+            !consent.is("a", Some(&Incarnation::UNNAMED)),
+            "an unnamed attachment"
+        );
+        let unnamed = DiscardConsent::new("a", None);
+        assert!(unnamed.is("a", None));
+        assert!(unnamed.is("a", Some(&Incarnation::UNNAMED)));
+        assert!(
+            !unnamed.is("a", Some(&process("proc-1"))),
+            "a named attachment"
+        );
+    }
 
     #[test]
     fn rename_outcome_applied_returns_applied_for_valid_input() {

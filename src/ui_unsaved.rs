@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::agent_pty::LinkView;
-use crate::daemon_client::{ClientError, GatedQuery};
+use crate::daemon_client::{ClientError, GatedQuery, Incarnation};
 use crate::pane::DiscardConsent;
 
 /// Longer than the deck's own wait for the work, so its answer arrives.
@@ -71,6 +71,34 @@ pub(super) struct SavingClose {
     rx: mpsc::Receiver<Vec<Loss>>,
 }
 
+/// The agent `agent` in `pane` as a Stop anyway names it: with the daemon
+/// process it was learned from, which that stop is bound to (audit AQ-1). That
+/// is the process of its own card in `pane`, else of another card there that
+/// names one, else the stream's now, the one a card learned now would get
+/// (review RQ2-2): a card not seen yet, or one that names no process, would
+/// otherwise name none, which the pane's attachment, bound to its process,
+/// does not match, and Stop anyway would ask about the same agent twice.
+pub(super) fn consent_for(snapshot: &AppState, pane: &str, agent: &str) -> DiscardConsent {
+    let named = |incarnation: &Incarnation| !incarnation.is_unnamed();
+    let in_pane = || {
+        snapshot
+            .sessions
+            .values()
+            .filter(|card| card.pane_id.as_deref() == Some(pane))
+    };
+    let incarnation = in_pane()
+        .filter(|card| card.agent_id.as_deref() == Some(agent))
+        .map(|card| &card.incarnation)
+        .find(|incarnation| named(incarnation))
+        .or_else(|| {
+            in_pane()
+                .map(|card| &card.incarnation)
+                .find(|incarnation| named(incarnation))
+        })
+        .or_else(|| Some(&snapshot.stream_incarnation).filter(|i| named(i)));
+    DiscardConsent::new(agent, incarnation)
+}
+
 /// Ask for the work of every agent in Substrate among `panes` before
 /// `target` closes; `false` when there is none, so the close goes ahead now.
 pub(super) fn save_first(
@@ -80,15 +108,6 @@ pub(super) fn save_first(
     target: &CloseTarget,
     keep_worktree: bool,
 ) -> bool {
-    // The agent asked about, with the daemon process its card was learned
-    // from, which a Stop anyway is bound to (audit AQ-1).
-    let incarnation = |pane: &str| {
-        snapshot
-            .sessions
-            .values()
-            .find(|card| card.pane_id.as_deref() == Some(pane))
-            .map(|card| card.incarnation.clone())
-    };
     let agents: Vec<(String, String, DiscardConsent)> = panes
         .iter()
         .filter_map(|pane| Some((pane, snapshot.pane_placements.get(pane)?)))
@@ -96,7 +115,7 @@ pub(super) fn save_first(
             !placement.runs_in.is_local() && placement.link != LinkView::Failed
         })
         .map(|(pane, (agent, _))| {
-            let consent = DiscardConsent::new(agent.clone(), incarnation(pane).as_ref());
+            let consent = consent_for(snapshot, pane, agent);
             (pane.clone(), agent.clone(), consent)
         })
         .collect();
