@@ -38,7 +38,7 @@ By default, the deck stops the git processes that read a save back into your rep
 dot-agent-deck substrate set checkout.import_memory 4Gi
 ```
 
-The setting is a stop threshold, not a ceiling: the deck checks git's memory while git runs and stops it once it sees it past the setting, so git can use more before that, more so on a busy machine. On Linux, each git process also cannot allocate more than the setting. If the deck cannot read how much memory git is using, it stops git too, and the card says so instead of naming the setting. If the daemon was started with a lower memory limit of its own, git keeps that lower limit, and a save it stops shows git's own words instead of the setting's name.
+The setting is a stop threshold, not a ceiling: the deck checks git's memory while git runs and stops it once it sees it past the setting, so git can use more before that, more so on a busy machine. A save git was stopped for says why on the card.
 
 ## Where the agent's work goes
 
