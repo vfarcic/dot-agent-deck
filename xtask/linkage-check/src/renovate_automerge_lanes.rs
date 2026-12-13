@@ -273,7 +273,7 @@ fn cases() -> Vec<(&'static str, Update, Outcome)> {
         ("the Rust toolchain in the workflows", update("custom.regex", "rustc", None, WORKFLOW, "patch", "1.99.1"), Held),
         ("the Rust toolchain's rust-version", update("custom.regex", "rustc", None, "Cargo.toml", "minor", "1.99.1"), Held),
         ("the Rust toolchain in devbox", update("devbox", "rustc", None, "devbox.json", "minor", "1.99.1"), Held),
-        ("tauri-driver's minor", update("custom.regex", "tauri-driver", None, WORKFLOW, "minor", "2.2.0"), Held),
+        ("tauri-driver's minor", update("custom.regex", "tauri-driver", None, WORKFLOW, "minor", "2.2.0"), MergedOnEveryCheck),
         ("pnpm in the workflows", update("custom.regex", "pnpm", None, WORKFLOW, "patch", "12.9.0"), Held),
         ("pnpm in devbox", update("devbox", "pnpm", None, "devbox.json", "minor", "12.9.0"), Held),
         ("OpenCode 2.x minor, npm half", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "minor", "2.4.5"), Held),
@@ -348,8 +348,6 @@ fn each_unsafe_arrangement_is_caught() {
             && r["matchPackageNames"] == serde_json::json!(["/^@tauri-apps\\//"])
     };
 
-    let tauri_driver_hold = |r: &Value| r["matchDepNames"] == serde_json::json!(["tauri-driver"]);
-
     let moved = |pred: &dyn Fn(&Value) -> bool, to_end: bool| -> Value {
         let mut config = real_config();
         let at = position(&config, pred);
@@ -392,7 +390,6 @@ fn each_unsafe_arrangement_is_caught() {
             moved(&opencode_patch, false),
         ),
         ("no Tauri npm hold", without(&tauri_npm_hold)),
-        ("no tauri-driver hold", without(&tauri_driver_hold)),
         (
             "the npm lane on GitHub's auto-merge",
             platform(&npm_automerge),
