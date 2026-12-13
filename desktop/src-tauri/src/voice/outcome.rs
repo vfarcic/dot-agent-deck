@@ -2215,12 +2215,12 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
         {
             continue;
         }
-        // Issue #2801 (Qodo on PR #2808) — the same grounding for the move
-        // rows, whose daemon is required: one the user did not say, whether
-        // the model supplied it for a bare "move up" or picked another than
-        // the one said, is asked about rather than moved.
+        // Issue #2801 — the move rows' daemon is required, and must be the
+        // one the user named ([`move_names_the_deck`]): one the model supplied
+        // for a bare "move up", or picked other than the one said, is asked
+        // about rather than moved.
         if MOVE_DECK_ROWS.contains(&row.id.as_str())
-            && !deck_said_beyond_the_ask(spoken, transcript.text(), row, decks)
+            && !move_names_the_deck(spoken, transcript.text(), row, decks)
         {
             return VoiceOutcome::ParamMissing {
                 sentence: heard(&transcript, missing_phrase_for(spec.kind, row)),
@@ -3035,36 +3035,52 @@ fn said_beyond_the_ask(
         || (decks.iter().any(|deck| deck.label == spoken) && mentioned(spoken, &rest, decks))
 }
 
-/// Issue #2801 (Qodo on PR #2808) — [`said_beyond_the_ask`], or the daemon
-/// `spoken` resolves to was named by ANOTHER name it answers to
-/// ([`deck_spoken_names`]: its host, its host's first label, its address,
-/// "local"). A daemon shown as "CI Runner" on host `build-box` is named by
-/// "move build box up" although the model returns "CI Runner", whose words
-/// the user never said; a daemon other than the one said still is not.
-fn deck_said_beyond_the_ask(
+/// Issue #2801 — whether the daemon the model picked for a move row (`spoken`)
+/// is the one the user named. One of the row's own words
+/// ([`CommandRow::action_words`]: `move`, `up`, `higher`…) is trimmed off each
+/// END of what was said, after a "please" at either end, so "move the build
+/// box up" leaves "the build box" and "move Higher up" still leaves "Higher".
+/// What is left
+/// is resolved like any spoken daemon ([`resolve_deck_ref`]: a whole longer
+/// name before a shorter one inside it, a name two daemons share ambiguous),
+/// and the move goes ahead only when that names exactly the daemon the model
+/// picked. Anything else — nothing left ("move up"), a name nobody answers
+/// to, an ambiguous one, a different daemon — asks which (Qodo on PR #2808,
+/// whose review found each looser grounding moving a daemon nobody named).
+fn move_names_the_deck(
     spoken: &str,
     transcript: &str,
     row: &CommandRow,
     decks: &[VoiceDeck],
 ) -> bool {
-    if said_beyond_the_ask(spoken, transcript, row, decks) {
-        return true;
-    }
-    let DeckRefMatch::One { id, .. } = resolve_deck_ref(spoken, decks) else {
+    let DeckRefMatch::One { id: picked, .. } = resolve_deck_ref(spoken, decks) else {
         return false;
     };
-    let rest = beyond_the_ask(transcript, row).join(" ");
-    // A name heard counts only when it names this daemon and no other: two
-    // hosts that both answer to "build" leave "move build up" a question,
-    // whichever of them the model picked (Qodo on PR #2808).
-    decks
-        .iter()
-        .filter(|deck| deck.id == id)
-        .flat_map(deck_spoken_names)
-        .any(|name| {
-            said(&name, &rest)
-                && matches!(resolve_deck_ref(&name, decks), DeckRefMatch::One { id: named, .. } if named == id)
-        })
+    let mut words = spoken_words(transcript);
+    let action = |word: &String| row.action_words.iter().any(|entry| same_word(word, entry));
+    // The command's frame is one word at each end, the verb before the
+    // daemon and the direction after it, so at most one is trimmed from each:
+    // trimming every action word would take the name "Higher" out of "move
+    // Higher up".
+    for _ in 0..2 {
+        if words.first().is_some_and(|word| word == "please") {
+            words.remove(0);
+        }
+        if words.last().is_some_and(|word| word == "please") {
+            words.pop();
+        }
+    }
+    if words.first().is_some_and(action) {
+        words.remove(0);
+    }
+    if words.last().is_some_and(action) {
+        words.pop();
+    }
+    !words.is_empty()
+        && matches!(
+            resolve_deck_ref(&words.join(" "), decks),
+            DeckRefMatch::One { id, .. } if id == picked
+        )
 }
 
 /// Whether a model's agent value for `row` holds a word that could name an
@@ -11362,8 +11378,10 @@ mod tests {
     }
 
     /// Scenario (issue #2801): a name the user said that two daemons answer
-    /// to asks which, whichever the model picked; and a bare "move up" names
-    /// no daemon whose host is "move", while "move the move daemon up" does.
+    /// to asks which, whichever the model picked; a bare "move up" names no
+    /// daemon whose host is "move", while "move the move daemon up" does; "build
+    /// box" names the build-box host, not the build one inside it; and daemons
+    /// called Higher and Lower are moved when named.
     #[tokio::test]
     async fn voice_outcome_move_deck_by_a_shared_or_command_word_name() {
         let shared = vec![
@@ -11380,6 +11398,16 @@ mod tests {
                 address: Some("ci@move".to_string()),
                 ..deck("deck-move", "CI Runner", false)
             },
+            VoiceDeck {
+                address: Some("ops@build".to_string()),
+                ..deck("deck-bare-build", "Nightly", false)
+            },
+            VoiceDeck {
+                address: Some("ops@build-box".to_string()),
+                ..deck("deck-build-box", "Release", false)
+            },
+            deck("deck-higher", "Higher", false),
+            deck("deck-lower", "Lower", false),
         ];
         for (said, row, model, dispatches) in [
             ("move build up", "move_deck_up", "East builder", None),
@@ -11390,6 +11418,27 @@ mod tests {
                 "move_deck_up",
                 "CI Runner",
                 Some("deck-move"),
+            ),
+            // A whole longer name wins over a shorter one inside it.
+            ("move build box up", "move_deck_up", "Nightly", None),
+            (
+                "move build box up",
+                "move_deck_up",
+                "Release",
+                Some("deck-build-box"),
+            ),
+            // A daemon called by one of the row's own words is still named.
+            (
+                "move Higher up",
+                "move_deck_up",
+                "Higher",
+                Some("deck-higher"),
+            ),
+            (
+                "move Lower down",
+                "move_deck_down",
+                "Lower",
+                Some("deck-lower"),
             ),
         ] {
             let resolver = StubResolver::new()
