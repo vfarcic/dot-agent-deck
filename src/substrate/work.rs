@@ -585,8 +585,9 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// What the deck's memory limit did to a git command (audit A26-2, A26-4).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What the deck's memory limit did to a git command (audit A26-2, A26-4,
+/// A27-2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Memory {
     /// Each of its git processes could allocate no more than the setting
     /// (Linux's data limit), so an allocation that failed can be the
@@ -595,6 +596,43 @@ pub(crate) struct Memory {
     /// The deck's watch stopped it: its processes together held this many
     /// bytes, past the setting.
     pub stopped_at: Option<u64>,
+    /// The deck's watch stopped it because it could not read how much
+    /// memory its processes held, and why.
+    pub unmeasured: Option<String>,
+}
+
+/// One look at the memory of a git command's process group: each process
+/// counted and the bytes it holds, or why that memory could not be read.
+pub(crate) type Look = Result<Vec<(u32, u64)>, String>;
+
+/// How the watch looks at the group a leader leads ([`group_memory`], or a
+/// test's own).
+pub(crate) type Sampler = std::sync::Arc<dyn Fn(u32) -> Look + Send + Sync>;
+
+#[cfg(test)]
+thread_local! {
+    /// The sampler the watches of this thread's git commands use, in place
+    /// of [`group_memory`].
+    static SAMPLER: std::cell::RefCell<Option<Sampler>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `work` with `sampler` as the watch's look at its git commands'
+/// memory.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn looking_with<T>(sampler: Sampler, work: impl FnOnce() -> T) -> T {
+    SAMPLER.with(|s| *s.borrow_mut() = Some(sampler));
+    let done = work();
+    SAMPLER.with(|s| *s.borrow_mut() = None);
+    done
+}
+
+/// The sampler for this thread's git commands.
+fn sampler() -> Sampler {
+    #[cfg(test)]
+    if let Some(sampler) = SAMPLER.with(|s| s.borrow().clone()) {
+        return sampler;
+    }
+    std::sync::Arc::new(group_memory)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -611,6 +649,13 @@ pub(crate) fn without_data_limit<T>(work: impl FnOnce() -> T) -> T {
     let done = work();
     NO_DATA_LIMIT.with(|off| off.set(false));
     done
+}
+
+/// Run `work`: macOS has no data limit, so the deck's watch alone holds its
+/// git commands' memory already.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn without_data_limit<T>(work: impl FnOnce() -> T) -> T {
+    work()
 }
 
 /// Whether Linux's data limit is set for this thread's git commands.
@@ -656,10 +701,12 @@ pub(super) fn run_git(
     run_git_in_memory(dir, args, stdin, out, max, limit, None)
 }
 
-/// How often the deck looks at how much memory a git command run under a
-/// limit holds ([`run_git_in_memory`]). Memory that git takes between two
-/// looks is not seen until the second: the watch can let git go past its
-/// limit by as much as git takes in this time.
+/// How often the deck asks to look at how much memory a git command run
+/// under a limit holds ([`run_git_in_memory`]). It is a requested pace, not
+/// a bound on how late a look comes: memory git takes before a look, and
+/// while the watch's thread waits to run, is not seen until that look, so
+/// git can go past the limit before it is stopped, further on a loaded
+/// machine, and a peak between two looks can go unseen.
 const MEMORY_TICK: Duration = Duration::from_millis(20);
 
 /// [`run_git`], with git and the processes it starts held to `memory`
@@ -675,7 +722,9 @@ const MEMORY_TICK: Duration = Duration::from_millis(20);
 /// - **Linux and macOS:** a watch ([`MEMORY_TICK`]) adds up the memory the
 ///   command's process group holds (Linux's `RssAnon`, which leaves out
 ///   file-backed pages, and macOS's physical footprint) and stops the group
-///   once it is past `memory`.
+///   once it sees it past `memory`: a stop threshold, which git can go past
+///   before the watch sees it. A look that cannot read that memory stops
+///   the group too (audit A27-2).
 ///
 /// Other systems hold nothing. [`Ran::Done`]'s `memory` says which hold was
 /// in force and whether the watch stopped git.
@@ -741,17 +790,16 @@ pub(super) fn run_git_in_memory(
         .map_err(|e| format!("cannot run git on the deck's machine: {e}"))?;
     let leader = child.id();
     let watched = memory.filter(|_| WATCHES_MEMORY);
-    let over = std::sync::atomic::AtomicU64::new(0);
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
     let too_large = AtomicBool::new(false);
     let (ended, wait) = std::sync::mpsc::channel::<()>();
     let (watching, unwatch) = std::sync::mpsc::channel::<()>();
-    let (copied, errors, late) = std::thread::scope(|scope| {
-        if let Some(most) = watched {
-            let over = &over;
-            scope.spawn(move || watch_memory(leader, most, &unwatch, over));
-        }
+    let (copied, errors, late, watch) = std::thread::scope(|scope| {
+        let watch = watched.map(|most| {
+            let look = sampler();
+            scope.spawn(move || watch_memory(leader, most, &unwatch, &*look))
+        });
         let reader = scope.spawn({
             let ended = ended.clone();
             let too_large = &too_large;
@@ -818,7 +866,8 @@ pub(super) fn run_git_in_memory(
         }
         // The watch ends with the command.
         drop(watching);
-        (reader.join(), errors.join(), (late, halted))
+        let watch = watch.map(|watch| watch.join().unwrap_or(Watched::Held));
+        (reader.join(), errors.join(), (late, halted), watch)
     });
     let (late, halted) = late;
     let status = child.wait().map_err(|e| format!("git {shown}: {e}"))?;
@@ -843,10 +892,13 @@ pub(super) fn run_git_in_memory(
     let bytes = copied
         .map_err(|_| format!("git {shown}: its output could not be read"))?
         .map_err(|e| format!("git {shown}: its output could not be kept: {e}"))?;
-    let used = over.load(Ordering::SeqCst);
-    held.stopped_at = (used > 0).then_some(used);
+    match watch {
+        Some(Watched::Over(used)) => held.stopped_at = Some(used),
+        Some(Watched::Unmeasured(why)) => held.unmeasured = Some(why),
+        Some(Watched::Held) | None => {}
+    }
     Ok(Ran::Done {
-        ok: status.success() && held.stopped_at.is_none(),
+        ok: status.success() && held.stopped_at.is_none() && held.unmeasured.is_none(),
         bytes,
         stderr: errors.unwrap_or_default(),
         memory: held,
@@ -870,7 +922,7 @@ fn lower_data_limit(command: &mut std::process::Command, bytes: u64) -> bool {
     if unsafe { libc::getrlimit(libc::RLIMIT_DATA, &mut now) } != 0 {
         tracing::warn!(
             error = %std::io::Error::last_os_error(),
-            "substrate: the deck's own memory limit could not be read, so git reads work back without one"
+            "substrate: the deck's own memory limit could not be read, so git reads work back without a per-process data limit"
         );
         return false;
     }
@@ -899,76 +951,145 @@ fn lower_data_limit(command: &mut std::process::Command, bytes: u64) -> bool {
 /// ([`watch_memory`]).
 const WATCHES_MEMORY: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
-/// Look at the memory the process group `leader` leads holds every
-/// [`MEMORY_TICK`] until `unwatch` ends, and stop the group once it is past
-/// `most`, keeping what it held in `over`. The leader is not reaped while
-/// this runs, so its id still names the group.
+/// How a watch on a git command's memory ended.
+enum Watched {
+    /// The command ended within the limit.
+    Held,
+    /// Its processes together held this many bytes, past the limit, and the
+    /// group was stopped.
+    Over(u64),
+    /// Their memory could not be read, for this reason, and the group was
+    /// stopped.
+    Unmeasured(String),
+}
+
+/// Look at the memory the process group `leader` leads holds, with `look`,
+/// every [`MEMORY_TICK`] until `unwatch` ends, and stop the group once it is
+/// past `most`. The leader is not reaped while this runs, so its id still
+/// names the group.
 fn watch_memory(
     leader: u32,
     most: u64,
     unwatch: &std::sync::mpsc::Receiver<()>,
-    over: &std::sync::atomic::AtomicU64,
-) {
+    look: &(dyn Fn(u32) -> Look + Send + Sync),
+) -> Watched {
     while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = unwatch.recv_timeout(MEMORY_TICK) {
-        let used = group_memory(leader);
-        if used > most {
-            over.store(used, std::sync::atomic::Ordering::SeqCst);
+        // A look that fails ends the hold, so it stops git: it is not
+        // counted as no memory (audit A27-2).
+        let ended = match look(leader) {
+            Ok(seen) => {
+                let used = seen.iter().map(|(_, bytes)| bytes).sum::<u64>();
+                (used > most).then_some(Watched::Over(used))
+            }
+            Err(why) => Some(Watched::Unmeasured(why)),
+        };
+        if let Some(ended) = ended {
             #[cfg(unix)]
             // SAFETY: kill(2) on the group the unreaped `leader` leads.
             unsafe {
                 libc::kill(-(leader as libc::pid_t), libc::SIGKILL);
             }
-            return;
+            return ended;
         }
     }
+    Watched::Held
 }
 
-/// The memory the processes of the group `leader` leads hold, in bytes: on
-/// Linux, the anonymous memory resident of the leader and every process it
-/// started (`RssAnon`).
+/// The processes `listed` and `leader`, each once, with what `read` says
+/// each holds. A process that is gone (`Ok(None)`) is left out; a listing
+/// that failed, or a process whose memory could not be read, fails the look
+/// (audit A27-2).
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn look_at(
+    listed: Result<Vec<u32>, String>,
+    leader: u32,
+    mut read: impl FnMut(u32) -> Result<Option<u64>, String>,
+) -> Look {
+    let mut pids = vec![leader];
+    for pid in listed? {
+        if !pids.contains(&pid) {
+            pids.push(pid);
+        }
+    }
+    let mut seen = Vec::new();
+    for pid in pids {
+        if let Some(bytes) = read(pid)? {
+            seen.push((pid, bytes));
+        }
+    }
+    Ok(seen)
+}
+
+/// Whether reading a process's files failed because the process is gone.
 #[cfg(target_os = "linux")]
-fn group_memory(leader: u32) -> u64 {
-    group_of(leader).into_iter().map(anonymous).sum()
+fn gone(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// The memory the processes of the group `leader` leads hold: on Linux, the
+/// anonymous memory resident of the leader and every process it started
+/// (`RssAnon`).
+#[cfg(target_os = "linux")]
+pub(crate) fn group_memory(leader: u32) -> Look {
+    look_at(group_of(leader), leader, anonymous)
 }
 
 /// `leader` and the processes it started, and theirs: from each thread's
 /// `children`, or, where the kernel has no such file, every process whose
-/// group `leader` leads.
+/// group `leader` leads. A process that is gone is left out; one whose
+/// files cannot be read for another reason makes the listing fail.
 #[cfg(target_os = "linux")]
-fn group_of(leader: u32) -> Vec<u32> {
+fn group_of(leader: u32) -> Result<Vec<u32>, String> {
     let has_children =
         std::path::Path::new(&format!("/proc/{leader}/task/{leader}/children")).exists();
     if !has_children {
         return in_group(leader);
     }
+    let unreadable = |pid: u32, e: std::io::Error| {
+        format!("the processes git process {pid} started could not be listed: {e}")
+    };
     let mut all = vec![leader];
     let mut next = 0;
     // Bounded: git starts a few processes, not hundreds.
     while next < all.len() && all.len() < 256 {
         let pid = all[next];
         next += 1;
-        let Ok(threads) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
-            continue;
+        let threads = match std::fs::read_dir(format!("/proc/{pid}/task")) {
+            Ok(threads) => threads,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(unreadable(pid, e)),
         };
-        for thread in threads.flatten() {
-            let Ok(children) = std::fs::read_to_string(thread.path().join("children")) else {
-                continue;
+        for thread in threads {
+            let thread = match thread {
+                Ok(thread) => thread,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(unreadable(pid, e)),
             };
-            all.extend(
-                children
-                    .split_whitespace()
-                    .filter_map(|c| c.parse::<u32>().ok()),
-            );
+            let children = match std::fs::read_to_string(thread.path().join("children")) {
+                Ok(children) => children,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(unreadable(pid, e)),
+            };
+            for child in children.split_whitespace().filter_map(|c| c.parse().ok()) {
+                if !all.contains(&child) {
+                    all.push(child);
+                }
+            }
         }
     }
-    all
+    Ok(all)
 }
 
-/// Every process whose group `leader` leads, from `/proc/<pid>/stat`.
+/// Every process whose group `leader` leads, from `/proc/<pid>/stat`. A
+/// process whose `stat` this user may not read is not one git started,
+/// which runs as this user, and is passed over.
 #[cfg(target_os = "linux")]
-fn in_group(leader: u32) -> Vec<u32> {
+fn in_group(leader: u32) -> Result<Vec<u32>, String> {
+    let unlisted =
+        |e: std::io::Error| format!("the processes of git's group could not be listed: {e}");
     let mut all = vec![leader];
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir("/proc").map_err(unlisted)? {
+        let entry = entry.map_err(unlisted)?;
         let Some(pid) = entry
             .file_name()
             .to_str()
@@ -976,8 +1097,10 @@ fn in_group(leader: u32) -> Vec<u32> {
         else {
             continue;
         };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-            continue;
+        let stat = match std::fs::read_to_string(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            Err(e) if gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+            Err(e) => return Err(unlisted(e)),
         };
         // After the command's name, which ends with the last `)`: its
         // state, its parent and its group.
@@ -989,30 +1112,43 @@ fn in_group(leader: u32) -> Vec<u32> {
             all.push(pid);
         }
     }
-    all
+    Ok(all)
 }
 
-/// The anonymous memory resident of `pid`, in bytes; 0 once it is gone.
+/// The anonymous memory resident of `pid`, in bytes: `None` once it is
+/// gone, 0 for a process that has none (one that ended and is not reaped).
 #[cfg(target_os = "linux")]
-fn anonymous(pid: u32) -> u64 {
-    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
-        return 0;
+fn anonymous(pid: u32) -> Result<Option<u64>, String> {
+    let status = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+        Ok(status) => status,
+        Err(e) if gone(&e) => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "the memory of git process {pid} could not be read: {e}"
+            ));
+        }
     };
-    status
+    let Some(kb) = status
         .lines()
         .find_map(|line| line.strip_prefix("RssAnon:"))
-        .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
-        .map_or(0, |kb| kb * 1024)
+    else {
+        return Ok(Some(0));
+    };
+    kb.trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse::<u64>()
+        .map(|kb| Some(kb * 1024))
+        .map_err(|_| format!("the memory of git process {pid} could not be read: {kb:?}"))
 }
 
-/// The memory the processes of the group `leader` leads hold, in bytes: on
-/// macOS, the sum of their physical footprints (`ri_phys_footprint`).
+/// The memory the processes of the group `leader` leads hold: on macOS,
+/// their physical footprints (`ri_phys_footprint`).
 #[cfg(target_os = "macos")]
-fn group_memory(leader: u32) -> u64 {
+pub(crate) fn group_memory(leader: u32) -> Look {
     let mut pids = [0 as libc::pid_t; 256];
     // SAFETY: the buffer is valid for its size in bytes, which is passed.
-    // Whether the answer counts processes or bytes, at most the buffer's
-    // length is read, and the entries it did not fill are 0.
+    // libproc answers how many processes it listed, -1 when it failed.
     let listed = unsafe {
         libc::proc_listpgrppids(
             leader as libc::pid_t,
@@ -1020,34 +1156,49 @@ fn group_memory(leader: u32) -> u64 {
             std::mem::size_of_val(&pids) as libc::c_int,
         )
     };
-    let listed = usize::try_from(listed).unwrap_or(0).min(pids.len());
-    let mut group: Vec<libc::pid_t> = pids[..listed].iter().copied().filter(|p| *p > 0).collect();
-    if !group.contains(&(leader as libc::pid_t)) {
-        group.push(leader as libc::pid_t);
-    }
-    group.into_iter().map(footprint).sum()
+    let listed = match usize::try_from(listed) {
+        Ok(listed) => Ok(pids[..listed.min(pids.len())]
+            .iter()
+            .filter_map(|p| u32::try_from(*p).ok().filter(|p| *p > 0))
+            .collect()),
+        Err(_) => Err(format!(
+            "the processes of git's group could not be listed: {}",
+            std::io::Error::last_os_error()
+        )),
+    };
+    look_at(listed, leader, footprint)
 }
 
-/// The physical footprint of `pid`, in bytes; 0 once it is gone.
+/// The physical footprint of `pid`, in bytes; `None` once it is gone.
 #[cfg(target_os = "macos")]
-fn footprint(pid: libc::pid_t) -> u64 {
+fn footprint(pid: u32) -> Result<Option<u64>, String> {
     // SAFETY: rusage_info_v2 is plain integers, for which zero is valid.
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
     // SAFETY: the buffer is a rusage_info_v2, which RUSAGE_INFO_V2 fills.
     let read = unsafe {
         libc::proc_pid_rusage(
-            pid,
+            pid as libc::pid_t,
             libc::RUSAGE_INFO_V2,
             (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>(),
         )
     };
-    if read == 0 { info.ri_phys_footprint } else { 0 }
+    if read == 0 {
+        return Ok(Some(info.ri_phys_footprint));
+    }
+    let e = std::io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::ESRCH) {
+        Ok(None)
+    } else {
+        Err(format!(
+            "the memory of git process {pid} could not be read: {e}"
+        ))
+    }
 }
 
 /// No watch on other systems.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn group_memory(_leader: u32) -> u64 {
-    0
+pub(crate) fn group_memory(_leader: u32) -> Look {
+    Ok(Vec::new())
 }
 
 /// [`run_git`] with nothing on its stdin.
@@ -1683,5 +1834,68 @@ mod tests {
             (setting.to_string(), setting.to_string()),
             "with nothing lower, both are the setting"
         );
+    }
+
+    /// Scenario: Git reads an agent's work back under `checkout.import_memory`, and the deck's watch cannot read how much memory git's processes hold (the listing or a reading fails on a process that is still there). The watch stops git at once rather than counting that as no memory, and the command says why the memory could not be read (audit A27-2).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_watch_that_cannot_read_gits_memory_stops_it() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (dir, _) = repo(&root, "project");
+        let (input, _held) = std::io::pipe().unwrap();
+        let failing: Sampler = std::sync::Arc::new(|leader| {
+            Err(format!(
+                "the memory of git process {leader} could not be read: injected"
+            ))
+        });
+        let began = std::time::Instant::now();
+        let ran = looking_with(failing, || {
+            run_git_in_memory(
+                &dir,
+                &["index-pack", "--stdin"],
+                input.into(),
+                &mut Vec::new(),
+                1 << 20,
+                std::time::Duration::from_secs(10),
+                Some(1 << 30),
+            )
+        });
+        let took = began.elapsed();
+        let Ok(Ran::Done { ok, memory, .. }) = ran else {
+            panic!("git was not stopped by its watch: {:?}", ran.err());
+        };
+        assert!(!ok);
+        let why = memory
+            .unmeasured
+            .expect("the watch says why it stopped git");
+        assert!(why.contains("injected"), "{why}");
+        assert_eq!(memory.stopped_at, None);
+        assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+    }
+
+    /// Scenario: The deck's watch looks at the processes of a git command reading work back. A process that ended between being listed and being read is left out; a process that is still there whose memory cannot be read, or a listing that fails, makes the whole look fail instead of counting as no memory. The leader is counted once, even when it is listed again (audit A27-2, review R27-3).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_look_at_gits_memory_leaves_out_a_process_that_is_gone_and_fails_on_one_it_cannot_read()
+     {
+        let read = |pid: u32| match pid {
+            1 => Ok(Some(10)),
+            2 => Ok(None),
+            3 => Ok(Some(5)),
+            _ => Err(format!(
+                "the memory of git process {pid} could not be read: denied"
+            )),
+        };
+        assert_eq!(
+            look_at(Ok(vec![1, 2, 3, 3]), 1, read),
+            Ok(vec![(1, 10), (3, 5)])
+        );
+        assert_eq!(look_at(Ok(vec![]), 1, read), Ok(vec![(1, 10)]));
+        let denied = look_at(Ok(vec![1, 3, 4]), 1, read).unwrap_err();
+        assert!(denied.contains("process 4"), "{denied}");
+        let unlisted = look_at(Err("no listing".into()), 1, read).unwrap_err();
+        assert!(unlisted.contains("no listing"), "{unlisted}");
     }
 }

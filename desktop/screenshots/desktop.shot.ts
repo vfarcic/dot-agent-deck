@@ -1820,7 +1820,7 @@ desktopScenario("substrate-import-memory", async (page) => {
   await row.scrollIntoViewIfNeeded();
   await expect(row).toContainText("2Gi");
   await panel.getByRole("button", { name: "Edit checkout.import_memory", exact: true }).click();
-  await expect(row.getByTestId("substrate-description")).toContainText("may use together on the deck's machine");
+  await expect(row.getByTestId("substrate-description")).toContainText("counted together on the deck's machine");
   await row.scrollIntoViewIfNeeded();
   await expect(row).toBeInViewport();
 });

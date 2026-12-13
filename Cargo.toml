@@ -261,6 +261,11 @@ ctor = { version = "1.0", default-features = false }
 # `portable_pty::MasterPty`, whose methods return `anyhow::Error`. Already in the
 # lockfile through `portable-pty` itself, so this adds no crate to the build.
 anyhow = "1"
+# PRD #2662 M5b (audit A27-1): `src/substrate/saved_work.rs`'s expanding-pack
+# fixture signs its pack with SHA-1, as git checks, on Linux and macOS alike
+# (no `sha1sum` on macOS). Already in the lockfile, sharing `digest` with
+# `sha2`, so this adds no crate to the build.
+sha1 = { version = "0.11", default-features = false }
 
 # PRD #42 M1: `libc` is Unix-only. Every `libc::` reference lives behind a
 # `#[cfg(unix)]` path (mostly `src/platform/*/unix.rs`), so on Windows the

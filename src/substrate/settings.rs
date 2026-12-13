@@ -133,7 +133,7 @@ pub fn describe(key: &str) -> &'static str {
             "The most an agent's project may add for commits its git remote does not have, when it starts in Substrate and when its work comes back (256Mi, 1Gi). A start past it is refused; push the commits or raise it."
         }
         "checkout.import_memory" => {
-            "The most memory the git processes that read an agent's work back into your repository may use together on the deck's machine (2Gi), or 0 for no limit. A save that needs more is refused, though git can briefly use a little more before the deck stops it."
+            "The memory at which the deck stops the git processes that read an agent's work back into your repository, counted together on the deck's machine (2Gi), or 0 for no limit; the save is then refused. It is a stop threshold, not a ceiling: git can use more before the deck sees it, more so on a busy machine."
         }
         _ => "",
     }

@@ -29,13 +29,13 @@ The commits sent with a start, and the work that comes back in one save, can eac
 dot-agent-deck substrate set checkout.max_bundle 512Mi
 ```
 
-By default, the git processes that read a save back into your repository may use up to 2 GiB of memory together on the deck's machine. A save that needs more is refused, and the card names `checkout.import_memory`. Raise that setting in either client's Substrate settings or with the CLI, or set it to `0` for no limit:
+By default, the deck stops the git processes that read a save back into your repository when they use more than 2 GiB of memory together on the deck's machine. The save is then refused, and the card names `checkout.import_memory`. Raise that setting in either client's Substrate settings or with the CLI, or set it to `0` for no limit:
 
 ```bash
 dot-agent-deck substrate set checkout.import_memory 4Gi
 ```
 
-The deck keeps checking that memory while git runs and stops git once it is past the limit, so git can briefly use a little more than the setting first. On Linux, each git process also cannot allocate more than the setting. If the daemon was started with a lower memory limit of its own, git keeps that lower limit, and a save it stops shows git's own words instead of the setting's name.
+The setting is a stop threshold, not a ceiling: the deck checks git's memory while git runs and stops it once it sees it past the setting, so git can use more before that, more so on a busy machine. On Linux, each git process also cannot allocate more than the setting. If the deck cannot read how much memory git is using, it stops git too, and the card says so instead of naming the setting. If the daemon was started with a lower memory limit of its own, git keeps that lower limit, and a save it stops shows git's own words instead of the setting's name.
 
 ## Where the agent's work goes
 

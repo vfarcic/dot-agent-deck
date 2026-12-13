@@ -430,9 +430,22 @@ fn take(
         held.insert(name.to_string());
     }
     check_objects(repo, bundle, limits)?;
-    // Reads nothing new from the bundle: it answers whether all its commits
-    // build on is here. Hooks are off, as in every git command of the deck's
-    // (`crate::git_env`), and each name is one `keep` checked.
+    fetch(repo, &path, &held, limits.memory)?;
+    Ok(held)
+}
+
+/// Fetch `names` from the bundle at `path` into `repo`, under `memory`. It
+/// reads nothing new from a bundle [`check_objects`] read in: it answers
+/// whether all its commits build on is here. Git runs `index-pack` for it,
+/// a process of its own (audit A27-1). Hooks are off, as in every git
+/// command of the deck's (`crate::git_env`), and each name is one `keep`
+/// checked.
+fn fetch(
+    repo: &Path,
+    path: &str,
+    names: &HashSet<String>,
+    memory: Option<u64>,
+) -> Result<(), String> {
     let mut args = IMPORT_MEMORY.to_vec();
     args.extend([
         "-c",
@@ -448,11 +461,10 @@ fn take(
         "--no-write-fetch-head",
         "--no-recurse-submodules",
         "--no-auto-maintenance",
-        &path,
+        path,
     ]);
-    args.extend(held.iter().map(String::as_str));
-    import(repo, &args, std::process::Stdio::null(), limits.memory)?;
-    Ok(held)
+    args.extend(names.iter().map(String::as_str));
+    import(repo, &args, std::process::Stdio::null(), memory)
 }
 
 /// Add the objects of `bundle` to the repository, each one checked by git; one
@@ -643,8 +655,17 @@ fn import(
 /// A26-4, review R26-1): the deck's watch stopped git past it, or git ran
 /// out of memory while the setting was the limit on each of its processes.
 /// An allocation that failed under no limit of the deck's, or under a lower
-/// one the daemon was started with, is git's own words.
+/// one the daemon was started with, is git's own words. A watch that
+/// stopped git because it could not read git's memory says so, without the
+/// setting (audit A27-2).
 fn import_failed(stderr: &str, held: super::work::Memory, memory: Option<u64>) -> String {
+    // Raising the setting does not help here (audit A27-2).
+    if let Some(why) = held.unmeasured {
+        return format!(
+            "the deck could not read how much memory git was using to read the agent's work \
+             back, so it stopped git and the work is not saved: {why}"
+        );
+    }
     let raise = "raise checkout.import_memory, or set it to 0 for no limit";
     match (memory, held.stopped_at) {
         (Some(most), Some(used)) => format!(
@@ -1031,7 +1052,7 @@ mod tests {
     }
 
     /// `data` as a zlib stream of stored blocks, which git inflates.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn zlib_stored(data: &[u8]) -> Vec<u8> {
         let mut out = vec![0x78, 0x01];
         let blocks: Vec<&[u8]> = data.chunks(0xffff).collect();
@@ -1052,7 +1073,7 @@ mod tests {
     }
 
     /// A pack object's header: its `kind` and `size`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn object_header(kind: u8, mut size: usize) -> Vec<u8> {
         let mut out = Vec::new();
         let mut byte = (kind << 4) | (size & 0x0f) as u8;
@@ -1066,7 +1087,7 @@ mod tests {
         out
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn varint(mut n: usize) -> Vec<u8> {
         let mut out = Vec::new();
         loop {
@@ -1084,7 +1105,7 @@ mod tests {
     /// of a few KiB that copies it again and again into a blob of `result`
     /// bytes: what git builds whole in memory to read it back. Where it is,
     /// and the blob's id, which its one ref names.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn expanding_bundle(dir: &Path, base: usize, result: usize) -> (std::path::PathBuf, String) {
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
         let base: Vec<u8> = std::iter::repeat_with(|| {
@@ -1127,15 +1148,9 @@ mod tests {
         pack.extend(object_header(6, delta.len()));
         pack.extend(offset);
         pack.extend(zlib_stored(&delta));
-        let unsigned = dir.join("pack");
-        std::fs::write(&unsigned, &pack).unwrap();
-        let sum = std::process::Command::new("sha1sum")
-            .arg(&unsigned)
-            .output()
-            .unwrap();
-        let sum = String::from_utf8(sum.stdout).unwrap();
-        let sum = &sum[..40];
-        pack.extend((0..20).map(|i| u8::from_str_radix(&sum[2 * i..2 * i + 2], 16).unwrap()));
+        // A pack ends with the SHA-1 of what is before it.
+        let sum = <sha1::Sha1 as sha1::Digest>::digest(&pack);
+        pack.extend_from_slice(&sum);
         let mut bundle = format!(
             "# v2 git bundle\n{id} {}main\n\n",
             crate::agent_link::frame::BUNDLE_BRANCHES
@@ -1190,51 +1205,144 @@ mod tests {
         assert_eq!(refs.len(), 1);
     }
 
-    /// Scenario: An agent's work comes back as a small bundle with one delta that expands far past the memory the deck lets git use to read work back (`checkout.import_memory`), with only the deck's watch on git's memory, as on macOS: Linux's per-process limit is off. The watch stops git, the save is refused naming the setting, and no ref of the agent's moves; an ordinary bundle under the same limit is kept (audit A26-2).
-    #[cfg(target_os = "linux")]
+    /// What each look of the deck's watch found, with the leader it looked
+    /// for.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    type Looks = std::sync::Arc<std::sync::Mutex<Vec<(u32, Vec<(u32, u64)>)>>>;
+
+    /// A sampler that looks as the deck does ([`super::super::work::group_memory`])
+    /// and keeps what each look found.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn recording() -> (super::super::work::Sampler, Looks) {
+        let looks = Looks::default();
+        let kept = std::sync::Arc::clone(&looks);
+        let sampler = std::sync::Arc::new(move |leader| {
+            let look = super::super::work::group_memory(leader);
+            if let Ok(seen) = &look {
+                kept.lock().unwrap().push((leader, seen.clone()));
+            }
+            look
+        });
+        (sampler, looks)
+    }
+
+    /// That nothing looks at git's memory once the command returned: the
+    /// looks `looks` holds stay as they are for ten of the watch's ticks.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn watch_ended(looks: &Looks) {
+        let then = looks.lock().unwrap().len();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(
+            looks.lock().unwrap().len(),
+            then,
+            "the watch looked at git after its command ended"
+        );
+    }
+
+    /// Scenario: An agent's work comes back as a small bundle with one delta that expands far past the memory the deck lets git use to read work back (`checkout.import_memory`), with only the deck's watch on git's memory: as on macOS, and on Linux with its per-process limit off. An ordinary bundle is kept under that limit first; then the expanding one is stopped by the watch, the save is refused naming the setting, and the agent's saved refs stay as they were. The watch looks no more once each command has ended (audit A26-2, A27-1).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[spec("substrate/work/002")]
     #[test]
     fn work_002_a_return_that_grows_past_the_memory_the_deck_allows_is_stopped_by_its_watch() {
+        use crate::substrate::work::{looking_with, without_data_limit};
         let scratch = crate::test_temp::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let (repo, commit) = project(&root);
         let prefix = format!("{ROOT}pane/");
+        let most = 48u64 << 20;
         let limits = Limits {
-            memory: Some(48 << 20),
+            memory: Some(most),
             ..LIMITS
         };
+        let (sampler, looks) = recording();
+        let keep = |returned: &Returned, file: &Path| {
+            without_data_limit(|| {
+                looking_with(sampler.clone(), || {
+                    keep_within(&repo, &prefix, returned, Some(file), &[], limits)
+                })
+            })
+        };
+
+        let (file, bytes) = main_bundle(&repo, &root);
+        let kept = keep(&returned(&commit, Some(bytes)), &file)
+            .expect("an ordinary bundle is kept under the limit");
+        assert_eq!(kept.len(), 1);
+        watch_ended(&looks);
+
         let (file, blob) = expanding_bundle(&root, 64 << 10, 512 << 20);
         let bytes = std::fs::metadata(&file).unwrap().len();
-        let why = crate::substrate::work::without_data_limit(|| {
-            keep_within(
-                &repo,
-                &prefix,
-                &returned(&blob, Some(bytes)),
-                Some(&file),
-                &[],
-                limits,
-            )
-        })
-        .unwrap_err();
+        let why = keep(&returned(&blob, Some(bytes)), &file).unwrap_err();
         assert!(
             why.contains("memory") && why.contains("checkout.import_memory"),
             "{why}"
         );
-        assert!(list(&repo, &prefix).unwrap().is_empty());
+        assert!(why.contains("git was stopped"), "not the watch: {why}");
+        assert_eq!(list(&repo, &prefix).unwrap(), kept, "a saved ref moved");
+        let looked = looks.lock().unwrap().clone();
+        let (_, last) = looked.last().expect("the watch looked at git");
+        assert!(last.iter().map(|(_, b)| b).sum::<u64>() > most, "{last:?}");
+        watch_ended(&looks);
+    }
 
-        let (file, bytes) = main_bundle(&repo, &root);
-        let refs = crate::substrate::work::without_data_limit(|| {
-            keep_within(
-                &repo,
-                &prefix,
-                &returned(&commit, Some(bytes)),
-                Some(&file),
-                &[],
-                limits,
-            )
+    /// Scenario: An expanding bundle is fetched with only the deck's watch on git's memory, as the second half of every save does. `git fetch` hands the pack to an `index-pack` of its own, which builds the large blob; the watch counts that process too, so it stops the fetch, although `git fetch` itself held far less than the setting, and the refusal names `checkout.import_memory` (audit A27-1).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_the_watch_counts_the_git_process_that_reads_the_pack_not_only_the_one_it_started() {
+        use crate::substrate::work::{looking_with, without_data_limit};
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, _) = project(&root);
+        let most = 48u64 << 20;
+        let (file, _) = expanding_bundle(&root, 64 << 10, 512 << 20);
+        let names = HashSet::from([format!("{}main", crate::agent_link::frame::BUNDLE_BRANCHES)]);
+        let (sampler, looks) = recording();
+        let why = without_data_limit(|| {
+            looking_with(sampler, || {
+                fetch(&repo, file.to_str().unwrap(), &names, Some(most))
+            })
         })
-        .expect("an ordinary bundle is kept under the limit");
-        assert_eq!(refs.len(), 1);
+        .unwrap_err();
+        assert!(
+            why.contains("git was stopped") && why.contains("checkout.import_memory"),
+            "{why}"
+        );
+        watch_ended(&looks);
+        let looked = looks.lock().unwrap().clone();
+        let (leader, last) = looked.last().expect("the watch looked at git");
+        let of_leader: u64 = last
+            .iter()
+            .filter(|(p, _)| p == leader)
+            .map(|(_, b)| b)
+            .sum();
+        let of_others: u64 = last
+            .iter()
+            .filter(|(p, _)| p != leader)
+            .map(|(_, b)| b)
+            .sum();
+        assert!(
+            of_leader < most && of_others > most,
+            "git fetch held {of_leader} bytes, the processes it started {of_others}: {last:?}"
+        );
+    }
+
+    /// Scenario: The deck's watch could not read how much memory git held while it read an agent's work back, so it stopped git. The save is refused saying the deck could not measure git's memory, with the reason, and does not tell the user to raise `checkout.import_memory`, which would not help (audit A27-2).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_an_import_the_deck_cannot_measure_is_refused_without_blaming_the_setting() {
+        use crate::substrate::work::Memory;
+        let held = Memory {
+            unmeasured: Some("the memory of git process 42 could not be read: denied".into()),
+            ..Memory::default()
+        };
+        let why = import_failed("", held, Some(2 << 30));
+        assert!(why.contains("could not read how much memory"), "{why}");
+        assert!(
+            why.contains("process 42 could not be read: denied"),
+            "{why}"
+        );
+        assert!(why.contains("not saved"), "{why}");
+        assert!(!why.contains("raise"), "{why}");
     }
 
     /// Scenario: git fails while reading an agent's work back. The deck names `checkout.import_memory` only when that setting could have caused it: git ran out of memory (in any case of the words, zlib's included) while the setting held each git process, or the deck's watch stopped git past it. A git that ran out of memory under no limit of the deck's, or under a lower one the daemon was started with, and an ordinary git failure, are reported with git's own words (audit A26-4, review R26-1).
@@ -1245,13 +1353,13 @@ mod tests {
         let most = Some(2u64 << 30);
         let held = Memory {
             per_process: true,
-            stopped_at: None,
+            ..Memory::default()
         };
         let names = |why: &str| why.contains("checkout.import_memory");
         let malloc = "fatal: Out of memory, malloc failed (tried to allocate 536870913 bytes)";
         let zlib = "error: inflate: out of memory (stream error)\nfatal: pack has bad object";
-        assert!(names(&import_failed(malloc, held, most)), "malloc");
-        assert!(names(&import_failed(zlib, held, most)), "zlib");
+        assert!(names(&import_failed(malloc, held.clone(), most)), "malloc");
+        assert!(names(&import_failed(zlib, held.clone(), most)), "zlib");
         let unheld = import_failed(malloc, Memory::default(), most);
         assert!(!names(&unheld) && unheld.contains(malloc), "{unheld}");
         let off = import_failed(malloc, Memory::default(), None);
@@ -1259,8 +1367,8 @@ mod tests {
         let bad = import_failed("fatal: pack has bad object", held, most);
         assert!(!names(&bad) && bad.contains("pack has bad object"), "{bad}");
         let watched = Memory {
-            per_process: false,
             stopped_at: Some(3 << 30),
+            ..Memory::default()
         };
         let stopped = import_failed("", watched, most);
         assert!(names(&stopped) && stopped.contains("3072 MiB"), "{stopped}");
