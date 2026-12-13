@@ -284,8 +284,9 @@ struct Inner {
     file: Option<RunFile>,
     stopped: bool,
     guarded: Vec<Guarded>,
-    /// Issue #2780: each claimed attempt's folder, canonical, for a reclaim
-    /// that would remove it ([`AutoRestore::still_bringing_back`]).
+    /// Issue #2780: the directories each claimed attempt's folder is reached
+    /// through ([`reached_through`]), for a reclaim that would remove one
+    /// ([`AutoRestore::still_bringing_back`]).
     claimed_folders: Vec<(String, PathBuf)>,
     /// Review R7: the agents this start brought back, by successor agent id,
     /// and what a client's start of the same agent would look like.
@@ -587,14 +588,34 @@ impl AutoRestore {
     }
 }
 
+/// PR #2785 review: the canonical form of `cwd` and of each of its
+/// ancestors, as far as each resolves: every directory reopening `cwd`
+/// passes through, a symlink inside a worktree that leads out of it
+/// included (its parent is inside), so a reclaim of a worktree holding any
+/// of them would leave the agent no way back to its folder. Blocking.
+pub(crate) fn reached_through(cwd: &Path) -> Vec<PathBuf> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for ancestor in cwd.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(canonical) = std::fs::canonicalize(ancestor)
+            && !entries.contains(&canonical)
+        {
+            entries.push(canonical);
+        }
+    }
+    entries
+}
+
 /// Issue #2780: the attempts an automatic restore may still bring back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BringingBack {
     /// Its plan is not known yet: it may bring back any item.
     Unknown,
     /// The attempts its plan claimed that have no outcome yet, and the
-    /// canonical folders of those whose folder it could read; none once it
-    /// settled, held or was switched off.
+    /// canonical directories each of their folders is reached through
+    /// ([`reached_through`]); none once it settled, held or was switched off.
     These {
         attempts: HashSet<String>,
         folders: Vec<PathBuf>,
@@ -614,8 +635,9 @@ impl BringingBack {
     }
 
     /// PR #2785 review: whether the restore may still start an agent in
-    /// `dir` (canonical) or a folder inside it, whichever item that agent is
-    /// of: a reclaim removes the whole directory.
+    /// `dir` (canonical) or a folder inside it, or one reached through a
+    /// directory inside it, whichever item that agent is of: a reclaim
+    /// removes the whole directory.
     pub fn holds_folder(&self, dir: &Path) -> bool {
         match self {
             BringingBack::Unknown => true,
@@ -2081,10 +2103,16 @@ async fn run(
     let mut claimed_folders: Vec<(String, PathBuf)> = Vec::new();
     for agent in items.iter().flat_map(|item| item.agents.iter()) {
         if let Some(target) = agent.guarded().await {
-            if let Some(folder) = &target.canonical {
-                claimed_folders.push((agent.attempt.to_string(), folder.clone()));
-            }
             guarded.push(target);
+        }
+        if let Some(cwd) = agent.cwd.clone() {
+            let attempt = agent.attempt.to_string();
+            claimed_folders.extend(
+                blocking(move || reached_through(Path::new(&cwd)))
+                    .await
+                    .into_iter()
+                    .map(|entry| (attempt.clone(), entry)),
+            );
         }
     }
     {
@@ -3100,6 +3128,20 @@ mod tests {
         assert!(!pending.holds_folder(Path::new("/w/b")), "handled already");
         assert!(!pending.holds_folder(Path::new("/w/ab")));
         assert!(BringingBack::Unknown.holds_folder(Path::new("/anything")));
+        // The directories a folder is reached through: itself and each
+        // ancestor, canonical.
+        #[cfg(unix)]
+        {
+            let tmp = crate::test_temp::tempdir().unwrap();
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            std::fs::create_dir_all(base.join("tree/sub")).unwrap();
+            std::fs::create_dir(base.join("out")).unwrap();
+            std::os::unix::fs::symlink(base.join("out"), base.join("tree/link")).unwrap();
+            let through = reached_through(&base.join("tree/link"));
+            assert!(through.contains(&base.join("out")), "{through:?}");
+            assert!(through.contains(&base.join("tree")), "{through:?}");
+            assert!(!through.contains(&base.join("tree/sub")), "{through:?}");
+        }
         for phase in [
             AutoRestorePhase::Settled,
             AutoRestorePhase::Held,

@@ -401,6 +401,57 @@ fn journal_restore_287_a_reclaim_leaves_a_worktree_the_restart_restore_starts_an
     });
 }
 
+/// Scenario: PR #2785 review. Another item's agent the restart's restore
+/// claimed was started in a folder reached through a symlink inside a clean,
+/// deck-owned worktree that leads out of it: a reclaim of the worktree is
+/// refused `being-restored`, and the worktree and its symlink stay, so the
+/// agent can still reach its folder.
+#[spec::spec("journal/restore/287")]
+#[test]
+fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_through() {
+    use crate::interrupted_work::{AutoRestorePhase, AutoRestoreStatus};
+    rt().block_on(async {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let root_dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let (_repo, wt) = repo_with_worktree(&root_dir);
+        let outside = root_dir.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let link = wt.join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
+        let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
+        mark_naming(&wt, &root);
+        interrupted_work(&registry, 3, Launch::Pane, None, None, Some(&link));
+        let claimed = AttemptId::new(RUN, 3).unwrap().to_string();
+        let status = AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Running,
+            claimed: vec![claimed.clone()],
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+        };
+        let folders = crate::auto_restore::reached_through(&link)
+            .into_iter()
+            .map(|entry| (claimed.clone(), entry))
+            .collect();
+        registry.auto_restore().set_status_for_test(status, folders);
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
+        assert_eq!(
+            outcome.refusal.as_ref().map(|r| r.reason),
+            Some(RefusalReason::BeingRestored),
+            "{outcome:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link).is_ok(),
+            "the symlink stays"
+        );
+        assert!(closes(&registry).is_empty());
+    });
+}
+
 #[test]
 fn dismiss_all_hides_every_item_and_a_bad_or_agent_request_writes_nothing() {
     rt().block_on(async {
