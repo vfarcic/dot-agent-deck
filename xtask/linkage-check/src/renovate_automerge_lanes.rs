@@ -414,6 +414,86 @@ fn each_unsafe_arrangement_is_caught() {
     }
 }
 
+/// The toolchain pins duplicated between devbox.json and the workflows (and,
+/// for the Rust toolchain, Cargo.toml's `rust-version`): for each, the halves
+/// that must land in one PR, as updates of one type.
+#[rustfmt::skip]
+fn toolchain_halves(update_type: &'static str) -> Vec<(&'static str, Vec<Update>)> {
+    vec![
+        ("pnpm", vec![
+            update("custom.regex", "pnpm", None, WORKFLOW, update_type, "12.9.0"),
+            update("devbox", "pnpm", None, "devbox.json", update_type, "12.9.0"),
+        ]),
+        ("the Rust toolchain", vec![
+            update("custom.regex", "rustc", None, WORKFLOW, update_type, "1.99.1"),
+            update("custom.regex", "rustc", None, "Cargo.toml", update_type, "1.99.1"),
+            update("devbox", "rustc", None, "devbox.json", update_type, "1.99.1"),
+            update("devbox", "cargo", None, "devbox.json", update_type, "1.99.1"),
+            update("devbox", "clippy", None, "devbox.json", update_type, "1.99.1"),
+            update("devbox", "rustfmt", None, "devbox.json", update_type, "1.99.1"),
+        ]),
+        ("cargo-nextest", vec![
+            update("custom.regex", "cargo-nextest", None, WORKFLOW, update_type, "0.9.151"),
+            update("devbox", "cargo-nextest", None, "devbox.json", update_type, "0.9.151"),
+        ]),
+    ]
+}
+
+/// The toolchains whose halves `config` does not put in one named group, as
+/// one line each.
+fn split_toolchains(config: &Value) -> Vec<String> {
+    let mut split = Vec::new();
+    for update_type in ["patch", "minor"] {
+        for (name, halves) in toolchain_halves(update_type) {
+            let groups: Vec<Option<Value>> = halves
+                .iter()
+                .map(|half| merged(config, half).get("groupName").cloned())
+                .collect();
+            let one_group = groups[0].as_ref().is_some_and(Value::is_string)
+                && groups.iter().all(|g| g == &groups[0]);
+            if !one_group {
+                split.push(format!("{name} ({update_type}): {groups:?}"));
+            }
+        }
+    }
+    split
+}
+
+/// Scenario: Replaying the real renovate.json's packageRules, every half of
+/// each toolchain pin duplicated between devbox.json and the workflows (pnpm,
+/// the Rust toolchain, cargo-nextest) resolves to one named group, so one PR
+/// moves them all and the lockstep check passes it; without the
+/// cargo-nextest group rule, nextest's two halves would come apart again.
+#[test]
+fn each_toolchain_moves_in_one_pr() {
+    let config = real_config();
+    let split = split_toolchains(&config);
+    assert!(
+        split.is_empty(),
+        "these toolchain pins resolve to different Renovate groups, so their halves \
+         arrive as separate PRs that scripts/check-pin-lockstep.sh fails (issues #1319, \
+         #1478, #2800):\n{}",
+        split.join("\n")
+    );
+
+    let mut without_nextest_group = config;
+    let rules = without_nextest_group["packageRules"]
+        .as_array_mut()
+        .expect("packageRules");
+    let at = rules
+        .iter()
+        .position(|r| r["groupName"] == "cargo-nextest (devbox and workflows)")
+        .expect("the real config has the cargo-nextest group rule");
+    rules.remove(at);
+    assert!(
+        split_toolchains(&without_nextest_group)
+            .iter()
+            .any(|line| line.starts_with("cargo-nextest")),
+        "removing the cargo-nextest group rule must split nextest's halves, or this \
+         test does not guard it"
+    );
+}
+
 /// Scenario: The replay's own matchers read a name, glob and version range
 /// the way Renovate's documentation describes.
 #[test]
