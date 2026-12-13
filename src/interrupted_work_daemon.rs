@@ -798,7 +798,7 @@ async fn reclaim_with(
     // start agents in, this item's or (PR #2785 review) another's whose
     // folder is inside it.
     let bringing = registry.auto_restore().still_bringing_back();
-    if bringing.holds(&item) || bringing.holds_folder(&worktree) {
+    if bringing.holds(&item) || bringing.holds_folder(&worktree, identity.0) {
         return refuse(RefusalReason::BeingRestored);
     }
 

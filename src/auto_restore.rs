@@ -287,7 +287,7 @@ struct Inner {
     /// Issue #2780: the directories each claimed attempt's folder is reached
     /// through ([`reached_through`]), for a reclaim that would remove one
     /// ([`AutoRestore::still_bringing_back`]).
-    claimed_folders: Vec<(String, PathBuf)>,
+    claimed_folders: Vec<(String, Hold)>,
     /// Review R7: the agents this start brought back, by successor agent id,
     /// and what a client's start of the same agent would look like.
     successors: Vec<(String, Guarded)>,
@@ -563,9 +563,17 @@ impl AutoRestore {
         status: AutoRestoreStatus,
         claimed_folders: Vec<(String, PathBuf)>,
     ) {
+        let held = claimed_folders
+            .into_iter()
+            .flat_map(|(attempt, folder)| {
+                holds_of(vec![folder])
+                    .into_iter()
+                    .map(move |hold| (attempt.clone(), hold))
+            })
+            .collect();
         let mut inner = self.lock();
         inner.status = Some(status);
-        inner.claimed_folders = claimed_folders;
+        inner.claimed_folders = held;
     }
 
     /// Issue #2780: what this start's automatic restore may still bring
@@ -581,7 +589,7 @@ impl AutoRestore {
                 .claimed_folders
                 .iter()
                 .filter(|(attempt, _)| attempts.contains(attempt))
-                .map(|(_, folder)| folder.clone())
+                .map(|(_, hold)| hold.clone())
                 .collect();
         }
         bringing
@@ -666,6 +674,42 @@ pub(crate) fn reached_through(cwd: &Path) -> Vec<PathBuf> {
     visited
 }
 
+/// PR #2785 review: what a reclaim compares a worktree with, for one
+/// directory a pending folder is reached through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hold {
+    /// The directory, canonical: a worktree it is inside holds it.
+    Path(PathBuf),
+    /// The device and inode of the directory or of one of its ancestors: a
+    /// worktree with that identity holds it, however either path is spelled
+    /// (a case-insensitive filesystem whose canonical path keeps the case it
+    /// was given).
+    Identity(u64, u64),
+}
+
+/// Each of `dirs` as a [`Hold::Path`], and the identity of it and of each
+/// of its ancestors as a [`Hold::Identity`] (Unix only). Blocking.
+fn holds_of(dirs: Vec<PathBuf>) -> Vec<Hold> {
+    let mut holds: Vec<Hold> = Vec::new();
+    for dir in dirs {
+        #[cfg(unix)]
+        for ancestor in dir.ancestors() {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::metadata(ancestor) {
+                let hold = Hold::Identity(meta.dev(), meta.ino());
+                if !holds.contains(&hold) {
+                    holds.push(hold);
+                }
+            }
+        }
+        let hold = Hold::Path(dir);
+        if !holds.contains(&hold) {
+            holds.push(hold);
+        }
+    }
+    holds
+}
+
 /// Issue #2780: the attempts an automatic restore may still bring back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BringingBack {
@@ -676,7 +720,7 @@ pub enum BringingBack {
     /// ([`reached_through`]); none once it settled, held or was switched off.
     These {
         attempts: HashSet<String>,
-        folders: Vec<PathBuf>,
+        folders: Vec<Hold>,
     },
 }
 
@@ -693,15 +737,16 @@ impl BringingBack {
     }
 
     /// PR #2785 review: whether the restore may still start an agent in
-    /// `dir` (canonical) or a folder inside it, or one reached through a
-    /// directory inside it, whichever item that agent is of: a reclaim
-    /// removes the whole directory.
-    pub fn holds_folder(&self, dir: &Path) -> bool {
+    /// `dir` (canonical, with its device and inode where known) or a folder
+    /// inside it, or one reached through a directory inside it, whichever
+    /// item that agent is of: a reclaim removes the whole directory.
+    pub fn holds_folder(&self, dir: &Path, identity: Option<(u64, u64)>) -> bool {
         match self {
             BringingBack::Unknown => true,
-            BringingBack::These { folders, .. } => {
-                folders.iter().any(|folder| folder.starts_with(dir))
-            }
+            BringingBack::These { folders, .. } => folders.iter().any(|hold| match hold {
+                Hold::Path(folder) => folder.starts_with(dir),
+                Hold::Identity(dev, ino) => identity == Some((*dev, *ino)),
+            }),
         }
     }
 }
@@ -2158,7 +2203,7 @@ async fn run(
         .unwrap_or(false)
     };
     let mut guarded: Vec<Guarded> = Vec::new();
-    let mut claimed_folders: Vec<(String, PathBuf)> = Vec::new();
+    let mut claimed_folders: Vec<(String, Hold)> = Vec::new();
     for agent in items.iter().flat_map(|item| item.agents.iter()) {
         if let Some(target) = agent.guarded().await {
             guarded.push(target);
@@ -2166,7 +2211,7 @@ async fn run(
         if let Some(cwd) = agent.cwd.clone() {
             let attempt = agent.attempt.to_string();
             claimed_folders.extend(
-                blocking(move || reached_through(Path::new(&cwd)))
+                blocking(move || holds_of(reached_through(Path::new(&cwd))))
                     .await
                     .into_iter()
                     .map(|entry| (attempt.clone(), entry)),
@@ -3180,12 +3225,15 @@ mod tests {
             ],
         );
         let pending = auto.still_bringing_back();
-        assert!(pending.holds_folder(Path::new("/w/a")));
-        assert!(pending.holds_folder(Path::new("/w/a/sub")));
-        assert!(!pending.holds_folder(Path::new("/w/a/sub/deeper")));
-        assert!(!pending.holds_folder(Path::new("/w/b")), "handled already");
-        assert!(!pending.holds_folder(Path::new("/w/ab")));
-        assert!(BringingBack::Unknown.holds_folder(Path::new("/anything")));
+        assert!(pending.holds_folder(Path::new("/w/a"), None));
+        assert!(pending.holds_folder(Path::new("/w/a/sub"), None));
+        assert!(!pending.holds_folder(Path::new("/w/a/sub/deeper"), None));
+        assert!(
+            !pending.holds_folder(Path::new("/w/b"), None),
+            "handled already"
+        );
+        assert!(!pending.holds_folder(Path::new("/w/ab"), None));
+        assert!(BringingBack::Unknown.holds_folder(Path::new("/anything"), None));
         // The directories a folder is reached through: itself and each
         // ancestor, canonical.
         #[cfg(unix)]
@@ -3199,6 +3247,24 @@ mod tests {
             assert!(through.contains(&base.join("out")), "{through:?}");
             assert!(through.contains(&base.join("tree")), "{through:?}");
             assert!(!through.contains(&base.join("tree/sub")), "{through:?}");
+            // Two spellings of one directory match by identity: a worktree
+            // whose path a pending folder's does not start with, but which is
+            // the same directory as one of that folder's ancestors.
+            use std::os::unix::fs::MetadataExt;
+            let id = |p: &Path| {
+                let meta = std::fs::metadata(p).unwrap();
+                Some((meta.dev(), meta.ino()))
+            };
+            let auto = AutoRestore::default();
+            auto.set_status_for_test(
+                status_in(AutoRestorePhase::Running, &["r/1"], &[]),
+                vec![("r/1".into(), base.join("tree/sub"))],
+            );
+            let pending = auto.still_bringing_back();
+            let elsewhere = Path::new("/another/spelling/of/tree");
+            assert!(pending.holds_folder(elsewhere, id(&base.join("tree"))));
+            assert!(!pending.holds_folder(elsewhere, id(&base.join("out"))));
+            assert!(!pending.holds_folder(elsewhere, None));
         }
         for phase in [
             AutoRestorePhase::Settled,
