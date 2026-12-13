@@ -98,6 +98,12 @@ impl Drop for InterleaveBudget {
     }
 }
 
+/// The ceiling on one socket operation or wait: [`WAIT`] widened by
+/// `load_scaled` for a contended machine, or, inside an interleave, what is
+/// left of its shared deadline. A wait or read it bounds ends as soon as its
+/// condition holds, so an idle box pays nothing for the widening. Issue #2795: a fixed
+/// 10 s read timeout expired on `start-agent` (`EAGAIN`) for 12-14 tests per
+/// module run at `cpu some` 80.6%, load 77-102 on 16 CPUs.
 pub fn wait_budget() -> Duration {
     INTERLEAVE_ROOT.with(|cell| {
         if let Some(root) = cell.borrow().as_ref() {
@@ -110,14 +116,17 @@ pub fn wait_budget() -> Duration {
         }
     });
     INTERLEAVE_DEADLINE.with(|cell| {
-        cell.get().map_or(WAIT, |deadline| {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "interleave exceeded its shared six-second fixture budget"
-            );
-            left.min(WAIT)
-        })
+        cell.get().map_or_else(
+            || common::load_scaled(WAIT),
+            |deadline| {
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !left.is_zero(),
+                    "interleave exceeded its shared six-second fixture budget"
+                );
+                left.min(WAIT)
+            },
+        )
     })
 }
 
