@@ -47,10 +47,17 @@
 //! lines on one connection are already read in order. An announce the gate
 //! admits keeps the connection's place for the event after it, for as long as
 //! a connection that has sent nothing would hold it; an attested one holds
-//! back only events of the pane it names. Every `DaemonMessage` line other
-//! than an announce, a `question` among them, is not ordered here: its ticket
-//! is released when the line is read, so a held question or a dispatch never
-//! holds back anyone's events.
+//! back only events of the pane it names.
+//!
+//! Issue #2795: a `question` is ordered as the event it carries is, by that
+//! event's session and the pane the message names. A Claude Code
+//! `PermissionRequest` arrives as one, and the `UserPromptSubmit` its hook sent
+//! a moment earlier, applied after it under load, cleared the question it
+//! raised. Its turn covers only the apply: the hook loop hands it back once
+//! the question is applied, before any hold, so a held question still never
+//! holds back anyone's events while it waits for its answer. Every other
+//! `DaemonMessage` line is not ordered here: its ticket is released when the
+//! line is read, so a dispatch never holds back anyone's events.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -238,6 +245,9 @@ enum LineKind {
     /// An `inbox_announce`, which a `SessionStart` hook sends ahead of its
     /// event on the same connection, with the pane it names.
     Announce(String, Option<Standing>),
+    /// A `question`, ordered by the session of the event it carries and the
+    /// pane the message names (issue #2795).
+    Question(Keys, Option<Standing>),
     /// Anything else.
     Other,
 }
@@ -258,6 +268,20 @@ fn line_kind(line: &str, directory: &impl HookTokenDirectory, policy: Policy) ->
                 );
                 return LineKind::Announce(
                     msg.claimed_pane().to_string(),
+                    Standing::of(&provenance, policy),
+                );
+            }
+            Ok(crate::event::DaemonMessage::Question(signal)) => {
+                let provenance = crate::hook_provenance::classify(
+                    &signal.pane_id,
+                    signal.token.as_deref(),
+                    directory,
+                );
+                return LineKind::Question(
+                    Keys {
+                        session: signal.event.session_id,
+                        pane: Some(signal.pane_id),
+                    },
                     Standing::of(&provenance, policy),
                 );
             }
@@ -325,7 +349,9 @@ pub(crate) fn turn_for_line<'a>(
 
 async fn turn_for_kind(ticket: &mut Option<Ticket>, kind: Option<LineKind>) -> Option<Turn> {
     let (keys, standing) = match kind? {
-        LineKind::Event(keys, Some(standing), _) => (keys, standing),
+        LineKind::Event(keys, Some(standing), _) | LineKind::Question(keys, Some(standing)) => {
+            (keys, standing)
+        }
         LineKind::Announce(pane, Some(standing)) => {
             if let Some(ticket) = ticket.as_ref() {
                 ticket
@@ -334,7 +360,10 @@ async fn turn_for_kind(ticket: &mut Option<Ticket>, kind: Option<LineKind>) -> O
             }
             return None;
         }
-        LineKind::Event(_, None, _) | LineKind::Announce(_, None) | LineKind::Other => {
+        LineKind::Event(_, None, _)
+        | LineKind::Question(_, None)
+        | LineKind::Announce(_, None)
+        | LineKind::Other => {
             ticket.take();
             return None;
         }
@@ -749,6 +778,86 @@ mod tests {
             still_waiting(&mut held).await,
             "an event of the announced pane must wait for the announced event"
         );
+    }
+
+    /// A held `question` for pane `spawned`, its event of `session`,
+    /// presenting `token`.
+    fn question_of_p(session: &str, token: &str) -> String {
+        serde_json::json!({
+            "message_type": "question", "pane_id": "spawned", "token": token,
+            "hold": true, "confirm_hold": true,
+            "event": {
+                "session_id": session, "agent_type": "claude_code",
+                "event_type": "permission_request", "timestamp": "2026-12-13T12:00:00Z",
+                "pane_id": "spawned",
+            },
+        })
+        .to_string()
+    }
+
+    /// Issue #2795: a Claude Code `PermissionRequest` reaches the daemon as a
+    /// held `question`, a moment after the `UserPromptSubmit` its hook sent on
+    /// an earlier connection. Applied ahead of it, the question was cleared by
+    /// the prompt it came after; it waits for it now.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_waits_for_the_event_of_its_pane_sent_before_it() {
+        let order = HookEventOrder::new(Duration::from_secs(60));
+        let prompt = order.admit();
+        let mut question = Some(order.admit());
+        let line = question_of_p("s", TOKEN);
+        let mut later = Box::pin(turn(&mut question, &line));
+        assert!(
+            still_waiting(&mut later).await,
+            "the prompt sent before the question has not been read"
+        );
+        let earlier = turn(&mut Some(prompt), &event_of_p("s", TOKEN))
+            .await
+            .expect("the prompt takes a turn");
+        assert!(
+            still_waiting(&mut later).await,
+            "the prompt sent before the question is being applied"
+        );
+        drop(earlier);
+        assert!(later.await.is_some(), "the question takes a turn");
+    }
+
+    /// Issue #2795: and an event sent after a question waits for the
+    /// question's apply, which is all its turn covers: once the hook loop
+    /// hands the turn back, before any hold, the event goes ahead.
+    #[tokio::test(start_paused = true)]
+    async fn an_event_after_a_question_waits_only_for_its_apply() {
+        let order = HookEventOrder::new(Duration::from_secs(60));
+        let first = order.admit();
+        let mut second = Some(order.admit());
+        let applying = turn(&mut Some(first), &question_of_p("s", TOKEN))
+            .await
+            .expect("the question takes a turn");
+        let line = event_of_p("s", TOKEN);
+        let mut later = Box::pin(turn(&mut second, &line));
+        assert!(
+            still_waiting(&mut later).await,
+            "the question ahead is being applied"
+        );
+        drop(applying);
+        assert!(later.await.is_some());
+    }
+
+    /// A `question` the provenance gate will refuse, here a token minted for
+    /// nobody claiming pane `spawned`, takes no turn and gives up its place.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_question_gives_up_its_place_and_takes_no_turn() {
+        let order = HookEventOrder::new(Duration::from_secs(60));
+        let mut first = Some(order.admit());
+        let mut second = Some(order.admit());
+        assert!(
+            turn(&mut first, &question_of_p("s", STRANGER))
+                .await
+                .is_none()
+        );
+        assert!(first.is_none(), "a refused question must give up its place");
+        let started = Instant::now();
+        assert!(turn(&mut second, &event_of_p("s", TOKEN)).await.is_some());
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

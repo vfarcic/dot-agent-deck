@@ -3041,6 +3041,10 @@ struct QuestionConnection<'a, R, W> {
     /// The bound on the `held` line's write: the connection's idle timeout,
     /// as for every other reply on it (issue #1976).
     write_timeout: Duration,
+    /// The question's place in hook event order (issue #2795), held while the
+    /// question is applied and handed back before any hold, so a held question
+    /// never holds back another connection's events while it waits.
+    turn: Option<crate::hook_event_order::Turn>,
 }
 
 /// PRD #1631: apply a producer's [`crate::event::QuestionSignal`] and, for a
@@ -3154,8 +3158,12 @@ where
             &event.agent_type,
         );
     }
+    // Issue #2795: the events ahead of this one of its session or pane were
+    // applied before it got here; the turn is handed back once it is applied.
+    let turn = conn.turn;
     let Some((id, agent_id, _budget)) = holding else {
         ingest_hook_event(state, event_tx, registry, event, unproven, attested_agent).await;
+        drop(turn);
         return Some(reply(QuestionReply::released(
             question_id.as_deref().unwrap_or(""),
             ReleaseReason::NotHeld,
@@ -3167,7 +3175,9 @@ where
         return Some(reply(QuestionReply::released(&id, ReleaseReason::NotHeld)));
     };
     // Held: the hook-pool slot goes back, so this wait never queues another
-    // producer's hook (audit A6). `_budget` bounds it instead.
+    // producer's hook (audit A6). `_budget` bounds it instead. The turn goes
+    // back too: the events behind it wait for the apply, not the answer.
+    drop(turn);
     drop(conn.slot.take());
     if confirm_hold
         && let Ok(json) = serde_json::to_string(&QuestionReply::held(&id))
@@ -7845,7 +7855,7 @@ async fn run_hook_loop_with_limits(
                         // for it (`run_status_osc_monitor`). The guard marks it
                         // ingested whichever way this line's handling ends.
                         let mut hook_receipt: Option<HookReceipt> = None;
-                        let _event_turn = crate::hook_event_order::turn_for_line(
+                        let mut event_turn = crate::hook_event_order::turn_for_line(
                             &mut event_order_ticket,
                             &line,
                             // Issue #2043: so a line the provenance gate below
@@ -9662,6 +9672,7 @@ async fn run_hook_loop_with_limits(
                                             slot: &mut permit,
                                             holds: &hold_limit,
                                             write_timeout: idle_timeout,
+                                            turn: event_turn.take(),
                                         },
                                     )
                                     .await
@@ -11748,6 +11759,7 @@ mod hook_ingestion_tests {
                 slot: &mut slot,
                 holds: &holds,
                 write_timeout: Duration::from_secs(5),
+                turn: None,
             },
         )
         .await;
