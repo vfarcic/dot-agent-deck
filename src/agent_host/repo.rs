@@ -104,7 +104,19 @@ fn fill(
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let path = |p: &Path| p.to_string_lossy().into_owned();
-    git(beside, &["init", "--quiet", &path(made)])?;
+    // The project's own object format, which its commit's name tells: git's
+    // default on this host may be another one, which reads none of its
+    // objects (Qodo, PR #2732).
+    let format = object_format(&checkout.commit)?;
+    git(
+        beside,
+        &[
+            "init",
+            "--quiet",
+            &format!("--object-format={format}"),
+            &path(made),
+        ],
+    )?;
     if let Some(url) = &checkout.url {
         say(&format!("cloning {url}"));
         // Fetched rather than cloned: a clone makes a local branch of the
@@ -177,6 +189,20 @@ fn fill(
         }
     }
     Ok(())
+}
+
+/// The object format of the repository `commit` is a commit of, told by the
+/// length of its name: 40 hex digits for SHA-1, 64 for SHA-256.
+fn object_format(commit: &str) -> Result<&'static str, String> {
+    let hex = commit.bytes().all(|b| b.is_ascii_hexdigit());
+    match commit.len() {
+        40 if hex => Ok("sha1"),
+        64 if hex => Ok("sha256"),
+        _ => Err(format!(
+            "the deck named commit {:?}, which is neither a SHA-1 nor a SHA-256 commit",
+            commit.chars().take(70).collect::<String>()
+        )),
+    }
 }
 
 /// Run git in `dir`: what it printed, or why it failed. It asks nobody for
@@ -634,6 +660,63 @@ mod tests {
         assert_eq!(git(&at, &root, &["branch", "--show-current"]), "");
     }
 
+    /// Scenario: A project whose repository uses SHA-256 is checked out on a host whose git defaults to SHA-1: once whole from the bundle, once from its remote plus the bundle of its unpushed commit. Each checkout is a SHA-256 repository at the project's commit.
+    #[spec("substrate/work/001")]
+    #[test]
+    fn work_001_a_sha256_project_is_checked_out_in_its_own_object_format() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let work = root.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let init = ["init", "-q", "-b", "main", "--object-format=sha256"];
+
+        let solo = root.join("solo");
+        std::fs::create_dir(&solo).unwrap();
+        git(&solo, &root, &init);
+        let last = commit(&solo, &root, "a.txt");
+        assert_eq!(last.len(), 64);
+        made(&work, &mut planned(&solo)).expect("checked out from the bundle");
+        let at = work.join("solo");
+        assert_eq!(git(&at, &root, &["rev-parse", "HEAD"]), last);
+        assert_eq!(
+            git(&at, &root, &["rev-parse", "--show-object-format"]),
+            "sha256"
+        );
+
+        let first = root.join("first");
+        std::fs::create_dir(&first).unwrap();
+        git(&first, &root, &init);
+        commit(&first, &root, "pushed.txt");
+        let (remote, clone) = (root.join("remote.git"), root.join("clone"));
+        let path = |p: &Path| p.to_str().unwrap().to_string();
+        git(
+            &root,
+            &root,
+            &["clone", "-q", "--bare", &path(&first), &path(&remote)],
+        );
+        git(
+            &root,
+            &root,
+            &["clone", "-q", &path(&remote), &path(&clone)],
+        );
+        let local = commit(&clone, &root, "local.txt");
+        git(
+            &clone,
+            &root,
+            &["remote", "set-url", "origin", "https://h.test/o/sha.git"],
+        );
+        let mut plan = planned(&clone);
+        assert!(plan.bundle.is_some());
+        plan.spec.url = Some(path(&remote));
+        made(&work, &mut plan).expect("checked out from the remote");
+        let at = work.join("sha");
+        assert_eq!(git(&at, &root, &["rev-parse", "HEAD"]), local);
+        assert_eq!(
+            git(&at, &root, &["rev-parse", "--show-object-format"]),
+            "sha256"
+        );
+    }
+
     /// Scenario: The remote cannot be cloned; then one no longer has the commit to check out. Each time the checkout fails with a reason a person can act on (git's own words, or which commit is missing), and leaves nothing in the work folder.
     #[spec("substrate/work/001")]
     #[test]
@@ -723,6 +806,90 @@ mod tests {
             .map(|r| r.name.strip_prefix(prefix).unwrap().to_string())
             .collect();
         (names, bundle.is_some())
+    }
+
+    /// The limits a return is read in under in production.
+    const LIMITS: saved_work::Limits = saved_work::Limits {
+        bytes: DEFAULT_MAX_BUNDLE,
+        objects: saved_work::MAX_OBJECTS,
+        memory: None,
+    };
+
+    /// Scenario: Two decks each run an agent in a pane both call `p`, on the same project. Both first saves choose where to keep the work before either writes, so both choose the same refs. Each agent's commit is still kept after both saves, under refs of its own.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_two_first_saves_that_choose_one_place_keep_both_agents_work() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let (repo, work, at, seed) = with_agent(&root);
+        let other = root.join("other");
+        std::fs::create_dir(&other).unwrap();
+        made(&other, &mut planned(&repo)).unwrap();
+        let a = commit(&at, &root, "a-only.txt");
+        let b = commit(&other.join("proj"), &root, "b-only.txt");
+        let bound = crate::substrate::work::Bound {
+            stop: Default::default(),
+            until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        };
+        let (first, mut have_a, _) = saved_work::prepare(&repo, "p", None, &bound).unwrap();
+        let (second, mut have_b, _) = saved_work::prepare(&repo, "p", None, &bound).unwrap();
+        assert_eq!(first, second, "both chose before either wrote");
+        have_a.push(seed.clone());
+        have_b.push(seed.clone());
+
+        let place = |prefix| saved_work::Place::First {
+            prefix,
+            pane: "p",
+            seed: &seed,
+        };
+        let (returned, bundle) = answer(&work, &root, &have_a, DEFAULT_MAX_BUNDLE).unwrap();
+        let saved_a = saved_work::keep_at(
+            &repo,
+            place(&first),
+            &returned,
+            bundle.as_deref(),
+            &have_a,
+            LIMITS,
+        )
+        .unwrap();
+        let (returned, bundle) = answer(&other, &root, &have_b, DEFAULT_MAX_BUNDLE).unwrap();
+        let saved_b = saved_work::keep_at(
+            &repo,
+            place(&second),
+            &returned,
+            bundle.as_deref(),
+            &have_b,
+            LIMITS,
+        )
+        .unwrap();
+        assert_eq!(saved_a.prefix.as_deref(), Some(first.as_str()));
+        let moved = saved_b.prefix.expect("the second save is kept");
+        assert_ne!(moved, first, "the second save moved to a place of its own");
+        let names = |saved: &[saved_work::SavedRef], prefix: &str| {
+            saved
+                .iter()
+                .map(|r| r.name.strip_prefix(prefix).unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&saved_a.refs, &first),
+            ["main"],
+            "the claim is not shown"
+        );
+        assert_eq!(names(&saved_b.refs, &moved), ["main"]);
+
+        let kept = |commit: &str| {
+            saved_work::list(&repo, saved_work::ROOT)
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.commit == commit && r.name.ends_with("/main"))
+                .map(|r| r.name)
+                .collect::<Vec<_>>()
+        };
+        let (kept_a, kept_b) = (kept(&a), kept(&b));
+        assert_eq!(kept_a.len(), 1, "agent A's branch is kept: {kept_a:?}");
+        assert_eq!(kept_b.len(), 1, "agent B's branch is kept: {kept_b:?}");
+        assert_ne!(kept_a, kept_b);
     }
 
     /// Scenario: An agent commits on its branch, edits a file and adds another without committing. Its work comes back: the branch and a commit of the uncommitted changes, the new file included and an ignored one not, are in the person's repository under the agent's own refs, while their branch, index and files, and the agent's own repository and index, are as they were. Asked again with nothing new, no bundle is sent. Once the agent commits everything, the uncommitted changes' ref is gone.

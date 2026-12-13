@@ -1,11 +1,11 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, substrateTeamCards, substrateTeamCloseAlsoFails, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom, UnsavedWorkError } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
 import { NO_WORKTREE_CLOSE_REPORT, worktreeKeptNotice, type WorktreeCloseReport } from "./worktreeClose";
 import { agentKey, boundAgentKey } from "./agentKey";
-import { workFromDto } from "./agentWork";
+import { discardsWorkOf, workFromDto } from "./agentWork";
 import { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN } from "./agentIdentity";
 import { getTerminal } from "./terminalRegistry";
 import { applyHandoffEvent, mapDaemonEvent, metadataOf, MAX_LIVE_EVIDENCE, type DaemonHookEvent } from "./daemonEvents";
@@ -2063,8 +2063,9 @@ type DesktopRunActionDto =
   | { type: "bootstrap"; startIfMissing?: boolean }
   | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; runsIn?: "substrate" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
-  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork }
-  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean; work?: ClosingWork }
+  /* PRD #2662 M5b: with `work: "discard"`, `discard` names the agents whose loss the person was shown; the stop of any other agent in Substrate on a project still saves its work first. */
+  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork; discard?: string[] }
+  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean; work?: ClosingWork; discard?: string[] }
   | { type: "attach_terminal"; agentId: string; onOutput: import("@tauri-apps/api/core").Channel<ArrayBuffer>; incarnation?: string }
   | { type: "detach_terminal"; sessionId: string }
   | { type: "stop_daemon"; deckId: string; force?: boolean }
@@ -4328,13 +4329,12 @@ class FixtureDeckBridge implements DeckBridge {
       return this.startAgent(action);
     }
     if (action.type === "start_orchestration") return this.startOrchestration(action);
-    if ((action.type === "stop_agent" || action.type === "stop_orchestration") && action.work === "save") {
-      /* PRD #2662 M5b: the crate's refusal, in the crate's words, for an agent whose work did not come back. */
+    if ((action.type === "stop_agent" || action.type === "stop_orchestration") && (action.work === "save" || action.work === "discard")) {
+      /* PRD #2662 M5b: the crate's refusal, in the crate's words, for an agent whose work did not come back and whose loss the person has not accepted. */
       const ids = action.type === "stop_agent" ? [action.agentId] : action.roles.map((role) => role.agentId);
-      const lost = this.connectedDeck(action.deckId).agents
-        .filter((agent) => ids.includes(agent.id) && agent.workError)
-        .map((agent) => `None of the agent's work is saved (${agent.workError}), and stopping it now loses all of it.`);
-      if (lost.length > 0) throw new UnsavedWorkError(lost);
+      const losing = this.connectedDeck(action.deckId).agents.filter((agent) => ids.includes(agent.id) && agent.workError && !discardsWorkOf(action, agent.id));
+      const lost = losing.map((agent) => `None of the agent's work is saved (${agent.workError}), and stopping it now loses all of it.`);
+      if (lost.length > 0) throw new UnsavedWorkError(lost, losing.map((agent) => agent.id), action.type === "stop_orchestration" ? substrateTeamCloseAlsoFails(action.roles) : undefined);
     }
     if (action.type === "stop_agent") return this.stopAgents(action.deckId, [{ agentId: action.agentId, name: action.agentId }]);
     if (action.type === "stop_orchestration") return this.stopAgents(action.deckId, action.roles);

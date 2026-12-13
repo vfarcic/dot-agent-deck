@@ -285,7 +285,8 @@ describe("agent cards: what is sent is what was shown (PRD #2374 review round 1)
 
     await close();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop anyway" })); });
-    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_DAEMON_ID, agentId: "7", incarnation: INSTANCE, keepWorktree: true, work: "discard" });
+    // The payload the crate reads: `discard` names this agent, or the crate keeps its work and the deck refuses the stop again (`StopHow::new`, pinned against this payload by `work_003_a_cards_stop_anyway_payload_discards_its_agent`).
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_DAEMON_ID, agentId: "7", incarnation: INSTANCE, keepWorktree: true, work: "discard", discard: ["7"] });
     expect(screen.getByTestId("agent-card-action-result")).toHaveTextContent("Closed.");
     expect(screen.queryByRole("button", { name: "Stop anyway" })).toBeNull();
   });

@@ -2809,6 +2809,15 @@ async fn start(
                 fresh_item.launcher.as_deref(),
             )
         })),
+        // Issue #2781: a pane whose conversation comes back is the authoring
+        // agent it was started as (a dispatcher, a schedule agent, an add-deck
+        // agent): that conversation holds the seed that made it one. A start
+        // over begins a new conversation that never saw the seed, so, like a
+        // respawn, it comes back with no kind.
+        authoring_kind: match want {
+            Want::Resume => record.authoring_kind,
+            Want::StartOver => None,
+        },
     };
     // Round 6 (B1): the fence goes on disk before the agent can exist, as
     // wide as this start could need: the conversations it is asked into or
@@ -5206,6 +5215,7 @@ mod tests {
         };
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
             pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5347,6 +5357,7 @@ mod tests {
         let sessions = Sessions::of(&read);
         let record = |pid: Option<u32>, pid_start: Option<u64>| LaunchRecord {
             pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5422,6 +5433,7 @@ mod tests {
         let sessions = Sessions::of(&read);
         let record = |agent_type: Option<AgentType>| LaunchRecord {
             pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: successor.clone(),
@@ -5698,6 +5710,7 @@ mod tests {
     ) -> LaunchRecord {
         LaunchRecord {
             pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: AttemptId::parse(attempt).unwrap(),
@@ -6106,6 +6119,7 @@ mod tests {
     fn team_record(attempt: &AttemptId, cwd: &str, instance: &str, team: &str) -> LaunchRecord {
         LaunchRecord {
             pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
             attempt: attempt.clone(),
@@ -6509,6 +6523,7 @@ mod tests {
         let ended = AttemptId::parse("r-live/3").expect("an attempt id");
         let record = |attempt: &AttemptId, cwd: &str| LaunchRecord {
             pane_kind: None,
+            authoring_kind: None,
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
             attempt: attempt.clone(),

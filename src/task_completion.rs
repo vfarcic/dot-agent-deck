@@ -115,6 +115,7 @@ pub(crate) mod e2e_seams {
             && name != "restore-relink-read"
             && name != "restore-relink-record-read"
             && name != "auto-restore-plan-committed"
+            && name != "auto-restore-planning"
             && name != "auto-restore-member-started"
         {
             return None;

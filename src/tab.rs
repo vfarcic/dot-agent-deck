@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::agent_pty::TabMembership;
 use crate::event::AgentType;
 use crate::pane::{
-    AgentSpawnOptions, CloseTabOutcome, PaneController, PaneError, close_panes_concurrently_with,
+    AgentSpawnOptions, CloseTabOutcome, PaneController, PaneError, close_panes_concurrently_each,
 };
 use crate::project_config::{
     OrchestrationConfig, OrchestrationRoleConfig, resolve_orchestration_name,
@@ -1460,6 +1460,15 @@ impl TabManager {
         index: usize,
         how: crate::pane::CloseHow,
     ) -> Result<CloseTabOutcome, TabError> {
+        self.close_tab_each(index, &|_| how.clone())
+    }
+
+    /// [`Self::close_tab_with`], each pane closed as `how` says for it.
+    pub fn close_tab_each(
+        &mut self,
+        index: usize,
+        how: &(dyn Fn(&str) -> crate::pane::CloseHow + Sync),
+    ) -> Result<CloseTabOutcome, TabError> {
         if index == 0 {
             return Err(TabError::CannotCloseDashboard);
         }
@@ -1488,7 +1497,7 @@ impl TabManager {
             Tab::Dashboard { .. } => Vec::new(),
         };
 
-        let outcome = close_panes_concurrently_with(self.pane_controller.as_ref(), &pane_ids, how);
+        let outcome = close_panes_concurrently_each(self.pane_controller.as_ref(), &pane_ids, how);
 
         if !outcome.is_clean() {
             // At least one agent is still alive on the daemon. Keep the tab so

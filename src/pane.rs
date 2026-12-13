@@ -32,6 +32,14 @@ pub enum PaneError {
     /// exactly what the desktop app says for the same cause.
     #[error("{0}")]
     Client(crate::daemon_client::ClientError),
+    /// PRD #2662 M5b: the deck refused the stop of `agent` since its work
+    /// did not come back; `message` is the stop's error, which says what the
+    /// stop would lose ([`crate::daemon_protocol::unsaved_work_in`]).
+    #[error("{message}")]
+    UnsavedWork {
+        agent: DiscardConsent,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +87,10 @@ pub struct CloseTabOutcome {
     /// Pane IDs whose `close_pane` returned `Err`, paired with the
     /// rendered error message (`format!("{}", e)`).
     pub failed: Vec<(String, String)>,
+    /// PRD #2662 M5b: of `failed`, the panes whose agent's stop the deck
+    /// refused for work that did not come back ([`PaneError::UnsavedWork`]),
+    /// each with that agent, for the question Stop anyway answers.
+    pub refused_by: Vec<(String, DiscardConsent)>,
 }
 
 impl CloseTabOutcome {
@@ -87,7 +99,12 @@ impl CloseTabOutcome {
     pub fn record(&mut self, pane_id: String, result: Result<(), PaneError>) {
         match result {
             Ok(()) => self.closed.push(pane_id),
-            Err(e) => self.failed.push((pane_id, e.to_string())),
+            Err(e) => {
+                if let PaneError::UnsavedWork { agent, .. } = &e {
+                    self.refused_by.push((pane_id.clone(), agent.clone()));
+                }
+                self.failed.push((pane_id, e.to_string()));
+            }
         }
     }
 
@@ -102,10 +119,12 @@ impl CloseTabOutcome {
 ///
 /// [`PaneController::close_pane`] is synchronous but far from cheap: the
 /// stream-backed controller blocks on a `stop-agent` RPC, and its documented
-/// worst case is two `CTRL_W_STOP_TIMEOUT` rounds plus the bounded
-/// slot-owner chase — ~22.65 s for a *single* pane. Closing a six-role
-/// orchestration tab one pane after another therefore had a worst case of six
-/// times that (~2 min 16 s) with the render thread blocked throughout. Because
+/// worst case is two stop rounds plus the bounded slot-owner chase — tens of
+/// seconds for a *single* pane, since PRD #2662 M5b gives a stop that may
+/// save its agent's work 40 s (`SAVING_STOP_TIMEOUT` in `embedded_pane.rs`).
+/// Closing a six-role orchestration tab one pane after another would have a
+/// worst case of six times that, with the render thread blocked throughout
+/// (~2 min 16 s when PRD #241 measured it, before those 40 s). Because
 /// the closes are independent — separate panes, separate agents, separate
 /// connections — running them on one scoped thread each collapses the tab's
 /// worst case back down to a single pane's: the slowest close, not the sum.
@@ -129,17 +148,56 @@ pub fn close_panes_concurrently(
 }
 
 /// What a person chose about a close, carried on every stop it sends.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CloseHow {
     /// Issue #1958: keep the dispatched worktree.
     pub keep_worktree: bool,
-    /// PRD #2662 M5b: stop an agent in Substrate although its last work did
-    /// not come back, which the person was told.
-    pub discard_work: bool,
-    /// PRD #2662 M5b: agents in Substrate were asked for their work before
-    /// this close. A stop asks again for what one did since, which takes as
-    /// long as a save does.
-    pub saves_work: bool,
+    /// PRD #2662 M5b: Stop anyway, for the agents in Substrate whose last
+    /// work did not come back, which the person was told. A stop discards
+    /// the work only of the agent it is sent to when that agent is one of
+    /// these, on the daemon process it was learned on ([`Self::discards`]):
+    /// another agent that took over the pane while the person was asked is
+    /// stopped as if this were empty (audit AQ-1). A stop that does not
+    /// discard may first bring the agent's work back, which takes as long as
+    /// a save does.
+    pub discard: Vec<DiscardConsent>,
+}
+
+impl CloseHow {
+    /// Whether the stop of agent `agent_id` on daemon process `incarnation`
+    /// (`None` when the controller names none) loses its work.
+    pub fn discards(&self, agent_id: &str, incarnation: Option<&Incarnation>) -> bool {
+        self.discard
+            .iter()
+            .any(|consent| consent.is(agent_id, incarnation))
+    }
+}
+
+/// PRD #2662 M5b: an agent whose work a person agreed to lose: the one
+/// whose loss the close dialog named, by its id and the daemon process it
+/// runs under (audit AQ-1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscardConsent {
+    pub agent_id: String,
+    /// [`Incarnation::UNNAMED`] when the process is not known, which matches
+    /// only a stop that names none either.
+    pub incarnation: Incarnation,
+}
+
+impl DiscardConsent {
+    pub fn new(agent_id: impl Into<String>, incarnation: Option<&Incarnation>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            incarnation: incarnation.cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Whether this is agent `agent_id` on process `incarnation`.
+    pub fn is(&self, agent_id: &str, incarnation: Option<&Incarnation>) -> bool {
+        self.agent_id == agent_id
+            && Some(&self.incarnation).filter(|i| **i != Incarnation::UNNAMED)
+                == incarnation.filter(|i| **i != Incarnation::UNNAMED)
+    }
 }
 
 /// Issue #1958: [`close_panes_concurrently`], keeping the dispatched worktree
@@ -152,7 +210,16 @@ pub fn close_panes_concurrently_with(
     pane_ids: &[String],
     how: CloseHow,
 ) -> CloseTabOutcome {
-    let close = move |id: &str| controller.close_pane_how(id, how);
+    close_panes_concurrently_each(controller, pane_ids, &|_| how.clone())
+}
+
+/// [`close_panes_concurrently_with`], each pane closed as `how` says for it.
+pub fn close_panes_concurrently_each(
+    controller: &dyn PaneController,
+    pane_ids: &[String],
+    how: &(dyn Fn(&str) -> CloseHow + Sync),
+) -> CloseTabOutcome {
+    let close = move |id: &str| controller.close_pane_how(id, how(id));
     let mut outcome = CloseTabOutcome::default();
     match pane_ids {
         [] => {}
@@ -778,6 +845,7 @@ pub trait PaneController: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     // M2.11 fixup 6 — pin the typed `RenameOutcome::applied` constructor
     // semantics. These tests are what makes the constructor a meaningful
@@ -785,6 +853,36 @@ mod tests {
     // route raw user input through one function and trust the three
     // documented outcomes, instead of repeating the trim + validation
     // dance and risking divergence (PRD #76 M2.11 fixup-5 auditor LOW).
+
+    /// Scenario: Stop anyway's consent names agent `a` on daemon process `proc-1`. It covers `a` on `proc-1` only: not `a` on another process (a restarted daemon reusing the id), not another agent on `proc-1`, and not `a` on an attachment that names no process; a consent learned where no process was named covers `a` only where none is named either (PRD #2662 M5b, review RQ2-3).
+    #[spec("substrate/work/003")]
+    #[test]
+    fn work_003_a_discard_consent_covers_its_agent_on_its_process_only() {
+        use crate::daemon_client::Incarnation;
+        let process = |id: &str| Incarnation::from(Some(id.to_string()));
+        let consent = DiscardConsent::new("a", Some(&process("proc-1")));
+        assert!(consent.is("a", Some(&process("proc-1"))));
+        assert!(
+            !consent.is("a", Some(&process("proc-2"))),
+            "another process"
+        );
+        assert!(!consent.is("b", Some(&process("proc-1"))), "another agent");
+        assert!(
+            !consent.is("a", None),
+            "an attachment that names no process"
+        );
+        assert!(
+            !consent.is("a", Some(&Incarnation::UNNAMED)),
+            "an unnamed attachment"
+        );
+        let unnamed = DiscardConsent::new("a", None);
+        assert!(unnamed.is("a", None));
+        assert!(unnamed.is("a", Some(&Incarnation::UNNAMED)));
+        assert!(
+            !unnamed.is("a", Some(&process("proc-1"))),
+            "a named attachment"
+        );
+    }
 
     #[test]
     fn rename_outcome_applied_returns_applied_for_valid_input() {

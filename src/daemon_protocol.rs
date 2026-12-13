@@ -1653,6 +1653,17 @@ pub const CAP_ADDRESSED_MESSAGE: &str = "addressed-message";
 /// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
 pub const CAP_ADDRESSED_MESSAGE_AGENT: &str = "addressed-message-agent";
 
+/// Capability string for [`AttachRequest::AddressedMessage`]'s follow-up
+/// fields (PRD #1590, [`crate::orchestrator_address::MessageAddress`]): `unit`,
+/// a unit the caller dispatched, by its dispatch name, and `reply_to`, the
+/// message an answer goes back along (`inbox reply`). Like
+/// [`CAP_ADDRESSED_MESSAGE_AGENT`], it names FIELDS on an existing verb: a
+/// daemon without it drops them, so it would refuse a lone `unit` as an empty
+/// address. Held by [`crate::daemon_client::DaemonClient::addressed_message`],
+/// which refuses to send either to a daemon that does not advertise it, so no
+/// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
+pub const CAP_UNIT_FOLLOW_UP: &str = "unit-follow-up";
+
 /// The longest [`FinalReply::text`] the daemon stores or sends, in bytes. A
 /// longer reply is cut to its longest valid UTF-8 prefix within the bound
 /// ([`clamp_turn_reply`]). Reading speaks a summary of the reply, so the head
@@ -1841,6 +1852,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_DECK_OUTCOMES,
     CAP_ADDRESSED_MESSAGE,
     CAP_ADDRESSED_MESSAGE_AGENT,
+    CAP_UNIT_FOLLOW_UP,
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
@@ -1895,6 +1907,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_DECK_OUTCOMES,
     CAP_ADDRESSED_MESSAGE,
     CAP_ADDRESSED_MESSAGE_AGENT,
+    CAP_UNIT_FOLLOW_UP,
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
@@ -8519,8 +8532,22 @@ async fn handle_restart_daemon(
     // before their sandboxes go.
     let mut lost = save_work_before_exit(registry).await;
     for agent in &mut at_stake.agents {
-        agent.lost_work = lost.remove(&agent.id);
+        agent.lost_work = lost.remove(&agent.id).map(|work| work.lost);
     }
+    // An agent whose process ended is not at stake, and its sandbox goes
+    // with the restart all the same (Qodo, PR #2732).
+    let mut ended: Vec<_> = lost.into_iter().collect();
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
+    at_stake
+        .agents
+        .extend(ended.into_iter().map(|(id, work)| RestartAgent {
+            id,
+            label: work.label,
+            pane_id: work.pane_id,
+            cwd: work.cwd,
+            comes_back: None,
+            lost_work: Some(work.lost),
+        }));
 
     #[cfg(test)]
     restart
@@ -8746,29 +8773,54 @@ pub(crate) async fn unsaved_work_of(registry: &AgentPtyRegistry, id: &str) -> Op
     }
 }
 
+/// PRD #2662 M5b: what the daemon's stop or restart loses of one agent's
+/// work ([`save_work_before_exit`]), with what names the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LostWork {
+    /// Its display name, else its id.
+    pub label: String,
+    pub pane_id: Option<String>,
+    pub cwd: Option<String>,
+    pub lost: String,
+}
+
 /// PRD #2662 M5b: the last save before the daemon stops or restarts, of every
 /// agent in Substrate at once and at most [`FINAL_SAVE_LIMIT`]: what is lost of
 /// the ones whose work did not come back, by agent id. It holds no stop up.
+/// An agent whose process ended is asked too (Qodo, PR #2732): one whose last
+/// save failed still holds its sandbox, and the names in the answer are read
+/// with the agents, not from a list that leaves it out.
 ///
 /// [`FINAL_SAVE_LIMIT`]: crate::daemon_restart::FINAL_SAVE_LIMIT
 pub(crate) async fn save_work_before_exit(
     registry: &AgentPtyRegistry,
-) -> std::collections::HashMap<String, String> {
+) -> std::collections::HashMap<String, LostWork> {
     #[cfg(unix)]
     {
         let mut saving = tokio::task::JoinSet::new();
-        for record in registry.agent_records() {
-            if let Some(launch) = registry.remote_launch_of(&record.id) {
-                saving.spawn(async move {
-                    let limit = crate::daemon_restart::FINAL_SAVE_LIMIT;
-                    Some((record.id, launch.lost_with_the_deck(limit).await?))
-                });
-            }
+        for agent in registry.remote_agents() {
+            saving.spawn(async move {
+                let limit = crate::daemon_restart::FINAL_SAVE_LIMIT;
+                let lost = agent.launch.lost_with_the_deck(limit).await?;
+                Some((
+                    agent.id,
+                    LostWork {
+                        label: agent.label,
+                        pane_id: agent.pane_id,
+                        cwd: agent.cwd,
+                        lost,
+                    },
+                ))
+            });
         }
         let lost: std::collections::HashMap<_, _> =
             saving.join_all().await.into_iter().flatten().collect();
-        for (agent_id, lost) in &lost {
-            warn!(agent_id, lost, "the daemon stops without this agent's work");
+        for (agent_id, work) in &lost {
+            warn!(
+                agent_id,
+                lost = work.lost,
+                "the daemon stops without this agent's work"
+            );
         }
         lost
     }
@@ -8782,13 +8834,13 @@ pub(crate) async fn save_work_before_exit(
 /// PRD #2662 M5b (review R23-5, R24-5): `save`, the agents' last save before
 /// a stop, unless `restart` already committed, which refuses the stop anyway:
 /// then `None`, and nothing is saved.
-async fn save_unless_restarting<F, Fut>(
+async fn save_unless_restarting<F, Fut, T>(
     restart: &crate::daemon_restart::RestartControl,
     save: F,
-) -> Option<std::collections::HashMap<String, String>>
+) -> Option<T>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = std::collections::HashMap<String, String>>,
+    Fut: std::future::Future<Output = T>,
 {
     if restart.restart_committed() {
         return None;
@@ -9799,16 +9851,11 @@ async fn handle_connection(
             };
             let mut accepted = AttachResponse::ok();
             if !lost.is_empty() {
-                let mut named: Vec<String> = registry
-                    .agent_records()
-                    .into_iter()
-                    .filter_map(|agent| {
-                        let lost = lost.get(&agent.id)?;
-                        Some(format!(
-                            "{}: {lost}",
-                            agent.display_name.unwrap_or(agent.id)
-                        ))
-                    })
+                // Named as the save read them (Qodo, PR #2732): an agent
+                // whose process ended is on no list of live ones.
+                let mut named: Vec<String> = lost
+                    .values()
+                    .map(|work| format!("{}: {}", work.label, work.lost))
                     .collect();
                 named.sort();
                 accepted.lost_work = Some(named);
@@ -10624,6 +10671,10 @@ async fn handle_connection(
                         authored,
                     )
                 }),
+                // Issue #1496 / #2781: the kind of an accepted authoring
+                // start, pinned at the spawn so its launch record keeps it
+                // and a restore brings the pane back as the same kind.
+                authoring_kind: authoring_kind.or(client_seeded_kind),
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.
@@ -10648,12 +10699,9 @@ async fn handle_connection(
             drop(prepared_dir);
             match spawned {
                 Ok(id) => {
-                    // Issue #1496: the start is accepted, so the record says
-                    // what kind of authoring agent it is, before the seed below
-                    // is posted.
-                    if let Some(kind) = authoring_kind.or(client_seeded_kind) {
-                        let _ = registry.set_authoring_kind(&id, kind);
-                    }
+                    // Issue #1496: the record already says what kind of
+                    // authoring agent this is (`SpawnOptions::authoring_kind`
+                    // above), before the seed below is posted.
                     // PRD #1666 S5: the seed — the client's, or the authoring
                     // seed composed for this kind — is the pane's first inbox
                     // message, for EVERY agent type, posted now and bound to the
@@ -22204,7 +22252,7 @@ mod tests {
         let saves = AtomicUsize::new(0);
         let save = || async {
             saves.fetch_add(1, Ordering::SeqCst);
-            std::collections::HashMap::new()
+            std::collections::HashMap::<String, super::LostWork>::new()
         };
         assert!(
             super::save_unless_restarting(&control, save)

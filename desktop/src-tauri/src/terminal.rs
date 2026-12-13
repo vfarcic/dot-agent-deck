@@ -3578,6 +3578,7 @@ mod tests {
             serde_json::json!({
                 "message": "The work of coder is not saved.",
                 "unsavedWork": ["The work of coder is not saved."],
+                "lostBy": ["lost"],
             })
         );
         let mut asked: Vec<(String, String)> = std::iter::from_fn(|| seen_rx.try_recv().ok())
@@ -3639,8 +3640,13 @@ mod tests {
         });
         let state = DesktopState::default();
         let deck = crate::dto::deck_wire_id(&crate::dto::selected_endpoint());
-        let save = crate::StopHow::new(false, crate::dto::ClosingWork::Save);
-        let anyway = crate::StopHow::new(false, crate::dto::ClosingWork::Discard);
+        let save = crate::StopHow::new(false, crate::dto::ClosingWork::Save, &[], "busy");
+        let anyway = crate::StopHow::new(
+            false,
+            crate::dto::ClosingWork::Discard,
+            &["busy".to_string()],
+            "busy",
+        );
         assert!(save.limit() > dot_agent_deck::agent_link::remote_pty::STOP_LIMIT);
         assert!(anyway.limit() < save.limit());
 
@@ -3648,7 +3654,7 @@ mod tests {
             .await
             .expect_err("the stop is refused");
         assert_eq!(
-            serde_json::to_value(crate::stop_error(refused)).unwrap()["unsavedWork"],
+            serde_json::to_value(crate::stop_error("busy", refused)).unwrap()["unsavedWork"],
             serde_json::json!(["The work of coder is not saved."])
         );
 
@@ -3660,10 +3666,182 @@ mod tests {
         let (_, closed) = crate::stop_orchestration_action(&state, &deck, &roles, save).await;
         assert_eq!(
             closed.expect_err("one role is refused").unsaved_work,
-            ["the work of coder is not saved"]
+            [(
+                "busy".to_string(),
+                "the work of coder is not saved".to_string()
+            )]
         );
         let (_, closed) = crate::stop_orchestration_action(&state, &deck, &roles, anyway).await;
         closed.expect("the other role had ended");
+    }
+
+    /// A deck whose `busy` agent refuses a stop that keeps its work, whose
+    /// `broken` agent fails every stop otherwise, and that sends each stop's
+    /// `(id, discard_work)` down the returned channel.
+    #[cfg(unix)]
+    fn recording_deck(
+        socket: &std::path::Path,
+    ) -> (
+        crate::local_deck::test_override::LocalDeckOverride,
+        std::sync::mpsc::Receiver<(String, bool)>,
+    ) {
+        use dot_agent_deck::daemon_protocol::{AttachResponse, KIND_RESP, STOP_ERR_UNSAVED_WORK};
+        let (listener, local_deck) = bind_local_deck(socket);
+        let (seen, seen_rx) = std::sync::mpsc::channel();
+        tokio::spawn(async move {
+            while let Ok((stream, _peer)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let (reader, writer) = stream.into_split();
+                    let mut reader =
+                        dot_agent_deck::platform::transport::TransportReadHalf::new(reader);
+                    let mut writer = TransportWriteHalf::new(writer);
+                    while let Ok(Some((_, payload))) = read_frame(&mut reader).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        if request["op"] == "stop-agent" {
+                            let _ = seen.send((
+                                request["id"].as_str().unwrap_or_default().to_string(),
+                                request["discard_work"] == true,
+                            ));
+                        }
+                        let reply = match (request["op"].as_str(), request["id"].as_str()) {
+                            (Some("hello"), _) => matching_hello().with_capabilities(),
+                            (_, Some("busy")) if request["discard_work"] != true => {
+                                AttachResponse::err(format!(
+                                    "{STOP_ERR_UNSAVED_WORK}the work of coder is not saved"
+                                ))
+                            }
+                            (_, Some("broken")) => AttachResponse::err("the sandbox is gone"),
+                            _ => AttachResponse::ok(),
+                        };
+                        let reply = serde_json::to_vec(&reply).unwrap();
+                        if write_frame(&mut writer, KIND_RESP, &reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (local_deck, seen_rx)
+    }
+
+    #[cfg(unix)]
+    fn roles_named(ids: &[&str]) -> Vec<crate::dto::StopOrchestrationRole> {
+        ids.iter()
+            .map(|id| crate::dto::StopOrchestrationRole {
+                agent_id: id.to_string(),
+                name: id.to_string(),
+                incarnation: fixture_incarnation(),
+            })
+            .collect()
+    }
+
+    /// Scenario: A person closes an orchestration. The app asked about the work the `lost` role would lose, and the `busy` role went on working after its save. Stop anyway loses only `lost`'s work: `busy`'s stop still saves first, and when the deck refuses it the app asks about `busy`'s work instead of losing it unasked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn work_003_stop_anyway_loses_only_the_work_the_question_named() {
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let (_dir, socket) = scratch_socket("dad-anyway-named");
+        let (_local_deck, seen) = recording_deck(&socket);
+        crate::dto::apply_settings_selection(&fleet_settings(&[]));
+        let state = DesktopState::default();
+        let deck = crate::dto::deck_wire_id(&crate::dto::selected_endpoint());
+        let discard = ["lost".to_string()];
+        let how = |agent_id: &str| {
+            crate::StopHow::new(false, crate::dto::ClosingWork::Discard, &discard, agent_id)
+        };
+        let roles = roles_named(&["lost", "busy"]);
+        let (_, closed) =
+            crate::stop_orchestration_action_each(&state, &deck, &roles, false, &how).await;
+        let mut stops: Vec<(String, bool)> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
+        stops.sort();
+        assert_eq!(
+            stops,
+            [("busy".to_string(), false), ("lost".to_string(), true)]
+        );
+        let failure = closed.expect_err("busy's work is asked about");
+        assert_eq!(
+            failure.unsaved_work,
+            [(
+                "busy".to_string(),
+                "the work of coder is not saved".to_string()
+            )]
+        );
+        assert!(how("busy").limit() > how("lost").limit());
+    }
+
+    /// Scenario: A person closes an orchestration. One role's stop is refused for work that did not come back, and the other role's stop fails for another reason. The app still asks about the refused role's work, and its error line names the other failure too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn work_003_another_failure_beside_a_refusal_still_asks_about_the_work() {
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let (_dir, socket) = scratch_socket("dad-refusal-beside");
+        let (_local_deck, _seen) = recording_deck(&socket);
+        crate::dto::apply_settings_selection(&fleet_settings(&[]));
+        let state = DesktopState::default();
+        let deck = crate::dto::deck_wire_id(&crate::dto::selected_endpoint());
+        let save = crate::StopHow::new(false, crate::dto::ClosingWork::Save, &[], "");
+        let roles = roles_named(&["busy", "broken"]);
+        let (_, closed) = crate::stop_orchestration_action(&state, &deck, &roles, save).await;
+        let failure = closed.expect_err("neither role stops");
+        assert_eq!(
+            failure.unsaved_work,
+            [(
+                "busy".to_string(),
+                "the work of coder is not saved".to_string()
+            )]
+        );
+        let error =
+            crate::dto::DesktopActionError::unsaved_work(failure.unsaved_work, failure.also_failed);
+        let error = serde_json::to_value(error).unwrap();
+        assert_eq!(error["lostBy"], serde_json::json!(["busy"]));
+        let also = error["alsoFailed"].as_str().expect("the other failure");
+        assert!(
+            also.contains("broken") && also.contains("the sandbox is gone"),
+            "{also}"
+        );
+        assert!(!also.contains("busy"), "{also}");
+    }
+
+    /// Scenario: A close is sent before the app has heard where the agent runs, so it did not ask for the agent's work first. Its stop still waits as long as the deck's save takes, as every stop that does not discard the work does; a stop that discards it waits the shorter time.
+    #[test]
+    fn work_003_a_stop_that_may_save_waits_as_long_as_the_save() {
+        let unasked = crate::StopHow::new(false, crate::dto::ClosingWork::Unasked, &[], "a");
+        assert_eq!(unasked.limit(), crate::SAVE_WORK_TIMEOUT);
+        let named = ["a".to_string()];
+        let anyway = crate::StopHow::new(false, crate::dto::ClosingWork::Discard, &named, "a");
+        assert!(anyway.limit() < unasked.limit());
+        let other = crate::StopHow::new(false, crate::dto::ClosingWork::Discard, &named, "b");
+        assert_eq!(other.limit(), crate::SAVE_WORK_TIMEOUT);
+    }
+
+    /// Scenario: A person presses Stop anyway on an agent card whose close was refused for unsaved work. The app sends the payload the card sends (the card tests in `AgentCardsReview.test.tsx` and `AgentCardsBatch.test.tsx` pin the same JSON), and the stop it makes discards that agent's work; the same press without the agent named in `discard` would save first and be refused again.
+    #[test]
+    fn work_003_a_cards_stop_anyway_payload_discards_its_agent() {
+        let stop_of = |payload: serde_json::Value| -> crate::StopHow {
+            match serde_json::from_value(payload).expect("the card's payload decodes") {
+                crate::dto::DesktopAction::StopAgent {
+                    agent_id,
+                    keep_worktree,
+                    work,
+                    discard,
+                    ..
+                } => crate::StopHow::new(keep_worktree, work, &discard, &agent_id),
+                _ => panic!("not a stop"),
+            }
+        };
+        let card = serde_json::json!({
+            "type": "stop_agent", "deckId": "local", "agentId": "7", "incarnation": "i-1",
+            "keepWorktree": true, "work": "discard", "discard": ["7"],
+        });
+        let anyway = stop_of(card.clone());
+        assert!(anyway.discard_work && anyway.keep_worktree, "{anyway:?}");
+        let mut unnamed = card;
+        unnamed.as_object_mut().unwrap().remove("discard");
+        assert!(
+            !stop_of(unnamed).discard_work,
+            "an unnamed agent's work is kept"
+        );
     }
 
     /// Scenario: the app waits for a card's close, and a batch of closes, at least as long as the deck may take to bring the agents' work back. Any other press keeps its own wait.

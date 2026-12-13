@@ -30,6 +30,24 @@ pub const WIP: &str = "wip";
 /// branch's name is in the way of ([`set`]), each under its commit's name.
 const REPLACED: &str = "replaced";
 
+/// The ref, under an agent's own, by which its first save claims the prefix
+/// ([`keep_within`]): created in the same transaction as the work's refs,
+/// and only where no ref of that name is, so of two saves that chose one
+/// empty prefix the one that writes second writes nothing there.
+const CLAIM: &str = "claimed";
+
+/// How many times a first save tries to claim a prefix before it gives up,
+/// each found taken, or locked while still empty, between its choice and its
+/// write.
+const CLAIM_TRIES: usize = 10;
+
+/// How much longer each try waits than the one before it, after git could
+/// not lock a ref in the still-empty prefix it chose ([`claim`]): about
+/// 2.75 s over [`CLAIM_TRIES`]. That is a retry policy, not a bound on how
+/// long another git process can hold a lock: a lock held longer, or a stale
+/// one, ends the save with git's error.
+const CLAIM_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The most branches one answer may name.
 const MAX_BRANCHES: usize = 1000;
 
@@ -69,7 +87,8 @@ fn key(pane: &str) -> String {
 /// The prefix for the work of a new agent in `pane`: the pane's, or with a
 /// number while an earlier agent's work is there. Pane ids start over with
 /// the daemon, and the next agent's work must not replace what the last one
-/// left.
+/// left. Nothing is reserved here: two saves can choose the same prefix, and
+/// [`keep_within`]'s claim decides which one keeps it.
 pub fn prefix_for(repo: &Path, pane: &str) -> Result<String, String> {
     let key = key(pane);
     for n in 1u32.. {
@@ -162,10 +181,10 @@ pub fn scratch_file(repo: &Path) -> Result<tempfile::NamedTempFile, String> {
 }
 
 /// Where a branch is kept, under an agent's prefix: its own name, or beside
-/// the deck's own two there.
+/// the deck's own names there.
 fn branch_ref(branch: &str) -> String {
     match branch.split('/').next() {
-        Some(WIP | REPLACED | "HEAD" | "heads") => format!("heads/{branch}"),
+        Some(WIP | REPLACED | CLAIM | "HEAD" | "heads") => format!("heads/{branch}"),
         _ => branch.to_string(),
     }
 }
@@ -241,6 +260,12 @@ impl<'a> Refs<'a> {
         self.add("update", name, &[commit])
     }
 
+    /// Create `name` at `commit`; the whole transaction fails when a ref of
+    /// that name is there.
+    fn create(&mut self, name: &str, commit: &str) -> Result<(), String> {
+        self.add("create", name, &[commit])
+    }
+
     fn delete(&mut self, old: &SavedRef) -> Result<(), String> {
         self.add("delete", &old.name, &[&old.commit])
     }
@@ -312,6 +337,32 @@ pub struct Limits {
     pub memory: Option<u64>,
 }
 
+/// Where a save kept an agent's work, and what is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The prefix the work is under; `None` when a first save had nothing to
+    /// write, so it claimed none.
+    pub prefix: Option<String>,
+    /// The refs under it, the claim left out.
+    pub refs: Vec<SavedRef>,
+}
+
+/// Which prefix a save writes under ([`keep_within`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Place<'a> {
+    /// The agent's own, which an earlier save of its claimed.
+    Own(&'a str),
+    /// One [`prefix_for`] chose for pane `pane`'s first save: claimed by
+    /// this save, or, when another took it since, the next one free.
+    /// `seed` is the commit of the project the agent was sent, which its
+    /// claim points at ([`claim_commit`]).
+    First {
+        prefix: &'a str,
+        pane: &'a str,
+        seed: &'a str,
+    },
+}
+
 /// [`keep`], with what is read into the repository within `limits`: a pack
 /// of more objects is refused before git reads it, one of more bytes by git
 /// itself (`index-pack --max-input-size`), and on Linux one that needs more
@@ -324,7 +375,33 @@ pub fn keep_within(
     have: &[String],
     limits: Limits,
 ) -> Result<Vec<SavedRef>, String> {
-    keep_in(repo, prefix, returned, bundle, have, limits)
+    keep_in(repo, Place::Own(prefix), returned, bundle, have, limits).map(|saved| saved.refs)
+}
+
+/// [`keep_within`] at `place`. A first save claims its prefix in the
+/// transaction that writes its refs (Qodo, PR #2732): two decks whose agents
+/// share a pane id can choose the same empty prefix before either writes,
+/// and the one that writes second finds it claimed and moves to the next
+/// free one, so neither moves or deletes the other's refs.
+pub fn keep_at(
+    repo: &Path,
+    place: Place<'_>,
+    returned: &Returned,
+    bundle: Option<&Path>,
+    have: &[String],
+    limits: Limits,
+) -> Result<Saved, String> {
+    keep_in(repo, place, returned, bundle, have, limits)
+}
+
+/// The refs under `prefix` as a person reads them: the claim is the deck's
+/// own.
+fn shown(repo: &Path, prefix: &str) -> Result<Vec<SavedRef>, String> {
+    let claim = format!("{prefix}{CLAIM}");
+    Ok(list(repo, prefix)?
+        .into_iter()
+        .filter(|r| r.name != claim)
+        .collect())
 }
 
 /// Keep what `returned` says, with its `bundle`, under `prefix` in `repo`;
@@ -342,17 +419,20 @@ pub fn keep(
         objects: MAX_OBJECTS,
         memory: None,
     };
-    keep_in(repo, prefix, returned, bundle, have, limits)
+    keep_in(repo, Place::Own(prefix), returned, bundle, have, limits).map(|saved| saved.refs)
 }
 
+/// [`keep`] at `place`, under `limits`. The work is read into the repository
+/// once; a first save whose prefix another claimed meanwhile writes its refs
+/// under the next free one.
 fn keep_in(
     repo: &Path,
-    prefix: &str,
+    place: Place<'_>,
     returned: &Returned,
     bundle: Option<&Path>,
     have: &[String],
     limits: Limits,
-) -> Result<Vec<SavedRef>, String> {
+) -> Result<Saved, String> {
     if returned.branches.len() > MAX_BRANCHES {
         return Err(format!(
             "the agent's project has over {MAX_BRANCHES} branches"
@@ -394,7 +474,7 @@ fn keep_in(
             ));
         }
     }
-    let wanted: HashMap<String, &str> = refs
+    let under: Vec<(String, &str)> = refs
         .iter()
         .map(|(name, commit)| {
             let under = match name.as_str() {
@@ -402,11 +482,182 @@ fn keep_in(
                 BUNDLE_DETACHED => "HEAD".to_string(),
                 name => branch_ref(name.strip_prefix(BUNDLE_BRANCHES).unwrap_or(name)),
             };
-            (format!("{prefix}{under}"), *commit)
+            (under, *commit)
         })
         .collect();
-    set(repo, prefix, &wanted, returned.uncommitted_too_large)?;
-    list(repo, prefix)
+    let wanted_at = |prefix: &str| -> HashMap<String, &str> {
+        under
+            .iter()
+            .map(|(name, commit)| (format!("{prefix}{name}"), *commit))
+            .collect()
+    };
+    let left_out = returned.uncommitted_too_large;
+    let (mut prefix, pane, seed) = match place {
+        Place::Own(prefix) => {
+            set(repo, prefix, &wanted_at(prefix), left_out)?;
+            return Ok(Saved {
+                prefix: Some(prefix.to_string()),
+                refs: shown(repo, prefix)?,
+            });
+        }
+        // Nothing to write claims nothing.
+        Place::First { .. } if under.is_empty() => {
+            return Ok(Saved {
+                prefix: None,
+                refs: Vec::new(),
+            });
+        }
+        Place::First { prefix, pane, seed } => (prefix.to_string(), pane, seed),
+    };
+    let mut busy = None;
+    for attempt in 1..=CLAIM_TRIES {
+        match claim(repo, &prefix, &wanted_at(&prefix), seed) {
+            Ok(()) => {
+                let refs = shown(repo, &prefix)?;
+                return Ok(Saved {
+                    prefix: Some(prefix),
+                    refs,
+                });
+            }
+            // Review RQ2-4: a lock that held an earlier try is not why the
+            // last one failed.
+            Err(Claim::Taken) => {
+                busy = None;
+                prefix = prefix_for(repo, pane)?;
+            }
+            // Git could not lock a ref there while the prefix was empty
+            // (Qodo, PR #2732): perhaps another save mid-transaction, perhaps
+            // a stale lock. Wait, and ask again which prefix is free.
+            Err(Claim::Busy(why)) => {
+                busy = Some(why);
+                std::thread::sleep(CLAIM_BACKOFF * attempt as u32);
+                prefix = prefix_for(repo, pane)?;
+            }
+            Err(Claim::Failed(why)) => return Err(why),
+        }
+    }
+    Err(busy.unwrap_or_else(|| {
+        format!(
+            "another save took each place the deck chose for this agent's work, {CLAIM_TRIES} \
+             times"
+        )
+    }))
+}
+
+/// Why a first save's [`claim`] did not write.
+enum Claim {
+    /// Another save claimed the prefix: nothing of this one is there.
+    Taken,
+    /// Git could not lock a ref there while the prefix was still empty,
+    /// git's words: another save may hold it and yet claim the prefix, or
+    /// the lock may be stale.
+    Busy(String),
+    Failed(String),
+}
+
+/// Whether git's `why` says it could not lock a ref.
+fn locked(why: &str) -> bool {
+    why.contains("cannot lock ref")
+}
+
+/// The commit a first save's claim points at: `seed`, the commit of the
+/// project the agent was sent, which the person's repository had when the
+/// agent started (audit AQ2-1). It is not the commit of the agent's
+/// uncommitted changes (audit AQ-3), which a later save drops once they are
+/// committed or gone and the claim would otherwise keep for good, and it does
+/// not depend on what the save brings back, which can be uncommitted changes
+/// on no commit at all.
+///
+/// The plan keeps the seed's name, not a ref to it, so the repository can
+/// lose it before the first save arrives (history rewritten, then pruned).
+/// The claim then points at [`empty_commit`], which holds no files and no
+/// history: not at a branch or a commit the save brings, which the claim
+/// would keep after a later save drops it (audit AQ3-2).
+fn claim_commit(repo: &Path, seed: &str) -> Result<String, String> {
+    if is_commit(seed)
+        && let Some(seed) = read(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{seed}^{{commit}}"),
+            ],
+        )?
+        .map(|commit| commit.trim().to_string())
+        .filter(|commit| is_commit(commit))
+    {
+        return Ok(seed);
+    }
+    empty_commit(repo)
+}
+
+/// A commit of the deck's own in `repo`, with no parent and no files, for a
+/// claim with no seed to point at ([`claim_commit`]). Its author, time and
+/// message are fixed, so every such claim in one repository is the same
+/// commit.
+fn empty_commit(repo: &Path) -> Result<String, String> {
+    let tree = write_object(repo, "tree", b"")?;
+    let who = "DOT Deck <dot-agent-deck@localhost> 0 +0000";
+    let commit = format!(
+        "tree {tree}\nauthor {who}\ncommitter {who}\n\nDOT Deck: an agent's place for its work\n"
+    );
+    write_object(repo, "commit", commit.as_bytes())
+}
+
+/// Write `bytes` into `repo` as an object of `kind`, checked by git: its
+/// name.
+fn write_object(repo: &Path, kind: &str, bytes: &[u8]) -> Result<String, String> {
+    let mut out = Vec::new();
+    match run_git(
+        repo,
+        &["hash-object", "-t", kind, "-w", "--stdin"],
+        stdin_of(bytes)?,
+        &mut out,
+        1 << 10,
+        REFS_LIMIT,
+    )? {
+        Ran::Done { ok: true, .. } => {
+            let name = String::from_utf8_lossy(&out).trim().to_string();
+            if is_commit(&name) {
+                Ok(name)
+            } else {
+                Err(format!("git named the deck's {kind} {name:?}"))
+            }
+        }
+        Ran::Done { stderr, .. } => Err(format!("git could not keep the agent's work: {stderr}")),
+        Ran::TooLarge => Err("git said too much".into()),
+    }
+}
+
+/// Write a first save's refs (`wanted`) under `prefix`, which was empty
+/// when this save chose it, with [`CLAIM`], in one transaction of
+/// create-only commands: when the prefix holds refs by then, or the
+/// transaction fails and it does, another save claimed it, and nothing of
+/// this one is there.
+fn claim(
+    repo: &Path,
+    prefix: &str,
+    wanted: &HashMap<String, &str>,
+    seed: &str,
+) -> Result<(), Claim> {
+    if !list(repo, prefix).map_err(Claim::Failed)?.is_empty() {
+        return Err(Claim::Taken);
+    }
+    let mut refs = Refs::new(prefix);
+    let at = claim_commit(repo, seed).map_err(Claim::Failed)?;
+    refs.create(&format!("{prefix}{CLAIM}"), &at)
+        .map_err(Claim::Failed)?;
+    let mut names: Vec<&String> = wanted.keys().collect();
+    names.sort();
+    for name in names {
+        refs.create(name, wanted[name]).map_err(Claim::Failed)?;
+    }
+    refs.commit(repo).map_err(|why| match list(repo, prefix) {
+        Ok(there) if !there.is_empty() => Claim::Taken,
+        Ok(_) if locked(&why) => Claim::Busy(why),
+        _ => Claim::Failed(why),
+    })
 }
 
 /// Read `bundle` into the repository, without naming anything in it: the
@@ -918,9 +1169,24 @@ mod tests {
     /// A repository at `root/proj` with one commit on `main`: where it is,
     /// and the commit.
     fn project(root: &Path) -> (std::path::PathBuf, String) {
+        project_in(root, "sha1")
+    }
+
+    /// [`project`] in a repository of `format` objects (`sha1` or `sha256`).
+    fn project_in(root: &Path, format: &str) -> (std::path::PathBuf, String) {
         let repo = root.join("proj");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, root, &["init", "-q", "-b", "main"]);
+        git(
+            &repo,
+            root,
+            &[
+                "init",
+                "-q",
+                "-b",
+                "main",
+                &format!("--object-format={format}"),
+            ],
+        );
         std::fs::write(repo.join("a.txt"), "a").unwrap();
         git(&repo, root, &["add", "-A"]);
         git(&repo, root, &["commit", "-q", "-m", "a"]);
@@ -1374,5 +1640,284 @@ mod tests {
         };
         let stopped = import_failed("", watched, most);
         assert!(names(&stopped) && stopped.contains("3072 MiB"), "{stopped}");
+    }
+
+    /// A commit on top of `base` in `repo`, as the host makes one of the
+    /// changes not committed yet.
+    fn uncommitted_on(repo: &Path, root: &Path, base: &str) -> String {
+        let tree = git(repo, root, &["rev-parse", &format!("{base}^{{tree}}")]);
+        git(
+            repo,
+            root,
+            &["commit-tree", &tree, "-p", base, "-m", "uncommitted"],
+        )
+    }
+
+    /// Scenario: An agent's first save brings branch `z` and changes it had not committed. The ref that claims its place in the deck's repository points at the commit the agent was sent (here also the branch's), not at the uncommitted changes, so once a later save finds them committed or dropped nothing of them stays behind under a ref `pane work` does not show (audit AQ-3).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_the_claim_points_at_a_commit_not_at_uncommitted_changes() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path();
+        let (repo, commit) = project(root);
+        let wip = uncommitted_on(&repo, root, &commit);
+        let prefix = prefix_for(&repo, "pane").unwrap();
+        let first = Returned {
+            req: 1,
+            branches: vec![crate::agent_link::frame::ReturnedBranch {
+                name: "z".into(),
+                commit: commit.clone(),
+            }],
+            uncommitted: Some(wip.clone()),
+            ..Default::default()
+        };
+        let have = vec![commit.clone(), wip.clone()];
+        let saved = keep_at(
+            &repo,
+            Place::First {
+                prefix: &prefix,
+                pane: "pane",
+                seed: &commit,
+            },
+            &first,
+            None,
+            &have,
+            LIMITS,
+        )
+        .unwrap();
+        assert_eq!(saved.prefix.as_deref(), Some(prefix.as_str()));
+        let claim = format!("{prefix}{CLAIM}");
+        let claimed = || git(&repo, root, &["rev-parse", &claim]);
+        assert_eq!(
+            claimed(),
+            commit,
+            "the claim is the commit the agent was sent"
+        );
+        // The next save finds the changes gone; the claim still names no
+        // uncommitted changes, and is still there.
+        let later = Returned {
+            uncommitted: None,
+            ..first
+        };
+        keep(&repo, &prefix, &later, None, &have).unwrap();
+        assert!(
+            list(&repo, &prefix)
+                .unwrap()
+                .iter()
+                .all(|r| r.commit != wip)
+        );
+        assert_eq!(claimed(), commit);
+    }
+
+    /// A commit of `base`'s files in `repo` on no commit, as the host makes
+    /// one of the changes not committed yet where nothing is checked out.
+    fn uncommitted_on_nothing(repo: &Path, root: &Path, base: &str) -> String {
+        let tree = git(repo, root, &["rev-parse", &format!("{base}^{{tree}}")]);
+        git(repo, root, &["commit-tree", &tree, "-m", "uncommitted"])
+    }
+
+    /// Scenario: An agent's first save brings only changes it had not committed, once on top of a commit and once on no commit at all (an orphan history with nothing committed yet). Both saves are kept, and the ref that claims their place points at the commit the agent was sent, so once a later save finds the changes committed or gone nothing of them stays behind under a ref `pane work` does not show (audit AQ2-1, review RQ2-4).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_first_save_of_only_uncommitted_changes_is_kept_with_or_without_a_commit_under_them()
+     {
+        for on_a_commit in [true, false] {
+            let scratch = crate::test_temp::tempdir().unwrap();
+            let root = scratch.path();
+            let (repo, seed) = project(root);
+            let wip = if on_a_commit {
+                uncommitted_on(&repo, root, &seed)
+            } else {
+                uncommitted_on_nothing(&repo, root, &seed)
+            };
+            let prefix = prefix_for(&repo, "pane").unwrap();
+            let first = Returned {
+                req: 1,
+                uncommitted: Some(wip.clone()),
+                ..Default::default()
+            };
+            let have = vec![seed.clone(), wip.clone()];
+            let saved = keep_at(
+                &repo,
+                Place::First {
+                    prefix: &prefix,
+                    pane: "pane",
+                    seed: &seed,
+                },
+                &first,
+                None,
+                &have,
+                LIMITS,
+            )
+            .unwrap_or_else(|why| panic!("on a commit: {on_a_commit}: {why}"));
+            assert_eq!(saved.prefix.as_deref(), Some(prefix.as_str()));
+            assert_eq!(
+                saved.refs,
+                vec![SavedRef {
+                    name: format!("{prefix}{WIP}"),
+                    commit: wip.clone(),
+                }],
+                "on a commit: {on_a_commit}"
+            );
+            let claim = format!("{prefix}{CLAIM}");
+            let claimed = || git(&repo, root, &["rev-parse", &claim]);
+            assert_eq!(
+                claimed(),
+                seed,
+                "the claim is the commit the agent was sent"
+            );
+            let later = Returned {
+                uncommitted: None,
+                ..first
+            };
+            keep(&repo, &prefix, &later, None, &have).unwrap();
+            assert!(
+                list(&repo, &prefix)
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.commit != wip),
+                "on a commit: {on_a_commit}: nothing holds the dropped changes"
+            );
+            assert_eq!(claimed(), seed);
+        }
+    }
+
+    /// Scenario: The deck's repository no longer has the commit an agent was sent when its first save arrives. The save is kept whatever it brings (a branch, uncommitted changes on a commit, or uncommitted changes on no commit at all), and the ref that claims its place points at an empty commit of the deck's own, with no parent and no files, rather than at anything of the person's or the agent's, so the claim keeps no history a later save drops (audit AQ2-1, AQ3-2). The same holds in a repository of SHA-256 objects.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_without_the_commit_the_agent_was_sent_the_claim_is_an_empty_commit_of_its_own() {
+        for format in ["sha1", "sha256"] {
+            let scratch = crate::test_temp::tempdir().unwrap();
+            let root = scratch.path();
+            let (repo, commit) = project_in(root, format);
+            let gone = if format == "sha1" {
+                "0123456789abcdef0123456789abcdef01234567".to_string()
+            } else {
+                "0123456789abcdef".repeat(4)
+            };
+            let wip = uncommitted_on(&repo, root, &commit);
+            let orphan = uncommitted_on_nothing(&repo, root, &commit);
+            let first = |branches: Vec<crate::agent_link::frame::ReturnedBranch>,
+                         uncommitted: &str| Returned {
+                req: 1,
+                branches,
+                uncommitted: Some(uncommitted.to_string()),
+                ..Default::default()
+            };
+            let have = vec![commit.clone(), wip.clone(), orphan.clone()];
+            let save = |returned: &Returned| {
+                let prefix = prefix_for(&repo, "pane").unwrap();
+                keep_at(
+                    &repo,
+                    Place::First {
+                        prefix: &prefix,
+                        pane: "pane",
+                        seed: &gone,
+                    },
+                    returned,
+                    None,
+                    &have,
+                    LIMITS,
+                )
+                .map(|saved| {
+                    let prefix = saved.prefix.unwrap();
+                    (
+                        git(&repo, root, &["rev-parse", &format!("{prefix}{CLAIM}")]),
+                        saved.refs,
+                    )
+                })
+            };
+            let branch = vec![crate::agent_link::frame::ReturnedBranch {
+                name: "z".into(),
+                commit: commit.clone(),
+            }];
+            let empty_tree = crate::git_env::fixture_git(&repo, root)
+                .args(["hash-object", "-t", "tree", "--stdin"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let empty_tree = String::from_utf8(empty_tree.stdout)
+                .unwrap()
+                .trim()
+                .to_string();
+            for (returned, what) in [
+                (first(branch, &orphan), "a branch"),
+                (first(Vec::new(), &wip), "uncommitted changes on a commit"),
+                (
+                    first(Vec::new(), &orphan),
+                    "uncommitted changes on no commit",
+                ),
+            ] {
+                let (claimed, refs) =
+                    save(&returned).unwrap_or_else(|why| panic!("{format}: {what}: {why}"));
+                assert!(
+                    refs.iter().any(|r| r.name.ends_with(WIP)),
+                    "{format}: {what}: the work is kept: {refs:?}"
+                );
+                assert_ne!(claimed, commit, "{format}: {what}");
+                assert_eq!(
+                    git(&repo, root, &["rev-parse", &format!("{claimed}^{{tree}}")]),
+                    empty_tree,
+                    "{format}: {what}: the claim has no files"
+                );
+                assert_eq!(
+                    git(&repo, root, &["rev-list", "--count", &claimed]),
+                    "1",
+                    "{format}: {what}: the claim has no history"
+                );
+                assert_eq!(
+                    git(&repo, root, &["cat-file", "-t", &claimed]),
+                    "commit",
+                    "{format}: {what}"
+                );
+            }
+            let fsck = crate::git_env::fixture_git(&repo, root)
+                .args(["fsck", "--no-progress", "--strict"])
+                .output()
+                .unwrap();
+            assert!(
+                fsck.status.success(),
+                "{format}: {}",
+                String::from_utf8_lossy(&fsck.stderr)
+            );
+        }
+    }
+
+    /// Scenario: Another save holds the lock on the ref an agent's first save claims its place with, which git reports as a failure to lock the ref while nothing is there yet. The save waits and tries again rather than failing, and keeps its work at that place once the lock is gone (Qodo, PR #2732; RQ-2).
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_first_save_waits_out_a_lock_on_its_claim() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let root = scratch.path();
+        let (repo, commit) = project(root);
+        let prefix = prefix_for(&repo, "pane").unwrap();
+        let dir = repo.join(".git").join(&prefix);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join(format!("{CLAIM}.lock"));
+        std::fs::write(&lock, "").unwrap();
+        let held = lock.clone();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::fs::remove_file(held).unwrap();
+        });
+        let saved = keep_at(
+            &repo,
+            Place::First {
+                prefix: &prefix,
+                pane: "pane",
+                seed: &commit,
+            },
+            &returned(&commit, None),
+            None,
+            std::slice::from_ref(&commit),
+            LIMITS,
+        );
+        release.join().unwrap();
+        let saved = saved.expect("the save waits for the lock");
+        assert_eq!(saved.prefix.as_deref(), Some(prefix.as_str()));
+        assert_eq!(
+            git(&repo, root, &["rev-parse", &format!("{prefix}main")]),
+            commit
+        );
     }
 }

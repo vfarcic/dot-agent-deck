@@ -1671,6 +1671,12 @@ pub enum DesktopAction {
         /// PRD #2662 M5b: what becomes of the work of an agent in Substrate.
         #[serde(default)]
         work: ClosingWork,
+        /// PRD #2662 M5b, with [`ClosingWork::Discard`]: the agents whose
+        /// loss the person was shown and stopped anyway. The stop of any other
+        /// agent in Substrate on a project still saves its work first (Qodo,
+        /// PR #2732).
+        #[serde(default)]
+        discard: Vec<String>,
     },
     /// PRD #1223 U4 — close a whole orchestration: stop every role the
     /// webview's fleet entry lists for it, on the deck `deck_id` names,
@@ -1689,6 +1695,12 @@ pub enum DesktopAction {
         /// PRD #2662 M5b: what becomes of the work of its agents in Substrate.
         #[serde(default)]
         work: ClosingWork,
+        /// PRD #2662 M5b, with [`ClosingWork::Discard`]: the roles whose loss
+        /// the person was shown and stopped anyway, by agent id. The stop of
+        /// any other role in Substrate on a project still saves its work first
+        /// (Qodo, PR #2732).
+        #[serde(default)]
+        discard: Vec<String>,
     },
     /// Stop the daemon of the deck `deck_id` names (issue #1073). It read the
     /// applied selection until then, so the overview could not stop a deck it
@@ -1756,7 +1768,9 @@ pub enum ClosingWork {
     /// Bring it back first; what does not come back rejects the close with
     /// [`DesktopActionError::UnsavedWork`], and nothing is stopped.
     Save,
-    /// The person was told what is lost, and chose Stop anyway.
+    /// The person was told what is lost, and chose Stop anyway: the work of
+    /// the agents the action's `discard` names is lost, and the stop of any
+    /// other agent in Substrate on a project saves its work first.
     Discard,
 }
 
@@ -1812,6 +1826,13 @@ pub struct DesktopUnsavedWork {
     /// What the close would lose, a sentence per agent, as the TUI's dialog
     /// words it. The key the webview tells this rejection by.
     pub unsaved_work: Vec<String>,
+    /// The agent each sentence of `unsaved_work` is about, in its order: the
+    /// ones Stop anyway names in its `discard`.
+    pub lost_by: Vec<String>,
+    /// What else failed in the same close, for the close's error line; the
+    /// question is asked all the same (Qodo, PR #2732).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also_failed: Option<String>,
 }
 
 /// A refused Stop daemon — see [`DesktopActionError::StopRefused`]. Built from
@@ -1932,19 +1953,30 @@ impl DesktopActionError {
         }
     }
 
-    /// PRD #2662 M5b: a close that would lose `lost`, a sentence per agent.
-    pub fn unsaved_work(lost: Vec<String>) -> Self {
-        let lost: Vec<String> = lost
+    /// PRD #2662 M5b: a close that would lose `lost`, a sentence per agent
+    /// with the agent's id, and `also_failed` beside it.
+    pub fn unsaved_work(lost: Vec<(String, String)>, also_failed: Option<String>) -> Self {
+        let (lost_by, lost): (Vec<String>, Vec<String>) = lost
             .into_iter()
-            .map(|one| {
+            .map(|(agent, one)| {
                 let mut chars = one.chars();
                 let first = chars.next().map(|c| c.to_uppercase().to_string());
-                safe_message(format!("{}{}.", first.unwrap_or_default(), chars.as_str()))
+                (
+                    agent,
+                    safe_message(format!("{}{}.", first.unwrap_or_default(), chars.as_str())),
+                )
             })
-            .collect();
+            .unzip();
+        let also_failed = also_failed.map(safe_message);
+        let mut message = lost.join(" ");
+        if let Some(also) = &also_failed {
+            message = format!("{message} {also}");
+        }
         Self::UnsavedWork(DesktopUnsavedWork {
-            message: lost.join(" "),
+            message,
             unsaved_work: lost,
+            lost_by,
+            also_failed,
         })
     }
 

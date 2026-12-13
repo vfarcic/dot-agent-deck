@@ -644,7 +644,7 @@ describe("batch card actions (#2399)", () => {
     const results = screen.getByTestId("agent-cards-batch-results");
     expect(within(results).getByText(lost)).toBeInTheDocument();
     await act(async () => { fireEvent.click(within(results).getByRole("button", { name: "Stop anyway" })); });
-    expect(calls.runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_DAEMON_ID, agentId: CHILD.agent_id, incarnation: INSTANCE, work: "discard" });
+    expect(calls.runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_agent", deckId: FIXTURE_DAEMON_ID, agentId: CHILD.agent_id, incarnation: INSTANCE, work: "discard", discard: [CHILD.agent_id] });
     expect(within(results).getAllByTestId("agent-cards-batch-entry").map((one) => one.getAttribute("data-outcome"))).toEqual(["closed", "closed"]);
     expect(within(results).queryByRole("button", { name: "Stop anyway" })).toBeNull();
     expect(within(results).getByRole("status")).toHaveTextContent("Closed all 2");

@@ -1962,7 +1962,7 @@ export type DeckAction =
    * resolves as it resolves a start's: never from the selection, so an agent on
    * another deck can be stopped from the overview under All Decks.
    */
-  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork }
+  | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean; work?: ClosingWork; discard?: string[] }
   /**
    * PRD #1223 U4 — close a whole orchestration: stop every one of `roles` on the
    * deck `deckId` names, concurrently. There is no orchestration-wide daemon
@@ -1971,7 +1971,7 @@ export type DeckAction =
    * rejection, which arrives as a `LaunchCleanupError`; `name` is what it is
    * named as.
    */
-  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean; work?: ClosingWork };
+  | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean; work?: ClosingWork; discard?: string[] };
 
 /**
  * PRD #2662 M5b — what a close does about the work of its agents in

@@ -26,9 +26,19 @@ describe("substrate/work/002: the line about an agent's work", () => {
   });
 
   it("reads the crate's refusal of a close that would lose work", () => {
-    const refusal = actionErrorFrom({ message: "A. B.", unsavedWork: ["A.", "B."] });
+    const refusal = actionErrorFrom({ message: "A. B.", unsavedWork: ["A.", "B."], lostBy: ["a", "b"] });
     expect(refusal).toBeInstanceOf(UnsavedWorkError);
     expect((refusal as UnsavedWorkError).lost).toEqual(["A.", "B."]);
+    expect((refusal as UnsavedWorkError).lostBy).toEqual(["a", "b"]);
+    expect((refusal as UnsavedWorkError).alsoFailed).toBeUndefined();
     expect(actionErrorFrom({ message: "A.", unsavedWork: [] })).not.toBeInstanceOf(UnsavedWorkError);
+  });
+
+  /** Scenario: the crate refuses an orchestration's close for one role's unsaved work while another role's stop failed otherwise. The app reads both: the question about the work, and the other failure for its error line. */
+  it("keeps what else failed beside the unsaved work", () => {
+    const refusal = actionErrorFrom({ message: "A. could not confirm stop for 1 of 2 role(s): b (gone)", unsavedWork: ["A."], lostBy: ["a"], alsoFailed: "could not confirm stop for 1 of 2 role(s): b (gone)" });
+    expect(refusal).toBeInstanceOf(UnsavedWorkError);
+    expect((refusal as UnsavedWorkError).lostBy).toEqual(["a"]);
+    expect((refusal as UnsavedWorkError).alsoFailed).toBe("could not confirm stop for 1 of 2 role(s): b (gone)");
   });
 });

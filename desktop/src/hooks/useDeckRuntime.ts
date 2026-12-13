@@ -341,6 +341,9 @@ export function useDeckRuntime(): DeckRuntimeState {
       // asked, in full, so the toast does not say it a second time. So is a
       // close that would lose work (PRD #2662 M5b).
       if (!(cause instanceof StopRefusedError) && !(cause instanceof UnsavedWorkError)) setError(message);
+      // What else failed beside the unsaved work is not the dialog's question,
+      // so the error line still says it (Qodo, PR #2732).
+      if (cause instanceof UnsavedWorkError && cause.alsoFailed) setError(cause.alsoFailed);
       // Issue #1234: the roles as data (audit V7), in a queue of their own, so
       // a later rejection replacing the sentence above cannot take them too.
       if (cause instanceof LaunchCleanupError) {

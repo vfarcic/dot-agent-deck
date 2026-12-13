@@ -2143,6 +2143,21 @@ desktopScenario("substrate-close-unsaved", async (page) => {
   await expect(dialog).toContainText("stopping it now loses all of it");
 });
 
+// Closing the whole team when the reviewer's work did not come back and the
+// orchestrator's stop fails for another reason (audit AQ-5): the close asks
+// about the reviewer's work, and the error line names the other failure while
+// the question is open.
+desktopScenario("substrate-close-unsaved-mixed", async (page) => {
+  await overview(page, "docs", "&substrate-team=work&close-fails=orchestrator");
+  await expect(page.locator(".overview-row")).toHaveCount(3);
+  await page.getByTestId("overview-close-orchestration").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Close all 3 roles" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog.getByRole("button", { name: "Stop anyway" })).toBeVisible();
+  await expect(dialog).toContainText("stopping it now loses all of it");
+  await expect(page.getByText(/could not confirm stop for 1 of 3 role\(s\): orchestrator/)).toBeVisible();
+});
+
 // The same from the Cards view, closing the two workers at once: the coder is
 // closed, and the results ask about the reviewer.
 desktopScenario("substrate-close-unsaved-cards", async (page) => {

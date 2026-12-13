@@ -1462,10 +1462,16 @@ enum InboxAction {
     /// arrives as UNTRUSTED data, with the deck naming your pane and how to
     /// reply. A worker reports to its own orchestrator with `work-done`.
     ///
+    /// --unit follows up with a unit you dispatched, by the name you gave
+    /// `dispatch`: its agent, or its orchestrator. Only your own units are
+    /// reached this way. The unit answers with `inbox reply`, and its answer
+    /// reaches you like its completion report.
+    ///
     /// Exit status: 0 sent; 1 refused (nothing matched, the address was
-    /// ambiguous, or the orchestrator is not live); 2 the running daemon is
-    /// too old for `inbox send`; 3 no daemon is running.
-    #[command(group(clap::ArgGroup::new("address").required(true).multiple(true).args(["folder", "orchestration", "name", "pane"])))]
+    /// ambiguous, the unit is not yours or has ended, or the orchestrator is
+    /// not live); 2 the running daemon is too old for `inbox send` or for
+    /// --unit; 3 no daemon is running.
+    #[command(group(clap::ArgGroup::new("address").required(true).multiple(true).args(["folder", "orchestration", "name", "pane", "unit"])))]
     Send {
         /// The orchestration in this folder or, when none is, in its nearest
         /// parent folder that has one.
@@ -1483,6 +1489,29 @@ enum InboxAction {
         /// (the PANE column of `dot-agent-deck roles`). Never a worker.
         #[arg(long, value_name = "PANE", allow_hyphen_values = true)]
         pane: Option<String>,
+        /// A unit you dispatched, by the name you gave `dispatch`. Not
+        /// combined with the other address flags.
+        #[arg(
+            long,
+            value_name = "NAME",
+            allow_hyphen_values = true,
+            conflicts_with_all = ["folder", "orchestration", "name", "pane"]
+        )]
+        unit: Option<String>,
+        #[command(flatten)]
+        body: InboxBody,
+    },
+    /// Answer a follow-up the agent that dispatched you sent with `inbox
+    /// send --unit`. Name the follow-up by the message id in its header
+    /// (`m-…`); the deck delivers your answer to that agent, framed like your
+    /// completion report. One follow-up takes up to five answers.
+    ///
+    /// Exit status: 0 sent; 1 refused (no such follow-up for you, its sender
+    /// has gone, or it has had its answers); 2 the running daemon is too old
+    /// for `inbox reply`; 3 no daemon is running.
+    Reply {
+        /// The id of the follow-up you answer (`m-…`).
+        message_id: String,
         #[command(flatten)]
         body: InboxBody,
     },
@@ -2936,8 +2965,22 @@ fn main() -> ExitCode {
                 orchestration,
                 name,
                 pane,
+                unit,
                 body,
-            } => run_inbox_send_cli(absolute_address(folder, orchestration, name, pane), body),
+            } => run_inbox_send_cli(
+                dot_agent_deck::orchestrator_address::MessageAddress {
+                    unit,
+                    ..absolute_address(folder, orchestration, name, pane)
+                },
+                body,
+            ),
+            InboxAction::Reply { message_id, body } => run_inbox_send_cli(
+                dot_agent_deck::orchestrator_address::MessageAddress {
+                    reply_to: Some(message_id),
+                    ..Default::default()
+                },
+                body,
+            ),
             InboxAction::Complete { id } => dot_agent_deck::inbox_cli::settle(&id, true),
             InboxAction::Release { id } => dot_agent_deck::inbox_cli::settle(&id, false),
         },
@@ -5123,6 +5166,7 @@ fn absolute_address(
         orchestration,
         name,
         pane,
+        ..Default::default()
     }
 }
 

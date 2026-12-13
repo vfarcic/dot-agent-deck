@@ -137,8 +137,27 @@ fn work_001_the_deck_starts_an_agent_in_a_checkout_of_its_project() {
 }
 
 /// The refs the deck keeps of `pane`'s work in `project`: name after the
-/// pane's prefix, and commit.
+/// pane's prefix, and commit. The ref the agent's first save claimed its
+/// place with ([`claim`]) is left out.
 fn kept(project: &Path, pane: &str) -> Vec<(String, String)> {
+    under(project, pane)
+        .into_iter()
+        .filter(|(name, _)| name != "claimed")
+        .collect()
+}
+
+/// The commit of the ref that `pane`'s first save claimed its place in
+/// `project` with, if there is one.
+fn claim(project: &Path, pane: &str) -> Option<String> {
+    under(project, pane)
+        .into_iter()
+        .find(|(name, _)| name == "claimed")
+        .map(|(_, commit)| commit)
+}
+
+/// Every ref under `pane`'s prefix in `project`: name after the prefix, and
+/// commit.
+fn under(project: &Path, pane: &str) -> Vec<(String, String)> {
     let prefix = format!("refs/dot-agent-deck/substrate/{pane}/");
     git(
         project,
@@ -229,6 +248,13 @@ fn work_002_an_agents_work_comes_back_when_its_turn_ends() {
             .clone()
     };
     let (main, wip) = (of("main"), of("wip"));
+    // The first save claimed the agent's place with the commit it was sent,
+    // not with its own work (audit AQ2-1).
+    let claimed = claim(&project, "work-002").expect("the first save claims the place");
+    assert_eq!(
+        claimed, before,
+        "the claim is the commit the agent was sent: {refs:?}"
+    );
     assert_eq!(
         git(&project, &["show", &format!("{main}:made.txt")]),
         "done"

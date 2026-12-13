@@ -13,9 +13,13 @@
 //! Named for units rather than for closing, because the sibling PRD #1590
 //! (follow-up work for a unit) resolves and authorizes against the same record.
 //! Invariant recorded for it here: a follow-up that delivers new work into a
-//! unit must reset [`DispatchedUnit::completed_at_ms`] before the delivery,
-//! because a completion mark from an earlier task says nothing about a later
-//! one.
+//! unit must make it count as unreported before the delivery, because a
+//! completion mark from an earlier task says nothing about a later one. PRD
+//! #1590 keeps that as [`DispatchedUnit::pending_follow_ups`] rather than by
+//! clearing [`DispatchedUnit::completed_at_ms`]: each follow-up is held open
+//! and settled on its own, so concurrent follow-ups, a failed send and a
+//! report already on its way cannot clear or restore one another's state.
+//! [`DispatchedUnit::is_reported`] reads both.
 //!
 //! Like [`crate::dispatch_return`] it is pure data: no locks, no I/O and no
 //! registry access, so every rule is asserted directly rather than through
@@ -323,7 +327,20 @@ pub struct DispatchedUnit {
     /// When an attested terminal `work-done --done` from the authorized
     /// terminal generation arrived. `None` until then.
     pub completed_at_ms: Option<i64>,
+    /// PRD #1590: the follow-ups sent to the unit that it has not answered
+    /// yet, by message id. While any is pending the unit counts as not
+    /// reported, whatever [`Self::completed_at_ms`] says (the invariant in the
+    /// module note); each answer settles only its own follow-up.
+    pub pending_follow_ups: Vec<String>,
     pub state: UnitState,
+}
+
+impl DispatchedUnit {
+    /// Whether the unit has reported and has no follow-up left unanswered:
+    /// what a close without `--force` requires.
+    pub fn is_reported(&self) -> bool {
+        self.completed_at_ms.is_some() && self.pending_follow_ups.is_empty()
+    }
 }
 
 /// What [`DispatchedUnits`] keeps of an ended unit: enough to say "already
@@ -449,6 +466,7 @@ impl DispatchedUnits {
             kind: unit.kind,
             dispatched_at_ms: unit.dispatched_at_ms,
             completed_at_ms: None,
+            pending_follow_ups: Vec::new(),
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
@@ -476,6 +494,7 @@ impl DispatchedUnits {
             kind: unit.kind,
             dispatched_at_ms: unit.dispatched_at_ms,
             completed_at_ms: None,
+            pending_follow_ups: Vec::new(),
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
@@ -569,6 +588,56 @@ impl DispatchedUnits {
             }
             None => crate::report_recovery::UnitMark::UnitEndedFirst,
         }
+    }
+
+    /// PRD #1590: a follow-up `message_id` is about to hand unit `id` new
+    /// work, so the unit counts as unreported until it is settled. Refused
+    /// unless the unit is live and running: a close that has begun
+    /// ([`Self::begin_closing`]) takes no new work, and one that has not
+    /// begun sees the follow-up pending when it re-checks the unit. Answers
+    /// whether it was admitted.
+    #[must_use]
+    pub fn admit_follow_up(&mut self, id: &str, message_id: &str) -> bool {
+        let Some(unit) = self.get_mut(id) else {
+            return false;
+        };
+        if unit.state != UnitState::Running {
+            return false;
+        }
+        if !unit.pending_follow_ups.iter().any(|m| m == message_id) {
+            unit.pending_follow_ups.push(message_id.to_string());
+        }
+        true
+    }
+
+    /// PRD #1590: follow-up `message_id` to unit `id` was answered, or was
+    /// never delivered, or can no longer be answered. Settles that one only.
+    pub fn settle_follow_up(&mut self, id: &str, message_id: &str) {
+        if let Some(unit) = self.get_mut(id) {
+            unit.pending_follow_ups.retain(|m| m != message_id);
+        }
+    }
+
+    /// PRD #1590: [`Self::settle_follow_up`] on behalf of an answer from
+    /// `(pane_id, agent_id)`, only while that generation is still the unit's
+    /// terminal. Checked under this lock, which a respawn's rebind also takes,
+    /// so a generation replaced meanwhile settles nothing for its successor.
+    /// Answers whether it settled.
+    #[must_use]
+    pub fn settle_follow_up_answered_by(
+        &mut self,
+        id: &str,
+        message_id: &str,
+        (pane_id, agent_id): (&str, &str),
+    ) -> bool {
+        let Some(unit) = self.get_mut(id) else {
+            return false;
+        };
+        if unit.kind.terminal() != (pane_id, agent_id) {
+            return false;
+        }
+        unit.pending_follow_ups.retain(|m| m != message_id);
+        true
     }
 
     /// PRD #1589 D5: the generation `old_agent_id` in `pane_id` was replaced
@@ -888,6 +957,10 @@ pub struct TargetFacts {
     /// `Some(completed)` when the target is (part of) a recorded dispatched
     /// unit; `None` for an ordinary pane or orchestration.
     pub unit_reported: Option<bool>,
+    /// PRD #1590: how many follow-ups the unit has not answered. A unit that
+    /// reported but has one pending is not reported, and its refusal names
+    /// the follow-up rather than a report it already sent.
+    pub unanswered_follow_ups: usize,
     /// The status of each targeted pane that has a session.
     pub statuses: Vec<SessionStatus>,
     /// The background work of the first targeted pane that has any (issue
@@ -925,10 +998,12 @@ fn background_counts(work: &BackgroundWork) -> String {
 pub fn default_refusals(facts: &TargetFacts) -> Vec<(RefusalReason, String)> {
     let mut out = Vec::new();
     if facts.unit_reported == Some(false) {
-        out.push((
-            RefusalReason::NotReported,
-            "had not reported `work-done --done`".to_string(),
-        ));
+        let detail = match facts.unanswered_follow_ups {
+            0 => "had not reported `work-done --done`".to_string(),
+            1 => "had not answered a follow-up sent to it (`inbox reply`)".to_string(),
+            n => format!("had not answered {n} follow-ups sent to it (`inbox reply`)"),
+        };
+        out.push((RefusalReason::NotReported, detail));
     }
     if let Some(status) = facts.statuses.iter().find(|s| is_busy(s)) {
         out.push((RefusalReason::Busy, format!("was {status:?}")));
@@ -959,6 +1034,57 @@ pub fn default_refusals(facts: &TargetFacts) -> Vec<(RefusalReason, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #1590: a follow-up holds a reported unit open until that
+    /// follow-up's own answer, whatever else happens meanwhile.
+    #[test]
+    fn a_pending_follow_up_keeps_a_unit_unreported_until_its_own_answer_settles_it() {
+        let mut units = DispatchedUnits::with_epoch("e");
+        let id = units.register(single("probe", "disp", "unit-pane", "unit-agent"));
+        units.mark_completed_unit(&id, 7);
+        assert!(units.get(&id).unwrap().is_reported());
+        assert!(units.admit_follow_up(&id, "m-a"));
+        assert!(units.admit_follow_up(&id, "m-b"));
+        assert!(
+            !units.get(&id).unwrap().is_reported(),
+            "new work is pending"
+        );
+        // A report already on its way when the follow-up went in sets the mark
+        // it would have set anyway, and settles no follow-up.
+        units.mark_completed_unit(&id, 8);
+        assert!(!units.get(&id).unwrap().is_reported());
+        // Answering A (even again, as a correction) settles A alone.
+        units.settle_follow_up(&id, "m-a");
+        units.settle_follow_up(&id, "m-a");
+        assert!(!units.get(&id).unwrap().is_reported(), "B is still pending");
+        // A send whose post was refused settles only its own entry.
+        assert!(units.admit_follow_up(&id, "m-refused"));
+        units.settle_follow_up(&id, "m-refused");
+        assert_eq!(units.get(&id).unwrap().pending_follow_ups, ["m-b"]);
+        // An answer from a generation that is no longer the unit's terminal
+        // settles nothing.
+        assert!(!units.settle_follow_up_answered_by(&id, "m-b", ("unit-pane", "old-agent")));
+        assert!(!units.get(&id).unwrap().is_reported());
+        assert!(units.settle_follow_up_answered_by(&id, "m-b", ("unit-pane", "unit-agent")));
+        assert!(units.get(&id).unwrap().is_reported());
+        assert_eq!(units.get(&id).unwrap().completed_at_ms, Some(7));
+    }
+
+    /// PRD #1590 (Qodo on PR #2786): a follow-up is admitted against the live
+    /// state, so once a close has begun it is refused, and one admitted first
+    /// is what the close's re-check reads.
+    #[test]
+    fn a_closing_or_ended_unit_admits_no_follow_up() {
+        let mut units = DispatchedUnits::with_epoch("e");
+        let id = units.register(single("probe", "disp", "unit-pane", "unit-agent"));
+        units.mark_completed_unit(&id, 7);
+        let prior = units.begin_closing(&id).unwrap();
+        assert!(!units.admit_follow_up(&id, "m-1"));
+        units.abort_closing(&id, prior);
+        assert!(units.admit_follow_up(&id, "m-1"));
+        assert!(!units.get(&id).unwrap().is_reported());
+        assert!(!units.admit_follow_up("u-e-404", "m-2"), "not live");
+    }
 
     fn single(name: &str, dispatcher: &str, pane: &str, agent: &str) -> NewUnit {
         NewUnit {
@@ -1389,6 +1515,7 @@ mod tests {
             background: None,
             still_settling: false,
             strands_orchestration: false,
+            ..Default::default()
         };
         let by_name = default_refusals(&facts);
         let by_pane = default_refusals(&facts.clone());
@@ -1401,6 +1528,7 @@ mod tests {
             background: None,
             still_settling: false,
             strands_orchestration: true,
+            ..Default::default()
         };
         let reasons: Vec<_> = default_refusals(&facts).into_iter().map(|r| r.0).collect();
         assert_eq!(
@@ -1427,6 +1555,7 @@ mod tests {
             }),
             still_settling: false,
             strands_orchestration: false,
+            ..Default::default()
         };
         assert_eq!(
             default_refusals(&facts),

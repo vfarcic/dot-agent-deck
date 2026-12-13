@@ -408,7 +408,9 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
         agentId: agent.agentId,
         ...(agent.instanceId ? { incarnation: agent.instanceId } : {}),
         ...(agent.keepWorktree ? { keepWorktree: true } : {}),
+        // The crate loses the work only of an agent `discard` names (Qodo, PR #2732).
         work: "discard",
+        discard: [agent.agentId],
       });
       return result.ok ? undefined : result.message ?? "the deck did not stop it";
     } catch (cause) {
