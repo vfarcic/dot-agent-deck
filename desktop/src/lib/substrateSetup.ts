@@ -10,7 +10,7 @@
  * selected deck's `default_runs_in` directly instead.
  */
 
-/** Where a deck's new agents run unless the person chooses otherwise: the daemon's `default_runs_in` words. */
+/** Where New agent starts a deck's agents unless the person chooses otherwise: the daemon's `default_runs_in` words. */
 export type Placement = "local" | "substrate";
 
 /** The placement step's two choices, in the TUI guide's words (`PLACE_LOCAL_LABEL`, `PLACE_SUBSTRATE_LABEL`). */
@@ -58,4 +58,46 @@ export function substrateGuideOpen(): boolean {
 export function chooseGuidePlacement(place: Placement): string | undefined {
   if (!chooser) return GUIDE_NOT_OPEN;
   return chooser(place);
+}
+
+/**
+ * PRD #2662 M5c review R1-1 — a surface that opens the guide on the deck it
+ * shows: New agent (on the deck chosen in it) and Settings → Substrate (on
+ * the deck its selector shows). Each registers while it is mounted, so the
+ * shell's `open_substrate_setup` opens the guide of the surface the person
+ * is looking at, whose own close then runs (New agent reads its options again
+ * and, after Finish, chooses Substrate), and opens its own guide on the
+ * selected deck only when no such surface is open. The guide's open/closed
+ * state stays with the surface that owns it; this holds only the openers.
+ */
+export interface SetupHost {
+  /** Which surface: New agent ranks above the Substrate section when both are open and uncovered. */
+  kind: "new-agent" | "substrate-section";
+  /** Open the guide there; answers why not, as the surface's own button would. */
+  open: () => string | undefined;
+  /** Whether another overlay is drawn over this surface. */
+  covered: () => boolean;
+}
+
+const HOST_RANK: Record<SetupHost["kind"], number> = { "new-agent": 0, "substrate-section": 1 };
+const hosts = new Set<SetupHost>();
+
+/** A surface's side: register its opener while mounted. Answers the unregister. */
+export function registerSetupHost(host: SetupHost): () => void {
+  hosts.add(host);
+  return () => {
+    hosts.delete(host);
+  };
+}
+
+/**
+ * The shell's `open_substrate_setup`: open the guide in the open surface on
+ * top (one no other overlay covers, New agent first), else in any open
+ * surface by rank, else `openOnSelected` (the shell's own guide on the
+ * selected deck). Answers the opener's refusal, or `undefined` once open.
+ */
+export function openSubstrateSetupFromShell(openOnSelected: () => string | undefined): string | undefined {
+  const ranked = [...hosts].sort((a, b) => HOST_RANK[a.kind] - HOST_RANK[b.kind]);
+  const host = ranked.find((candidate) => !candidate.covered()) ?? ranked[0];
+  return host ? host.open() : openOnSelected();
 }

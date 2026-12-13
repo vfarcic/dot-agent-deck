@@ -342,15 +342,16 @@ export type VoiceActionContext = {
   openAddDeckWithAgent: (agent: string) => string | undefined;
   /**
    * PRD #2662 M5c — open the **Set up Substrate…** guide: from New agent's Run
-   * in and the Substrate section, on the deck each shows; from the shell, on
-   * the selected deck. Answers `undefined` when it opened, or the sentence
+   * in and the Substrate section, on the deck each shows; from the shell, in
+   * whichever of those is open (`openSubstrateSetupFromShell`), else on the
+   * selected deck. Answers `undefined` when it opened, or the sentence
    * saying why not (no deck selected, or this window cannot reach the deck's
    * Substrate settings).
    */
   openSubstrateSetup: () => string | undefined;
   /**
-   * PRD #2662 M5c — save where the selected deck's new agents run unless the
-   * person chooses (`default_runs_in`), or choose it in the guide when one is
+   * PRD #2662 M5c — save where New agent starts the selected deck's agents
+   * unless the person chooses (`default_runs_in`), or choose it in the guide when one is
    * open. Answers `undefined` when it went ahead, or why not.
    */
   setDefaultPlacement: (place: Placement) => string | undefined;
@@ -1516,8 +1517,8 @@ export const VOICE_ACTIONS = {
     run: (context: Partial<Pick<VoiceActionContext, "openOverlay">>) => {
       requestSubstrateTest();
       /* PRD #2662 M5c — an open Set up Substrate guide runs the check
-         itself (its report shows on the guide's last step), so Settings is
-         not opened under it. */
+         itself, moving to its last step where the report shows, so Settings
+         is not opened under it. */
       if (substrateGuideOpen()) return;
       if (context.openOverlay) {
         requestSettingsSection("substrate");
@@ -1549,7 +1550,8 @@ export const VOICE_ACTIONS = {
 
   /* PRD #2662 M5c — the Set up Substrate… guide: New agent's Run in chip and
      the Substrate section's button, each on the deck it shows, and the
-     `open_substrate_setup` row on the selected deck. Opening it saves
+     `open_substrate_setup` row in whichever of those is open, else on the
+     selected deck. Opening it saves
      nothing; each step saves what the person enters there. */
   openSubstrateSetup: {
     label: "Set up Substrate on a deck, step by step",
@@ -1561,14 +1563,14 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  /* PRD #2662 M5c — the `set_default_placement` row: where the selected
-     deck's new agents run unless the person chooses, saved as the deck's
+  /* PRD #2662 M5c — the `set_default_placement` row: where New agent starts
+     the selected deck's agents unless the person chooses, saved as the deck's
      `default_runs_in` setting so the TUI and every window read the same
      default. With the guide open it is the guide's own choice. The place is
      the user's words (`command_text`), read as one of two places; anything
      else changes nothing. */
   setDefaultPlacement: {
-    label: "Choose where a deck's new agents run by default",
+    label: "Choose where New agent starts a deck's agents by default",
     voice: true,
     needs: ["setDefaultPlacement"],
     run: (context: Pick<VoiceActionContext, "setDefaultPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {

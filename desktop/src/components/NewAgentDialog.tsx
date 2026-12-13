@@ -5,7 +5,7 @@ import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { isNotApproved, REVIEW_FIRST, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
 import { DISPLAY_LIMITS, displayText, displayTitle } from "../lib/displayText";
-import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import { OVERLAY_LAYER, overlayAbove, useInertBackground } from "../hooks/useInertBackground";
 import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
 import { useMeasuredBox, usePager } from "../hooks/useVoicePages";
 import { useVoiceOn } from "../hooks/useVoiceOn";
@@ -42,6 +42,7 @@ import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft }
 import { announceNewAgentStart } from "../lib/antigravityNotice";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
 import { SubstrateSetupGuide, type SubstrateSetupOutcome } from "./SubstrateSetupGuide";
+import { registerSetupHost } from "../lib/substrateSetup";
 
 /**
  * What the dialog needs from the runtime. The two queries are REQUIRED here
@@ -235,6 +236,8 @@ export const RUN_IN_CHOICES: readonly { id: RunIn; label: string }[] = [
 ];
 /** PRD #2662 M2 — a spoken Run in the form does not offer: a deck without Substrate, or a mode chosen. */
 export const RUN_IN_NOT_OFFERED = "This form does not offer Run in: the deck has no Substrate connection, or a Mode other than No mode is chosen.";
+/** PRD #2662 M5c — "set up Substrate" said in New agent before a deck is chosen in it. */
+export const GUIDE_NEEDS_DECK = "Choose a deck in New agent first: the Set up Substrate guide opens on the deck chosen there.";
 
 /*
   PR #1451 round 3, change 4 — the two lists this dialog pages while voice is
@@ -1220,10 +1223,15 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
   /** PRD #2662 M5c — open the Set up Substrate… guide on the deck chosen. */
   const openGuide = (): string | undefined => {
-    if (!deck || !runtime.substrate) return RUN_IN_NOT_OFFERED;
+    if (!runtime.substrate) return RUN_IN_NOT_OFFERED;
+    if (!deck) return GUIDE_NEEDS_DECK;
     setGuideOpen(true);
     return undefined;
   };
+  /* PRD #2662 M5c review R1-1 — "set up Substrate" said while this form is
+     open opens this guide, on the deck chosen here, so its close (options read
+     again, Substrate chosen after Finish) runs as it does for the button. */
+  useEffect(() => (runtime.substrate ? registerSetupHost({ kind: "new-agent", open: openGuide, covered: () => overlayAbove(dialogRef.current) }) : undefined));
   /**
    * PRD #2662 M5c — back from the guide: the deck's options are read again,
    * since its settings may now offer Substrate, and after Finish the row

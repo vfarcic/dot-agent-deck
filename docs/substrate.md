@@ -21,13 +21,15 @@ On a deck whose Substrate settings are missing or incomplete, **New agent**'s **
 
 1. **Cluster**: `kubeconfig`, `context` and an optional `token_file`. The guide lists the contexts in the kubeconfig on the deck's machine.
 2. **Addresses**: `control_api` and `router`. The guide proposes the addresses it finds in the cluster, or says why it found none.
-3. **Atespace**, 4. **Image**, 5. **Credentials**, each Secret optional.
-6. **Where agents run**: where this deck's new agents run unless you choose otherwise, **This machine** or **Substrate** (`default_runs_in`).
+3. **Atespace**.
+4. **Image**.
+5. **Credentials**, each Secret optional.
+6. **Where agents run**: where **New agent** starts this deck's agents unless you choose otherwise, **This machine** or **Substrate** (`default_runs_in`).
 7. **Test connection**: run the [connection check](#the-connection-check). **Finish** is offered once it passes; **Save without testing** leaves the guide as it is.
 
-Each answer is saved as you give it, so leaving part-way keeps it. After **Finish**, **New agent** comes back with **Substrate** chosen. In the TUI, `Tab` and `Shift+Tab` move between steps, `Enter` edits a setting, `Left` and `Right` choose or put in what the guide found, `t` tests, `w` saves without testing and `Escape` leaves. On the CLI, `Enter` keeps what is shown or takes what was found, `-` clears a value, and `Ctrl+D` stops.
+Each step's answers are saved as you go, so leaving part-way keeps them. After **Finish**, **New agent** comes back with **Substrate** chosen. In the TUI, `Tab` and `Shift+Tab` move between steps, `Enter` edits a setting, `Left` and `Right` choose or put in what the guide found, `t` tests, `w` saves without testing and `Escape` leaves. On the CLI, `Enter` keeps what is shown or takes what was found, `-` clears a value, and `Ctrl+D` stops.
 
-In the desktop app, say "set up Substrate" to open the guide, "choose Substrate" or "this machine" at **Where agents run**, and "run new agents in Substrate by default" at any time to change `default_runs_in`.
+In the desktop app, say "set up Substrate" to open the guide, "choose Substrate" or "this machine" at **Where agents run**, and, on the dashboard, "run new agents in Substrate by default" to change `default_runs_in`.
 
 ## Connect a deck from the desktop app
 
@@ -54,8 +56,6 @@ On the dashboard, press `,` to open **Substrate connection** (the `substrate_con
 | `t` | Run the connection check |
 | `s` | Open the [step-by-step guide](#set-up-a-deck-step-by-step) |
 | `PageUp` / `PageDown` | Scroll a long check, also while editing |
-
-Choosing a setting, or opening its edit, scrolls it into view on a short terminal.
 
 ## Connect a deck from the CLI
 
@@ -98,10 +98,9 @@ Every client shows where each value comes from: **set** (stored in the file), **
 
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent.
+The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent, but it can write to the cluster: unless `token_file` is set, it has the cluster issue a short-lived control API token for `ate-client`, and it creates a pod certificate request in `ate-system` for the router identity, then deletes it. If that delete fails, the Router identity line fails, names the request and gives the command that deletes it: run that command.
 
 A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open. One sent with no answer is reported as not confirmed: it may have been saved, so check with `dot-agent-deck substrate show`, which the desktop app and the TUI do for you.
-
 
 ```text
 [ok  ] Settings: Every required setting is set.

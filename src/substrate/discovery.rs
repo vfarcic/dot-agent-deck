@@ -229,18 +229,85 @@ fn join(host: &str, port: u64) -> String {
     }
 }
 
-/// Ask the cluster the settings name for Substrate's addresses. Never an
-/// error: a failure is a note, and the guide falls back to typed fields.
-pub async fn discover(
-    settings: &SubstrateSettings,
+/// PRD #2662 M5c fix round 1 (A3): [`kube_contexts`] for the daemon: the
+/// settings file and the kubeconfig files are read in the connection
+/// check's bounded credential-file slots ([`super::check::FILE_WORKERS`],
+/// waited for at most [`super::check::FILE_TIMEOUT`]), so a stalled
+/// filesystem holds a slot rather than a fresh blocking thread per request.
+pub async fn list_contexts(
+    explicit: Option<String>,
+    settings_path: PathBuf,
     env: &super::check::CheckEnv,
-) -> SubstrateDiscovery {
-    let failed = |why: String| SubstrateDiscovery {
+) -> Result<KubeContexts, String> {
+    let (kubeconfig_env, home) = (env.kubeconfig_env.clone(), env.home.clone());
+    super::check::off_runtime(move || {
+        let settings = super::settings::load_from(&settings_path).unwrap_or_default();
+        let files = kubeconfig_files(
+            explicit.as_deref(),
+            &settings,
+            kubeconfig_env.as_deref(),
+            home.as_deref(),
+        );
+        kube_contexts(&files)
+    })
+    .await
+    .map_err(|stalled| stalled.reason("the kubeconfig"))
+}
+
+/// PRD #2662 M5c fix round 1 (A3): [`discover`] for the daemon, reading the
+/// settings at `settings_path` in the bounded credential-file slots, with
+/// [`DISCOVERY_TIMEOUT`] covering that read as well. An error is a settings
+/// file that could not be read; every other failure is a note.
+pub async fn discover_deck(
+    settings_path: PathBuf,
+    env: &super::check::CheckEnv,
+) -> Result<SubstrateDiscovery, String> {
+    let work = async {
+        let settings =
+            super::check::off_runtime(move || super::settings::load_from(&settings_path))
+                .await
+                .map_err(|stalled| stalled.reason("the Substrate settings"))??;
+        Ok(discover_unbounded(&settings, env).await)
+    };
+    match tokio::time::timeout(DISCOVERY_TIMEOUT, work).await {
+        Ok(found) => found,
+        Err(_) => Ok(timed_out()),
+    }
+}
+
+fn failed(why: String) -> SubstrateDiscovery {
+    SubstrateDiscovery {
         notes: vec![format!(
             "The deck could not look in the cluster: {why}. Type the addresses instead."
         )],
         ..SubstrateDiscovery::default()
-    };
+    }
+}
+
+fn timed_out() -> SubstrateDiscovery {
+    failed(format!(
+        "looking did not finish within {}s",
+        DISCOVERY_TIMEOUT.as_secs()
+    ))
+}
+
+/// Ask the cluster the settings name for Substrate's addresses, within
+/// [`DISCOVERY_TIMEOUT`] from the start, the kubeconfig's reading included.
+/// Never an error: a failure is a note, and the guide falls back to typed
+/// fields.
+pub async fn discover(
+    settings: &SubstrateSettings,
+    env: &super::check::CheckEnv,
+) -> SubstrateDiscovery {
+    tokio::time::timeout(DISCOVERY_TIMEOUT, discover_unbounded(settings, env))
+        .await
+        .unwrap_or_else(|_| timed_out())
+}
+
+async fn discover_unbounded(
+    settings: &SubstrateSettings,
+    env: &super::check::CheckEnv,
+) -> SubstrateDiscovery {
     let resolved = super::settings::resolve(settings, "", env.home.as_deref());
     let paths = kube::kubeconfig_paths(
         resolved.kubeconfig.as_deref(),
@@ -248,14 +315,16 @@ pub async fn discover(
         env.home.as_deref(),
     );
     let context = resolved.context.clone();
-    let loaded =
-        tokio::task::spawn_blocking(move || kube::load_kubeconfigs(&paths, context.as_deref()))
-            .await;
-    let cfg = match loaded {
-        Ok(Ok(cfg)) => cfg,
-        Ok(Err(e)) => return failed(e.to_string()),
-        Err(_) => return failed("reading the kubeconfig did not finish".into()),
-    };
+    // The kubeconfig and the CA, token and certificate files it names are
+    // read in the check's bounded slots.
+    let cfg =
+        match super::check::off_runtime(move || kube::load_kubeconfigs(&paths, context.as_deref()))
+            .await
+        {
+            Ok(Ok(cfg)) => cfg,
+            Ok(Err(e)) => return failed(e.to_string()),
+            Err(stalled) => return failed(stalled.reason("the kubeconfig")),
+        };
     let lookup = async {
         let kube = KubeClient::connect(&cfg).await?;
         let services = kube
@@ -272,13 +341,9 @@ pub async fn discover(
             .unwrap_or_default();
         Ok::<_, kube::KubeError>(propose(&services, &nodes))
     };
-    match tokio::time::timeout(DISCOVERY_TIMEOUT, lookup).await {
-        Ok(Ok(found)) => found,
-        Ok(Err(e)) => failed(e.to_string()),
-        Err(_) => failed(format!(
-            "the cluster did not answer within {}s",
-            DISCOVERY_TIMEOUT.as_secs()
-        )),
+    match lookup.await {
+        Ok(found) => found,
+        Err(e) => failed(e.to_string()),
     }
 }
 
@@ -286,6 +351,36 @@ pub async fn discover(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// PRD #2662 M5c fix round 1 (A3): with every credential-file slot held
+    /// by reads that have not ended, listing the contexts and looking up
+    /// the addresses wait at most the slots' limit and say why, rather than
+    /// starting more blocking reads.
+    #[tokio::test(start_paused = true)]
+    async fn lookups_wait_in_the_bounded_credential_file_slots() {
+        let held = super::super::check::file_workers()
+            .clone()
+            .acquire_many_owned(super::super::check::FILE_WORKERS as u32)
+            .await
+            .unwrap();
+        let env = super::super::check::CheckEnv::default();
+        let path = PathBuf::from("/nonexistent/substrate.toml");
+        let listed = list_contexts(None, path.clone(), &env).await;
+        assert!(
+            listed
+                .as_ref()
+                .is_err_and(|why| why.contains("could not start within")),
+            "{listed:?}"
+        );
+        let found = discover_deck(path, &env).await;
+        assert!(
+            found
+                .as_ref()
+                .is_err_and(|why| why.contains("could not start within")),
+            "{found:?}"
+        );
+        drop(held);
+    }
 
     #[test]
     fn contexts_are_listed_with_the_current_one() {

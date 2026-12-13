@@ -187,9 +187,9 @@ pub struct SubstrateSettings {
     /// PRD #2662 M5b: the `[checkout]` table.
     #[serde(default, skip_serializing_if = "CheckoutSettings::is_empty")]
     pub checkout: CheckoutSettings,
-    /// PRD #2662 M5c: the place New agent's **Run in** starts on, and where a
-    /// plain start that names no place runs, `local` or `substrate`
-    /// ([`default_runs_in`]).
+    /// PRD #2662 M5c: the place New agent's **Run in** starts on, `local` or
+    /// `substrate` ([`default_runs_in`]). A start that names no place still
+    /// runs on the deck's machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_runs_in: Option<String>,
 }
@@ -388,8 +388,8 @@ pub fn runs_in_word(place: RunsIn) -> &'static str {
     }
 }
 
-/// PRD #2662 M5c: the place New agent's **Run in** starts on, and where a
-/// plain start that names no place runs, by `default_runs_in`: [`RunsIn::Local`] when it is unset or not valid.
+/// PRD #2662 M5c: the place New agent's **Run in** starts on, by
+/// `default_runs_in`: [`RunsIn::Local`] when it is unset or not valid.
 pub fn default_runs_in(settings: &SubstrateSettings) -> RunsIn {
     settings
         .default_runs_in
@@ -807,7 +807,7 @@ pub const SETUP_STEPS: &[(&str, &str)] = &[
     ),
     (
         "Where agents run",
-        "Where do this deck's new agents run by default?",
+        "Where does New agent start this deck's agents by default?",
     ),
     (
         "Test connection",

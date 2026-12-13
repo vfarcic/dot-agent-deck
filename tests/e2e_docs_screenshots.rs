@@ -5978,8 +5978,11 @@ fn docs_screenshot_substrate_setup_run_in() {
     let (deck, _scratch) = substrate_setup_deck();
     substrate_setup_new_agent(&deck);
     deck.send_keys(b"\t\t\t");
+    // Run in's own footer: the Tabs have landed on it, not on Mode.
     capture(&deck, "substrate-setup-run-in", |grid| {
-        grid.contains("┌ New Agent") && grid.contains("[Local] [Set up Substrate…]")
+        grid.contains("┌ New Agent")
+            && grid.contains("[Local] [Set up Substrate…]")
+            && grid.contains("\u{25c0}\u{25b6}: run in")
     });
 }
 

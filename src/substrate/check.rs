@@ -940,7 +940,7 @@ pub fn out_of_time(budget: Duration, pieces: &mut Vec<CheckPiece>) {
 
 /// Why [`off_runtime`] has no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stalled {
+pub(super) enum Stalled {
     /// Every [`FILE_WORKERS`] slot stayed held by earlier reads.
     Busy,
     /// The work did not finish in time (it keeps its thread and its slot
@@ -950,7 +950,7 @@ enum Stalled {
 
 impl Stalled {
     /// Why reading `what` has no answer, for the report.
-    fn reason(self, what: &str) -> String {
+    pub(super) fn reason(self, what: &str) -> String {
         let secs = FILE_TIMEOUT.as_secs();
         match self {
             Self::Busy => format!(
@@ -962,14 +962,14 @@ impl Stalled {
 }
 
 /// The slots every check's credential-file reads share.
-fn file_workers() -> &'static Arc<Semaphore> {
+pub(super) fn file_workers() -> &'static Arc<Semaphore> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(FILE_WORKERS)))
 }
 
 /// `work` on a blocking thread, in one of the [`FILE_WORKERS`] slots,
 /// waited for (the slot included) at most [`FILE_TIMEOUT`].
-async fn off_runtime<T: Send + 'static>(
+pub(super) async fn off_runtime<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Stalled> {
     off_runtime_in(file_workers(), FILE_TIMEOUT, work).await

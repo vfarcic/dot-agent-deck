@@ -5523,10 +5523,11 @@ fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
 #[tokio::main]
 async fn run_substrate_setup() -> ExitCode {
     let client = DaemonClient::new(client_attach_socket_path());
-    let stdin = std::io::stdin();
+    // Not `stdin().lock()`: that guard would be held across every `.await`
+    // below. `Stdin` locks per read instead.
     let code = dot_agent_deck::substrate::cli::run_setup(
         &client,
-        &mut stdin.lock(),
+        &mut std::io::BufReader::new(std::io::stdin()),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     )

@@ -45,6 +45,11 @@ use crate::substrate::discovery::{KubeContexts, SubstrateDiscovery};
 use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
 
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
+use crate::untrusted_text::escape_control_and_bidi;
+
+/// PRD #2662 M5c: a daemon that serves the settings but numbers no guide
+/// steps is older than the guide.
+const GUIDE_TOO_OLD: &str = "This deck's daemon has no setup guide: it is older than this TUI. Edit the settings here, or restart the daemon on this version (dot-agent-deck daemon restart).";
 /// The form's widest.
 const POPUP_MAX_WIDTH: u16 = 112;
 /// The setting column's narrowest: `control_api`, `token_file` and
@@ -105,8 +110,10 @@ pub(super) struct Guide {
     /// What the cluster exposes, for the Addresses step.
     discovery: Option<SubstrateDiscovery>,
     discovering: bool,
-    /// Why discovery or the context listing did not answer.
-    proposal_failed: Option<String>,
+    /// Why the context listing did not answer, shown on the Cluster step.
+    contexts_failed: Option<String>,
+    /// Why discovery did not answer, shown on the Addresses step.
+    discovery_failed: Option<String>,
 }
 
 impl Guide {
@@ -117,7 +124,8 @@ impl Guide {
             contexts: None,
             discovery: None,
             discovering: false,
-            proposal_failed: None,
+            contexts_failed: None,
+            discovery_failed: None,
         }
     }
 }
@@ -151,10 +159,18 @@ enum Answer {
         round: u64,
         result: Result<GatedQuery<SubstrateTestReport>, String>,
     },
-    /// PRD #2662 M5c: the kubeconfig's contexts, for the guide.
-    Contexts(Result<GatedQuery<KubeContexts>, String>),
-    /// PRD #2662 M5c: the cluster's addresses, for the guide.
-    Discovered(Result<GatedQuery<SubstrateDiscovery>, String>),
+    /// PRD #2662 M5c: the kubeconfig's contexts, for the guide, asked as
+    /// listing number `round`.
+    Contexts {
+        round: u64,
+        result: Result<GatedQuery<KubeContexts>, String>,
+    },
+    /// PRD #2662 M5c: the cluster's addresses, for the guide, asked as
+    /// lookup number `round`.
+    Discovered {
+        round: u64,
+        result: Result<GatedQuery<SubstrateDiscovery>, String>,
+    },
 }
 
 use crate::substrate::SaveFailure;
@@ -166,6 +182,10 @@ pub(super) struct SubstrateForm {
     pub(super) link: Option<crate::embedded_pane::DaemonLink>,
     /// Counts the openings; an answer for an earlier one is dropped.
     generation: u64,
+    /// PRD #2662 M5c: the latest context listing and address lookup asked
+    /// for; an answer to an earlier one is dropped.
+    contexts_round: u64,
+    discovery_round: u64,
     /// Counts the checks asked for and the saves that make a check's report
     /// stale; a check's answer for an earlier round is dropped.
     check_round: u64,
@@ -213,6 +233,8 @@ impl Default for SubstrateForm {
         Self {
             link: None,
             generation: 0,
+            contexts_round: 0,
+            discovery_round: 0,
             check_round: 0,
             save_round: 0,
             view_round: 0,
@@ -295,6 +317,12 @@ impl SubstrateForm {
             .map_or(0, |view| view.steps.len() as u32)
     }
 
+    /// PRD #2662 M5c: the settings form can open the guide: the daemon
+    /// numbers its steps (one older than the guide serves none).
+    fn can_open_guide(&self) -> bool {
+        self.guide.is_none() && self.ready() && self.step_count() > 0
+    }
+
     /// PRD #2662 M5c: the guide is on the step that asks where new agents run.
     fn on_placement_step(&self) -> bool {
         self.guide.is_some()
@@ -339,7 +367,7 @@ impl SubstrateForm {
         let Some(guide) = &self.guide else {
             return Vec::new();
         };
-        match key {
+        let found: Vec<String> = match key {
             // The kubeconfig's current context first, as kubectl would use it.
             "context" => guide
                 .contexts
@@ -370,7 +398,13 @@ impl SubstrateForm {
                 .into_iter()
                 .collect(),
             _ => Vec::new(),
-        }
+        };
+        // A value with control characters (a hostile kubeconfig's context
+        // name, say) is shown escaped, never put into the edit as it is.
+        found
+            .into_iter()
+            .filter(|value| !value.chars().any(char::is_control))
+            .collect()
     }
 
     /// Scroll so the selected row is in view, as the last frame laid the
@@ -458,6 +492,7 @@ pub(super) fn open(ui: &mut UiState) {
     form.testing = false;
     form.scroll = 0;
     form.view_round = form.save_round;
+    form.guide = None;
     ui.mode = UiMode::SubstrateConnection;
     if ui.substrate.link.is_none() {
         // No daemon behind the controller: say so rather than spin.
@@ -473,15 +508,20 @@ pub(super) fn open(ui: &mut UiState) {
 pub(super) fn open_guide(ui: &mut UiState, from: GuideFrom) {
     open(ui);
     ui.substrate.guide = Some(Guide::new(from));
-    ask_contexts(&ui.substrate);
+    ask_contexts(&mut ui.substrate);
 }
 
 /// PRD #2662 M5c: ask the deck for the contexts of the kubeconfig its
 /// settings name (or its own lookup), for the Cluster step.
-fn ask_contexts(form: &SubstrateForm) {
-    form.send(|client| {
+fn ask_contexts(form: &mut SubstrateForm) {
+    form.contexts_round += 1;
+    let round = form.contexts_round;
+    form.send(move |client| {
         Box::pin(async move {
-            Answer::Contexts(bounded(SETTINGS_TIMEOUT, client.list_kube_contexts(None)).await)
+            Answer::Contexts {
+                round,
+                result: bounded(SETTINGS_TIMEOUT, client.list_kube_contexts(None)).await,
+            }
         })
     });
 }
@@ -496,16 +536,18 @@ fn ask_discovery(form: &mut SubstrateForm) {
         return;
     }
     guide.discovering = true;
-    guide.proposal_failed = None;
-    form.send(|client| {
+    form.discovery_round += 1;
+    let round = form.discovery_round;
+    form.send(move |client| {
         Box::pin(async move {
-            Answer::Discovered(
-                bounded(
+            Answer::Discovered {
+                round,
+                result: bounded(
                     crate::substrate::discovery::DISCOVERY_TIMEOUT + Duration::from_secs(5),
                     client.discover_substrate(),
                 )
                 .await,
-            )
+            }
         })
     });
 }
@@ -524,7 +566,11 @@ fn leave_guide(ui: &mut UiState, passed: bool) {
     form.scroll = 0;
     match guide.from {
         GuideFrom::Settings => {
-            // The settings form, as it was before `s`.
+            // The settings form, as it was before `s`. What the guide still
+            // waits for is dropped, a check included, so nothing it asked
+            // for lands in the form or keeps it busy.
+            form.generation += 1;
+            form.testing = false;
             reload(form);
         }
         GuideFrom::NewAgent => {
@@ -572,6 +618,12 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.settings = Some(view);
                 form.status = Status::Ready;
                 form.view_round = round;
+                // A daemon older than the guide serves no steps: say so
+                // rather than show a guide with none.
+                if form.guide.is_some() && form.step_count() == 0 {
+                    form.guide = None;
+                    form.refusal = Some(GUIDE_TOO_OLD.to_string());
+                }
                 form.select_in_step();
             }
             Answer::Loaded {
@@ -689,26 +741,30 @@ pub(super) fn drain(ui: &mut UiState) {
             }
             // PRD #2662 M5c: the guide's proposals. A daemon without them
             // (no `substrate-setup`) leaves the steps typed, saying nothing.
-            Answer::Contexts(result) => {
+            Answer::Contexts { round, .. } if round != form.contexts_round => {}
+            Answer::Contexts { result, .. } => {
                 if let Some(guide) = form.guide.as_mut() {
                     match result {
                         Ok(GatedQuery::Answered(contexts)) => {
                             guide.contexts = Some(contexts);
+                            guide.contexts_failed = None;
                         }
-                        Ok(GatedQuery::Unsupported) => {}
-                        Err(why) => guide.proposal_failed = Some(why),
+                        Ok(GatedQuery::Unsupported) => guide.contexts_failed = None,
+                        Err(why) => guide.contexts_failed = Some(why),
                     }
                 }
             }
-            Answer::Discovered(result) => {
+            Answer::Discovered { round, .. } if round != form.discovery_round => {}
+            Answer::Discovered { result, .. } => {
                 if let Some(guide) = form.guide.as_mut() {
                     guide.discovering = false;
                     match result {
                         Ok(GatedQuery::Answered(found)) => {
                             guide.discovery = Some(found);
+                            guide.discovery_failed = None;
                         }
-                        Ok(GatedQuery::Unsupported) => {}
-                        Err(why) => guide.proposal_failed = Some(why),
+                        Ok(GatedQuery::Unsupported) => guide.discovery_failed = None,
+                        Err(why) => guide.discovery_failed = Some(why),
                     }
                 }
             }
@@ -783,9 +839,10 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
             }
         }
         KeyCode::Char('w') if form.on_check_step() => Press::SaveWithoutTesting,
-        KeyCode::Char('s') if form.guide.is_none() && form.ready() => Press::Guide,
+        KeyCode::Char('s') if form.can_open_guide() => Press::Guide,
         KeyCode::Enter | KeyCode::Char('e') => Press::Edit,
-        KeyCode::Char('t') => Press::Test,
+        // In the guide, only where it shows the check.
+        KeyCode::Char('t') if form.guide.is_none() || form.on_check_step() => Press::Test,
         _ => return Action::Continue,
     };
     Action::Substrate(press)
@@ -880,7 +937,11 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             form.refusal = None;
         }
         Press::Test => {
-            if form.ready() && form.editing.is_none() && !form.testing {
+            if form.ready()
+                && form.editing.is_none()
+                && !form.testing
+                && (form.guide.is_none() || form.on_check_step())
+            {
                 form.testing = true;
                 form.report = None;
                 form.test_failed = None;
@@ -911,7 +972,7 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             ui.mode = UiMode::Normal;
         }
         Press::Guide => {
-            if form.ready() && form.editing.is_none() && form.guide.is_none() {
+            if form.can_open_guide() && form.editing.is_none() {
                 form.guide = Some(Guide::new(GuideFrom::Settings));
                 form.saved = None;
                 form.refusal = None;
@@ -1373,14 +1434,17 @@ fn guide_proposals(
         }
     };
     let found = Style::default().fg(Color::Green);
-    if let Some(why) = &guide.proposal_failed {
-        say(
-            format!("The deck could not propose values: {why}"),
-            Style::default().fg(Color::Yellow),
-        );
-    }
+    let failed = |why: &str| {
+        format!(
+            "The deck could not propose values: {}",
+            escape_control_and_bidi(why)
+        )
+    };
     match guide.step {
         1 => {
+            if let Some(why) = &guide.contexts_failed {
+                say(failed(why), Style::default().fg(Color::Yellow));
+            }
             if let Some(contexts) = &guide.contexts {
                 if contexts.contexts.is_empty() {
                     say(
@@ -1391,22 +1455,28 @@ fn guide_proposals(
                     let current = contexts
                         .current
                         .as_deref()
-                        .map(|c| format!(" (current: {c})"))
+                        .map(|c| format!(" (current: {})", escape_control_and_bidi(c)))
                         .unwrap_or_default();
                     say(
                         format!(
                             "Contexts on the deck's machine: {}{current}",
-                            contexts.contexts.join(", ")
+                            escape_control_and_bidi(&contexts.contexts.join(", "))
                         ),
                         found,
                     );
                 }
                 for problem in &contexts.problems {
-                    say(problem.clone(), Style::default().fg(Color::Yellow));
+                    say(
+                        escape_control_and_bidi(problem),
+                        Style::default().fg(Color::Yellow),
+                    );
                 }
             }
         }
         ADDRESSES_STEP => {
+            if let Some(why) = &guide.discovery_failed {
+                say(failed(why), Style::default().fg(Color::Yellow));
+            }
             if guide.discovering {
                 say(
                     "Looking in the cluster for Substrate's addresses…".into(),
@@ -1415,16 +1485,16 @@ fn guide_proposals(
             } else if let Some(discovery) = &guide.discovery {
                 let mut parts = Vec::new();
                 if let Some(api) = &discovery.control_api {
-                    parts.push(format!("control_api {api}"));
+                    parts.push(format!("control_api {}", escape_control_and_bidi(api)));
                 }
                 if let Some(router) = &discovery.router {
-                    parts.push(format!("router {router}"));
+                    parts.push(format!("router {}", escape_control_and_bidi(router)));
                 }
                 if !parts.is_empty() {
                     say(format!("Found in the cluster: {}", parts.join(", ")), found);
                 }
                 for note in &discovery.notes {
-                    say(note.clone(), text_dim());
+                    say(escape_control_and_bidi(note), text_dim());
                 }
             }
         }
@@ -1592,7 +1662,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
         ));
         buttons
     } else {
-        vec![
+        let mut buttons = vec![
             Button::new(
                 "Edit",
                 "Enter",
@@ -1605,14 +1675,21 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
                 Action::Substrate(Press::Test),
                 ready && !form.testing,
             ),
-            Button::new(
-                "Set up…",
-                "s",
-                Action::Substrate(Press::Guide),
-                ready && !form.testing,
-            ),
             Button::new("Close", "Esc", Action::Substrate(Press::Close), true),
-        ]
+        ];
+        // A daemon older than the guide offers none.
+        if form.step_count() > 0 {
+            buttons.insert(
+                2,
+                Button::new(
+                    "Set up…",
+                    "s",
+                    Action::Substrate(Press::Guide),
+                    ready && !form.testing,
+                ),
+            );
+        }
+        buttons
     };
     let row = Rect {
         x: footer_area.x,
@@ -2456,5 +2533,147 @@ mod tests {
             handle_key(key(KeyCode::Enter), &mut ui),
             Action::Substrate(Press::Finish)
         ));
+    }
+
+    /// PRD #2662 M5c fix round 1 (R1-4): a daemon that serves the settings
+    /// but no guide steps (older than the guide) gets no broken "Step 1 of 0"
+    /// guide from `s`, and a guide opened on it from New agent says why.
+    #[test]
+    fn a_daemon_without_steps_offers_no_guide() {
+        let mut form = ready_form();
+        form.settings.as_mut().unwrap().steps.clear();
+        let mut ui = UiState {
+            substrate: form,
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+        assert!(
+            matches!(handle_key(s, &mut ui), Action::Continue),
+            "s must not offer a guide the daemon cannot describe"
+        );
+        press(&mut ui, Press::Guide);
+        assert!(ui.substrate.guide.is_none());
+        let text = guide_text(&ui.substrate);
+        assert!(!text.contains("Set up…"), "{text}");
+
+        // Opened from New agent before the settings arrived, on such a daemon.
+        let mut ui = UiState {
+            mode: UiMode::SubstrateConnection,
+            ..UiState::default()
+        };
+        ui.substrate.guide = Some(Guide::new(GuideFrom::Settings));
+        let mut view = ready_form().settings.unwrap();
+        view.steps.clear();
+        let generation = ui.substrate.generation;
+        ui.substrate
+            .tx
+            .send((
+                generation,
+                Answer::Loaded {
+                    round: 0,
+                    result: Ok(GatedQuery::Answered(view)),
+                },
+            ))
+            .unwrap();
+        drain(&mut ui);
+        assert!(ui.substrate.guide.is_none(), "no stepless guide is shown");
+        let text = guide_text(&ui.substrate);
+        assert!(!text.contains("of 0"), "{text}");
+        assert!(text.contains("older than"), "{text}");
+    }
+
+    /// PRD #2662 M5c fix round 1 (R1-4): `t` tests only where the guide shows
+    /// the check, its last step, so no hidden check locks steps 1 to 6.
+    #[test]
+    fn t_tests_only_on_the_guides_check_step() {
+        let mut ui = UiState {
+            substrate: guide_at(1),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE);
+        for step in 1..=6 {
+            ui.substrate.guide.as_mut().unwrap().step = step;
+            assert!(
+                matches!(handle_key(t, &mut ui), Action::Continue),
+                "step {step}: t must not start a check the step does not show"
+            );
+            press(&mut ui, Press::Test);
+            assert!(!ui.substrate.testing, "step {step}: a hidden check ran");
+        }
+        ui.substrate.guide.as_mut().unwrap().step = 7;
+        assert!(matches!(
+            handle_key(t, &mut ui),
+            Action::Substrate(Press::Test)
+        ));
+        // Outside the guide, `t` still tests.
+        let mut ui = UiState {
+            substrate: ready_form(),
+            ..UiState::default()
+        };
+        assert!(matches!(
+            handle_key(t, &mut ui),
+            Action::Substrate(Press::Test)
+        ));
+    }
+
+    /// PRD #2662 M5c fix round 1 (R1-9): why a lookup failed is shown on the
+    /// step it was for, goes once a lookup answers, and does not follow the
+    /// person to the next step.
+    #[test]
+    fn a_failed_proposal_stays_on_its_step_and_clears_when_answered() {
+        let mut ui = UiState {
+            substrate: guide_at(1),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let generation = ui.substrate.generation;
+        let contexts = ui.substrate.guide.as_ref().unwrap().contexts.clone();
+        let send = |ui: &mut UiState, answer: Answer| {
+            ui.substrate.tx.send((generation, answer)).unwrap();
+            drain(ui);
+        };
+        send(
+            &mut ui,
+            contexts_answer(Err("the deck did not answer".into())),
+        );
+        assert!(guide_text(&ui.substrate).contains("the deck did not answer"));
+        send(
+            &mut ui,
+            contexts_answer(Ok(GatedQuery::Answered(contexts.unwrap()))),
+        );
+        let text = guide_text(&ui.substrate);
+        assert!(
+            !text.contains("did not answer"),
+            "an answer clears it: {text}"
+        );
+        send(
+            &mut ui,
+            contexts_answer(Err("the deck did not answer".into())),
+        );
+        press(&mut ui, Press::Next);
+        let text = guide_text(&ui.substrate);
+        assert!(text.contains("Step 2 of 7"), "{text}");
+        assert!(
+            !text.contains("the deck did not answer"),
+            "the Cluster step's failure leaked to Addresses: {text}"
+        );
+    }
+
+    /// PRD #2662 M5c fix round 1 (R1-13): opening the settings form starts
+    /// it without a guide, whatever a guide left behind.
+    #[test]
+    fn opening_the_settings_form_drops_a_guide_left_behind() {
+        let mut ui = UiState {
+            substrate: guide_at(3),
+            ..UiState::default()
+        };
+        open(&mut ui);
+        assert!(ui.substrate.guide.is_none());
+    }
+
+    fn contexts_answer(result: Result<GatedQuery<KubeContexts>, String>) -> Answer {
+        Answer::Contexts { round: 0, result }
     }
 }

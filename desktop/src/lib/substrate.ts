@@ -307,7 +307,7 @@ const FIXTURE_SETUP_STEPS: readonly SubstrateSetupStepInfo[] = [
   { order: 3, title: "Atespace", intro: "The atespace that holds this deck's agents; the default is named from the deck." },
   { order: 4, title: "Image", intro: "The container image an agent runs in, pinned by digest (name@sha256:…)." },
   { order: 5, title: "Credentials", intro: "The Kubernetes Secrets that hold the agents' model and git keys. Each is optional; an agent whose key is not named here cannot reach its provider." },
-  { order: 6, title: "Where agents run", intro: "Where do this deck's new agents run by default?" },
+  { order: 6, title: "Where agents run", intro: "Where does New agent start this deck's agents by default?" },
   { order: 7, title: "Test connection", intro: "Check the connection from the deck's machine. Finish once the check passes, or save without testing." },
 ];
 

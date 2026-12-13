@@ -38,13 +38,13 @@ By default, the deck stops the git processes that read a save back into your rep
 dot-agent-deck substrate set checkout.import_memory 4Gi
 ```
 
-The setting is a stop threshold, not a ceiling: the deck checks git's memory while git runs and stops it once it sees it past the setting, so git can use more before that, more so on a busy machine. A save git was stopped for says why on the card.
+It is a stop threshold, not a ceiling: git can use more before the deck sees it.
 
 ## Where the agent's work goes
 
 The deck saves the agent's commits and its uncommitted changes into your repository on the deck's machine, after each turn the agent reports. It also saves every five minutes while the agent is awake, so files a program it runs writes come back too, and when the agent exits or you stop it, and it tries a save before the agent goes to sleep; the card shows whether that save worked. Agents other than Claude Code do not report their turns from Substrate yet, so their work is saved at those other times.
 
-A program the agent runs can write a file without printing anything, so the deck does not take an earlier save for the agent's work as it is now. A fetch, a close and a stop or restart of the daemon each ask the agent's sandbox again, even right after a save, and wake a sleeping agent for it first. When it cannot be woken, they say so with the reason, and what is not saved: its work since its last save, or all of it when nothing was saved yet.
+A fetch, a close and a stop or restart of the daemon each ask the agent's sandbox again, even right after a save, and wake a sleeping agent for it first. When it cannot be woken, they say so with the reason, and what is not saved: its work since its last save, or all of it when nothing was saved yet.
 
 Your branches, your files and your index do not change. The work is kept under names of its own:
 
@@ -53,7 +53,7 @@ Your branches, your files and your index do not change. The work is kept under n
 | `refs/dot-agent-deck/substrate/<pane>/<branch>` | The agent's branch `<branch>`, such as `…/main` or `…/fix/login`. |
 | `refs/dot-agent-deck/substrate/<pane>/HEAD` | The agent's commits when it is on no branch. |
 | `refs/dot-agent-deck/substrate/<pane>/wip` | What the agent has not committed yet, new files included, as one commit. |
-| `refs/dot-agent-deck/substrate/<pane>/claimed` | The deck's mark that this place belongs to this agent, so two agents' work does not land in one place. It points at the commit the agent started from or, when your repository no longer has that commit, at an empty commit of the deck's own with no files, and never at the agent's work; leave it, or delete it with the rest. |
+| `refs/dot-agent-deck/substrate/<pane>/claimed` | The deck's mark that this place belongs to this agent, not its work. Leave it, or delete it with the rest. |
 
 The agent's card and row say how recent it is, in the TUI and the desktop app: `Work saved 2m ago`, or `Work not saved since 14:02:` and the reason. The deck tries a failed save again by itself.
 

@@ -205,10 +205,10 @@ fn setup_008_an_agent_cannot_run_the_persons_setup_guide() {
     rt.block_on(client.stop_agent(&agent)).unwrap();
 }
 
-/// Scenario: Choose Substrate as the deck's default, then start a plain agent without specifying a placement. It prints from the direct host's HOME rather than the daemon's HOME; explicitly choosing Local and starting an orchestration role with no runs_in each keep their agents on this machine.
+/// Scenario: Choose Substrate as the deck's default, then start agents over the daemon's socket. A plain start that names no place still prints the daemon's HOME, as it did before the setting existed; only the New agent form's explicit Substrate choice prints the direct host's HOME, while an explicit Local choice and an orchestration role with no runs_in stay on this machine.
 #[spec("substrate/setup/009")]
 #[test]
-fn setup_009_an_unspecified_start_uses_the_deck_default() {
+fn setup_009_an_unspecified_start_stays_local_whatever_the_deck_default() {
     let daemon = common::spawn_daemon_serve_with_env(
         None,
         "0",
@@ -225,11 +225,16 @@ fn setup_009_an_unspecified_start_uses_the_deck_default() {
     let rt = runtime();
     let client = DaemonClient::new(daemon.attach_socket.clone());
     for (pane, runs_in, remote) in [
-        ("setup-default", None, true),
+        ("setup-default", None, false),
         (
             "setup-local",
             Some(dot_agent_deck::daemon_protocol::RunsIn::Local),
             false,
+        ),
+        (
+            "setup-substrate",
+            Some(dot_agent_deck::daemon_protocol::RunsIn::Substrate),
+            true,
         ),
     ] {
         let output = daemon.home.join(format!("{pane}.seen"));
@@ -493,6 +498,133 @@ fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
     assert_eq!(
         serde_json::from_slice::<Value>(&again.stdout).unwrap(),
         shown
+    );
+}
+
+/// Scenario: Run the CLI's setup guide against a sandboxed daemon whose saved kubeconfig names a context carrying a synthetic OSC 52 clipboard sequence, pressing Enter to keep it and then typing a second kubeconfig on a second run. The context names reach the terminal with their control characters escaped, never as raw bytes, and the contexts are listed again, from the kubeconfig typed at the first prompt, before the context prompt.
+#[spec("substrate/setup/019")]
+#[test]
+fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig() {
+    let fixture = common::harness_tempdir().unwrap();
+    // `name` is a YAML double-quoted scalar's body.
+    let kubeconfig = |name: &str| {
+        format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: \"{name}\"\ncontexts:\n- name: \"{name}\"\n  context: {{cluster: c, user: u}}\nclusters:\n- name: c\n  cluster: {{server: 'https://127.0.0.1:1'}}\nusers:\n- name: u\n  user: {{token: t}}\n",
+        )
+    };
+    // A harmless clipboard sentinel: OSC 52 writing base64 "DEADBEEF-ONLY",
+    // as YAML's `\e` (ESC) and `\a` (BEL) escapes.
+    let hostile = fixture.path().join("hostile.yaml");
+    std::fs::write(
+        &hostile,
+        kubeconfig("evil\\e]52;c;REVBREJFRUYtT05MWQ==\\actx"),
+    )
+    .unwrap();
+    let typed = fixture.path().join("typed.yaml");
+    std::fs::write(&typed, kubeconfig("typed-ctx")).unwrap();
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let saved = daemon.run_deck_cli(
+        &daemon.home,
+        &["substrate", "set", "kubeconfig", &hostile.to_string_lossy()],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone());
+    let run = |answers: String| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = rt.block_on(dot_agent_deck::substrate::cli::run_setup(
+            &client,
+            &mut std::io::Cursor::new(answers.into_bytes()),
+            &mut out,
+            &mut err,
+        ));
+        (
+            code,
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+        )
+    };
+    // Enter keeps the saved kubeconfig; the input ends at the context prompt.
+    let (code, out, err) = run("\n".into());
+    assert_eq!(code, 0, "stdout:\n{out:?}\nstderr:\n{err:?}");
+    assert!(
+        !out.contains('\u{1b}') && !out.contains('\u{7}') && !err.contains('\u{1b}'),
+        "a context name reached the terminal as raw control bytes:\n{out:?}"
+    );
+    assert!(
+        out.contains("evil\\u{1b}]52;c;"),
+        "the context is shown, escaped:\n{out:?}"
+    );
+
+    // A kubeconfig typed at the first prompt is the one the context
+    // prompt proposes from.
+    let (code, out, err) = run(format!("{}\n", typed.display()));
+    assert_eq!(code, 0, "stdout:\n{out:?}\nstderr:\n{err:?}");
+    let after = out
+        .split_once("Saved kubeconfig.")
+        .map(|(_, after)| after)
+        .unwrap_or_else(|| panic!("the typed kubeconfig was saved:\n{out:?}"));
+    let listed = after
+        .split_once("  context ")
+        .map(|(listed, _)| listed)
+        .unwrap_or_else(|| panic!("the context prompt follows:\n{out:?}"));
+    assert!(
+        listed.contains("typed.yaml: typed-ctx") && !listed.contains("evil"),
+        "the context prompt did not list the typed kubeconfig's contexts:\n{out:?}"
+    );
+}
+
+/// Scenario: Point a sandboxed daemon's kubeconfig at a user whose exec credential plugin sleeps for a few seconds, then ask the daemon for Substrate's addresses three times at once. The daemon looks up at most two at a time and refuses the third at once, saying a lookup is already running, instead of starting another plugin and another set of blocking reads.
+#[spec("substrate/setup/020")]
+#[test]
+fn setup_020_the_daemon_runs_at_most_two_address_lookups_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = common::harness_tempdir().unwrap();
+    let plugin = fixture.path().join("slow-token.sh");
+    std::fs::write(&plugin, "#!/bin/sh\nsleep 6\nexit 1\n").unwrap();
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let kubeconfig = fixture.path().join("slow.yaml");
+    std::fs::write(
+        &kubeconfig,
+        format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: slow\ncontexts:\n- name: slow\n  context: {{cluster: c, user: u}}\nclusters:\n- name: c\n  cluster: {{server: 'https://127.0.0.1:1'}}\nusers:\n- name: u\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: {}\n",
+            plugin.display()
+        ),
+    )
+    .unwrap();
+    let daemon = common::spawn_daemon_serve(None, "0");
+    for (key, value) in [
+        ("kubeconfig", kubeconfig.to_string_lossy().into_owned()),
+        ("context", "slow".to_string()),
+    ] {
+        let saved = daemon.run_deck_cli(&daemon.home, &["substrate", "set", key, &value]);
+        assert!(saved.status.success(), "{saved:?}");
+    }
+    let rt = runtime();
+    let socket = daemon.attach_socket.clone();
+    let answers = rt.block_on(async move {
+        let ask = |socket: std::path::PathBuf| async move {
+            DaemonClient::new(socket).discover_substrate().await
+        };
+        tokio::join!(ask(socket.clone()), ask(socket.clone()), ask(socket))
+    });
+    let answers = [answers.0, answers.1, answers.2];
+    let refused: Vec<String> = answers
+        .iter()
+        .filter_map(|a| a.as_ref().err().map(|e| e.to_string()))
+        .collect();
+    let answered = answers
+        .iter()
+        .filter(|a| matches!(a, Ok(GatedQuery::Answered(_))))
+        .count();
+    assert_eq!(
+        (answered, refused.len()),
+        (2, 1),
+        "two lookups run and the third is refused: {answers:?}"
+    );
+    assert!(
+        refused[0].contains("already looking"),
+        "the refusal says why: {refused:?}"
     );
 }
 

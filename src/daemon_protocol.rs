@@ -9285,6 +9285,9 @@ pub(crate) async fn stop_agent_steps(
 /// PRD #2662: how many Substrate connection checks one daemon runs at once;
 /// a request beyond them is refused rather than queued.
 static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// PRD #2662 M5c fix round 1 (A3): how many `DiscoverSubstrate` lookups run
+/// at once; another is refused at once, as a third check is.
+static SUBSTRATE_DISCOVERIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// PRD #2662: the daemon's Substrate settings as a client sees them, for the
 /// deck `deck`. A file that cannot be read answers the empty settings with
@@ -10446,32 +10449,12 @@ async fn handle_connection(
             } else {
                 None
             };
-            // PRD #2662 M5c: a plain start that names no place runs where the
-            // deck's `default_runs_in` says, when the deck can offer
-            // Substrate now. A New agent form start (`remember_command`)
-            // names its place by the form's choice, a client that knows
-            // Local sending it as `runs_in` or, from a client predating
-            // `default_runs_in`, by omitting it, so it is left alone, as are
-            // a role (MD-O1: a role without `runs_in` stays local), a mode, a
-            // prepared start and a restore, which keep the place they had.
-            let runs_in = if runs_in.is_none()
-                && tab_membership.is_none()
-                && authoring_kind.is_none()
-                && client_seeded_kind.is_none()
-                && !remember_command
-                && !from_snapshot
-                && prepared_token.is_none()
-            {
-                Some(
-                    tokio::task::spawn_blocking(
-                        crate::substrate::placement::default_for_unnamed_start,
-                    )
-                    .await
-                    .unwrap_or_default(),
-                )
-            } else {
-                runs_in
-            };
+            // PRD #2662 M5c: a start that names no place runs on this machine,
+            // whatever the deck's `default_runs_in` says, as it did before that
+            // setting existed: an older client, the CLI, dispatch, schedules,
+            // roles and restores keep their meaning. Only New agent follows the
+            // deck's default, by preselecting it in Run in and sending the
+            // choice as `runs_in`.
             let in_substrate = match role_runs_in {
                 Some(placed) => placed == RunsIn::Substrate,
                 None => runs_in == Some(RunsIn::Substrate),
@@ -11699,48 +11682,38 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::ListKubeContexts { kubeconfig } => {
-            // PRD #1886: an agent caller never reaches this arm.
+            // PRD #1886: an agent caller never reaches this arm. The reads
+            // wait in the connection check's bounded file slots (A3).
             let env = crate::substrate::check::CheckEnv::from_process();
-            let resp = tokio::task::spawn_blocking(move || {
-                let settings = crate::substrate::settings::load_from(
-                    &crate::substrate::settings::settings_path(),
-                )
-                .unwrap_or_default();
-                let files = crate::substrate::discovery::kubeconfig_files(
-                    kubeconfig.as_deref(),
-                    &settings,
-                    env.kubeconfig_env.as_deref(),
-                    env.home.as_deref(),
-                );
-                crate::substrate::discovery::kube_contexts(&files)
-            })
-            .await
-            .map(|contexts| AttachResponse {
-                kube_contexts: Some(contexts),
-                ..AttachResponse::ok()
-            })
-            .unwrap_or_else(|_| AttachResponse::err("reading the kubeconfig did not finish"));
+            let path = crate::substrate::settings::settings_path();
+            let resp =
+                match crate::substrate::discovery::list_contexts(kubeconfig, path, &env).await {
+                    Ok(contexts) => AttachResponse {
+                        kube_contexts: Some(contexts),
+                        ..AttachResponse::ok()
+                    },
+                    Err(reason) => AttachResponse::err(reason),
+                };
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::DiscoverSubstrate => {
-            // PRD #1886: an agent caller never reaches this arm.
-            let path = crate::substrate::settings::settings_path();
-            let resp = match tokio::task::spawn_blocking(move || {
-                crate::substrate::settings::load_from(&path)
-            })
-            .await
-            {
-                Ok(Ok(settings)) => {
-                    let env = crate::substrate::check::CheckEnv::from_process();
-                    AttachResponse {
-                        substrate_discovery: Some(
-                            crate::substrate::discovery::discover(&settings, &env).await,
-                        ),
+            // PRD #1886: an agent caller never reaches this arm. At most
+            // `SUBSTRATE_DISCOVERIES` at once (A3): each runs the
+            // kubeconfig's exec plugin and asks the cluster.
+            let resp = if let Ok(_running) = SUBSTRATE_DISCOVERIES.try_acquire() {
+                let env = crate::substrate::check::CheckEnv::from_process();
+                let path = crate::substrate::settings::settings_path();
+                match crate::substrate::discovery::discover_deck(path, &env).await {
+                    Ok(found) => AttachResponse {
+                        substrate_discovery: Some(found),
                         ..AttachResponse::ok()
-                    }
+                    },
+                    Err(reason) => AttachResponse::err(reason),
                 }
-                Ok(Err(reason)) => AttachResponse::err(reason),
-                Err(_) => AttachResponse::err("reading the Substrate settings did not finish"),
+            } else {
+                AttachResponse::err(
+                    "the deck is already looking for Substrate's addresses; try again when that lookup has finished",
+                )
             };
             write_resp(&mut stream, &resp).await?
         }

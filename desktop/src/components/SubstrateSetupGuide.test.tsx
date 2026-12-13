@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureSubstrateApi } from "../lib/substrate";
 import { chooseGuidePlacement, GUIDE_NOT_OPEN, PLACEMENT_NOT_HEARD, placementOf, substrateGuideOpen } from "../lib/substrateSetup";
@@ -120,6 +121,120 @@ describe("the Set up Substrate guide (PRD #2662 M5c)", () => {
     expect(reportRefused).toHaveBeenCalledWith(PLACEMENT_NOT_HEARD);
     unmount();
     expect(substrateGuideOpen()).toBe(false);
+  });
+});
+
+describe("the Set up Substrate guide's saves and its check (PRD #2662 M5c review)", () => {
+  /// Scenario: A deck already has a kubeconfig saved. Open the guide, empty the kubeconfig field on Cluster and press Next. The guide saves the empty value, which clears the setting, rather than keeping the old path.
+  it("substrate/setup/002: emptying a saved value clears it", async () => {
+    const api = fixtureSubstrateApi();
+    await api.set(DECK, "kubeconfig", "/home/dev/.kube/custom");
+    const set = vi.spyOn(api, "set");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "kubeconfig" })).toHaveValue("/home/dev/.kube/custom"));
+    fireEvent.change(screen.getByRole("textbox", { name: "kubeconfig" }), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Addresses", { exact: true })).toBeVisible();
+    expect(set).toHaveBeenCalledWith(DECK, "kubeconfig", "");
+    expect((await saved(api, "kubeconfig"))?.source).not.toBe("set");
+  });
+
+  /// Scenario: Pass the check on the last step so Finish is enabled, go Back to Atespace, change it and press Next back to Test connection. The old report is gone and Finish is disabled until the check is run again.
+  it("substrate/setup/002: a save after a passing check disables Finish until it is run again", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass" });
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Test connection");
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Finish" })).toBeEnabled());
+    for (let at = 0; at < 4; at += 1) fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(stepTitle()).toBe("Atespace"));
+    fireEvent.change(screen.getByRole("textbox", { name: "atespace" }), { target: { value: "edited-atespace" } });
+    await nextUntil("Test connection");
+    expect((await saved(api, "atespace"))?.value).toBe("edited-atespace");
+    expect(screen.queryByTestId("substrate-setup-report")).toBeNull();
+    expect(screen.getByRole("button", { name: "Finish" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Finish" })).toBeEnabled());
+  });
+
+  /// Scenario: Start the check, and while it is still running go Back to Atespace, change it and return to Test connection. When the earlier check then answers that it passed, its report is not shown and Finish stays disabled, because it tested the settings as they were before the change.
+  it("substrate/setup/002: a check that answers after a later save is ignored", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass" });
+    const answer = await api.test(DECK);
+    let resolve: (value: typeof answer) => void = () => {};
+    vi.spyOn(api, "test").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Test connection");
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled();
+    for (let at = 0; at < 4; at += 1) fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(stepTitle()).toBe("Atespace"));
+    fireEvent.change(screen.getByRole("textbox", { name: "atespace" }), { target: { value: "edited-atespace" } });
+    await nextUntil("Test connection");
+    await act(async () => { resolve(answer); await Promise.resolve(); });
+    expect(screen.queryByTestId("substrate-setup-report")).toBeNull();
+    expect(screen.getByRole("button", { name: "Finish" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Test connection" })).toBeEnabled();
+  });
+});
+
+describe("the Set up Substrate guide by voice off its step (PRD #2662 M5c review R1-5)", () => {
+  /// Scenario: With the guide on its first step, Cluster, say "test the Substrate connection". The guide moves to its Test connection step and runs the check there, so its report is on screen rather than run out of sight.
+  it("substrate/setup/002: voice's check moves the guide to Test connection and runs there", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass" });
+    const test = vi.spyOn(api, "test");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({}); });
+    await waitFor(() => expect(stepTitle()).toBe("Test connection"));
+    expect(await screen.findByTestId("substrate-setup-report")).toBeVisible();
+    expect(test).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: With the guide on Cluster, say "choose Substrate". The guide moves to its Where agents run step, where Substrate shows pressed and the deck's default_runs_in is saved, so the choice is seen as it is made.
+  it("substrate/setup/002: voice's placement choice moves the guide to Where agents run", async () => {
+    const api = fixtureSubstrateApi();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement }, { commandText: "Substrate" }); });
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Substrate" })).toHaveAttribute("aria-pressed", "true"));
+    expect((await saved(api, "default_runs_in"))?.value).toBe("substrate");
+  });
+});
+
+describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)", () => {
+  /// Scenario: The deck fails to list the kubeconfig's contexts. The Cluster step shows the deck's reason in an alert instead of silently offering no contexts.
+  it("substrate/setup/002: shows why the kubeconfig's contexts could not be listed", async () => {
+    const api = fixtureSubstrateApi();
+    api.kubeContexts = vi.fn(async () => { throw new Error("kubeconfig /nowhere/config could not be read"); });
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    expect(await screen.findByTestId("substrate-setup-contexts-error")).toHaveTextContent("kubeconfig /nowhere/config could not be read");
+  });
+
+  /// Scenario: On Cluster, type a different kubeconfig path. The guide asks the deck for that file's contexts, lists them and proposes its current context in place of the one it proposed before.
+  it("substrate/setup/002: lists the contexts of the kubeconfig typed on Cluster", async () => {
+    const api = fixtureSubstrateApi();
+    const listed = vi.fn(async (_deckId: string, kubeconfig?: string) => ({
+      state: "answered" as const,
+      answer: kubeconfig === "/home/dev/.kube/other"
+        ? { files: [kubeconfig], contexts: ["other-a", "other-b"], current: "other-a", problems: [] }
+        : { files: ["/home/dev/.kube/config"], contexts: ["substrate", "kind-dev"], current: "substrate", problems: [] },
+    }));
+    api.kubeContexts = listed;
+    // Under StrictMode, as the app runs: the effect's mount, unmount and remount still lists them.
+    render(<StrictMode><SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} /></StrictMode>);
+    await screen.findByText("Cluster", { exact: true });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("substrate"));
+    expect(screen.getByRole("group", { name: "Contexts" })).toHaveTextContent("kind-dev");
+    fireEvent.change(screen.getByRole("textbox", { name: "kubeconfig" }), { target: { value: "/home/dev/.kube/other" } });
+    await waitFor(() => expect(listed).toHaveBeenCalledWith(DECK, "/home/dev/.kube/other"));
+    expect(await screen.findByRole("group", { name: "Contexts" })).toHaveTextContent("other-b");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("other-a"));
   });
 });
 

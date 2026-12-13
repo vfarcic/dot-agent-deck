@@ -124,17 +124,6 @@ pub fn setup_state(settings: &super::settings::SubstrateSettings) -> Option<Setu
     Some(SetupState::Incomplete { missing: keys })
 }
 
-/// PRD #2662 M5c: where a start that names no place runs: the deck's
-/// `default_runs_in` when the deck can offer Substrate now, else
-/// [`RunsIn::Local`], as New agent places it when it shows no **Run in**.
-/// Blocking: it reads the settings file.
-pub fn default_for_unnamed_start() -> RunsIn {
-    match offer() {
-        Some(offer) => offer.default_runs_in.unwrap_or_default(),
-        None => RunsIn::Local,
-    }
-}
-
 /// [`offer`]'s projection of `settings`, testable without a file.
 pub fn offer_for(settings: &super::settings::SubstrateSettings) -> Option<SubstrateOffer> {
     if !settings.missing_required().is_empty() || !settings.problems().is_empty() {

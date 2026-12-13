@@ -2041,7 +2041,10 @@ desktopScenario("substrate-setup-placement", async (page) => {
 
 desktopScenario("substrate-setup-check", async (page) => {
   await substrateSetupChecked(page);
-  await page.getByRole("button", { name: "Finish" }).scrollIntoViewIfNeeded();
+  // The report scrolls between the guide's title and its actions, which stay in view.
+  await page.getByTestId("substrate-setup-report").locator(".substrate-verdict").scrollIntoViewIfNeeded();
+  await expect(page.getByTestId("substrate-setup-step")).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Finish" })).toBeInViewport();
 });
 
 desktopScenario("substrate-setup-default", async (page) => {

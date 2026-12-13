@@ -12597,7 +12597,7 @@ mod tests {
         );
     }
 
-    // -- Where a deck's new agents run by default (PRD #2662 M5c) -----------
+    // -- Where New agent starts a deck's agents by default (PRD #2662 M5c) --
 
     /// Scenario: on the Dashboard the user says "run new agents in Substrate by
     /// default" and "start agents on this machine by default". Each dispatches

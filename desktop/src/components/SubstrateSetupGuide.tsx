@@ -18,10 +18,17 @@
  * check; **Finish** is enabled once a check passes, and **Save without
  * testing** closes the guide without one.
  *
+ * Saving any setting drops the last check's report and disables Finish until
+ * the check is run again, and a check still running when a setting is saved
+ * is not shown when it answers: it tested the settings as they were.
+ *
  * Voice: the two placement buttons dispatch `VOICE_ACTIONS.chooseDefaultPlacement`
  * (the `choose_default_placement` row), and Test connection dispatches
  * `VOICE_ACTIONS.testSubstrateConnection`, which runs the check here while the
- * guide is open. "close" leaves the guide.
+ * guide is open. Said on another step, each first moves the guide to the step
+ * that shows it (Where agents run, Test connection), so what voice did is on
+ * screen; like Back, that move saves nothing typed on the step left. "close"
+ * leaves the guide.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -54,7 +61,14 @@ type Check = { state: "idle" } | { state: "running" } | { state: "failed"; reaso
 /** The step that asks for `default_runs_in`, which the guide shows as two buttons rather than a field. */
 const PLACEMENT_KEY = "default_runs_in";
 
+/** How long after the last keystroke in the kubeconfig field its contexts are asked for. */
+const CONTEXTS_AFTER_TYPING_MS = 400;
+
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** A placement said while the guide cannot show it being chosen. */
+const PLACEMENT_NOT_SHOWN = "The Set up Substrate guide has no Where agents run step to show this choice on, so nothing was chosen.";
+const GUIDE_STILL_READING = "The Set up Substrate guide is still reading the deck's settings, so nothing was chosen. Say it again in a moment.";
 
 /** A daemon too old to number the guide's steps cannot be guided through. */
 const NO_STEPS = "This deck's daemon does not describe the guide's steps: it is older than this app. Edit the settings in Settings → Substrate, or restart the daemon on this version (dot-agent-deck daemon restart).";
@@ -78,11 +92,19 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const [contexts, setContexts] = useState<{ contexts: string[]; problems: string[] } | undefined>(undefined);
+  /** Why the deck could not list the kubeconfig's contexts, shown on Cluster. */
+  const [contextsError, setContextsError] = useState<string | undefined>(undefined);
   const [notes, setNotes] = useState<string[]>([]);
   const [check, setCheck] = useState<Check>({ state: "idle" });
   const [passed, setPassed] = useState(false);
+  /** Counts the checks run and the saves sent, so a check that answers after a later save is dropped. */
+  const checkRound = useRef(0);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  // Set on every mount: StrictMode's rehearsal unmount would otherwise leave it false and drop every answer.
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const leave = useCallback(() => onClose("left"), [onClose]);
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, leave);
@@ -116,6 +138,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const steps: SubstrateSetupStepInfo[] = loaded.state === "ready" ? loaded.view.steps ?? [] : [];
   const step = steps[index];
   const last = steps.length > 0 && index === steps.length - 1;
+  const ready = loaded.state === "ready" && steps.length > 0;
 
   /** Fill a field the deck proposed a value for, unless the person already typed one. */
   const propose = useCallback((key: string, value: string | undefined) => {
@@ -123,24 +146,71 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     setDrafts((current) => ((current[key] ?? "") === "" ? { ...current, [key]: value } : current));
   }, []);
 
-  // Cluster lists the kubeconfig's contexts; Addresses asks the cluster for
-  // its addresses. Each is asked once per visit to its step.
+  /** The context the guide last proposed, which a later kubeconfig's proposal may replace; a typed one it does not. */
+  const proposedContext = useRef<string | undefined>(undefined);
+  const proposeContext = useCallback((value: string | undefined) => {
+    if (!value) return;
+    const previous = proposedContext.current;
+    proposedContext.current = value;
+    setDrafts((current) => {
+      const shown = current.context ?? "";
+      return shown === "" || shown === previous ? { ...current, context: value } : current;
+    });
+  }, []);
+
+  // Cluster lists the contexts of the kubeconfig in its field: once when the
+  // step shows, and again, a moment after the typing stops, when the person
+  // changes that field (the deck reads the saved one, else its own lookup,
+  // for an empty field).
   const stepOrder = step?.order;
+  const onCluster = loaded.state === "ready" && stepOrder !== undefined && entriesOf(loaded.view, stepOrder).some((entry) => entry.key === "context");
+  const kubeconfigDraft = (drafts.kubeconfig ?? "").trim();
+  /** The kubeconfig the contexts were last asked for on this visit to Cluster; `undefined` off it, or before the first answer. */
+  const contextsAsked = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!onCluster || !api.kubeContexts) {
+      contextsAsked.current = undefined;
+      return;
+    }
+    const before = contextsAsked.current;
+    const first = before === undefined;
+    const list = api.kubeContexts.bind(api);
+    let cancelled = false;
+    let asked = false;
+    let answered = false;
+    const ask = () => {
+      asked = true;
+      contextsAsked.current = kubeconfigDraft;
+      setContexts(undefined);
+      setContextsError(undefined);
+      list(deckId, kubeconfigDraft === "" ? undefined : kubeconfigDraft).then(
+        (reply) => {
+          answered = true;
+          if (cancelled || reply.state !== "answered") return;
+          setContexts({ contexts: reply.answer.contexts, problems: reply.answer.problems });
+          proposeContext(reply.answer.current);
+        },
+        (error: unknown) => {
+          answered = true;
+          if (!cancelled) setContextsError(reasonOf(error));
+        },
+      );
+    };
+    const timer = first ? undefined : setTimeout(ask, CONTEXTS_AFTER_TYPING_MS);
+    if (first) ask();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      // A lookup dropped unanswered does not count as asked, so the next one is not delayed for it.
+      if (asked && !answered) contextsAsked.current = before;
+    };
+  }, [api, deckId, onCluster, kubeconfigDraft, proposeContext]);
+
+  // Addresses asks the cluster for its addresses, once per visit to the step.
   useEffect(() => {
     if (loaded.state !== "ready" || stepOrder === undefined) return;
     const keys = entriesOf(loaded.view, stepOrder).map((entry) => entry.key);
     let cancelled = false;
-    if (keys.includes("context") && api.kubeContexts) {
-      setContexts(undefined);
-      api.kubeContexts(deckId).then(
-        (reply) => {
-          if (cancelled || reply.state !== "answered") return;
-          setContexts({ contexts: reply.answer.contexts, problems: reply.answer.problems });
-          propose("context", reply.answer.current);
-        },
-        () => undefined,
-      );
-    }
     if ((keys.includes("control_api") || keys.includes("router")) && api.discover) {
       setNotes([]);
       api.discover(deckId).then(
@@ -162,6 +232,11 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
 
   /** Save `key` as `value` on the deck; answers the deck's refusal, or `undefined` once saved. */
   const save = useCallback(async (key: string, value: string): Promise<string | undefined> => {
+    // A check ran against the settings before this save: its report, and a
+    // check still running, no longer say whether these connect.
+    checkRound.current += 1;
+    setCheck({ state: "idle" });
+    setPassed(false);
     try {
       const reply = await api.set(deckId, key, value);
       if (reply.state === "answered") {
@@ -181,7 +256,9 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     for (const entry of entriesOf(loaded.view, step.order)) {
       if (entry.key === PLACEMENT_KEY) continue;
       const value = (drafts[entry.key] ?? "").trim();
-      if (value === "" || value === (initial.current[entry.key] ?? "").trim()) continue;
+      if (value === (initial.current[entry.key] ?? "").trim()) continue;
+      // An emptied field clears a saved value; one that held no saved value saves nothing.
+      if (value === "" && entry.source !== "set") continue;
       const refused = await save(entry.key, value);
       if (!mounted.current) return;
       if (refused !== undefined) {
@@ -199,22 +276,30 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     setIndex((current) => Math.max(current - 1, 0));
   };
 
+  /** The step that asks where agents run, or -1. */
+  const placementStep = loaded.state === "ready" ? steps.findIndex((candidate) => entriesOf(loaded.view, candidate.order).some((entry) => entry.key === PLACEMENT_KEY)) : -1;
   const choosePlacement = useCallback((place: Placement): string | undefined => {
+    if (!ready) return GUIDE_STILL_READING;
+    if (placementStep < 0) return PLACEMENT_NOT_SHOWN;
+    // Said on another step, the guide first moves to the one that shows the choice.
+    setIndex(placementStep);
     setRefusal(undefined);
     void save(PLACEMENT_KEY, place).then((refused) => {
       if (refused !== undefined && mounted.current) setRefusal(`${PLACEMENT_KEY}: ${refused}`);
     });
     return undefined;
-  }, [save]);
+  }, [ready, placementStep, save]);
   // Voice's choice lands here while the guide is open (`choose_default_placement`).
   useEffect(() => registerGuidePlacement(choosePlacement), [choosePlacement]);
 
   const runCheck = useCallback(() => {
+    const round = ++checkRound.current;
     setCheck({ state: "running" });
     setPassed(false);
+    const current = () => mounted.current && round === checkRound.current;
     api.test(deckId).then(
       (reply) => {
-        if (!mounted.current) return;
+        if (!current()) return;
         if (reply.state === "unsupported") {
           setCheck({ state: "failed", reason: reply.message });
           return;
@@ -223,12 +308,27 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
         setPassed(reply.answer.ok);
       },
       (error: unknown) => {
-        if (mounted.current) setCheck({ state: "failed", reason: reasonOf(error) });
+        if (current()) setCheck({ state: "failed", reason: reasonOf(error) });
       },
     );
   }, [api, deckId]);
-  // Test connection, by its button or by voice, runs the check here.
-  useEffect(() => onSubstrateTest(() => runCheck()), [runCheck]);
+  // Test connection, by its button or by voice, runs the check here. Said on
+  // another step, the guide first moves to Test connection, where the report
+  // shows; with no steps to show it on, the guide's own message says why and
+  // nothing runs.
+  const lastStep = steps.length - 1;
+  useEffect(() => onSubstrateTest(() => {
+    if (lastStep < 0) return;
+    setIndex(lastStep);
+    setRefusal(undefined);
+    runCheck();
+  }), [lastStep, runCheck]);
+
+  /** The scrolling body, back at its top on each new step. */
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    body.current?.scrollTo?.({ top: 0 });
+  }, [index]);
 
   const placement = loaded.state === "ready" ? loaded.view.entries.find((entry) => entry.key === PLACEMENT_KEY)?.value ?? "local" : "local";
   const unset = loaded.state === "ready" ? stillUnset(loaded.view) : [];
@@ -266,107 +366,115 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
           <Cloud size={16} aria-hidden="true" />
           <h2 id="substrate-setup-title">{deckName ? `Set up Substrate on ${deckName}` : "Set up Substrate"}</h2>
         </header>
-        {loaded.state === "loading" && <p className="add-deck-status" role="status">Reading this deck's Substrate settings…</p>}
-        {loaded.state === "unsupported" && <p className="settings-error" role="alert">{loaded.message}</p>}
-        {loaded.state === "failed" && <p className="settings-error" role="alert">{`The deck's Substrate settings could not be read: ${loaded.reason}`}</p>}
-        {loaded.state === "ready" && !step && <p className="settings-error" role="alert">{NO_STEPS}</p>}
         {loaded.state === "ready" && step && (
-          <>
-            <p className="substrate-setup-step" data-testid="substrate-setup-step">
-              {`Step ${index + 1} of ${steps.length} · `}
-              <strong>{step.title}</strong>
-            </p>
-            <p className="add-daemon-lead">{step.intro}</p>
-            {fields.map((entry) => (
-              <label key={entry.key} className="add-deck-command substrate-setup-field">
-                <span><code>{entry.key}</code>{entry.required ? " (required)" : ""}</span>
-                <input
-                  aria-label={entry.key}
-                  value={drafts[entry.key] ?? ""}
-                  placeholder={entry.source === "default" && entry.value === undefined ? "decided when connecting" : undefined}
-                  disabled={saving}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  onChange={(event) => setDrafts((current) => ({ ...current, [entry.key]: event.target.value }))}
-                />
-                <span className="substrate-setup-help">{entry.description}</span>
-              </label>
-            ))}
-            {fields.some((entry) => entry.key === "context") && contexts && (
-              <div className="add-deck-picker" data-testid="substrate-setup-contexts">
-                {contexts.contexts.length > 0 && <p>The kubeconfig's contexts:</p>}
-                <div className="add-deck-choices" role="group" aria-label="Contexts">
-                  {contexts.contexts.map((name) => (
+          <p className="substrate-setup-step" data-testid="substrate-setup-step">
+            {`Step ${index + 1} of ${steps.length} · `}
+            <strong>{step.title}</strong>
+          </p>
+        )}
+        {/* The step's body scrolls between the title (with the step's number) and the actions, which stay in view. */}
+        <div ref={body} className="substrate-setup-body" data-testid="substrate-setup-body">
+          {loaded.state === "loading" && <p className="add-deck-status" role="status">Reading this deck's Substrate settings…</p>}
+          {loaded.state === "unsupported" && <p className="settings-error" role="alert">{loaded.message}</p>}
+          {loaded.state === "failed" && <p className="settings-error" role="alert">{`The deck's Substrate settings could not be read: ${loaded.reason}`}</p>}
+          {loaded.state === "ready" && !step && <p className="settings-error" role="alert">{NO_STEPS}</p>}
+          {loaded.state === "ready" && step && (
+            <>
+              <p className="add-daemon-lead">{step.intro}</p>
+              {fields.map((entry) => (
+                <label key={entry.key} className="add-deck-command substrate-setup-field">
+                  <span><code>{entry.key}</code>{entry.required ? " (required)" : ""}</span>
+                  <input
+                    aria-label={entry.key}
+                    value={drafts[entry.key] ?? ""}
+                    placeholder={entry.source === "default" && entry.value === undefined ? "decided when connecting" : undefined}
+                    disabled={saving}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    onChange={(event) => setDrafts((current) => ({ ...current, [entry.key]: event.target.value }))}
+                  />
+                  <span className="substrate-setup-help">{entry.description}</span>
+                </label>
+              ))}
+              {fields.some((entry) => entry.key === "context") && contexts && (
+                <div className="add-deck-picker" data-testid="substrate-setup-contexts">
+                  {contexts.contexts.length > 0 && <p>The kubeconfig's contexts:</p>}
+                  <div className="add-deck-choices" role="group" aria-label="Contexts">
+                    {contexts.contexts.map((name) => (
+                      <button
+                        key={name}
+                        type="button"
+                        className="button secondary"
+                        aria-pressed={(drafts.context ?? "") === name}
+                        disabled={saving}
+                        onClick={() => setDrafts((current) => ({ ...current, context: name }))}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                  {contexts.problems.map((problem) => <p key={problem} className="settings-hint">{problem}</p>)}
+                </div>
+              )}
+              {fields.some((entry) => entry.key === "context") && contextsError && (
+                <p className="settings-error" role="alert" data-testid="substrate-setup-contexts-error">{`The deck could not list the kubeconfig's contexts: ${contextsError}`}</p>
+              )}
+              {notes.length > 0 && fields.some((entry) => entry.key === "control_api" || entry.key === "router") && (
+                <ul className="substrate-setup-notes" data-testid="substrate-setup-notes">
+                  {notes.map((note) => <li key={note}>{note}</li>)}
+                </ul>
+              )}
+              {asksPlacement && (
+                <div className="add-deck-choices" role="group" aria-label="Where agents run" data-testid="substrate-setup-placement">
+                  {PLACEMENT_CHOICES.map((choice) => (
                     <button
-                      key={name}
+                      key={choice.id}
                       type="button"
                       className="button secondary"
-                      aria-pressed={(drafts.context ?? "") === name}
+                      aria-pressed={placement === choice.id}
                       disabled={saving}
-                      onClick={() => setDrafts((current) => ({ ...current, context: name }))}
+                      onClick={() => VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: choosePlacement }, { commandText: choice.id })}
                     >
-                      {name}
+                      {choice.label}
                     </button>
                   ))}
                 </div>
-                {contexts.problems.map((problem) => <p key={problem} className="settings-hint">{problem}</p>)}
-              </div>
-            )}
-            {notes.length > 0 && fields.some((entry) => entry.key === "control_api" || entry.key === "router") && (
-              <ul className="substrate-setup-notes" data-testid="substrate-setup-notes">
-                {notes.map((note) => <li key={note}>{note}</li>)}
-              </ul>
-            )}
-            {asksPlacement && (
-              <div className="add-deck-choices" role="group" aria-label="Where agents run" data-testid="substrate-setup-placement">
-                {PLACEMENT_CHOICES.map((choice) => (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    className="button secondary"
-                    aria-pressed={placement === choice.id}
-                    disabled={saving}
-                    onClick={() => VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: choosePlacement }, { commandText: choice.id })}
-                  >
-                    {choice.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            {last && (
-              <>
-                {unset.length > 0 && (
-                  <p className="settings-error" role="alert" data-testid="substrate-setup-unset">
-                    <AlertTriangle size={13} />
-                    <span>{`Still unset: ${unset.join(", ")}`}</span>
-                  </p>
-                )}
-                <div className="substrate-check-head">
-                  <button type="button" className="button secondary" disabled={check.state === "running"} onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({})}>
-                    <PlugZap size={13} aria-hidden="true" />
-                    {check.state === "running" ? "Testing…" : "Test connection"}
-                  </button>
-                </div>
-                {check.state === "failed" && <p className="settings-error" role="alert">{`The check did not finish: ${check.reason}`}</p>}
-                {check.state === "done" && (
-                  <div className="substrate-report" role="status" data-testid="substrate-setup-report">
-                    <ul>
-                      {check.report.pieces.map((piece, at) => (
-                        <li key={`${piece.id}-${at}`} className={`is-${piece.state}`}>
-                          <code className="substrate-mark">{`[${piece.mark}]`}</code> <strong>{`${piece.label}:`}</strong> {piece.message}
-                          {piece.remedy && <span className="substrate-remedy">{`→ ${piece.remedy}`}</span>}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className={check.report.ok ? "substrate-verdict is-ok" : "substrate-verdict is-not-yet"}>{check.report.verdict}</p>
+              )}
+              {last && (
+                <>
+                  {unset.length > 0 && (
+                    <p className="settings-error" role="alert" data-testid="substrate-setup-unset">
+                      <AlertTriangle size={13} />
+                      <span>{`Still unset: ${unset.join(", ")}`}</span>
+                    </p>
+                  )}
+                  <div className="substrate-check-head">
+                    <button type="button" className="button secondary" disabled={check.state === "running"} onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({})}>
+                      <PlugZap size={13} aria-hidden="true" />
+                      {check.state === "running" ? "Testing…" : "Test connection"}
+                    </button>
                   </div>
-                )}
-              </>
-            )}
-            {refusal && <p className="settings-error" role="alert" data-testid="substrate-setup-refusal">{refusal}</p>}
-          </>
-        )}
+                  {check.state === "failed" && <p className="settings-error" role="alert">{`The check did not finish: ${check.reason}`}</p>}
+                  {check.state === "done" && (
+                    <div className="substrate-report" role="status" data-testid="substrate-setup-report">
+                      <ul>
+                        {check.report.pieces.map((piece, at) => (
+                          <li key={`${piece.id}-${at}`} className={`is-${piece.state}`}>
+                            <code className="substrate-mark">{`[${piece.mark}]`}</code> <strong>{`${piece.label}:`}</strong> {piece.message}
+                            {piece.remedy && <span className="substrate-remedy">{`→ ${piece.remedy}`}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className={check.report.ok ? "substrate-verdict is-ok" : "substrate-verdict is-not-yet"}>{check.report.verdict}</p>
+                    </div>
+                  )}
+                </>
+              )}
+              {refusal && <p className="settings-error" role="alert" data-testid="substrate-setup-refusal">{refusal}</p>}
+            </>
+          )}
+        </div>
         <div className="add-daemon-actions">
           <button type="button" className="button secondary" onClick={leave}>Leave</button>
           {loaded.state === "ready" && step && index > 0 && <button type="button" className="button secondary" disabled={saving} onClick={back}>Back</button>}

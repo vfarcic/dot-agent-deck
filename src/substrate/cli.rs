@@ -348,6 +348,13 @@ pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Dura
     }
 }
 
+/// PRD #2662 M5c fix round 1 (A2): text from a kubeconfig, the cluster or
+/// the daemon, with its control characters escaped, so a hostile context
+/// name cannot drive the terminal the guide writes to.
+fn safe(text: &str) -> String {
+    crate::untrusted_text::escape_control_and_bidi(text)
+}
+
 /// PRD #2662 M5c: how long the guide waits for the cluster's addresses.
 const DISCOVERY_WAIT: Duration = Duration::from_secs(40);
 
@@ -463,7 +470,8 @@ pub async fn run_setup(
             let _ = write!(errors, "{}", tested.stderr);
             return tested.code;
         }
-        let proposals = setup_proposals(client, &keys, &view, output).await;
+        let mut proposals = setup_proposals(client, &keys, &view, output).await;
+        let asks_context = keys.iter().any(|k| k == "context");
         for key in keys {
             // Asked again after a refusal, until it is saved or kept.
             while let Some(entry) = view.entry(&key).cloned() {
@@ -472,9 +480,9 @@ pub async fn run_setup(
                     .find(|(k, _)| *k == key)
                     .map(|(_, v)| v.as_str());
                 let shown = match (&entry.value, entry.source, proposal) {
-                    (_, SettingSource::Unset, Some(p)) => format!(" [{p}, found]"),
-                    (Some(v), SettingSource::Set, _) => format!(" [{v}]"),
-                    (Some(v), _, _) => format!(" [{v}, default]"),
+                    (_, SettingSource::Unset, Some(p)) => format!(" [{}, found]", safe(p)),
+                    (Some(v), SettingSource::Set, _) => format!(" [{}]", safe(v)),
+                    (Some(v), _, _) => format!(" [{}, default]", safe(v)),
                     (None, SettingSource::Default, _) => " [decided when connecting]".into(),
                     (None, _, _) if entry.required => " (required)".into(),
                     (None, _, _) => String::new(),
@@ -505,6 +513,15 @@ pub async fn run_setup(
                             }
                         );
                         view = next;
+                        // A new kubeconfig has other contexts: read them
+                        // again for the context prompt that follows.
+                        if key == "kubeconfig" && asks_context {
+                            let fresh =
+                                setup_proposals(client, &["context".to_string()], &view, output)
+                                    .await;
+                            proposals.retain(|(k, _)| k != "context");
+                            proposals.extend(fresh);
+                        }
                         break;
                     }
                     Ok(GatedQuery::Unsupported) => {
@@ -513,7 +530,7 @@ pub async fn run_setup(
                     }
                     // The daemon's reason; ask again.
                     Err(super::SaveFailure::Refused(reason)) => {
-                        let _ = writeln!(output, "  {key} was not saved: {reason}");
+                        let _ = writeln!(output, "  {key} was not saved: {}", safe(&reason));
                     }
                     Err(super::SaveFailure::NotSent(e)) => {
                         let failed = not_sent(e);
@@ -567,32 +584,44 @@ async fn setup_proposals(
             .entry("kubeconfig")
             .filter(|e| e.source == SettingSource::Set)
             .and_then(|e| e.value.clone());
-        if let Ok(Ok(GatedQuery::Answered(found))) = tokio::time::timeout(
+        match within(
             super::SETTINGS_TIMEOUT,
             client.list_kube_contexts(kubeconfig.as_deref()),
         )
         .await
         {
-            if !found.contexts.is_empty() {
+            Ok(GatedQuery::Answered(found)) => {
+                if !found.contexts.is_empty() {
+                    let _ = writeln!(
+                        output,
+                        "  Contexts in {}: {}{}",
+                        safe(&found.files.join(", ")),
+                        safe(&found.contexts.join(", ")),
+                        found
+                            .current
+                            .as_deref()
+                            .map(|c| format!(" (current: {})", safe(c)))
+                            .unwrap_or_default()
+                    );
+                }
+                for problem in &found.problems {
+                    let _ = writeln!(output, "  {}", safe(problem));
+                }
+                // The kubeconfig's current context is the proposal, as
+                // kubectl would use it, unless it holds control characters:
+                // then it is shown escaped and must be typed.
+                if let Some(current) = found.current.filter(|c| !c.chars().any(char::is_control)) {
+                    proposals.push(("context".to_string(), current));
+                }
+            }
+            // A daemon without the listing: the prompt is typed.
+            Ok(GatedQuery::Unsupported) => {}
+            Err(e) => {
                 let _ = writeln!(
                     output,
-                    "  Contexts in {}: {}{}",
-                    found.files.join(", "),
-                    found.contexts.join(", "),
-                    found
-                        .current
-                        .as_deref()
-                        .map(|c| format!(" (current: {c})"))
-                        .unwrap_or_default()
+                    "  The deck could not list the kubeconfig's contexts: {}. Type the context.",
+                    safe(&e.to_string())
                 );
-            }
-            for problem in &found.problems {
-                let _ = writeln!(output, "  {problem}");
-            }
-            // The kubeconfig's current context is the proposal, as kubectl
-            // would use it.
-            if let Some(current) = found.current {
-                proposals.push(("context".to_string(), current));
             }
         }
     }
@@ -602,17 +631,26 @@ async fn setup_proposals(
             "  Looking for Substrate's addresses in the cluster…"
         );
         let _ = output.flush();
-        if let Ok(Ok(GatedQuery::Answered(found))) =
-            tokio::time::timeout(DISCOVERY_WAIT, client.discover_substrate()).await
-        {
-            for note in &found.notes {
-                let _ = writeln!(output, "  {note}");
+        match within(DISCOVERY_WAIT, client.discover_substrate()).await {
+            Ok(GatedQuery::Answered(found)) => {
+                for note in &found.notes {
+                    let _ = writeln!(output, "  {}", safe(note));
+                }
+                let usable = |a: &String| !a.chars().any(char::is_control);
+                if let Some(address) = found.control_api.filter(usable) {
+                    proposals.push(("control_api".to_string(), address));
+                }
+                if let Some(address) = found.router.filter(usable) {
+                    proposals.push(("router".to_string(), address));
+                }
             }
-            if let Some(address) = found.control_api {
-                proposals.push(("control_api".to_string(), address));
-            }
-            if let Some(address) = found.router {
-                proposals.push(("router".to_string(), address));
+            Ok(GatedQuery::Unsupported) => {}
+            Err(e) => {
+                let _ = writeln!(
+                    output,
+                    "  The deck could not look Substrate's addresses up: {}. Type them.",
+                    safe(&e.to_string())
+                );
             }
         }
     }
@@ -654,6 +692,42 @@ mod tests {
         assert_eq!(
             render_work(&work, 1_120),
             "Nothing saved yet in /src/widgets\n"
+        );
+    }
+
+    /// PRD #2662 M5c fix round 1 (R1-9): a context listing or an address
+    /// lookup that does not answer is reported, not silently dropped, so the
+    /// person knows why the guide proposes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn the_guide_says_why_a_lookup_found_nothing() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let socket = dir.path().join("attach.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        });
+        let client = DaemonClient::new(socket);
+        let view = super::super::settings::view(
+            &super::super::settings::SubstrateSettings::default(),
+            std::path::Path::new("/cfg/substrate.toml"),
+            "unit",
+            vec![],
+        );
+        let keys = ["context", "control_api", "router"].map(String::from);
+        let mut out = Vec::new();
+        let proposals = setup_proposals(&client, &keys, &view, &mut out).await;
+        let out = String::from_utf8(out).unwrap();
+        assert!(proposals.is_empty(), "{proposals:?}");
+        assert!(
+            out.contains("could not list the kubeconfig's contexts"),
+            "{out}"
+        );
+        assert!(
+            out.contains("could not look Substrate's addresses up"),
+            "{out}"
         );
     }
 

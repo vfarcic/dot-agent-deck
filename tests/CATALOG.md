@@ -20022,10 +20022,10 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Does not assert:** the backend's own serialisation with saves (`VoiceState::saves`), or a native webview.
 - **Platform coverage:** jsdom on Node.
 
-##### substrate/setup/002 — The desktop offers setup, saves the guide, remembers the first-connect prompt and supports voice.
-- **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`, `desktop/src/components/AddDeck.test.tsx`).
+##### substrate/setup/002 — The desktop offers setup, saves the guide and supports voice.
+- **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`, `desktop/src/components/AddDeck.test.tsx`, `desktop/src/components/SubstrateSetupGuide.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`, `desktop/src/components/SubstrateSetupVoice.test.tsx`).
 - **Agent:** none; the existing fixture Substrate API and passing connection report stand in for the cluster.
-- **Asserts:** Set up Substrate opens from New agent, each guide step saves immediately, credentials can be skipped, Finish waits for a successful check and Save without testing is available, returning to New agent selects the deck default; a saved default is preselected and starts in Substrate; Add a deck's first connection offers setup once and Not now survives reconnect and remount; the three setup actions are voice-enabled, and resolved voice actions open the guide and persist the selected deck's default.
+- **Asserts:** Set up Substrate opens from New agent, each guide step saves its answers, credentials can be skipped, Finish waits for a successful check and Save without testing is available, returning to New agent selects the deck default; a saved default is preselected and starts in Substrate; emptying a saved value clears it; any save drops a passing check and a check answering after a later save is ignored; a failed context listing is shown and a typed kubeconfig's contexts are listed; the setup actions are voice-enabled, "set up Substrate" opens New agent's or the Substrate section's own guide on its deck when one is open (and New agent comes back with Substrate chosen after Finish), a voice check or placement choice moves the guide to its step first, and Escape over Settings closes only the guide.
 - **Does not assert:** a native Tauri window, a real cluster, or speech recognition; the test feeds the resolved voice intent through the real shell and registry.
 - **Platform coverage:** mac+linux+windows (webview logic).
 
@@ -22165,10 +22165,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** interactive terminal prompting from a person's own shell.
 - **Platform coverage:** mac+linux.
 
-##### substrate/setup/009 — Unspecified starts follow the deck default and orchestration roles keep their placement.
+##### substrate/setup/009 — A start that names no place stays local whatever the deck default; only an explicit Substrate choice moves it.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`).
 - **Agent:** shell stand-ins on this machine and the direct agent host; no cluster or credential.
-- **Asserts:** after default_runs_in is Substrate, a plain start without placement reports the direct host's HOME, an explicitly Local start reports the daemon's HOME, and an orchestration role without runs_in also reports the daemon's HOME.
+- **Asserts:** after default_runs_in is Substrate, a plain start without placement still reports the daemon's HOME (an unmarked caller keeps its old meaning), the form's explicit Substrate start reports the direct host's HOME, an explicitly Local start reports the daemon's HOME, and an orchestration role without runs_in also reports the daemon's HOME.
 - **Does not assert:** a real actor or a real agent, or a CLI parser's placement projection; the daemon receives starts over its real socket.
 - **Platform coverage:** mac+linux.
 
@@ -22226,6 +22226,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** the real TUI's New agent, attached to that daemon, shows the too-old notice and no Run in row.
 - **Does not assert:** a real older release's daemon (`cargo xver` pairs one), or the desktop app (Vitest, `desktop/src/components/NewAgentDialog.test.tsx`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/019 — The CLI guide escapes kubeconfig context names and re-reads a typed kubeconfig.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_setup.rs`), over a real sandboxed daemon.
+- **Agent:** none; synthetic kubeconfigs, one whose context name and current context carry a harmless OSC 52 clipboard sentinel.
+- **Asserts:** the guide's output carries no raw ESC or BEL from the kubeconfig, shows the context name with its control characters escaped, and, after a kubeconfig is typed at the first prompt, lists that kubeconfig's contexts before the context prompt.
+- **Does not assert:** the TUI or the desktop app's rendering of such names, or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/020 — The daemon runs at most two address lookups at once.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`).
+- **Agent:** none; the kubeconfig's exec credential plugin is a script that sleeps and fails.
+- **Asserts:** three `DiscoverSubstrate` requests sent at once get two answers and one immediate refusal saying a lookup is already running.
+- **Does not assert:** a stalled filesystem (the bounded file-worker slots are covered by unit tests in `src/substrate/discovery.rs`), or a real cluster.
 - **Platform coverage:** mac+linux.
 
 #### substrate/live

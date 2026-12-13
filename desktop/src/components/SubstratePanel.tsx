@@ -37,7 +37,8 @@ import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import { onSubstrateSleep, onSubstrateTest } from "../lib/settingsRequests";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
-import { substrateGuideOpen } from "../lib/substrateSetup";
+import { registerSetupHost, substrateGuideOpen } from "../lib/substrateSetup";
+import { overlayAbove } from "../hooks/useInertBackground";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { SubstrateSetupGuide, type SubstrateSetupOutcome } from "./SubstrateSetupGuide";
 
@@ -168,6 +169,10 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     setGuideDeck(shownDeck);
     return undefined;
   };
+  /* PRD #2662 M5c review R1-1 — "set up Substrate" said while this section is
+     open opens this guide, on the deck the section shows. */
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => (api ? registerSetupHost({ kind: "substrate-section", open: openGuide, covered: () => overlayAbove(root.current) }) : undefined));
   /** The guide saved as it went, so the section reads the deck's settings again. */
   const closeGuide = (_outcome: SubstrateSetupOutcome) => {
     setGuideDeck(undefined);
@@ -275,7 +280,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   }
 
   return (
-    <div className="settings-body substrate-panel">
+    <div ref={root} className="settings-body substrate-panel">
       <p className="settings-hint">Connect a deck to Agent Substrate, a Kubernetes cluster that runs agents. These settings belong to the deck's daemon and are kept on the deck's machine.</p>
       {decks.length > 1 ? (
         <div className="settings-row">

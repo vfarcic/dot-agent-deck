@@ -662,7 +662,7 @@ export type NewAgentOptions =
      * run it, or predates the field.
      */
     substrateSetup?: SubstrateSetupState;
-    /** PRD #2662 M5c: where this deck's new agents run unless the person chooses (`default_runs_in`); Run in preselects it. */
+    /** PRD #2662 M5c: where New agent starts this deck's agents unless the person chooses (`default_runs_in`); Run in preselects it. */
     defaultRunsIn?: "local" | "substrate";
     /** PRD #2662 M5c: on a deck whose daemon predates Substrate, the sentence shown where Run in would be. */
     substrateNotice?: string;

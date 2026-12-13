@@ -18,7 +18,7 @@ expression: placement
                                                                                                               
  ┌ Set up Substrate ────────────────────────────────────────────────────────────────────────────────────────┐ 
  │  Step 6 of 7 · Where agents run                                                                          │ 
- │  Where do this deck's new agents run by default?                                                         │ 
+ │  Where does New agent start this deck's agents by default?                                               │ 
  │                                                                                                          │ 
  │  New agents run on:  [This machine] [Substrate]                                                          │ 
  │                                                                                                          │ 

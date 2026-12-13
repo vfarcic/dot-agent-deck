@@ -2416,8 +2416,8 @@ pub enum DesktopNewAgentOptions {
         /// says so, the TUI's question.
         #[serde(skip_serializing_if = "Option::is_none")]
         substrate_setup: Option<dot_agent_deck::substrate::placement::SetupState>,
-        /// PRD #2662 M5c: where this deck's new agents run unless the person
-        /// chooses otherwise (`default_runs_in`), from the deck's offer; absent
+        /// PRD #2662 M5c: where New agent starts this deck's agents unless the
+        /// person chooses otherwise (`default_runs_in`), from the deck's offer; absent
         /// when the deck offers no Substrate or predates the setting.
         #[serde(skip_serializing_if = "Option::is_none")]
         default_runs_in: Option<dot_agent_deck::daemon_protocol::RunsIn>,

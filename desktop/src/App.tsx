@@ -77,7 +77,7 @@ import { agentSpokenName } from "./lib/agentNames";
 import { questionAgentName } from "./lib/voiceQuestion";
 import { PAGE_UP, PANE_AGENT_GONE, PANE_COVERED, PANE_SCROLLING_DOWN, PANE_SCROLLING_UP, PANE_TERMINAL_HIDDEN, paneScrollFailed, scrollAgentPane } from "./lib/paneScroll";
 import { getTerminal } from "./lib/terminalRegistry";
-import { chooseGuidePlacement, substrateGuideOpen, type Placement } from "./lib/substrateSetup";
+import { chooseGuidePlacement, openSubstrateSetupFromShell, substrateGuideOpen, type Placement } from "./lib/substrateSetup";
 import { SubstrateSetupGuide } from "./components/SubstrateSetupGuide";
 
 /** PRD #2662 M5c — a Substrate request with no deck selected. */
@@ -532,13 +532,18 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     return undefined;
   }, [addDeckOpen, setOverlay]);
   /**
-   * `Escape` closes Settings over the overview.
+   * `Escape` closes Settings over the overview. With a dialog open over
+   * Settings (the Set up Substrate guide it opened), it closes that dialog
+   * instead and leaves Settings open: the dialog takes its own `Escape` while
+   * it has focus, and this reaches it when focus is on the page.
    */
   const overviewSettingsOpen = Boolean(overlaysOpen.settings);
   useEffect(() => {
     if (!overviewSettingsOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOverlay("settings", false);
+      if (event.key !== "Escape") return;
+      if (overlayAbove(document.querySelector(SETTINGS_PANEL))) topmostOverlayClose()?.();
+      else setOverlay("settings", false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -553,12 +558,15 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   // voice-registry-exempt: the deck the shell's Set up Substrate guide is open on, written only by `openSubstrateSetup` below, which the registry's `openSubstrateSetup` reaches, and by the guide's own close
   const [substrateSetupDeck, setSubstrateSetupDeck] = useState<string | undefined>(undefined);
   const substrateApi = runtime.substrate;
-  const openSubstrateSetup = useCallback((): string | undefined => {
+  /* An open New agent or Settings → Substrate opens its own guide, on the
+     deck it shows (review R1-1); with neither open, the shell's guide opens on
+     the selected deck. */
+  const openSubstrateSetup = useCallback((): string | undefined => openSubstrateSetupFromShell(() => {
     if (!substrateApi) return SUBSTRATE_UNREACHABLE;
     if (!selectedDeckId) return NO_DECK_FOR_SUBSTRATE;
     setSubstrateSetupDeck(selectedDeckId);
     return undefined;
-  }, [selectedDeckId, substrateApi]);
+  }), [selectedDeckId, substrateApi]);
   const setDefaultPlacement = useCallback((place: Placement): string | undefined => {
     if (substrateGuideOpen()) return chooseGuidePlacement(place);
     if (!substrateApi) return SUBSTRATE_UNREACHABLE;
