@@ -10,7 +10,7 @@ importers:
     dependencies:
       '@primer/octicons-react':
         specifier: ^19.40.0
-        version: 19.43.0(react@19.3.1)
+        version: 19.43.1(react@19.3.1)
       '@tauri-apps/api':
         specifier: ^2.13.0
         version: 2.13.0
@@ -273,8 +273,8 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  '@primer/octicons-react@19.43.0':
-    resolution: {integrity: sha512-mzT4wWv69iNIyQ7ldoZlVW0SW8HwjsmghZQIhYR9Wt8u5R+35/f+Z276h8yfSL4AmWca6/zuzM+1wrcTEtW7OQ==}
+  '@primer/octicons-react@19.43.1':
+    resolution: {integrity: sha512-04FQ5Dy8hLVxvI+MHN3fuyt6/OokHSuQSKmPelHTJ0lczcQU1tPak+yBD+eWLOYitHpRcsM9LyneR2sCdIpYQQ==}
     peerDependencies:
       react: '>=16.3'
 
@@ -1240,7 +1240,7 @@ snapshots:
     dependencies:
       playwright: 1.65.2
 
-  '@primer/octicons-react@19.43.0(react@19.3.1)':
+  '@primer/octicons-react@19.43.1(react@19.3.1)':
     dependencies:
       react: 19.3.1
 
