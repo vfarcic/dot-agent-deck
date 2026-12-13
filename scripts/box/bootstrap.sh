@@ -21,8 +21,8 @@
 #      for non-interactive shells and systemd --user,
 #      so the deck daemon finds every agent and every agent inherits the same environment
 #   5. agents (claude, opencode 2.x, codex, pi, devin, agy; a pinned opencode 1.x off PATH for tests), sem,
-#      dot-agent-deck, `hooks install`, the dad-agent-update user timer that keeps codex, pi and
-#      opencode 2.x on their latest releases
+#      dot-agent-deck, `hooks install`, and the dad-agent-update script that moves codex, pi and
+#      opencode 2.x to their latest releases when it is run (after a release)
 #   6. with --relay: the relay container and the dot-agent-deck-collector user service
 #   7. the optional repo (with --desktop, Playwright's browsers for it)
 #   8. which agents and tools still need logging in
@@ -472,8 +472,8 @@ step "agents"
 # readable is reported, not replaced, since a broken 2.x cannot be told from
 # anything else that way.
 # On a box the pin is a floor, not the version (issue #2806): a prefix already
-# holding a newer 2.x is left alone, because the dad-agent-update timer below
-# keeps it on the latest 2.x release, and re-running this script must not
+# holding a newer 2.x is left alone, because dad-agent-update (below) moves it
+# to the latest 2.x release, and re-running this script must not
 # downgrade it. CI's lane 1 installs the pin exactly (scripts/install-pinned-opencode.sh).
 OPENCODE_2_VERSION=2.4.6
 OPENCODE_2_DIR="$HOME/.local/share/dot-agent-deck/opencode-2"
@@ -563,22 +563,20 @@ if have codex && ! "$HERE/require-codex-version.sh" 2>/dev/null; then
   "$HERE/require-codex-version.sh" ||
     echo "  warning: the Codex on PATH ($(command -v codex)) is still too old after upgrading the global install; upgrade that copy"
 fi
-# dad-agent-update (user/ beside this script, issue #2806): every 4 hours,
-# upgrades Codex, Pi and the OpenCode 2.x above to their latest releases, each
-# in the npm prefix it is installed in, skipping an agent while any process of
-# it runs. Claude Code updates itself. Installed after the agents, since its
-# first run can start as soon as the timer is enabled.
+# dad-agent-update (user/ beside this script, issue #2806): upgrades Codex, Pi
+# and the OpenCode 2.x above to their latest releases, each in the npm prefix it
+# is installed in, skipping an agent while any process of it runs. Claude Code
+# updates itself. It is run by hand after a release (the tag-release skill's
+# last step), not on a schedule: the box almost always has agents running, so a
+# timer would rarely find one idle. An earlier version installed a timer for it;
+# a box that still has one gets it removed here.
 # docs/develop/box-agent-updates.md says what it does and leaves alone.
 install -m 0755 "$HERE/user/dad-agent-update.sh" "$HOME/.local/bin/dad-agent-update"
-changed=0
-for u in dad-agent-update.service dad-agent-update.timer; do
-  cmp -s "$HERE/user/$u" "$CLEANUP_UNIT_DIR/$u" || { install -m 0644 "$HERE/user/$u" "$CLEANUP_UNIT_DIR/$u"; changed=1; }
-done
-[ "$changed" -eq 1 ] && { systemctl --user daemon-reload || true; }
-if systemctl --user enable --now dad-agent-update.timer >/dev/null 2>&1; then
-  echo "dad-agent-update timer: $(systemctl --user is-active dad-agent-update.timer 2>/dev/null || true)"
-else
-  echo "  warning: could not enable dad-agent-update.timer in the systemd --user manager; run: systemctl --user enable --now dad-agent-update.timer"
+if [ -e "$CLEANUP_UNIT_DIR/dad-agent-update.timer" ] || [ -e "$CLEANUP_UNIT_DIR/dad-agent-update.service" ]; then
+  systemctl --user disable --now dad-agent-update.timer >/dev/null 2>&1 || true
+  rm -f "$CLEANUP_UNIT_DIR/dad-agent-update.timer" "$CLEANUP_UNIT_DIR/dad-agent-update.service"
+  systemctl --user daemon-reload || true
+  echo "dad-agent-update: removed the old timer; run dad-agent-update after a release instead"
 fi
 # Devin's installer ends by running `devin setup`, an interactive login, which
 # fails without a terminal. The install itself is complete by then, so feed it

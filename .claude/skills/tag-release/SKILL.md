@@ -411,6 +411,21 @@ git worktree prune
 
 Say what was removed without asking, grouped by kind, each directory with the size taken before it went, and the reaper's and `clean-targets`' totals. **For every abandoned entry, say what was lost with it**, in plain words from its labels and `KEEP:` lines: "2 unpushed commits in `<path>` (`<subjects>`)", "5 untracked files", "a local tag `v1`". Then what the user confirmed and was removed; and what was kept or skipped and why — a held directory or a live deck unit, an open PR, a gate that refused, a `--holders` exit, an entry that changed between the runs, a branch blocked by the open-PR check, a check that was unavailable.
 
+## Step 6 — Upgrade the box's agents that are not running
+
+After a release, move the agent CLIs that do not update themselves (Codex, Pi, OpenCode 2.x) to their latest releases, so the box's real-agent tests run against what users install (issue #2806). Claude Code updates itself and is left alone. This runs here, not on a schedule, because the box almost always has agents running and the updater skips any agent it finds running: right after a release, when the maintainer often upgrades the deck on the box and its agents are stopped, is the likeliest quiet moment. [`docs/develop/box-agent-updates.md`](../../../docs/develop/box-agent-updates.md) says what the updater does.
+
+**If the user is upgrading the deck on this machine, the agents are stopped only while the deck is down**: a deck that restores its sessions on start brings the agents straight back, and this session runs inside the deck too, so it cannot run the updater in that window itself. Give the user the command to run between stopping the old deck and starting the new one, and read its log (`tail ~/.local/state/dad-agent-update.log`) once you are back. Ask rather than guess when it is unclear whether they are upgrading. Otherwise, run it here:
+
+```bash
+command -v dad-agent-update >/dev/null || { echo "dad-agent-update is not installed here; skipping"; exit 0; }
+dad-agent-update
+```
+
+- **Not installed** means a machine other than the maintainer's box, or one `scripts/box/bootstrap.sh` has not set up: say so and skip the step.
+- **It decides per agent**: an agent with any process running is skipped and keeps its version until the next release's run, and the others are upgraded. So run it whether or not some agents are open. Do not stop an agent to make room for it.
+- **Report one line per agent from its output**: `upgraded <old> -> <new>`, `<version> is current`, or `skipped, busy` with the version that is waiting. A `WARNING` line (a failed install, a restored OpenCode, an install it could not check) is a finding to report with its text, not something to retry blindly; the agent is left on the version it had.
+
 ## Guidelines
 
 - **Review the fragments before proposing a version.** The bump is derived from their types, so a mistyped type changes the release.
