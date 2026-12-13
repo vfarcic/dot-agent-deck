@@ -127,30 +127,61 @@ installer_arg() {
 #     itself (`npm install --prefix <prefix>`, `--prefix=<prefix>`);
 #   - bootstrap.sh or scripts/install-pinned-opencode.sh, which install agents
 #     without naming a prefix;
-#   - any npm that changes packages (install, ci, update, uninstall, rebuild)
-#     anywhere on the box: npm rewrites its process title to `npm install
-#     <specs>` without its flags, so its --prefix cannot be read.
+#   - any npm that changes a package tree (install, ci, update, uninstall,
+#     rebuild, prune, dedupe, link, audit fix) anywhere on the box: npm
+#     rewrites its process title to `npm install <specs>` without its flags,
+#     so its --prefix cannot be read. Only a process that is npm counts (its
+#     rewritten title in argv[0], the npm executable, or node running
+#     npm-cli.js), not one that merely mentions npm in an argument.
 # Each signal is read on its own, so a process whose executable link cannot be
 # read (another user's) is still judged by its name and command line. Erring
 # towards "busy" only delays an upgrade to the next run.
-NPM_CHANGES='(^| |/)(npm|npm-cli\.js) +(install|i|in|isntall|add|ci|clean-install|update|up|upgrade|uninstall|un|remove|rm|r|rebuild|rb)( |$)'
+# npm commands that write a package tree, with their aliases ("audit fix" is
+# checked on its own: plain audit writes nothing).
+NPM_WRITERS=' install i in isntall add ci clean-install install-test it install-ci-test cit update up upgrade uninstall un remove rm r unlink rebuild rb prune dedupe ddp link ln '
+# Whether the argv in "$@" is an npm that writes a package tree.
+npm_writes() {
+  local -a rest=()
+  local b=${1##*/} w prev=
+  if [[ $1 == *' '* ]]; then
+    read -ra rest <<< "$1"            # npm's rewritten title, all in argv[0]
+    [ "${rest[0]##*/}" = npm ] || return 1
+  elif [ "$b" = npm ]; then
+    rest=("$@")
+  elif [[ $b == node* ]] && [ "${2##*/}" = npm-cli.js ]; then
+    rest=("${@:2}")
+  else
+    return 1
+  fi
+  for w in "${rest[@]:1}"; do
+    case "$NPM_WRITERS" in *" $w "*) return 0 ;; esac
+    [ "$prev" = audit ] && [ "$w" = fix ] && return 0
+    prev=$w
+  done
+  return 1
+}
+
+# The process table busy_pids reads; a test points it at a fixture.
+PROC="${DAD_AGENT_UPDATE_PROC:-/proc}"
+
 busy_pids() {
-  local pkg=$1 prefix=$2 name=$3 p pid exe comm arg joined hit
+  local pkg=$1 prefix=$2 name=$3 p pid exe comm arg hit
+  local -a argv
   # Every readable executable link in one pass; the rest is read with shell
   # builtins, so a scan of a few hundred processes forks almost nothing.
   local -A exes=()
-  while read -r p exe; do exes[${p#/proc/}]=$exe; done \
-    < <(find /proc/[0-9]*/exe -maxdepth 0 -printf '%h %l\n' 2>/dev/null)
-  for p in /proc/[0-9]*; do
-    pid=${p#/proc/}
+  while read -r p exe; do exes[${p##*/}]=$exe; done \
+    < <(find "$PROC"/[0-9]*/exe -maxdepth 0 -printf '%h %l\n' 2>/dev/null)
+  for p in "$PROC"/[0-9]*; do
+    pid=${p##*/}
     [ "$pid" = "$$" ] && continue
     case "${exes[$pid]:-}" in "$pkg"/*) echo "$pid"; continue ;; esac
     comm=; read -r comm 2>/dev/null < "$p/comm"
     [ "$comm" = "$name" ] && { echo "$pid"; continue; }
     [ -r "$p/cmdline" ] || continue
-    joined= hit=
+    argv=() hit=
     while IFS= read -r -d '' arg; do
-      joined+=" $arg"
+      argv+=("$arg")
       case "$arg" in
         "$prefix"|"--prefix=$prefix"|"$pkg"/*) hit=1; break ;;
         /*) if [ -L "$arg" ]; then
@@ -159,7 +190,7 @@ busy_pids() {
       esac
       installer_arg "$arg" "$p" && { hit=1; break; }
     done 2>/dev/null < "$p/cmdline"
-    if [ -n "$hit" ] || [[ ${joined# } =~ $NPM_CHANGES ]]; then echo "$pid"; fi
+    if [ -n "$hit" ] || { [ ${#argv[@]} -gt 0 ] && npm_writes "${argv[@]}"; }; then echo "$pid"; fi
   done
 }
 

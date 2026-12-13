@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Checks scripts/box/user/dad-agent-update.sh (issue #2806) against stand-in
-# agents and a stand-in npm, without touching any real agent or the registry:
+# agents, a stand-in npm and a fixture process table, without touching any
+# real agent or the registry:
 #
 #   bash scripts/box/test-dad-agent-update.sh
 #
 # It also checks bootstrap.sh's OpenCode 2.x pin floor (`oc2_at_pin`). Linux
-# only (the updater reads /proc). The stand-ins carry names no real process
-# has, because the updater's running check reads the real /proc. Nothing in
+# only. The busy checks read a fixture process table (DAD_AGENT_UPDATE_PROC),
+# except one that starts a real process and reads the real /proc. Nothing in
 # CI runs it; run it after changing either script. Exits non-zero on a failure.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -91,9 +92,17 @@ OC_PKG="$W/sa-oc/node_modules/@standin/cli"
 pass=0 fail=0
 check() { if grep -qF -- "$2" <<< "$OUT"; then pass=$((pass+1)); else fail=$((fail+1)); printf 'FAIL [%s]: expected %s in:\n%s\n' "$1" "$2" "$OUT"; fi; }
 nocalls() { if [ -s "$NPM_CALLS" ]; then fail=$((fail+1)); echo "FAIL [$1]: npm installed:"; cat "$NPM_CALLS"; else pass=$((pass+1)); fi; : > "$NPM_CALLS"; }
-# start CMD...: runs CMD in the background and waits until /proc shows it.
-start() { "$@" & BG=$!; for _ in $(seq 50); do [ -r "/proc/$BG/cmdline" ] && [ -n "$(tr -d '\0' < "/proc/$BG/cmdline")" ] && break; sleep 0.05; done; sleep 0.2; }
-stop() { kill "$BG" 2>/dev/null; wait "$BG" 2>/dev/null; }
+# The busy checks read a fixture process table, so what else runs on the host
+# (a real npm install, a real agent) cannot change the result:
+#   fake PID EXE COMM CWD ARG...  adds a process; unfake PID removes it.
+# One check (running-real) reads the real /proc, with a process started here.
+export DAD_AGENT_UPDATE_PROC="$W/proc"; mkdir -p "$W/proc"
+fake() {
+  local d="$W/proc/$1"; mkdir -p "$d"
+  ln -sfn "$2" "$d/exe"; echo "$3" > "$d/comm"; ln -sfn "$4" "$d/cwd"
+  shift 4; printf '%s\0' "$@" > "$d/cmdline"
+}
+unfake() { rm -rf "$W/proc/$1"; }
 
 OUT=$("$U" --dry-run)
 check dry "sa-codex: would upgrade 0.169.0 -> 0.177.4"
@@ -102,28 +111,62 @@ check dry "sa-oc: would upgrade 2.2.7 -> 2.5.1"
 check dry "(dry run)"
 nocalls dry
 
-# A node-style process: an absolute argument resolving into the package.
-start "$W/sa-pi/bin/sa-pi" 30
-OUT=$("$U" --dry-run)
-check running-node "sa-pi: 1.8.0 -> 1.10.0 skipped, busy (pid $BG"
-check running-node "sa-codex: would upgrade"
-stop; nocalls running-node
+# The real /proc: a node-style process started here (an absolute argument
+# resolving into the package) is among the pids reported. Membership, not the
+# whole list, since the host may run other matching processes.
+"$W/sa-pi/bin/sa-pi" 30 & BG=$!
+for _ in $(seq 50); do [ -n "$(tr -d '\0' < "/proc/$BG/cmdline" 2>/dev/null)" ] && break; sleep 0.05; done; sleep 0.2
+OUT=$(DAD_AGENT_UPDATE_PROC=/proc "$U" --dry-run)
+pids=$(sed -n 's/.*sa-pi: 1.8.0 -> 1.10.0 skipped, busy (pid \([0-9,]*\).*/\1/p' <<< "$OUT")
+case ",$pids," in *",$BG,"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); printf 'FAIL [running-real]: pid %s not in "%s":\n%s\n' "$BG" "$pids" "$OUT" ;; esac
+kill "$BG" 2>/dev/null; wait "$BG" 2>/dev/null
+nocalls running-real
 
-# A native process: its executable inside the package.
-cp /bin/sleep "$OC_PKG/bin/sleep"
-start "$OC_PKG/bin/sleep" 30
+# A node-style process in the fixture table: node, with the bin link as argv[1].
+fake 101 /usr/bin/node node /tmp node "$W/sa-pi/bin/sa-pi" chat
 OUT=$("$U" --dry-run)
-check running-native "sa-oc: 2.2.7 -> 2.5.1 skipped, busy (pid $BG"
-stop
+check running-node "sa-pi: 1.8.0 -> 1.10.0 skipped, busy (pid 101:"
+check running-node "sa-codex: would upgrade"
+unfake 101; nocalls running-node
+
+# A native process: its executable inside the package; and one known only by
+# its name (another user's, whose exe link cannot be read).
+fake 102 "$OC_PKG/bin/opencode.exe" opencode.exe /tmp opencode
+OUT=$("$U" --dry-run); check running-native "sa-oc: 2.2.7 -> 2.5.1 skipped, busy (pid 102:"
+unfake 102
+fake 103 /nonexistent sa-codex /tmp sa-codex
+OUT=$("$U" --dry-run); check running-name "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 103:"
+unfake 103
 
 # Another install into the same prefix, and bootstrap.sh running.
-start bash -c 'sleep 30; :' x --prefix "$W/sa-oc"
-OUT=$("$U" --dry-run); check prefix-install "sa-oc: 2.2.7 -> 2.5.1 skipped, busy (pid $BG"
-stop
-mkdir -p "$W/box/user"; touch "$W/box/user/dad-agent-update.sh"; printf 'sleep 30\n' > "$W/box/bootstrap.sh"
-start bash "$W/box/bootstrap.sh"
-OUT=$("$U" --dry-run); check bootstrap "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid $BG"
-stop; nocalls busy
+fake 104 /usr/bin/node node /tmp npm install --prefix "$W/sa-oc" x
+OUT=$("$U" --dry-run); check prefix-install "sa-oc: 2.2.7 -> 2.5.1 skipped, busy (pid 104:"
+unfake 104
+mkdir -p "$W/box/user"; touch "$W/box/user/dad-agent-update.sh"; : > "$W/box/bootstrap.sh"
+fake 105 /usr/bin/bash bash "$W/box" bash bootstrap.sh --relay
+OUT=$("$U" --dry-run); check bootstrap "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 105:"
+unfake 105
+
+# An npm writing a package tree anywhere counts, by its rewritten title, as
+# the npm executable, or as node running npm-cli.js; `audit fix` counts and
+# plain `audit` does not; a process that only mentions npm does not.
+for c in "106|npm install @x/y@1" "107|npm ci" "108|npm prune" "109|npm dedupe" "110|npm audit fix"; do
+  fake "${c%%|*}" /usr/bin/node node /tmp "${c#*|}"
+  OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid ${c%%|*}:"
+  unfake "${c%%|*}"
+done
+fake 111 /usr/bin/node node /tmp node /usr/lib/node_modules/npm/bin/npm-cli.js --prefix /elsewhere rebuild
+OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 111:"
+unfake 111
+fake 112 /usr/bin/npm npm /tmp /usr/bin/npm uninstall left-pad
+OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 112:"
+unfake 112
+fake 113 /usr/bin/node node /tmp "npm audit"
+fake 114 /usr/bin/claude claude /tmp claude -p "run npm install in the repo"
+fake 115 /usr/bin/node node /tmp npm view @x/y version
+OUT=$("$U" --dry-run); check not-npm-writer "sa-codex: would upgrade 0.169.0 -> 0.177.4"
+unfake 113; unfake 114; unfake 115
+nocalls busy
 
 chmod a-w "$W/sa-pi/lib/node_modules"
 OUT=$(DAD_AGENT_UPDATE_SUDO=0 "$U" --dry-run)
@@ -178,28 +221,28 @@ check stranded "sa-oc: 2.5.1 is current"
 
 # ... but not while another installer is rebuilding that prefix.
 mv "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"
-start bash -c 'sleep 30; :' x --prefix "$W/sa-oc"
+fake 120 /usr/bin/node node /tmp npm ci --prefix "$W/sa-oc"
 OUT=$("$U")
-check stranded-busy "sa-oc: $W/sa-oc/node_modules.dad-agent-update-prev left by a stopped run waits, busy (pid $BG)"
+check stranded-busy "sa-oc: $W/sa-oc/node_modules.dad-agent-update-prev left by a stopped run waits, busy (pid 120)"
 [ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [stranded-busy]: the copy was touched"; }
-stop
+unfake 120
 mv "$W/sa-oc/node_modules.dad-agent-update-prev" "$W/sa-oc/node_modules"
 
 # ... nor while an npm runs whose title npm rewrote without its --prefix.
 mv "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"
 mkdir -p "$W/sa-oc/node_modules/@standin/cli"
-start bash -c 'exec -a "npm install @standin/cli@2.4.6" sleep 30'
+fake 121 /usr/bin/node node /tmp "npm install @standin/cli@2.4.6"
 OUT=$("$U")
-check npm-title "sa-oc: $W/sa-oc/node_modules.dad-agent-update-prev left by a stopped run waits, busy (pid $BG)"
+check npm-title "sa-oc: $W/sa-oc/node_modules.dad-agent-update-prev left by a stopped run waits, busy (pid 121)"
 check npm-title "sa-codex: 0.177.4 is current"
 [ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && [ -d "$W/sa-oc/node_modules/@standin/cli" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [npm-title]: a tree was touched"; }
-stop
+unfake 121
 rm -rf "$W/sa-oc/node_modules"; mv "$W/sa-oc/node_modules.dad-agent-update-prev" "$W/sa-oc/node_modules"
 # An upgrade, too, waits for it.
-start bash -c 'exec -a "npm ci" sleep 30'
+fake 122 /usr/bin/node node /tmp "npm ci"
 OUT=$(LATEST2__standin_cli=2.5.3 "$U" --dry-run)
-check npm-title "sa-oc: 2.5.1 -> 2.5.3 skipped, busy (pid $BG"
-stop
+check npm-title "sa-oc: 2.5.1 -> 2.5.3 skipped, busy (pid 122:"
+unfake 122
 
 # A copy left aside beside a working install (reinstalled since) is dropped,
 # not restored over it; a half-deleted old tree is never restored.
