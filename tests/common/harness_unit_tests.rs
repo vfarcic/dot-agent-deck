@@ -7414,13 +7414,17 @@ fn a_deck_gets_the_token_its_import_registered_after_the_file_rotates() {
     let test_home = harness_tempdir().expect("isolated test HOME");
     let file = host.path().join("token");
     std::fs::write(&file, FABRICATED_CLAUDE_LONG_LIVED_TOKEN).unwrap();
-    let (imported, now) = import_from_fabricated_host(host.path(), || {
+    // The deck's environment is read while the rotated token is still the
+    // one the host offers, so it is told apart from that token rather than
+    // from whatever the real host holds (review R10-3).
+    let (imported, now, env) = import_from_fabricated_host(host.path(), || {
         with_token_env(host.path(), None, Some(&file), || {
             let imported =
                 DeckCredentials::import(&[CredentialImport::ClaudeCode], test_home.path())
                     .expect("the token authorises the import");
             std::fs::write(&file, FABRICATED_ROTATED_CLAUDE_TOKEN).unwrap();
-            (imported, claude_oauth_token())
+            let env = owned_env(&imported);
+            (imported, claude_oauth_token(), env)
         })
     });
     assert_eq!(
@@ -7429,8 +7433,11 @@ fn a_deck_gets_the_token_its_import_registered_after_the_file_rotates() {
         "the file rotated"
     );
     assert_eq!(
-        imported.env(),
-        Some((CLAUDE_OAUTH_TOKEN_ENV, FABRICATED_CLAUDE_LONG_LIVED_TOKEN)),
+        env,
+        Some((
+            CLAUDE_OAUTH_TOKEN_ENV,
+            FABRICATED_CLAUDE_LONG_LIVED_TOKEN.to_string()
+        )),
         "the deck gets the token the import registered, not the rotated one"
     );
     assert!(
@@ -7451,23 +7458,38 @@ fn a_deck_without_a_claude_import_gets_no_token_after_one_with_it() {
     let host = harness_tempdir().expect("fabricated host home");
     let claude_home = harness_tempdir().expect("the Claude deck's HOME");
     let other_home = harness_tempdir().expect("the other deck's HOME");
+    // Both environments are read while the host still offers the token, so
+    // the second deck's `None` is not the host simply having none (review
+    // R10-3).
     let (claude, other) = import_from_fabricated_host(host.path(), || {
         with_token_env(
             host.path(),
             Some(FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
             None,
             || {
-                (
+                let claude =
                     DeckCredentials::import(&[CredentialImport::ClaudeCode], claude_home.path())
-                        .expect("the token authorises the import"),
-                    DeckCredentials::import(&[], other_home.path()).expect("nothing to import"),
-                )
+                        .expect("the token authorises the import");
+                let other =
+                    DeckCredentials::import(&[], other_home.path()).expect("nothing to import");
+                (owned_env(&claude), owned_env(&other))
             },
         )
     });
     assert_eq!(
-        claude.env(),
-        Some((CLAUDE_OAUTH_TOKEN_ENV, FABRICATED_CLAUDE_LONG_LIVED_TOKEN))
+        claude,
+        Some((
+            CLAUDE_OAUTH_TOKEN_ENV,
+            FABRICATED_CLAUDE_LONG_LIVED_TOKEN.to_string()
+        ))
     );
-    assert_eq!(other.env(), None, "a deck with no Claude import");
+    assert_eq!(other, None, "a deck with no Claude import");
+}
+
+/// What `imported` adds to a deck's environment, owned, so it can be read
+/// while [`with_token_env`] still holds the fabricated host's variables.
+fn owned_env(imported: &DeckCredentials) -> Option<(&'static str, String)> {
+    imported
+        .env()
+        .map(|(name, value)| (name, value.to_string()))
 }
