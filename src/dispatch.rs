@@ -1459,6 +1459,28 @@ pub async fn handle_dispatch_at(
         }
     };
     let branch_label = branch.clone().unwrap_or_default();
+    let resolved_target = if matches!(
+        resolved_target,
+        crate::spawn::SpawnTarget::Orchestration { .. }
+    ) {
+        let dir = unit_dir.clone();
+        let unit_config = tokio::task::spawn_blocking(move || {
+            crate::project_config::load_project_config(&dir)
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten();
+        bind_orchestration_name_to_unit(
+            resolved_target,
+            &config_dir,
+            &unit_dir,
+            unit_config.as_ref(),
+        )
+    } else {
+        resolved_target
+    };
 
     // PRD #2374: the agent-card catalog is appended to the TASK, before the
     // shape branch, so the single-agent prompt and an orchestration's task
@@ -1981,10 +2003,115 @@ pub fn dispatch_opens_on_demand(
     }
 }
 
+/// Review (PR #2778, F5): the name a dispatched orchestration runs under is
+/// the name its config gives it as read from the unit's own directory, which
+/// is where the daemon reads it from afterwards — to start on-demand
+/// instances, answer `instance` commands, wrap a delegate in its role's
+/// `prompt_template`, check its approval and restore it. The target was
+/// resolved from the caller's checkout (`config_dir`), where an unnamed block
+/// takes that directory's name (`repo`); in a fresh worktree the same block
+/// is named after the worktree (`repo-dispatch-<slug>`), so a name kept from
+/// the caller's checkout matched nothing there, and an on-demand team started
+/// no workers.
+///
+/// The loader has already replaced an unnamed block's empty name by the time
+/// the target is resolved, so whether the block was unnamed is read from
+/// `unit_config`, the unit directory's config: the name is moved to the
+/// unit's directory name only when it is the caller's directory name, the
+/// unit's config has no block of that name, and it has one under the unit's
+/// directory name. Any other target is returned as it is.
+fn bind_orchestration_name_to_unit(
+    target: crate::spawn::SpawnTarget,
+    config_dir: &std::path::Path,
+    unit_dir: &std::path::Path,
+    unit_config: Option<&crate::project_config::ProjectConfig>,
+) -> crate::spawn::SpawnTarget {
+    use crate::project_config::resolve_orchestration_name;
+    let crate::spawn::SpawnTarget::Orchestration {
+        name,
+        roles,
+        config,
+    } = target
+    else {
+        return target;
+    };
+    let unit_name = resolve_orchestration_name("", unit_dir);
+    let named = |want: &str| {
+        unit_config.is_some_and(|c| {
+            c.orchestrations
+                .iter()
+                .any(|o| o.name == want && !o.roles.is_empty())
+        })
+    };
+    let rebind = name == resolve_orchestration_name("", config_dir)
+        && name != unit_name
+        && !named(&name)
+        && named(&unit_name);
+    crate::spawn::SpawnTarget::Orchestration {
+        name: if rebind { unit_name } else { name },
+        roles,
+        config,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::worktree::{create_worktree, new_worktree_registry};
+
+    /// Review (PR #2778, F5): an unnamed on-demand orchestration dispatched
+    /// from `repo` into the worktree `repo-dispatch-a` runs under the name
+    /// the daemon finds when it reads the worktree's config, so its delegates
+    /// start instances there; a named orchestration keeps its name.
+    #[test]
+    fn a_dispatched_unnamed_orchestration_is_named_as_its_unit_reads_it() {
+        const UNNAMED: &str = "[[orchestrations]]\non_demand = true\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"sh\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (caller, unit) = (tmp.path().join("repo"), tmp.path().join("repo-dispatch-a"));
+        for dir in [&caller, &unit] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(crate::project_config::CONFIG_FILE_NAME), UNNAMED).unwrap();
+        }
+        let load = |dir: &std::path::Path| {
+            crate::project_config::load_project_config(dir)
+                .unwrap()
+                .unwrap()
+        };
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let bound = bind_orchestration_name_to_unit(target, &caller, &unit, Some(&unit_config));
+        let crate::spawn::SpawnTarget::Orchestration { name, .. } = bound else {
+            panic!("an orchestration stays an orchestration");
+        };
+        assert_eq!(name, "repo-dispatch-a");
+        assert!(
+            unit_config
+                .orchestrations
+                .iter()
+                .any(|o| o.name == name && o.on_demand),
+            "the daemon's lookup in the unit finds the on-demand orchestration by {name}"
+        );
+
+        // A block named `repo` is found under that name in the unit too.
+        let named = UNNAMED.replacen("on_demand", "name = \"repo\"\non_demand", 1);
+        for dir in [&caller, &unit] {
+            std::fs::write(dir.join(crate::project_config::CONFIG_FILE_NAME), &named).unwrap();
+        }
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let crate::spawn::SpawnTarget::Orchestration { name, .. } =
+            bind_orchestration_name_to_unit(target, &caller, &unit, Some(&unit_config))
+        else {
+            panic!("an orchestration stays an orchestration");
+        };
+        assert_eq!(name, "repo");
+    }
 
     /// Build a real git repo with one commit, so the `git worktree` primitives
     /// under test operate on a genuine repo rather than a stubbed one.
