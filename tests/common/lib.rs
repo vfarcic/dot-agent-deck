@@ -445,6 +445,82 @@ enum CredentialImport {
     Pi,
 }
 
+/// What a deck's credential imports seeded into its test HOME
+/// ([`DeckCredentials::import`]).
+#[derive(Debug, Default)]
+pub(crate) struct DeckCredentials {
+    /// The values the deck's recordings must redact.
+    pub(crate) redactions: Vec<String>,
+    /// PRD #2662: the long-lived Claude token this deck's Claude import
+    /// authorised its run by ([`ClaudeLogin::token`]), and `None` for a deck
+    /// with no Claude import. It is held per deck, not per process, so a deck
+    /// without a Claude import of its own is not handed another deck's.
+    pub(crate) claude_token: Option<String>,
+}
+
+impl DeckCredentials {
+    /// Run each of `imports` into the test HOME `home`.
+    pub(crate) fn import(imports: &[CredentialImport], home: &Path) -> Result<Self, String> {
+        let mut imported = DeckCredentials::default();
+        for kind in imports {
+            match kind {
+                // Issue #502/#785, PR #805 audit blocker 2: the Claude importer
+                // now returns redactions like the other three. It used to
+                // return none, on the ground that the credential set is "never
+                // rendered" — a convention, not a structural property, and the
+                // route most real-agent tests take. The run's credential source is
+                // recorded in `CLAUDE_OAUTH_SEEDED` for the launch's
+                // `seed_claude_project_trust` rather than threaded through every
+                // builder field.
+                CredentialImport::ClaudeCode => {
+                    let login = import_claude_login(home).map_err(|e| e.to_string())?;
+                    imported.redactions.extend(login.redactions);
+                    imported.claude_token = login.token;
+                }
+                CredentialImport::OpenCode => {
+                    imported
+                        .redactions
+                        .extend(import_opencode_credentials(home).map_err(|e| e.to_string())?);
+                }
+                // Issue #502/#785 audit S2: the Codex importer now returns
+                // redactions like the OpenCode and Devin ones. It used to
+                // return none at all — and since a key-only host provisions
+                // `~/.codex/auth.json` FROM the raw OPENAI_API_KEY, and this
+                // importer copies those bytes into every isolated Codex HOME,
+                // anything that rendered codex's auth state put the raw key
+                // into `final-grid.*` and `full-stream.cast` unredacted.
+                CredentialImport::Codex => {
+                    imported
+                        .redactions
+                        .extend(import_codex_credentials(home).map_err(|e| e.to_string())?);
+                }
+                CredentialImport::Devin => {
+                    imported
+                        .redactions
+                        .extend(import_devin_credentials(home).map_err(|e| e.to_string())?);
+                }
+                CredentialImport::Pi => {
+                    imported.redactions.extend(
+                        import_pi_credentials(&home.join(".pi").join("agent"))
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+        }
+        Ok(imported)
+    }
+
+    /// The variables these imports add to the deck's environment: the
+    /// long-lived Claude token, by the variable Claude Code reads it from,
+    /// when the Claude import authorised the run by it. A run on a copied
+    /// login is not also handed a second credential to choose between.
+    pub(crate) fn env(&self) -> Option<(&'static str, &str)> {
+        self.claude_token
+            .as_deref()
+            .map(|token| (CLAUDE_OAUTH_TOKEN_ENV, token))
+    }
+}
+
 /// Builder for [`TuiDeck`]. Use the test surface
 /// [`TuiDeck::builder`].
 pub struct TuiDeckBuilder {
@@ -1136,48 +1212,8 @@ impl TuiDeck {
         // (M3.1 reviewer Nit 3) so the test's harness frame doesn't
         // panic mid-suite — callers can choose whether to skip or
         // bubble up.
-        let mut recording_redactions = Vec::new();
-        for kind in &builder.credential_imports {
-            match kind {
-                // Issue #502/#785, PR #805 audit blocker 2: the Claude importer
-                // now returns redactions like the other three. It used to
-                // return none, on the ground that the credential set is "never
-                // rendered" — a convention, not a structural property, and the
-                // route most real-agent tests take. The run's credential source is
-                // recorded in `CLAUDE_OAUTH_SEEDED` for
-                // `seed_claude_project_trust` below rather than threaded
-                // through every builder field.
-                CredentialImport::ClaudeCode => {
-                    recording_redactions
-                        .extend(import_claude_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::OpenCode => {
-                    recording_redactions
-                        .extend(import_opencode_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                // Issue #502/#785 audit S2: the Codex importer now returns
-                // redactions like the OpenCode and Devin ones. It used to
-                // return none at all — and since a key-only host provisions
-                // `~/.codex/auth.json` FROM the raw OPENAI_API_KEY, and this
-                // importer copies those bytes into every isolated Codex HOME,
-                // anything that rendered codex's auth state put the raw key
-                // into `final-grid.*` and `full-stream.cast` unredacted.
-                CredentialImport::Codex => {
-                    recording_redactions
-                        .extend(import_codex_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::Devin => {
-                    recording_redactions
-                        .extend(import_devin_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::Pi => {
-                    recording_redactions.extend(
-                        import_pi_credentials(&home.join(".pi").join("agent"))
-                            .map_err(|e| e.to_string())?,
-                    );
-                }
-            }
-        }
+        let imported = DeckCredentials::import(&builder.credential_imports, &home)?;
+        let mut recording_redactions = imported.redactions.clone();
         // Issue #502/#785 — the API-key sink, closed the same way the OpenCode
         // and Devin ones are. Two strings, both registered whenever a key is
         // present, because `inherit_pass` now puts the key into every deck this
@@ -1405,14 +1441,12 @@ impl TuiDeck {
                 final_env.insert(k.into(), v);
             }
         }
-        // PRD #2662: the long-lived Claude token crosses too, when the import
-        // above authorised this process's run by it — from the variable or
-        // from its file, which is why it is not an `INHERIT_PASS` entry. A run
-        // on a copied login is not handed it.
-        if CLAUDE_TOKEN_SEEDED.get() == Some(&true)
-            && let Some(token) = claude_oauth_token()
-        {
-            final_env.insert(CLAUDE_OAUTH_TOKEN_ENV.into(), token);
+        // PRD #2662: the long-lived Claude token crosses too, when this deck's
+        // own Claude import authorised its run by it: the value that import
+        // read and registered for redaction, not a second read of the host.
+        // It is not an `INHERIT_PASS` entry, since it may come from a file.
+        if let Some((name, value)) = imported.env() {
+            final_env.insert(name.into(), value.into());
         }
         for (k, v) in pinned {
             final_env.insert((*k).into(), (*v).into());
@@ -6515,8 +6549,10 @@ pub(crate) const INHERIT_PASS: [&str; 3] = ["PATH", ANTHROPIC_API_KEY_ENV, "GEMI
 
 /// The agent credential variables [`TuiDeckBuilder::without_agent_credentials`]
 /// keeps out of a deck's environment: the Anthropic and Gemini keys
-/// [`INHERIT_PASS`] carries across `env_clear`, and the OpenAI key a
-/// `with_env` could add back.
+/// [`INHERIT_PASS`] carries across `env_clear`, the OpenAI key a `with_env`
+/// could add back, and the long-lived Claude token a Claude import adds
+/// ([`DeckCredentials::env`]). It removes the variables only: a credentials
+/// file an import wrote into the test HOME stays there.
 pub const AGENT_CREDENTIAL_ENV: [&str; 4] = [
     ANTHROPIC_API_KEY_ENV,
     OPENAI_API_KEY_ENV,
@@ -6588,9 +6624,10 @@ fn host_claude_api_key_rejected(key: &str) -> bool {
         .is_some_and(|cfg| response_list_contains(&cfg, "rejected", &id))
 }
 
-/// Whether the HOST carries an OAuth credential set the gate accepts — the file
-/// first, then the macOS Keychain. Exactly the pair [`check_claude_available`]
-/// consulted before the API key became a third path, so "was this run
+/// Whether the HOST carries a subscription credential the gate accepts — the
+/// file first, then the macOS Keychain, then the long-lived token
+/// ([`claude_oauth_token`], PRD #2662). These are the paths
+/// [`check_claude_available`] consults ahead of the API key, so "was this run
 /// authorised by OAuth?" has ONE answer that the gate, the import and the
 /// `~/.claude.json` seeding all read.
 ///
@@ -6632,14 +6669,6 @@ fn host_claude_oauth_usable() -> bool {
 /// "fresh key-only CI runner". Since #502 there is no such host: lane 2 runs
 /// in no CI job.)
 pub(crate) static CLAUDE_OAUTH_SEEDED: OnceLock<bool> = OnceLock::new();
-
-/// PRD #2662: whether [`import_claude_credentials`], the first time it ran in
-/// this process, authorised the run by the long-lived token
-/// ([`claude_oauth_token`]). The launch adds that token to a deck's
-/// environment when this is `true`, and not otherwise, so a deck whose agent
-/// runs on a copied login is not also handed a second credential to choose
-/// between.
-pub(crate) static CLAUDE_TOKEN_SEEDED: OnceLock<bool> = OnceLock::new();
 
 /// The seeding's view of "was this run authorised by OAuth?" — the import's own
 /// answer when this process has one, otherwise a fresh read.
@@ -8652,6 +8681,26 @@ fn host_home() -> PathBuf {
 /// fields are registered separately and by NAME, where they are written — see
 /// [`claude_identity_redactions`] (PR #805 audit P2).
 pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String>> {
+    import_claude_login(test_home).map(|login| login.redactions)
+}
+
+/// What [`import_claude_login`] seeded into a test HOME.
+#[derive(Debug, Default)]
+pub(crate) struct ClaudeLogin {
+    /// The values the recording must redact, as [`import_claude_credentials`]
+    /// returns them.
+    pub(crate) redactions: Vec<String>,
+    /// PRD #2662: the long-lived token ([`claude_oauth_token`]) this import
+    /// wrote into the test HOME, when it authorised the run by one: the very
+    /// value it registered for redaction, read once. A launch hands its deck
+    /// this value rather than reading the host again, so a token file replaced
+    /// after the import does not hand the deck a token the import did not register.
+    pub(crate) token: Option<String>,
+}
+
+/// [`import_claude_credentials`], also returning the long-lived token it
+/// seeded, if any.
+pub(crate) fn import_claude_login(test_home: &Path) -> std::io::Result<ClaudeLogin> {
     // The ambient API key this import defers to is rendered through the
     // approval prompt's 20-character suffix, and the documents copied below are
     // registered at the point they are read. Installing here registers every
@@ -8708,7 +8757,8 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     let creds_bytes = match read_credential_file_no_symlink(
         &src_creds,
         "Claude Code credentials not found at ~/.claude/.credentials.json \
-         nor in the macOS login Keychain, and no usable ANTHROPIC_API_KEY — \
+         nor in the macOS login Keychain, no long-lived token in \
+         CLAUDE_CODE_OAUTH_TOKEN or its file, and no usable ANTHROPIC_API_KEY — \
          log in with `claude login`",
         "~/.claude/.credentials.json",
     ) {
@@ -8747,7 +8797,6 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     // OAuth-backed for the key's approval: an ambient key is recorded rejected.
     let seeded_oauth = creds_bytes.is_some() || token.is_some();
     let _ = CLAUDE_OAUTH_SEEDED.set(seeded_oauth);
-    let _ = CLAUDE_TOKEN_SEEDED.set(token.is_some());
     if let Some(token) = &token {
         // Registered before it is written, as the host documents are.
         register_diagnostic_redactions([token.clone()]);
@@ -8829,7 +8878,7 @@ pub fn import_claude_credentials(test_home: &Path) -> std::io::Result<Vec<String
     // `seeded_oauth` is not returned any more — it never had a reader, because
     // both call sites always discarded it and `seed_claude_project_trust` takes
     // the answer from [`CLAUDE_OAUTH_SEEDED`], which is set above.
-    Ok(redactions)
+    Ok(ClaudeLogin { redactions, token })
 }
 
 /// The credential values inside a Claude Code document a recording must redact.
