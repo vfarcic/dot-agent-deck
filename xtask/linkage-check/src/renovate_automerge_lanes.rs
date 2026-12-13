@@ -150,12 +150,28 @@ fn strings(value: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// A matcher's entries, each required to be a plain name. Renovate also
+/// accepts patterns here (`!major`, `/regex/`, globs), and a pattern compared
+/// as a literal would silently match nothing, so a rule written with one
+/// would release or hold updates the replay never sees.
+fn literal_names<'a>(key: &str, value: &'a Value) -> Vec<&'a str> {
+    let names = strings(value);
+    for name in &names {
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'),
+            "{key} entry {name:?} is a pattern, which is not replayed; teach rule_matches"
+        );
+    }
+    names
+}
+
 fn rule_matches(rule: &Map<String, Value>, update: &Update) -> bool {
     rule.iter()
         .filter(|(key, _)| key.starts_with("match"))
         .all(|(key, value)| match key.as_str() {
-            "matchManagers" => strings(value).contains(&update.manager),
-            "matchUpdateTypes" => strings(value).contains(&update.update_type),
+            "matchManagers" => literal_names(key, value).contains(&update.manager),
+            "matchUpdateTypes" => literal_names(key, value).contains(&update.update_type),
             "matchPackageNames" | "matchDepNames" => names_match(value, update.package),
             "matchDepTypes" => update
                 .dep_type
@@ -171,8 +187,9 @@ fn rule_matches(rule: &Map<String, Value>, update: &Update) -> bool {
         })
 }
 
-/// Apply every matching rule in order, each overriding what came before.
-fn resolve(config: &Value, update: &Update) -> Outcome {
+/// Apply every matching rule in order, each overriding what came before, and
+/// return the settings that result.
+fn merged(config: &Value, update: &Update) -> Map<String, Value> {
     let mut merged = Map::new();
     for rule in config["packageRules"].as_array().expect("packageRules") {
         let rule = rule.as_object().expect("a packageRule is an object");
@@ -184,6 +201,11 @@ fn resolve(config: &Value, update: &Update) -> Outcome {
             }
         }
     }
+    merged
+}
+
+fn resolve(config: &Value, update: &Update) -> Outcome {
+    let merged = merged(config, update);
     if merged.get("enabled") == Some(&Value::Bool(false)) {
         return Outcome::Disabled;
     }
@@ -239,7 +261,7 @@ fn cases() -> Vec<(&'static str, Update, Outcome)> {
         ("an npm minor", update("npm", "lucide-react", deps, DESKTOP, "minor", "1.30.0"), MergedOnEveryCheck),
         ("#2748: a tool pin's minor", update("custom.regex", "knip", None, FIND_TARGETS, "minor", "6.53.0"), MergedOnEveryCheck),
         ("a tool pin's patch", update("custom.regex", "cargo-shear", None, FIND_TARGETS, "patch", "1.14.1"), MergedOnEveryCheck),
-        ("tauri-driver's minor", update("custom.regex", "tauri-driver", None, WORKFLOW, "minor", "2.2.0"), MergedOnEveryCheck),
+        ("cross's minor", update("custom.regex", "cross", None, ".github/workflows/release.yml", "minor", "0.2.5"), MergedOnEveryCheck),
         ("OpenCode 2.x patch, npm half", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "patch", "2.4.5"), MergedOnEveryCheck),
         ("OpenCode 2.x patch, bootstrap half", update("custom.regex", "@opencode/cli", None, BOOTSTRAP, "patch", "2.4.5"), MergedOnEveryCheck),
         // Holds #2790 keeps.
@@ -251,6 +273,7 @@ fn cases() -> Vec<(&'static str, Update, Outcome)> {
         ("the Rust toolchain in the workflows", update("custom.regex", "rustc", None, WORKFLOW, "patch", "1.99.1"), Held),
         ("the Rust toolchain's rust-version", update("custom.regex", "rustc", None, "Cargo.toml", "minor", "1.99.1"), Held),
         ("the Rust toolchain in devbox", update("devbox", "rustc", None, "devbox.json", "minor", "1.99.1"), Held),
+        ("tauri-driver's minor", update("custom.regex", "tauri-driver", None, WORKFLOW, "minor", "2.2.0"), Held),
         ("pnpm in the workflows", update("custom.regex", "pnpm", None, WORKFLOW, "patch", "12.9.0"), Held),
         ("pnpm in devbox", update("devbox", "pnpm", None, "devbox.json", "minor", "12.9.0"), Held),
         ("OpenCode 2.x minor, npm half", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "minor", "2.4.5"), Held),
@@ -325,6 +348,8 @@ fn each_unsafe_arrangement_is_caught() {
             && r["matchPackageNames"] == serde_json::json!(["/^@tauri-apps\\//"])
     };
 
+    let tauri_driver_hold = |r: &Value| r["matchDepNames"] == serde_json::json!(["tauri-driver"]);
+
     let moved = |pred: &dyn Fn(&Value) -> bool, to_end: bool| -> Value {
         let mut config = real_config();
         let at = position(&config, pred);
@@ -367,6 +392,7 @@ fn each_unsafe_arrangement_is_caught() {
             moved(&opencode_patch, false),
         ),
         ("no Tauri npm hold", without(&tauri_npm_hold)),
+        ("no tauri-driver hold", without(&tauri_driver_hold)),
         (
             "the npm lane on GitHub's auto-merge",
             platform(&npm_automerge),
@@ -423,4 +449,57 @@ fn the_replay_reads_matchers_as_renovate_does() {
     assert!(!current_version_matches(">=1.0.0", "0.29.0"));
     assert!(current_version_matches("<1.0.0", "0.29.0"));
     assert!(current_version_matches("<0.2.3", "0.2.2"));
+}
+
+/// Scenario: The version ceilings that keep a known-bad release out of an
+/// automerging lane survive in the settings each update resolves to:
+/// unicode-width below 0.2.3 in the cargo patch lane, OpenCode 1.x below 2.
+#[test]
+fn version_ceilings_reach_their_updates() {
+    let config = real_config();
+    let ceilings = [
+        (
+            update(
+                "cargo",
+                "unicode-width",
+                Some("dependencies"),
+                "Cargo.toml",
+                "patch",
+                "0.2.2",
+            ),
+            "<0.2.3",
+        ),
+        (
+            update(
+                "npm",
+                "opencode-ai",
+                Some("dependencies"),
+                "scripts/opencode-pins/v1/package.json",
+                "patch",
+                "1.19.6",
+            ),
+            "<2",
+        ),
+    ];
+    for (update, ceiling) in ceilings {
+        assert_eq!(
+            merged(&config, &update).get("allowedVersions"),
+            Some(&Value::from(ceiling)),
+            "{} must resolve to `allowedVersions: {ceiling}`",
+            update.package
+        );
+    }
+}
+
+/// Scenario: A rule whose update-type matcher is a pattern, such as
+/// `!major`, is refused rather than read as a literal that matches nothing.
+#[test]
+#[should_panic(expected = "is a pattern, which is not replayed")]
+fn an_update_type_pattern_is_refused() {
+    let mut config = real_config();
+    config["packageRules"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"matchUpdateTypes": ["!major"], "automerge": true}));
+    let _ = mismatches(&config);
 }
