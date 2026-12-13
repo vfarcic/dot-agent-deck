@@ -1320,8 +1320,10 @@ mod tests {
             .filter(|(p, _)| p != leader)
             .map(|(_, b)| b)
             .sum();
+        // The look that stopped git: the sum is past the setting, which the
+        // fetch alone is not, so the processes it started had to be counted.
         assert!(
-            of_leader < most && of_others > most,
+            of_leader < most && of_leader + of_others > most,
             "git fetch held {of_leader} bytes, the processes it started {of_others}: {last:?}"
         );
     }

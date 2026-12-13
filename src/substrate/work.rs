@@ -620,10 +620,17 @@ thread_local! {
 /// memory.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn looking_with<T>(sampler: Sampler, work: impl FnOnce() -> T) -> T {
-    SAMPLER.with(|s| *s.borrow_mut() = Some(sampler));
-    let done = work();
-    SAMPLER.with(|s| *s.borrow_mut() = None);
-    done
+    /// The sampler before, back however `work` ends.
+    struct Restore(Option<Sampler>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            SAMPLER.with(|s| *s.borrow_mut() = before);
+        }
+    }
+    let before = SAMPLER.with(|s| s.borrow_mut().replace(sampler));
+    let _restore = Restore(before);
+    work()
 }
 
 /// The sampler for this thread's git commands.
@@ -645,10 +652,15 @@ thread_local! {
 /// Run `work` with only the deck's watch on its git commands' memory.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn without_data_limit<T>(work: impl FnOnce() -> T) -> T {
-    NO_DATA_LIMIT.with(|off| off.set(true));
-    let done = work();
-    NO_DATA_LIMIT.with(|off| off.set(false));
-    done
+    /// The setting before, back however `work` ends.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NO_DATA_LIMIT.with(|off| off.set(self.0));
+        }
+    }
+    let _restore = Restore(NO_DATA_LIMIT.with(|off| off.replace(true)));
+    work()
 }
 
 /// Run `work`: macOS has no data limit, so the deck's watch alone holds its
@@ -953,7 +965,9 @@ const WATCHES_MEMORY: bool = cfg!(any(target_os = "linux", target_os = "macos"))
 
 /// How a watch on a git command's memory ended.
 enum Watched {
-    /// The command ended within the limit.
+    /// No look the watch made saw the group past the limit or failed to
+    /// read it. A peak between two looks, or before the first, is not seen,
+    /// so this does not show that the command stayed within the limit.
     Held,
     /// Its processes together held this many bytes, past the limit, and the
     /// group was stopped.
@@ -1147,26 +1161,51 @@ fn anonymous(pid: u32) -> Result<Option<u64>, String> {
 #[cfg(target_os = "macos")]
 pub(crate) fn group_memory(leader: u32) -> Look {
     let mut pids = [0 as libc::pid_t; 256];
-    // SAFETY: the buffer is valid for its size in bytes, which is passed.
-    // libproc answers how many processes it listed, -1 when it failed.
-    let listed = unsafe {
-        libc::proc_listpgrppids(
+    // libproc answers a failed listing with 0, not -1, and leaves the
+    // reason in errno, which it does not touch when the listing succeeds
+    // (audit A28-1). So errno is cleared right before the call and read
+    // right after it, with nothing between that could set it.
+    // SAFETY: __error() is this thread's errno, valid to write; the buffer
+    // is valid for its size in bytes, which is passed.
+    let (listed, errno) = unsafe {
+        *libc::__error() = 0;
+        let listed = libc::proc_listpgrppids(
             leader as libc::pid_t,
             pids.as_mut_ptr().cast(),
             std::mem::size_of_val(&pids) as libc::c_int,
-        )
+        );
+        (listed, *libc::__error())
     };
-    let listed = match usize::try_from(listed) {
-        Ok(listed) => Ok(pids[..listed.min(pids.len())]
-            .iter()
-            .filter_map(|p| u32::try_from(*p).ok().filter(|p| *p > 0))
-            .collect()),
-        Err(_) => Err(format!(
-            "the processes of git's group could not be listed: {}",
-            std::io::Error::last_os_error()
-        )),
+    look_at(group_listing(listed, errno, &pids), leader, footprint)
+}
+
+/// The processes `proc_listpgrppids` listed in `pids`, from what it
+/// answered (`listed`) and the `errno` read right after it (cleared before
+/// it).
+///
+/// A positive count is a listing. libproc answers a failed listing with 0
+/// and the reason in `errno`. Zero with `errno` still 0 is taken as a
+/// failed listing as well: the watch runs while git's own process is not
+/// yet reaped, and by XNU's source the kernel's listing walks exited,
+/// unreaped processes too and matches them by their group id, so a listing
+/// of git's group that worked has git in it. Taking an empty listing for an
+/// answer would leave out every process git started, which is the case the
+/// watch exists for (audit A28-1, review R28-1).
+#[cfg(any(test, target_os = "macos"))]
+fn group_listing(listed: i32, errno: i32, pids: &[i32]) -> Result<Vec<u32>, String> {
+    let why = match usize::try_from(listed) {
+        Ok(listed) if listed > 0 => {
+            return Ok(pids[..listed.min(pids.len())]
+                .iter()
+                .filter_map(|p| u32::try_from(*p).ok().filter(|p| *p > 0))
+                .collect());
+        }
+        Ok(_) if errno == 0 => "it listed no process, not even git itself".to_string(),
+        _ => std::io::Error::from_raw_os_error(errno).to_string(),
     };
-    look_at(listed, leader, footprint)
+    Err(format!(
+        "the processes of git's group could not be listed: {why}"
+    ))
 }
 
 /// The physical footprint of `pid`, in bytes; `None` once it is gone.
@@ -1897,5 +1936,33 @@ mod tests {
         assert!(denied.contains("process 4"), "{denied}");
         let unlisted = look_at(Err("no listing".into()), 1, read).unwrap_err();
         assert!(unlisted.contains("no listing"), "{unlisted}");
+    }
+
+    /// Scenario: macOS answers how many processes are in git's group with a count and an error code. A count of zero is how a failed listing comes back, with the error code set (audit A28-1, review R28-1), and git's own process, which the watch has not yet reaped, is in its group by XNU's source, so zero with no error code is taken as a failed listing too. Only a positive count is a listing, and a negative one fails as well.
+    #[spec("substrate/work/002")]
+    #[test]
+    fn work_002_a_listing_of_gits_group_that_lists_nothing_fails_the_look() {
+        // EPERM and ENOMEM have these numbers on Linux, macOS and Windows.
+        const EPERM: i32 = 1;
+        const ENOMEM: i32 = 12;
+        let pids = [7, 8, 9, 0];
+        assert_eq!(group_listing(2, 0, &pids), Ok(vec![7, 8]));
+        assert_eq!(group_listing(3, EPERM, &pids), Ok(vec![7, 8, 9]));
+        let denied = group_listing(0, EPERM, &pids).unwrap_err();
+        assert!(denied.contains("could not be listed"), "{denied}");
+        assert!(
+            denied.contains(&std::io::Error::from_raw_os_error(EPERM).to_string()),
+            "{denied}"
+        );
+        let short = group_listing(0, ENOMEM, &pids).unwrap_err();
+        assert!(
+            short.contains(&std::io::Error::from_raw_os_error(ENOMEM).to_string()),
+            "{short}"
+        );
+        let empty = group_listing(0, 0, &pids).unwrap_err();
+        assert!(empty.contains("could not be listed"), "{empty}");
+        assert!(empty.contains("not even git itself"), "{empty}");
+        let negative = group_listing(-1, EPERM, &pids).unwrap_err();
+        assert!(negative.contains("could not be listed"), "{negative}");
     }
 }
