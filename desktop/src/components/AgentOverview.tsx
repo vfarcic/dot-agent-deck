@@ -1095,7 +1095,7 @@ function savingWork(agents: readonly Pick<OverviewAgent, "placement">[]): { work
  * refusal is filed by the runtime under its global error, which keeps the
  * agent's view.
  */
-async function closeSavingWork(title: string, action: CloseAction, send: (action: CloseAction) => Promise<void>): Promise<void | ConfirmAgain> {
+async function closeSavingWork(title: string, action: CloseAction, send: (action: CloseAction) => Promise<void>, agentName?: string): Promise<void | ConfirmAgain> {
   try {
     await send(action);
   } catch (cause) {
@@ -1109,13 +1109,37 @@ async function closeSavingWork(title: string, action: CloseAction, send: (action
     return {
       again: {
         title,
-        body: cause.lost.join(" "),
+        body: "",
+        losses: lossesOf(cause, action, agentName),
         label: STOP_ANYWAY,
         busyLabel: "Stopping…",
-        action: () => closeSavingWork(title, { ...action, work: "discard", discard }, send),
+        action: () => closeSavingWork(title, { ...action, work: "discard", discard }, send, agentName),
       },
     };
   }
+}
+
+/**
+ * PRD #2662 M5b (Qodo, PR #2732) — each loss of `cause` after the name of the
+ * agent it is about, by the id Stop anyway discards it under: the role (or the
+ * agent's name) the close knows that id by, else the id itself, with the id
+ * beside the name where two agents the question names share one. The TUI's
+ * close dialog names them the same way. A crate that names no agent leaves
+ * the sentence unlabelled.
+ */
+function lossesOf(cause: UnsavedWorkError, action: CloseAction, agentName?: string): { who?: string; lost: string }[] {
+  const named = new Map<string, string>(action.type === "stop_orchestration" ? action.roles.map((role) => [role.agentId, role.name]) : agentName === undefined ? [] : [[action.agentId, agentName]]);
+  const id = (agentId: string) => displayIdentity(agentId, DISPLAY_LIMITS.name, "agent");
+  const names = cause.lost.map((_, index) => {
+    const agentId = cause.lostBy.at(index);
+    return agentId === undefined ? undefined : { agentId, name: named.get(agentId) ?? id(agentId) };
+  });
+  return cause.lost.map((lost, index) => {
+    const one = names[index];
+    if (!one) return { lost };
+    const shared = names.some((other) => other && other.agentId !== one.agentId && other.name === one.name);
+    return { who: shared ? `${one.name} (${id(one.agentId)})` : one.name, lost };
+  });
 }
 
 /**
@@ -1132,10 +1156,12 @@ async function closeSavingWork(title: string, action: CloseAction, send: (action
  */
 export function stopAgentConfirmation(agent: OverviewAgent, connection: ConnectionView, runAction: DeckRuntimeState["runAction"], onStopped?: () => void, previewWorktreeClose?: DeckRuntimeState["previewWorktreeClose"], orchestration?: OverviewGroup): ConfirmState {
   const name = stopTargetName(agent);
-  const settle = (action: CloseAction) => closeSavingWork(`Close ${name}?`, action, async (sent) => {
+  // A close of the whole orchestration asks its Stop anyway under the
+  // orchestration's title, not this role's (Qodo, PR #2732).
+  const settle = (action: CloseAction, title = `Close ${name}?`) => closeSavingWork(title, action, async (sent) => {
     const result = await runAction(sent);
     if (result.ok) onStopped?.();
-  });
+  }, name);
   const base = {
     title: `Close ${name}?`,
     label: "Close agent",
@@ -1166,7 +1192,7 @@ export function stopAgentConfirmation(agent: OverviewAgent, connection: Connecti
     alternative: {
       label: "Close orchestration",
       primary: orchestrator,
-      action: ({ keepWorktree }) => settle({ type: "stop_orchestration", deckId: agent.daemonId, roles: whole.roles, ...(keepWorktree ? { keepWorktree: true } : {}), ...savingWork(group.agents) }),
+      action: ({ keepWorktree }) => settle({ type: "stop_orchestration", deckId: agent.daemonId, roles: whole.roles, ...(keepWorktree ? { keepWorktree: true } : {}), ...savingWork(group.agents) }, `Close ${whole.title}?`),
     },
   };
 }

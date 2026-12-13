@@ -8245,6 +8245,10 @@ pub struct CloseConfirmState {
     /// The worktree choice of the close that waited for the work, which its
     /// second question does not ask again.
     pub keep_worktree: bool,
+    /// Who each loss in [`Self::work`] is about, by the id of the agent its
+    /// Stop anyway discards: the role, else the pane's name, else the pane
+    /// (Qodo, PR #2732). Filled when the question is armed.
+    pub losers: std::collections::BTreeMap<String, String>,
 }
 
 /// PRD #241 fact-check follow-up: how much a confirmed close destroys, and
@@ -13667,6 +13671,7 @@ fn dispatch_action(
             {
                 return Flow::Continue;
             }
+            let mut tab_target = None;
             match plan {
                 // PRD #241 review F1: something WAS armed and it no longer
                 // resolves — its tab or its session went away while the dialog
@@ -13687,6 +13692,17 @@ fn dispatch_action(
                 // live in such a tab — which is why the dialog said "this tab
                 // and all its panes" either way.
                 Some(ClosePlan::Tab { index }) => {
+                    // PRD #2662 M5b (Qodo, PR #2732): a close of the whole tab
+                    // asks its Stop anyway about the TAB. Armed from a role's
+                    // card, the target is that card, which this close removes
+                    // when the role stops while another role's stop is refused
+                    // for its work: the question would then be armed against
+                    // nothing, and Stop anyway would close nothing.
+                    tab_target = tab_manager
+                        .tabs()
+                        .get(index)
+                        .and_then(tab_id_of)
+                        .map(CloseTarget::Tab);
                     lost = close_tab_by_index_each(index, ui, state, tab_manager, &how_for);
                 }
                 // Plain dashboard pane — close just this one and inspect the
@@ -13764,7 +13780,7 @@ fn dispatch_action(
                     }
                 }
             }
-            if let Some(target) = target.filter(|_| !lost.is_empty()) {
+            if let Some(target) = tab_target.or(target).filter(|_| !lost.is_empty()) {
                 unsaved_view::ask_again(ui, snapshot, tab_manager, target, how.keep_worktree, lost);
             }
             // PRD #89 M1.3 — Ctrl+W close-pane is a detach path; flush a fresh
@@ -27821,7 +27837,11 @@ fn render_close_confirm(
         .unwrap_or(u16::MAX);
     let popup_width = want_width.max(64).min(area.width.saturating_sub(4));
     // PRD #2662 M5b: and what closing loses.
-    let lost = unsaved_view::lines(&state.work, usize::from(popup_width.saturating_sub(6)));
+    let lost = unsaved_view::lines(
+        &state.work,
+        &state.losers,
+        usize::from(popup_width.saturating_sub(6)),
+    );
     let kept_lines = kept_lines + u16::try_from(lost.len()).unwrap_or(0);
     // Issue #1958: the keep choice is one more option row, below the first
     // choice, so it grows the popup without moving the choices.

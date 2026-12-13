@@ -203,12 +203,84 @@ fn arm(
 ) {
     let scope =
         resolve_close_plan(&target, tabs, snapshot).map_or(CloseScope::Pane, |plan| plan.scope());
+    let losers = losers(ui, snapshot, tabs, &work);
     let prompt = CloseConfirmState {
         work,
         keep_worktree,
+        losers,
         ..CloseConfirmState::default()
     };
     arm_close_confirmation(ui, prompt, target, scope, ClosePreview::default());
+}
+
+/// Who each loss in `work` is about, by the id of the agent whose work it is,
+/// which is the identity its Stop anyway discards (Qodo, PR #2732): the role
+/// the pane holds in an orchestration tab, else the name the pane's card
+/// shows, else the pane's id. Two losses that would read the same name also
+/// carry their agent's id, so each line names the one agent it is about.
+fn losers(
+    ui: &UiState,
+    snapshot: &AppState,
+    tabs: &TabManager,
+    work: &ClosingWork,
+) -> std::collections::BTreeMap<String, String> {
+    let ClosingWork::Lost(lost) = work else {
+        return std::collections::BTreeMap::new();
+    };
+    let role = |pane: &str| {
+        tabs.tabs().iter().find_map(|tab| match tab {
+            Tab::Orchestration {
+                role_pane_ids,
+                config,
+                ..
+            } => role_pane_ids
+                .iter()
+                .position(|id| id == pane)
+                .and_then(|index| config.roles.get(index))
+                .map(|role| role.name.clone()),
+            Tab::Dashboard { .. } => None,
+        })
+    };
+    let card = |pane: &str| {
+        snapshot
+            .sessions
+            .iter()
+            .filter(|(_, card)| card.pane_id.as_deref() == Some(pane))
+            .find_map(|(key, card)| {
+                ui.display_names
+                    .get(key)
+                    .cloned()
+                    .or_else(|| card.display_name.clone())
+            })
+            .or_else(|| ui.pane_display_names.get(pane).cloned())
+    };
+    let named: Vec<(String, String)> = lost
+        .iter()
+        .map(|loss| {
+            let name = role(&loss.pane)
+                .or_else(|| card(&loss.pane))
+                .map(|name| name.chars().filter(|c| !c.is_control()).collect::<String>())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| loss.pane.clone());
+            (loss.agent.agent_id.clone(), name)
+        })
+        .collect();
+    named
+        .iter()
+        .map(|(agent, name)| {
+            let shared = named
+                .iter()
+                .filter(|(other, same)| other != agent && same == name)
+                .count()
+                > 0;
+            let who = if shared {
+                format!("{name} ({agent})")
+            } else {
+                name.clone()
+            };
+            (agent.clone(), who)
+        })
+        .collect()
 }
 
 /// What the stop of `agent` in `pane` that failed with `error` would have
@@ -241,14 +313,27 @@ pub(super) fn ask_again(
     );
 }
 
-/// The dialog's lines on what the close loses, at most `width` wide.
-pub(super) fn lines(work: &ClosingWork, width: usize) -> Vec<String> {
+/// The dialog's lines on what the close loses, at most `width` wide: each
+/// loss after the name of the agent it is about, from `losers` (Qodo, PR
+/// #2732), as the desktop's question words it (CLAUDE.md rule 22).
+pub(super) fn lines(
+    work: &ClosingWork,
+    losers: &std::collections::BTreeMap<String, String>,
+    width: usize,
+) -> Vec<String> {
     let ClosingWork::Lost(lost) = work else {
         return Vec::new();
     };
     let mut lines: Vec<String> = lost
         .iter()
-        .flat_map(|loss| blocked_view::wrap(&capitalized(&loss.lost), width))
+        .flat_map(|loss| {
+            let sentence = capitalized(&loss.lost);
+            let line = match losers.get(&loss.agent.agent_id) {
+                Some(who) => format!("{who}: {sentence}"),
+                None => sentence,
+            };
+            blocked_view::wrap(&line, width)
+        })
         .collect();
     lines.push(String::new());
     lines

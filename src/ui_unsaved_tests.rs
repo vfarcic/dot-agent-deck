@@ -477,3 +477,137 @@ fn work_003_stop_anyway_names_the_process_the_agent_runs_on_without_a_card_of_it
     let unnamed = snapshot(vec![card("placeholder", "p1", None, None)], None);
     assert!(consent(&unnamed).is("a", None));
 }
+
+/// The close dialog as it is drawn, row by row.
+fn drawn(state: &CloseConfirmState) -> String {
+    let buffer = render_close_confirm_to_buffer(state, 120, 30);
+    let area = buffer.area;
+    (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Scenario: A person closes an orchestration's tab from its orchestrator. Only the coder's stop is refused for work that did not come back. The close dialog asks about the whole tab and names the coder as the role that loses work, and not the orchestrator the close started from (Qodo, PR #2732).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_the_question_names_the_role_that_loses_work() {
+    let panes = WorkingPanes::new(&["role-2"]);
+    let mut tabs = two_roles(&panes);
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut ui = default_ui();
+    armed_tab_close(&mut ui, &panes, &mut tabs, &state);
+
+    confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
+    asked_again(&ui, "role-2");
+    assert_eq!(ui.close_confirm.scope, CloseScope::Tab);
+    let shown = drawn(&ui.close_confirm);
+    assert!(
+        shown.contains("Close this tab and all its agents?"),
+        "a team title: {shown}"
+    );
+    assert!(
+        shown.contains("coder: The agent's work since 14:02 is not saved"),
+        "the loss names its role: {shown}"
+    );
+    assert!(
+        !shown.contains("orchestrator"),
+        "the role the close started from loses nothing: {shown}"
+    );
+}
+
+/// Scenario: A person closes an orchestration's tab whose two roles share a name, and both stops are refused for work that did not come back. Each line of the close dialog names its role and the agent whose work it is, the agent each Stop anyway discards (Qodo, PR #2732).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_roles_that_share_a_name_are_told_apart_by_their_agent() {
+    let panes = WorkingPanes::new(&["role-1", "role-2"]);
+    let mut tabs = TabManager::new(panes.clone());
+    let role = |start: bool| OrchestrationRoleConfig {
+        agent: None,
+        name: "coder".to_string(),
+        command: "cat".to_string(),
+        start,
+        description: None,
+        prompt_template: None,
+        clear: false,
+        runs_in: Default::default(),
+        network: Vec::new(),
+        env_passthrough: Vec::new(),
+    };
+    let team = OrchestrationConfig {
+        default: false,
+        name: "team".to_string(),
+        roles: vec![role(true), role(false)],
+    };
+    tabs.open_orchestration_tab(&team, "/work", None, None, (24, 80))
+        .expect("opens");
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut ui = default_ui();
+    armed_tab_close(&mut ui, &panes, &mut tabs, &state);
+
+    confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
+    let shown = drawn(&ui.close_confirm);
+    for agent in ["agent-role-1", "agent-role-2"] {
+        assert!(
+            shown.contains(&format!("coder ({agent}): The agent's work")),
+            "{agent}: {shown}"
+        );
+    }
+}
+
+/// Scenario: On the dashboard, a person selects the orchestrator's card of a two-role orchestration and closes it, which closes the whole tab. The orchestrator stops and its card goes, while the coder's stop is refused for work that did not come back. The dialog still asks about the whole tab, naming the coder, and Stop anyway stops the coder, discarding its work alone, and the tab closes (Qodo, PR #2732).
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_a_team_close_from_a_roles_card_still_asks_after_that_role_stops() {
+    let panes = WorkingPanes::new(&["role-2"]);
+    let mut tabs = two_roles(&panes);
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut card = make_session(SessionStatus::Working);
+    card.session_id = "s1".to_string();
+    card.pane_id = Some("role-1".to_string());
+    state.blocking_write().sessions.insert("s1".into(), card);
+    assert!(tabs.switch_to(0), "the dashboard");
+    let mut ui = default_ui();
+    let snapshot = state.blocking_read().clone();
+    let filtered: Vec<(&String, &SessionState)> = snapshot.sessions.iter().collect();
+    dispatch_action(
+        Action::CloseSelected,
+        &mut ui,
+        &*panes,
+        &state,
+        &mut tabs,
+        &snapshot,
+        &filtered,
+        Some("s1"),
+        Rect::new(0, 0, 120, 30),
+    );
+    assert!(
+        matches!(ui.close_confirm_target, Some(CloseTarget::Session { .. })),
+        "armed on the orchestrator's card: {:?}",
+        ui.close_confirm_target
+    );
+
+    confirm(&mut ui, &panes, &mut tabs, &state, ClosingWork::Saved);
+    assert!(
+        !state.blocking_read().sessions.contains_key("s1"),
+        "the orchestrator stopped and its card went"
+    );
+    asked_again(&ui, "role-2");
+    assert_eq!(ui.close_confirm.scope, CloseScope::Tab);
+    assert!(drawn(&ui.close_confirm).contains("coder: The agent's work"));
+    panes.stops();
+
+    let lost = ui.close_confirm.work.clone();
+    confirm(&mut ui, &panes, &mut tabs, &state, lost);
+    let stops = panes.stops();
+    assert_eq!(stops.len(), 1, "the coder alone is left: {stops:?}");
+    assert!(
+        stops[0].0 == "role-2" && stops[0].1.discards(&agent_of("role-2"), None),
+        "Stop anyway discards the coder's work: {stops:?}"
+    );
+    assert_eq!(tabs.tab_count(), 1, "the tab closed");
+}

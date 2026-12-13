@@ -475,6 +475,90 @@ describe("agent pane overlay", () => {
     expect(screen.getByRole("region", { name: "Agent dashboard" })).toBeVisible();
   });
 
+  /** A two-role orchestration in Substrate, planner its orchestrator, whose roles carry `roleNames`; its pane open on planner, with `runAction`. */
+  function substrateTeam(runAction: DeckRuntimeState["runAction"], roleNames: Record<string, string> = { planner: "planner", builder: "builder" }) {
+    const initial = runtime();
+    const tab = (roleName: string, roleIndex: number, isStartRole: boolean) => ({ kind: "orchestration" as const, orchestrationId: "orc-2662", name: "review", roleName, roleIndex, isStartRole });
+    const roles: Record<string, ReturnType<typeof tab>> = { planner: tab(roleNames.planner, 0, true), builder: tab(roleNames.builder, 1, false) };
+    const snapshot = { ...initial.snapshot, agents: initial.snapshot.agents.flatMap((agent) => roles[agent.id] ? [{ ...agent, incarnation: "process-a", paneId: `pane-${agent.id}`, tab: roles[agent.id], placement: "Substrate", onProject: true }] : []) };
+    const rt = { ...initial, snapshot, fleet: [snapshot], runAction };
+    const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-a", from: "overview" as const };
+    return { rt, snapshot, view };
+  }
+
+  /**
+   * Scenario (PRD #2662 M5b, Qodo PR #2732): close a two-role orchestration
+   * in Substrate from its orchestrator's pane. The orchestrator stops and
+   * leaves the listing, which retires its pane, before the close comes back
+   * refused for the other role's unsaved work. Stop anyway is still asked,
+   * under the orchestration's title, naming the role that loses work and not
+   * the pane's; it discards that role's work alone.
+   */
+  it("substrate/work/003: a team close asks Stop anyway after its pane's own role has gone", async () => {
+    const { UnsavedWorkError } = await import("./lib/actionError");
+    const { STOP_ANYWAY } = await import("./lib/agentWork");
+    const LOST = "The agent's work since 11:40 is not saved, and stopping it now loses it.";
+    let refuse!: () => void;
+    const runAction = vi.fn<DeckRuntimeState["runAction"]>((action) => {
+      if (action.type === "stop_orchestration" && action.work === "save") return new Promise((_, reject) => { refuse = () => reject(new UnsavedWorkError([LOST], ["builder"])); });
+      return Promise.resolve({ ok: true });
+    });
+    const { rt, snapshot, view } = substrateTeam(runAction);
+    const { rerender } = render(<DeckShell runtime={rt} initialView={view} />);
+    fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close orchestration" }));
+    expect(runAction).toHaveBeenCalledOnce();
+
+    const plannerGone = { ...snapshot, agents: snapshot.agents.filter((agent) => agent.id !== "planner") };
+    rerender(<DeckShell runtime={{ ...rt, snapshot: plannerGone, fleet: [plannerGone] }} initialView={view} />);
+    expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
+    await act(async () => refuse());
+
+    const asked = screen.getByRole("alertdialog");
+    expect(within(asked).getByRole("heading")).toHaveTextContent("Close review?");
+    expect(within(asked).getByTestId("confirm-losses")).toHaveTextContent(`builder: ${LOST}`);
+    expect(asked).not.toHaveTextContent("planner");
+    await act(async () => { fireEvent.click(within(asked).getByRole("button", { name: STOP_ANYWAY })); });
+    expect(runAction).toHaveBeenLastCalledWith({ type: "stop_orchestration", deckId: FIXTURE_DAEMON_ID, roles: [{ agentId: "planner", name: "planner", incarnation: "process-a" }, { agentId: "builder", name: "builder", incarnation: "process-a" }], work: "discard", discard: ["builder"] });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  /** Scenario (PRD #2662 M5b, Qodo PR #2732): as above, but the person cancels the sent close after its pane has gone. The refusal that arrives afterwards asks nothing: a cancelled question does not come back. */
+  it("substrate/work/003: a cancelled team close is not asked again when its refusal arrives", async () => {
+    const { UnsavedWorkError } = await import("./lib/actionError");
+    let refuse!: () => void;
+    const runAction = vi.fn<DeckRuntimeState["runAction"]>((action) => {
+      if (action.type === "stop_orchestration" && action.work === "save") return new Promise((_, reject) => { refuse = () => reject(new UnsavedWorkError(["Lost."], ["builder"])); });
+      return Promise.resolve({ ok: true });
+    });
+    const { rt, snapshot, view } = substrateTeam(runAction);
+    const { rerender } = render(<DeckShell runtime={rt} initialView={view} />);
+    fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close orchestration" }));
+    const plannerGone = { ...snapshot, agents: snapshot.agents.filter((agent) => agent.id !== "planner") };
+    rerender(<DeckShell runtime={{ ...rt, snapshot: plannerGone, fleet: [plannerGone] }} initialView={view} />);
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    await act(async () => refuse());
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(runAction).toHaveBeenCalledOnce();
+  });
+
+  /** Scenario (PRD #2662 M5b, Qodo PR #2732): both roles of an orchestration share a name, and closing it from a pane loses both roles' work. Each loss names the role and, since the name alone cannot tell them apart, the agent whose work it is. */
+  it("substrate/work/003: losses of roles that share a name name their agents", async () => {
+    const { UnsavedWorkError } = await import("./lib/actionError");
+    const runAction = vi.fn<DeckRuntimeState["runAction"]>(async (action) => {
+      if (action.type === "stop_orchestration" && action.work === "save") throw new UnsavedWorkError(["Lost one.", "Lost two."], ["planner", "builder"]);
+      return { ok: true };
+    });
+    const { rt, view } = substrateTeam(runAction, { planner: "coder", builder: "coder" });
+    render(<DeckShell runtime={rt} initialView={view} />);
+    fireEvent.click(within(screen.getByTestId("agent-pane-overlay")).getByRole("button", { name: "Close agent" }));
+    await act(async () => { fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close orchestration" })); });
+    const lines = within(screen.getByTestId("confirm-losses")).getAllByRole("listitem").map((line) => line.textContent);
+    expect(lines).toEqual(["coder (planner): Lost one.", "coder (builder): Lost two."]);
+  });
+
   /** Scenario: an agent disappears while its close confirmation is awaiting a click. The pane and its confirmation close together, without sending the captured stop request. */
   it("dismisses an unconfirmed close when its agent retires", () => {
     const rt = runtime();
