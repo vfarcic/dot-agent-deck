@@ -19,6 +19,8 @@ mkdir -p "$W/tools" "$W/shim"
 # E404 error body when VIEW_ERROR_<pkg> is set; `install`
 # writes the version into the package.json it would install, or fails when
 # FAIL_<pkg> is set; `config get ignore-scripts` answers IGNORE_SCRIPTS.
+# A fresh install into a moved-away prefix copies the agent's binary from
+# <prefix>.cli.sh, as a postinstall would, unless NO_POSTINSTALL_<pkg> is set.
 cat > "$W/tools/npm" <<'NPM'
 #!/usr/bin/env bash
 key() { echo "$1" | tr -c 'a-zA-Z0-9\n' _; }
@@ -37,7 +39,12 @@ case "$1" in
     pkg=${spec%@*}; ver=${spec##*@}
     f=FAIL_$(key "$pkg"); [ -n "${!f:-}" ] && { echo "npm ERR! stand-in failure for $pkg" >&2; exit 1; }
     if [ $g = 1 ]; then d=$prefix/lib/node_modules/$pkg; else d=$prefix/node_modules/$pkg; fi
-    [ -w "$d" ] || { echo "EACCES $d" >&2; exit 1; }
+    if [ -d "$d" ]; then [ -w "$d" ]; else [ -w "$prefix" ]; fi || { echo "EACCES $d" >&2; exit 1; }
+    # Into an empty prefix: the package and, unless NO_POSTINSTALL_<pkg> says
+    # a policy held its postinstall back, the binary that postinstall puts there.
+    mkdir -p "$d/bin"
+    np=NO_POSTINSTALL_$(key "$pkg")
+    [ -e "$d/bin/cli.sh" ] || [ -n "${!np:-}" ] || cp "$prefix.cli.sh" "$d/bin/cli.sh"
     printf '{\n\t"name": "%s",\n\t"version": "%s"\n}\n' "$pkg" "$ver" > "$d/package.json"
     rm -f "$d/BROKEN"
     echo "npm install $spec into $prefix" >> "$NPM_CALLS"; exit 0 ;;
@@ -64,6 +71,7 @@ fi
 sleep "\${1:-60}"
 CLI
   chmod +x "$d/bin/cli.sh"
+  cp -p "$d/bin/cli.sh" "$prefix.cli.sh"
   ln -sfn "$d/bin/cli.sh" "$prefix/bin/$name"
   echo "$prefix/bin"
 }
@@ -126,7 +134,8 @@ check ignore-scripts "WARNING sa-oc: 2.2.7 -> 2.5.1 skipped, npm's ignore-script
 nocalls ignore-scripts
 
 OUT=$(FAIL__standin_codex=1 "$U")
-check failed "WARNING sa-codex: upgrade 0.169.0 -> 0.177.4 failed or timed out; now 0.169.0"
+check failed "WARNING sa-codex: upgrade 0.169.0 -> 0.177.4 failed or timed out: npm ERR! stand-in failure"
+check failed "; now 0.169.0"
 check failed "sa-pi: upgraded 1.8.0 -> 1.10.0"
 check failed "sa-oc: upgraded 2.2.7 -> 2.5.1"
 
@@ -140,6 +149,17 @@ OUT=$(LATEST__standin_cli=3.0.0 LATEST2__standin_cli=2.5.2 "$U" --dry-run)
 check hold-major "sa-oc: would upgrade 2.5.1 -> 2.5.2"
 OUT=$(LATEST__standin_cli=3.0.0 "$U" --dry-run)
 check hold-major "sa-oc: 2.5.1 is current"
+
+# OpenCode's prefix: an install whose postinstall a policy held back, or that
+# fails, puts the working release back.
+OUT=$(LATEST2__standin_cli=2.5.3 NO_POSTINSTALL__standin_cli=1 "$U")
+check restore-policy "WARNING sa-oc: upgrade 2.5.1 -> 2.5.3 installed, but"
+check restore-policy "restored 2.5.1"
+OUT=$(LATEST2__standin_cli=2.5.3 FAIL__standin_cli=1 "$U")
+check restore-failed "WARNING sa-oc: upgrade 2.5.1 -> 2.5.3 failed or timed out"
+check restore-failed "restored 2.5.1"
+OUT=$("$U" --dry-run); check restored-works "sa-oc: 2.5.1 is current"
+[ ! -e "$W/sa-oc/node_modules.dad-agent-update-prev" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [restore]: the moved-aside copy is left behind"; }
 
 # An install whose binary does not answer is not reported current.
 touch "$OC_PKG/BROKEN"

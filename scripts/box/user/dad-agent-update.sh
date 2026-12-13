@@ -30,6 +30,8 @@
 #   - a root-owned global prefix is installed with `sudo -n npm`, root's own
 #     npm, as bootstrap installs it (DAD_AGENT_UPDATE_SUDO=0 skips it instead);
 #   - an install gets INSTALL_TIMEOUT (20m) before it is stopped;
+#   - OpenCode's own prefix is installed fresh with the working copy moved
+#     aside, and put back unless the new binary answers with the new release;
 #   - a failed upgrade warns and leaves the agent where it was.
 # One line per agent goes to stdout (the journal) and to $LOG, naming the
 # version moved from and to. It always exits 0 once it has run: a failure is a
@@ -261,24 +263,48 @@ update() {
     say "$name: would upgrade $have -> $latest: ${cmd[*]}"
     return
   fi
+  # A non-global prefix (OpenCode's) holds only this agent, and its package's
+  # postinstall puts the platform binary in place, which an npm policy can
+  # hold back however it is spelled. So its working node_modules is moved
+  # aside first, the release is installed fresh, and the old one is moved back
+  # unless the new binary answers with the new release.
+  local prev=
+  if [ "$mode" = local ] && [ -d "$prefix/node_modules" ]; then
+    prev="$prefix/node_modules.dad-agent-update-prev"
+    rm -rf -- "$prev"
+    if ! mv -- "$prefix/node_modules" "$prev"; then
+      say "WARNING $name: $have -> $latest skipped, could not move $prefix/node_modules aside"
+      return
+    fi
+  fi
   # A hung install (a lifecycle script waiting on something) must not hold the
   # lock forever: give it a deadline, then move on to the next agent.
-  local out
+  local out problem= now
   if ! out=$(PATH="$path" timeout -k 1m "${INSTALL_TIMEOUT:-20m}" "${cmd[@]}" 2>&1); then
-    say "WARNING $name: upgrade $have -> $latest failed or timed out; now $(pkg_version "$pkgdir"): $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
-    return
-  fi
-  local now
-  now=$(pkg_version "$pkgdir")
-  if [ "$now" != "$latest" ]; then
-    say "WARNING $name: upgrade $have -> $latest left $now installed"
-    return
-  fi
-  if said=$(answers "$bin" "$latest"); then
-    say "$name: upgraded $have -> $latest"
+    problem="failed or timed out: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
   else
-    say "WARNING $name: upgraded $have -> $latest, but \`$name --version\` reports '$said'"
+    now=$(pkg_version "$pkgdir")
+    if [ "$now" != "$latest" ]; then
+      problem="left ${now:-nothing} installed"
+    elif ! said=$(answers "$bin" "$latest"); then
+      problem="installed, but \`$name --version\` reports '$said'"
+    fi
   fi
+  if [ -z "$problem" ]; then
+    [ -n "$prev" ] && rm -rf -- "$prev"
+    say "$name: upgraded $have -> $latest"
+    return
+  fi
+  if [ -n "$prev" ]; then
+    rm -rf -- "$prefix/node_modules"
+    if mv -- "$prev" "$prefix/node_modules"; then
+      say "WARNING $name: upgrade $have -> $latest $problem; restored $have"
+    else
+      say "WARNING $name: upgrade $have -> $latest $problem; could NOT restore $have from $prev"
+    fi
+    return
+  fi
+  say "WARNING $name: upgrade $have -> $latest $problem; now $(pkg_version "$pkgdir")"
 }
 
 # NAME:PACKAGE[:hold-major] entries, space-separated; the variable lets a test

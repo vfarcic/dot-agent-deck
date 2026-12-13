@@ -30,7 +30,7 @@ For each of Codex, Pi and OpenCode, one run:
    A process started between this check and the end of the install is not seen. The window is the install's own duration; closing it would need staging the new release beside the old one and switching atomically, which npm's in-place install does not offer.
 4. Skips the install, with a warning, while npm's `ignore-scripts` is set for the npm, user and prefix that would install (so a prefix's `.npmrc` or root's configuration counts): OpenCode's postinstall puts its binary in place, so the install would replace a working OpenCode with one that cannot start.
 5. Installs `<package>@<newest>` into the prefix the agent lives in: `npm install -g --prefix <prefix>` for a global install, `npm install --prefix <prefix> --no-save` for OpenCode's. It uses the `npm` inside the prefix when the prefix is a Node install of its own, as Codex's is. A global prefix the user cannot write (Pi's `/usr/local`) is installed with `sudo -n npm`: root's own `npm` from sudo's `secure_path`, as bootstrap installs it, never an `npm`, `node` or `PATH` of the user's. `DAD_AGENT_UPDATE_SUDO=0` in the service's environment makes it warn and skip instead. Each install gets 20 minutes (`INSTALL_TIMEOUT`) before it is stopped, and the service gets two hours.
-6. Checks that `package.json` now names the new version and that `<agent> --version` reports it.
+6. Checks that `package.json` now names the new version and that `<agent> --version` reports it. For OpenCode's own prefix, which holds nothing but OpenCode, the working `node_modules` is first moved aside and the release installed fresh. If the install fails, or the new binary does not answer with the new release (its postinstall held back by `ignore-scripts` or any other npm policy), the old `node_modules` is moved back and the run logs `restored <version>`. Codex and Pi keep npm's own in-place replacement: neither package has an install script of its own (checked on codex-cli 0.169.0 and Pi 1.8.0).
 
 A failed or timed-out upgrade is a warning, never a failed unit: it logs the error and the version still installed, and the next agent is tried. Two runs of the updater never overlap (a lock next to the log).
 
@@ -42,7 +42,8 @@ Each run writes one line per agent to the journal and to `~/.local/state/dad-age
 2026-12-13T16:02:11+00:00 codex: upgraded 0.169.0 -> 0.177.4
 2026-12-13T16:02:13+00:00 pi: 1.8.0 -> 1.10.0 skipped, busy (pid 3579656: the agent running, or an install in progress); next run tries again
 2026-12-13T16:02:15+00:00 opencode: 2.5.1 is current
-2026-12-13T20:01:40+00:00 WARNING codex: upgrade 0.177.4 -> 0.178.0 failed or timed out; now 0.177.4: npm ERR! ...
+2026-12-13T20:01:40+00:00 WARNING codex: upgrade 0.177.4 -> 0.178.0 failed or timed out: npm ERR! ...; now 0.177.4
+2026-12-14T00:03:02+00:00 WARNING opencode: upgrade 2.5.1 -> 2.5.3 installed, but `opencode --version` reports 'nothing'; restored 2.5.1
 ```
 
 ```bash
@@ -74,6 +75,7 @@ Do not run a real upgrade against the box's agents to test a change: other sessi
   - each kind of busy process (the agent running, another install, bootstrap running);
   - a read-only prefix with sudo turned off, and `ignore-scripts`;
   - a failed install, then the next run;
+  - OpenCode's working copy restored after a failed install and after one whose postinstall was held back;
   - OpenCode's major hold, an install whose binary does not answer or reports another version, and a prerelease;
   - a registry error in place of a version;
   - the log.
