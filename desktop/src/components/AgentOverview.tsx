@@ -5,6 +5,7 @@ import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
+import { parseSelection } from "../lib/endpoints";
 import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
 import { VOICE_ACTIONS, type AgentViewTarget, type DashboardScroll, type NewAgentVoice, type NewAgentVoiceChannel, type VoiceActionContext, type VoiceDispatchTarget, type VoiceOverviewChannel } from "../lib/voiceActions";
 import { DECK_STATE_FALLBACK, deckUnavailableReason, isNewAgentShortcut } from "../lib/newAgent";
@@ -1376,11 +1377,15 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   */
   const deckOrder = useDeckOrder();
   const arrangedFleet = useMemo(() => arrangeDecks(fleet, (deck) => deck.connection.deckId, deckOrder), [deckOrder, fleet]);
+  /* Every configured deck is on the Dashboard: All daemons, or no remote deck
+     to hide. Only then may the saved order let go of decks it does not show. */
+  const endpointSection = settings?.settings.endpoints;
+  const everyDeckShown = endpointSection !== undefined && (parseSelection(endpointSection.selection).kind === "all" || !endpointSection.remote?.length);
   useEffect(() => {
     const order = currentDeckOrder();
-    const recorded = withNewDecks(order, arrangedFleet.map((deck) => deck.connection.deckId));
+    const recorded = withNewDecks(order, arrangedFleet.map((deck) => deck.connection.deckId), everyDeckShown);
     if (recorded !== order) setDeckOrder(recorded);
-  }, [arrangedFleet]);
+  }, [arrangedFleet, everyDeckShown]);
   const decks = useMemo(() => arrangedFleet.map((deck, at): FleetDeck => {
     const deckAgents = deck.agents.map(toOverviewAgent);
     const groups = withEndedRoles(groupAgents(deckAgents), deck.endedRoles);

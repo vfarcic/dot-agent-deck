@@ -32,11 +32,14 @@ import { modeScopedKey } from "./bridge";
  * save can be missing from one arrival, and dropping either would send it to
  * the bottom when it came back. The cost is that a deck removed in Settings and
  * added again later returns to where it was. The list is capped at
- * {@link DECK_ORDER_MAX} ids: when a new deck would take it past that, it lets
- * go of the oldest ids of decks NOT shown. A deck on screen is never let go
- * of, because the next render would record it again, last, and the sections
- * would rotate on every render; so with more decks shown than the cap, the
- * list holds every shown deck and nothing else.
+ * {@link DECK_ORDER_MAX} ids, and over it lets go of the oldest ids of decks
+ * NOT shown, but only while the Dashboard shows every configured deck (All
+ * daemons, or no remote deck configured): with one daemon selected, a deck
+ * that is not shown may still be configured, and the webview cannot tell it
+ * from a removed one, so the list waits until it can. A deck on screen is
+ * never let go of, because the next render would record it again, last, and
+ * the sections would rotate on every render; so with more decks shown than
+ * the cap, the list holds every shown deck and nothing else.
  *
  * Kept in `localStorage`, so it survives a restart of the app, and per runtime
  * mode, so the browser preview's fixture decks never mix with real ones.
@@ -89,14 +92,18 @@ export function arrangeDecks<T>(decks: readonly T[], idOf: (deck: T) => string |
 
 /**
  * `order` with every id in `ids` (the decks shown) it does not hold yet added
- * last, in the order given; the same array when there is none. Past the cap it
- * lets go of the oldest decks not shown, never of one in `ids`, so a second
- * call with the same `ids` adds nothing and the order settles.
+ * last, in the order given. When `everyDeckShown` (every configured deck is in
+ * `ids`), a list past the cap then lets go of its oldest decks not shown,
+ * never of one in `ids`; otherwise nothing is let go of. The same array when
+ * nothing changed, so a second call with the same arguments settles.
  */
-export function withNewDecks(order: readonly string[], ids: readonly (string | undefined)[]): readonly string[] {
+export function withNewDecks(order: readonly string[], ids: readonly (string | undefined)[], everyDeckShown: boolean): readonly string[] {
   const held = new Set(order);
   const added = ids.filter((id): id is string => id !== undefined && !held.has(id) && (held.add(id), true));
-  return added.length ? capped([...order, ...added], new Set(ids.filter((id): id is string => id !== undefined))) : order;
+  const grown = added.length ? [...order, ...added] : order;
+  if (!everyDeckShown || grown.length <= DECK_ORDER_MAX) return grown;
+  const kept = capped(grown, new Set(ids.filter((id): id is string => id !== undefined)));
+  return kept.length === grown.length ? grown : kept;
 }
 
 /**
@@ -115,7 +122,7 @@ export function moveDeckInOrder(order: readonly string[], shown: readonly string
   if (to < 0 || to >= shown.length || to === from) return undefined;
   const arranged = shown.filter((id) => id !== deckId);
   arranged.splice(to, 0, deckId);
-  const full = withNewDecks(order, shown);
+  const full = withNewDecks(order, shown, false);
   const visible = new Set(shown);
   let next = 0;
   return full.map((id) => (visible.has(id) ? arranged[next++] : id));

@@ -725,9 +725,9 @@ id          = "move_deck_up"
 description = """Move one daemon's section UP the agent dashboard by one place, above the daemon
 listed before it: what Move up in that daemon's ⋯ (More) menu does. The dashboard keeps the order
 the user gives it. Use for move the build box up, move the build box daemon up, move build box
-higher, put the local daemon above the build box, raise the build box, and with deck for daemon
-(move the build box deck up). Set `deck` to the daemon the user meant, exactly as listed in
-`decks`. It only changes where that daemon is shown on the dashboard: it starts, stops,
+higher, raise the build box, and with deck for daemon (move the build box deck up). It moves
+exactly one place: NOT for putting one daemon above or below another named daemon. Set `deck` to
+the daemon the user named, exactly as listed in `decks`. It only changes where that daemon is shown on the dashboard: it starts, stops,
 connects and closes nothing. Moving it DOWN is `move_deck_down`; changing which daemon the app
 shows is `switch_deck`; scrolling the dashboard is `scroll_up`."""
 invoke      = "moveDeckUp"
@@ -747,9 +747,9 @@ id          = "move_deck_down"
 description = """Move one daemon's section DOWN the agent dashboard by one place, below the daemon
 listed after it: what Move down in that daemon's ⋯ (More) menu does. The dashboard keeps the order
 the user gives it. Use for move the build box down, move the build box daemon down, move build box
-lower, put the build box below the local daemon, lower the build box, and with deck for daemon
-(move the build box deck down). Set `deck` to the daemon the user meant, exactly as listed in
-`decks`. It only changes where that daemon is shown on the dashboard: it starts, stops,
+lower, lower the build box, and with deck for daemon (move the build box deck down). It moves
+exactly one place: NOT for putting one daemon above or below another named daemon. Set `deck` to
+the daemon the user named, exactly as listed in `decks`. It only changes where that daemon is shown on the dashboard: it starts, stops,
 connects and closes nothing. Moving it UP is `move_deck_up`; changing which daemon the app
 shows is `switch_deck`; scrolling the dashboard is `scroll_down`."""
 invoke      = "moveDeckDown"

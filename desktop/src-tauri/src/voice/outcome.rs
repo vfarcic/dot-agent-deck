@@ -2215,6 +2215,20 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
         {
             continue;
         }
+        // Issue #2801 (Qodo on PR #2808) — the same grounding for the move
+        // rows, whose daemon is required: one the user did not say, whether
+        // the model supplied it for a bare "move up" or picked another than
+        // the one said, is asked about rather than moved.
+        if MOVE_DECK_ROWS.contains(&row.id.as_str())
+            && !said_beyond_the_ask(spoken, transcript.text(), row, decks)
+        {
+            return VoiceOutcome::ParamMissing {
+                sentence: heard(&transcript, missing_phrase_for(spec.kind, row)),
+                transcript,
+                action: row.id.clone(),
+                param: spec.name.clone(),
+            };
+        }
         // An observed-name param the model supplied while labels are withheld:
         // this request could not show the model the name, so it is never
         // resolved. (A REQUIRED one never gets here — `needs_labels` refused
@@ -11281,25 +11295,40 @@ mod tests {
     /// and asks which daemon: there is no one daemon a bare move means.
     #[tokio::test]
     async fn voice_outcome_move_deck_without_a_daemon_asks_which() {
-        let said = "move up";
-        let resolver = StubResolver::new().answering(said, IntentAnswer::new("move_deck_up"));
-        let outcome = handle_utterance(
-            &resolver,
-            table(),
-            Screen::Overview,
-            &fleet(),
-            &decks(),
-            None,
-            None,
-            Transcript::new(said),
-        )
-        .await
-        .outcome;
-        assert!(
-            matches!(&outcome, VoiceOutcome::ParamMissing { action, param, .. }
-                if action == "move_deck_up" && param == "deck"),
-            "{outcome:?}"
-        );
+        // No daemon at all, a daemon only the model supplied for a bare "move
+        // up", and a daemon the model picked other than the one said (Qodo on
+        // PR #2808): each asks which rather than moving a section.
+        for (said, answer) in [
+            ("move up", IntentAnswer::new("move_deck_up")),
+            (
+                "move up",
+                IntentAnswer::new("move_deck_up").with_param("deck", "the build box"),
+            ),
+            (
+                "move the build box down",
+                IntentAnswer::new("move_deck_down").with_param("deck", "local"),
+            ),
+        ] {
+            let action = answer.action.clone();
+            let resolver = StubResolver::new().answering(said, answer);
+            let outcome = handle_utterance(
+                &resolver,
+                table(),
+                Screen::Overview,
+                &fleet(),
+                &decks(),
+                None,
+                None,
+                Transcript::new(said),
+            )
+            .await
+            .outcome;
+            assert!(
+                matches!(&outcome, VoiceOutcome::ParamMissing { action: asked, param, .. }
+                    if *asked == action && param == "deck"),
+                "{said}: {outcome:?}"
+            );
+        }
     }
 
     /// Scenario (PR #1672): a daemon the user SAID that matches nothing is
