@@ -171,23 +171,29 @@ const REMEMBERED_ORCHESTRATIONS: usize = 1024;
 /// unreadable ([`read_instance_numbers`]).
 const INSTANCE_NUMBERS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
+/// The format version [`INSTANCE_NUMBERS_FILE`] is written in, and the only
+/// one read ([`read_instance_numbers`]).
+const INSTANCE_NUMBERS_VERSION: u32 = 1;
+
 /// [`INSTANCE_NUMBERS_FILE`]'s content.
+///
+/// Review (PR #2778, Qodo "Schema-damaged but valid JSON still resets
+/// floors"): every field is required when a file is read. A file missing its
+/// version or a counter map is damaged, and reading it as "no history" would
+/// let a closed instance's number be handed out again; only a missing file
+/// starts empty ([`InstanceNumbersFile::default`]).
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct InstanceNumbersFile {
-    #[serde(default)]
     v: u32,
     /// By orchestration instance id.
-    #[serde(default)]
     orchestrations: HashMap<String, RememberedNumbers>,
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct RememberedNumbers {
     /// When a number of it was last written, in ms since the Unix epoch.
-    #[serde(default)]
     touched_ms: u64,
     /// The last number handed out, by declared role.
-    #[serde(default)]
     roles: HashMap<String, u32>,
 }
 
@@ -199,9 +205,18 @@ static INSTANCE_NUMBERS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// ordinary empty start. Qodo finding (PR #2778): a file that exists but
 /// cannot be read, does not parse or is over
 /// [`INSTANCE_NUMBERS_MAX_BYTES`] is an error, never read as empty, because
-/// empty would let a closed instance's number be handed out again. The error
-/// says why, for the refusal to name.
+/// empty would let a closed instance's number be handed out again. So is one
+/// that parses but lacks a field, or names another format version
+/// ([`InstanceNumbersFile`]). The error says why, for the refusal to name.
 fn read_instance_numbers(state_dir: &std::path::Path) -> Result<InstanceNumbersFile, String> {
+    read_instance_numbers_within(state_dir, INSTANCE_NUMBERS_MAX_BYTES)
+}
+
+/// [`read_instance_numbers`], refusing a file over `max_bytes`.
+fn read_instance_numbers_within(
+    state_dir: &std::path::Path,
+    max_bytes: u64,
+) -> Result<InstanceNumbersFile, String> {
     use std::io::Read;
     let path = state_dir.join(INSTANCE_NUMBERS_FILE);
     let file = match std::fs::File::open(&path) {
@@ -212,18 +227,21 @@ fn read_instance_numbers(state_dir: &std::path::Path) -> Result<InstanceNumbersF
         Err(error) => return Err(format!("it cannot be opened: {error}")),
     };
     let mut text = String::new();
-    if let Err(error) = file
-        .take(INSTANCE_NUMBERS_MAX_BYTES + 1)
-        .read_to_string(&mut text)
-    {
+    if let Err(error) = file.take(max_bytes + 1).read_to_string(&mut text) {
         return Err(format!("it cannot be read: {error}"));
     }
-    if text.len() as u64 > INSTANCE_NUMBERS_MAX_BYTES {
+    if text.len() as u64 > max_bytes {
+        return Err(format!("it is larger than {max_bytes} bytes"));
+    }
+    let numbers: InstanceNumbersFile =
+        serde_json::from_str(&text).map_err(|error| format!("it does not parse: {error}"))?;
+    if numbers.v != INSTANCE_NUMBERS_VERSION {
         return Err(format!(
-            "it is larger than {INSTANCE_NUMBERS_MAX_BYTES} bytes"
+            "it is in format version {}, and this daemon reads version {INSTANCE_NUMBERS_VERSION}",
+            numbers.v
         ));
     }
-    serde_json::from_str(&text).map_err(|error| format!("it does not parse: {error}"))
+    Ok(numbers)
 }
 
 /// The last number of `role` in orchestration instance `orchestration_id`
@@ -250,6 +268,13 @@ pub(crate) fn remembered_number(
 /// [`REMEMBERED_ORCHESTRATIONS`] the orchestration written longest ago is
 /// forgotten, but never one in `open`, the orchestrations still open in the
 /// daemon; `None` (which are open is not known yet) forgets none.
+///
+/// Review (PR #2778, Qodo "Numbers file can outgrow the 4 MiB reader"): the
+/// file written always stays within [`INSTANCE_NUMBERS_MAX_BYTES`], the size
+/// the reader accepts. Closed orchestrations are forgotten, oldest first,
+/// until it does; when it still cannot, the write is refused and the file on
+/// disk is left as it was, readable, so only the start that wanted the write
+/// is refused, never every later one.
 pub(crate) fn remember_number(
     state_dir: &std::path::Path,
     orchestration_id: &str,
@@ -263,26 +288,40 @@ pub(crate) fn remember_number(
         role,
         number,
         open,
-        REMEMBERED_ORCHESTRATIONS,
+        NumbersBudget {
+            orchestrations: REMEMBERED_ORCHESTRATIONS,
+            bytes: INSTANCE_NUMBERS_MAX_BYTES,
+        },
     )
 }
 
-/// [`remember_number`], forgetting closed orchestrations past `bound`.
+/// How much [`INSTANCE_NUMBERS_FILE`] may hold: at most `orchestrations`
+/// closed orchestrations, and at most `bytes` in all, which is also the
+/// largest file it reads back.
+#[derive(Debug, Clone, Copy)]
+struct NumbersBudget {
+    orchestrations: usize,
+    bytes: u64,
+}
+
+/// [`remember_number`], within `budget`.
 fn remember_number_within(
     state_dir: &std::path::Path,
     orchestration_id: &str,
     role: &str,
     number: u32,
     open: Option<&HashSet<String>>,
-    bound: usize,
+    budget: NumbersBudget,
 ) -> std::io::Result<()> {
+    let bound = budget.orchestrations;
     let _writing = INSTANCE_NUMBERS_WRITE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     // A file that cannot be read is left as it is: replacing it would
     // forget the numbers it holds.
-    let mut file = read_instance_numbers(state_dir).map_err(std::io::Error::other)?;
-    file.v = 1;
+    let mut file =
+        read_instance_numbers_within(state_dir, budget.bytes).map_err(std::io::Error::other)?;
+    file.v = INSTANCE_NUMBERS_VERSION;
     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
     let remembered = file
         .orchestrations
@@ -305,13 +344,66 @@ fn remember_number_within(
         };
         file.orchestrations.remove(&oldest);
     }
-    let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
+    let bytes = fit_numbers_within(&mut file, orchestration_id, open, budget.bytes)?;
     std::fs::create_dir_all(state_dir)?;
     crate::agent_hook_config::write_atomic(
         state_dir,
         &state_dir.join(INSTANCE_NUMBERS_FILE),
         &bytes,
     )
+}
+
+/// `file` serialized within `max_bytes`: the closed orchestrations written
+/// longest ago are forgotten until it fits, never `orchestration_id`, one in
+/// `open`, or any when `open` is `None`. `Err` when it cannot fit, so the
+/// caller writes nothing and the file on disk stays readable.
+fn fit_numbers_within(
+    file: &mut InstanceNumbersFile,
+    orchestration_id: &str,
+    open: Option<&HashSet<String>>,
+    max_bytes: u64,
+) -> std::io::Result<Vec<u8>> {
+    loop {
+        let bytes = serde_json::to_vec(&*file).map_err(std::io::Error::other)?;
+        let over = (bytes.len() as u64).saturating_sub(max_bytes);
+        if over == 0 {
+            return Ok(bytes);
+        }
+        let Some(open) = open else {
+            return Err(numbers_over_budget(max_bytes));
+        };
+        let mut closed: Vec<(String, u64, u64)> = file
+            .orchestrations
+            .iter()
+            .filter(|(id, _)| id.as_str() != orchestration_id && !open.contains(id.as_str()))
+            .map(|(id, remembered)| {
+                // An entry's share of the file: its key, its value and the
+                // separators around them.
+                let size = serde_json::to_vec(remembered).map_or(0, |v| v.len()) + id.len() + 4;
+                (id.clone(), remembered.touched_ms, size as u64)
+            })
+            .collect();
+        if closed.is_empty() {
+            return Err(numbers_over_budget(max_bytes));
+        }
+        closed.sort_by_key(|(_, touched_ms, _)| *touched_ms);
+        let mut freed = 0u64;
+        for (id, _, size) in closed {
+            if freed >= over {
+                break;
+            }
+            file.orchestrations.remove(&id);
+            freed += size;
+        }
+    }
+}
+
+/// The error [`fit_numbers_within`] refuses a write with.
+fn numbers_over_budget(max_bytes: u64) -> std::io::Error {
+    std::io::Error::other(format!(
+        "the instance numbers would take more than {max_bytes} bytes, the most the deck \
+         reads back, even with every closed orchestration forgotten"
+    ))
 }
 
 /// The directory [`INSTANCE_NUMBERS_FILE`] is kept in: the daemon's state
@@ -877,32 +969,52 @@ pub(super) async fn start_on_demand_instances(
 /// when nothing is left to route: every target was a role whose start failed.
 ///
 /// Review (PR #2778, F3): a target that was not a start (a running instance
-/// named for a follow-up) is still routed when every start failed;
-/// the failed roles stay in the list, for the ordinary path to report as
-/// unresolved alongside the reasons in `failures`.
+/// named for a follow-up) is still routed when every start failed.
+///
+/// Review (PR #2778, Qodo "A failed start can route work to an older pane"):
+/// a role whose start failed is left out of the routing list, because the
+/// ordinary path routes by name and would deliver the task to any other pane
+/// that answers to the role's name (one `pane spawn` opened, say). The reply
+/// reports it instead: [`report_start_failures`] names it unresolved, with
+/// the reason from `failures`.
 fn targets_after_starts(
     to: &[String],
     started: &[(String, String)],
     failures: &[crate::event::InstanceStartFailure],
 ) -> Option<Vec<String>> {
     let failed = |target: &String| failures.iter().any(|failure| &failure.role == target);
-    if started.is_empty() && to.iter().all(failed) {
-        return None;
-    }
     // Every delegate to a role name starts a new instance, so a role named
     // twice in one signal still starts one: the duplicates collapse here, as
     // the ordinary path collapses them for a role started at open.
     let mut routed: Vec<String> = Vec::with_capacity(to.len());
     for requested in to {
-        let target = started
-            .iter()
-            .find(|(role, _)| role == requested)
-            .map_or(requested, |(_, name)| name);
+        let target = match started.iter().find(|(role, _)| role == requested) {
+            Some((_, name)) => name,
+            None if failed(requested) => continue,
+            None => requested,
+        };
         if !routed.contains(target) {
             routed.push(target.clone());
         }
     }
-    Some(routed)
+    (!routed.is_empty()).then_some(routed)
+}
+
+/// Issue #929 (review R7): `response`, the ordinary path's answer to a
+/// delegate whose on-demand starts are done, with each role whose start
+/// failed named in `unresolved_roles` and the reasons in
+/// `instance_start_failures`. Review (PR #2778, Qodo): those roles were never
+/// routed ([`targets_after_starts`]), so the ordinary path did not name them.
+pub(crate) fn report_start_failures(
+    response: &mut crate::event::DelegateResponse,
+    failures: Vec<crate::event::InstanceStartFailure>,
+) {
+    for failure in &failures {
+        if !response.unresolved_roles.contains(&failure.role) {
+            response.unresolved_roles.push(failure.role.clone());
+        }
+    }
+    response.instance_start_failures = failures;
 }
 
 /// What every instance one delegate starts shares.
@@ -1817,6 +1929,109 @@ mod tests {
         );
     }
 
+    /// At most `orchestrations` closed orchestrations, within the size the
+    /// reader accepts.
+    fn by_count(orchestrations: usize) -> NumbersBudget {
+        NumbersBudget {
+            orchestrations,
+            bytes: INSTANCE_NUMBERS_MAX_BYTES,
+        }
+    }
+
+    /// Review (PR #2778, Qodo "Numbers file can outgrow the 4 MiB reader"):
+    /// whatever the writer writes, the reader reads back. Closed
+    /// orchestrations are forgotten, oldest first, until the file fits; when
+    /// only open ones are left and it still does not, the write is refused
+    /// and the file on disk stays as it was, readable, so the next start of
+    /// an unrelated orchestration is not blocked by it.
+    #[test]
+    fn a_written_numbers_file_always_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        // Far more orchestrations than fit in the bytes: the byte budget is
+        // what binds.
+        let budget = NumbersBudget {
+            orchestrations: 1024,
+            bytes: 400,
+        };
+        let id = |n: usize| format!("tab-{n:04}-{}", "o".repeat(40));
+        for n in 0..40 {
+            remember_number_within(dir, &id(n), "reviewer", 1, no_open(), budget).unwrap();
+            let file = read_instance_numbers_within(dir, budget.bytes)
+                .unwrap_or_else(|e| panic!("after write {n}, the file must read back: {e}"));
+            assert!(
+                file.orchestrations.contains_key(&id(n)),
+                "the orchestration just written is kept"
+            );
+        }
+        let kept = read_instance_numbers_within(dir, budget.bytes).unwrap();
+        assert!(
+            !kept.orchestrations.contains_key(&id(0)),
+            "the oldest closed orchestration is forgotten first"
+        );
+
+        // Every remembered orchestration open: nothing may be forgotten, so a
+        // write that would not fit is refused and the file is untouched.
+        let open: HashSet<String> = kept.orchestrations.keys().cloned().collect();
+        let before = std::fs::read(dir.join(INSTANCE_NUMBERS_FILE)).unwrap();
+        let refused = remember_number_within(dir, &id(99), "reviewer", 1, Some(&open), budget);
+        assert!(refused.is_err(), "an over-budget write is refused");
+        assert_eq!(
+            std::fs::read(dir.join(INSTANCE_NUMBERS_FILE)).unwrap(),
+            before,
+            "the refused write leaves the file as it was"
+        );
+        // And an orchestration already remembered still gets its number.
+        let open_id = open.iter().next().unwrap().clone();
+        assert!(read_instance_numbers_within(dir, budget.bytes).is_ok());
+        remember_number_within(dir, &open_id, "reviewer", 2, Some(&open), budget).unwrap();
+        assert_eq!(
+            read_instance_numbers_within(dir, budget.bytes)
+                .unwrap()
+                .orchestrations[&open_id]
+                .roles["reviewer"],
+            2
+        );
+    }
+
+    /// Review (PR #2778, Qodo "Schema-damaged but valid JSON still resets
+    /// floors"): a file that parses as JSON but lacks its version or a
+    /// counter map, or names another version, is as unreadable as one that
+    /// does not parse: the read is an error and a write leaves it as it is.
+    #[test]
+    fn a_schema_damaged_numbers_file_is_an_error_and_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INSTANCE_NUMBERS_FILE);
+        for (damage, content) in [
+            ("no counter map", r#"{"v":1}"#),
+            ("no version", r#"{"orchestrations":{}}"#),
+            ("an empty object", "{}"),
+            ("a null counter map", r#"{"v":1,"orchestrations":null}"#),
+            (
+                "an orchestration with no roles map",
+                r#"{"v":1,"orchestrations":{"tab-a":{"touched_ms":1}}}"#,
+            ),
+            ("another version", r#"{"v":2,"orchestrations":{}}"#),
+        ] {
+            std::fs::write(&path, content).unwrap();
+            let read = remembered_number(dir.path(), "tab-a", "reviewer");
+            assert!(read.is_err(), "{damage}: {read:?}");
+            assert!(
+                remember_number(dir.path(), "tab-a", "reviewer", 1, no_open()).is_err(),
+                "{damage}: a write must not replace the file"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                content,
+                "{damage}: the file is left as it was"
+            );
+        }
+        // The file the writer writes is read back.
+        std::fs::remove_file(&path).unwrap();
+        remember_number(dir.path(), "tab-a", "reviewer", 3, no_open()).unwrap();
+        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), Ok(3));
+    }
+
     /// No orchestration is open: every one may be forgotten past the bound.
     fn no_open() -> Option<&'static HashSet<String>> {
         static EMPTY_OPEN: std::sync::LazyLock<HashSet<String>> =
@@ -1832,18 +2047,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         const BOUND: usize = 4;
         let dir = dir.path();
-        remember_number_within(dir, "tab-open", "reviewer", 4, no_open(), BOUND).unwrap();
+        remember_number_within(dir, "tab-open", "reviewer", 4, no_open(), by_count(BOUND)).unwrap();
         let open: HashSet<String> = ["tab-open".to_string()].into();
         for n in 0..BOUND + 3 {
-            remember_number_within(dir, &format!("tab-{n}"), "reviewer", 1, Some(&open), BOUND)
-                .unwrap();
+            remember_number_within(
+                dir,
+                &format!("tab-{n}"),
+                "reviewer",
+                1,
+                Some(&open),
+                by_count(BOUND),
+            )
+            .unwrap();
         }
         assert_eq!(remembered_number(dir, "tab-open", "reviewer"), Ok(4));
         let file = read_instance_numbers(dir).unwrap();
         assert_eq!(file.orchestrations.len(), BOUND);
         assert_eq!(remembered_number(dir, "tab-0", "reviewer"), Ok(0));
 
-        remember_number_within(dir, "tab-late", "reviewer", 1, None, BOUND).unwrap();
+        remember_number_within(dir, "tab-late", "reviewer", 1, None, by_count(BOUND)).unwrap();
         let file = read_instance_numbers(dir).unwrap();
         assert_eq!(
             file.orchestrations.len(),
@@ -2051,7 +2273,7 @@ mod tests {
                 "reviewer",
                 1,
                 no_open(),
-                BOUND,
+                by_count(BOUND),
             )
             .unwrap();
         }
@@ -2449,9 +2671,12 @@ mod tests {
     }
 
     /// Review (PR #2778, F3): when every fresh start fails, a running
-    /// instance named in the same delegate is still routed, with the failed
-    /// role left for the ordinary path to report; only a delegate whose every
-    /// target failed to start is refused outright.
+    /// instance named in the same delegate is still routed; only a delegate
+    /// whose every target failed to start is refused outright.
+    ///
+    /// Review (PR #2778, Qodo "A failed start can route work to an older
+    /// pane"): the failed role is not routed, so a pane that answers to its
+    /// name gets nothing, and the reply names it unresolved with its reason.
     #[test]
     fn a_failed_start_does_not_block_a_follow_up_in_the_same_delegate() {
         let failure = |role: &str| crate::event::InstanceStartFailure {
@@ -2461,8 +2686,25 @@ mod tests {
         let to = vec!["reviewer".to_string(), "coder-1".to_string()];
         assert_eq!(
             targets_after_starts(&to, &[], &[failure("reviewer")]),
-            Some(to.clone()),
-            "coder-1 must still receive the task"
+            Some(vec!["coder-1".to_string()]),
+            "coder-1 must still receive the task, and the failed reviewer must not be routed"
+        );
+        let mut response = crate::event::DelegateResponse {
+            delivered: vec!["coder-1".to_string()],
+            ..Default::default()
+        };
+        report_start_failures(&mut response, vec![failure("reviewer")]);
+        assert_eq!(response.unresolved_roles, vec!["reviewer".to_string()]);
+        assert_eq!(response.instance_start_failures, vec![failure("reviewer")]);
+        let started = vec![("coder".to_string(), "coder-2".to_string())];
+        assert_eq!(
+            targets_after_starts(
+                &["coder".into(), "reviewer".into()],
+                &started,
+                &[failure("reviewer")]
+            ),
+            Some(vec!["coder-2".to_string()]),
+            "a successful start is routed beside the failed one"
         );
         assert_eq!(
             targets_after_starts(&["reviewer".to_string()], &[], &[failure("reviewer")]),

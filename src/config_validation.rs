@@ -605,6 +605,7 @@ mod tests {
     fn make_orch_config(orchestrations: Vec<OrchestrationConfig>) -> ProjectConfig {
         ProjectConfig {
             legacy_modes_declared: false,
+            unnamed_orchestrations: Vec::new(),
             orchestrations,
             worker_response_timeout_minutes:
                 crate::project_config::DEFAULT_WORKER_RESPONSE_TIMEOUT_MINUTES,

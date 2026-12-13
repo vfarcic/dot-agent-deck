@@ -591,10 +591,18 @@ struct UnprovenSession {
 /// when it is that orchestration's first role — grouped by orchestration id and
 /// name, as the startup hydration partitions a listing into tabs. A membership
 /// with no orchestration id, or no cwd to build the tab in, adds nothing.
+///
+/// Issue #929 (review, PR #2778): `on_demand_instance` is the daemon's word
+/// that the agent is an on-demand instance
+/// ([`crate::daemon_client::AgentListing::on_demand_instance_agents`]), carried
+/// to the surface so the instance gets a card of its own beside its role's,
+/// as the startup hydration gives it, even where the project's config cannot
+/// be read.
 fn add_listed_role_to_surface(
     surfaces: &mut Vec<OrchestrationSurface>,
     record: &crate::agent_pty::AgentRecord,
     pane_id: &str,
+    on_demand_instance: bool,
 ) {
     let Some(crate::agent_pty::TabMembership::Orchestration {
         name,
@@ -640,7 +648,7 @@ fn add_listed_role_to_surface(
         role_index: *role_index,
         role_name: role_name.clone(),
         is_start_role: *is_start_role,
-        on_demand_instance: false,
+        on_demand_instance,
     });
 }
 
@@ -10468,6 +10476,19 @@ impl AppState {
     /// keeps the stream's process: a report on a stream from another one drops
     /// it instead ([`Self::drop_cards_replaced_by`]).
     pub fn card_unseen_agents(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        self.card_unseen_agents_with_instances(records, &[]);
+    }
+
+    /// [`Self::card_unseen_agents`], with `instances` the agent ids the
+    /// snapshot's daemon names as on-demand instances
+    /// ([`crate::daemon_client::AgentListing::on_demand_instance_agents`]).
+    /// Issue #929 (review, PR #2778): each is surfaced as an instance, so it
+    /// gets a slot of its own rather than its declared role's.
+    pub fn card_unseen_agents_with_instances(
+        &mut self,
+        records: &[crate::agent_pty::AgentRecord],
+        instances: &[String],
+    ) {
         if self.agent_ownership.is_some() {
             return;
         }
@@ -10488,7 +10509,12 @@ impl AppState {
             if let Some(crate::agent_pty::TabMembership::Orchestration { .. }) =
                 record.tab_membership
             {
-                add_listed_role_to_surface(&mut surfaces, record, pane_id);
+                add_listed_role_to_surface(
+                    &mut surfaces,
+                    record,
+                    pane_id,
+                    instances.contains(&record.id),
+                );
                 if !carded {
                     uncarded_roles.push((record, pane_id));
                 }
@@ -13781,7 +13807,7 @@ pub async fn handle_attested_delegate(
     }
     // Issue #929 (review R7): a role whose instance did not start is in
     // `unresolved_roles`; the reply also says why.
-    response.instance_start_failures = start_failures;
+    on_demand::report_start_failures(&mut response, start_failures);
     response
 }
 

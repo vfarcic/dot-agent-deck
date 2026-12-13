@@ -12378,7 +12378,7 @@ async fn handle_subscribe_events_with_snapshot(
 ) -> io::Result<()> {
     let guard = Arc::clone(state).read_owned().await;
     let registry_for_snapshot = Arc::clone(registry);
-    let (rx, mut records, notices) = tokio::task::spawn_blocking(move || {
+    let (rx, mut records, notices, instances) = tokio::task::spawn_blocking(move || {
         let registry = registry_for_snapshot;
         let (rx, records) = registry.inbox().with_summaries(|summarize| {
             let rx = event_tx.subscribe();
@@ -12388,7 +12388,11 @@ async fn handle_subscribe_events_with_snapshot(
             crate::agent_pty::attach_inbox_summaries_from(&mut records, summarize);
             (rx, records)
         });
-        (rx, records, guard.hook_binaries.notices())
+        // Issue #929 (review, PR #2778): which of the listed agents are
+        // on-demand instances, as the `ListAgents` reply says, so a client
+        // recovering from a stream gap gives each its own card.
+        let instances = guard.on_demand_instance_agents(&records);
+        (rx, records, guard.hook_binaries.notices(), instances)
     })
     .await
     .map_err(io::Error::other)?;
@@ -12405,6 +12409,7 @@ async fn handle_subscribe_events_with_snapshot(
     // and after the `AppState` guard went with the blocking task above.
     crate::agent_pty::attach_project_config_exists(&mut records).await;
     let mut resp = AttachResponse::agent_records(records);
+    resp.on_demand_instance_agents = (!instances.is_empty()).then_some(instances);
     // Issue #1637: read under the same guard as the receiver, so a notice
     // change is either in this reply or on the stream.
     resp.hook_binary_notices = Some(notices);

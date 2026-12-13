@@ -34,6 +34,10 @@ const STOP_BODY: &str = "Stopping the deck stops every agent it runs. DOT Deck n
 /// lines to (`DOT_AGENT_DECK_LOG`).
 const DECK_LOG: &str = "deck.log";
 
+/// The log level that puts the daemon's `attach caller placed` line, which it
+/// writes at `debug`, in [`DECK_LOG`].
+const PLACEMENT_LOG_LEVEL: &str = "dot_agent_deck::request_origin=debug";
+
 struct Plane {
     daemon: common::DaemonProc,
     root: tempfile::TempDir,
@@ -88,6 +92,7 @@ impl Plane {
             ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
             ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
             ("DOT_AGENT_DECK_LOG", log.to_str().unwrap()),
+            ("RUST_LOG", PLACEMENT_LOG_LEVEL),
         ];
         env.extend_from_slice(extra);
         let daemon = inbox::daemon(&env);
@@ -143,6 +148,7 @@ impl Plane {
                 "DOT_AGENT_DECK_LOG",
                 self.root.path().join(DECK_LOG).to_str().unwrap(),
             ),
+            ("RUST_LOG", PLACEMENT_LOG_LEVEL),
         ]);
         self.gone.push(std::mem::replace(&mut self.daemon, next));
     }

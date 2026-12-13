@@ -1441,23 +1441,6 @@ enum ConfigAction {
     },
 }
 
-/// Resolve the task/summary text for `delegate` / `work-done` from the mutually
-/// exclusive `--task` / `--task-file` inputs.
-///
-/// `--task-file <path>` reads the text **verbatim** from a file — no shell is
-/// involved, so backticks, quotes, `$VAR`, and newlines survive unmangled
-/// (the whole point: `--task "…`code`…"` lets the caller's shell
-/// command-substitute the backticks before we ever run). `--task-file -` reads
-/// stdin instead. clap's `conflicts_with` already rejects passing *both*; this
-/// function rejects passing *neither* and surfaces file/stdin read errors.
-///
-/// Both reads are size-bounded at
-/// [`MAX_TASK_BYTES`](dot_agent_deck::bounded_read::MAX_TASK_BYTES) and
-/// refused — never
-/// truncated — past it, and the path branch additionally requires a **regular
-/// file** (issue #328): a FIFO with no writer would otherwise block the CLI
-/// forever inside `open`, and a character device such as `/dev/zero` never
-/// ends. See [`read_task_input`].
 /// Issue #929 (review F7): whether the daemon advertises
 /// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`], so a
 /// delegate to it may start instances before it answers. `false` when the
@@ -1474,10 +1457,13 @@ async fn daemon_starts_on_demand_instances() -> bool {
 }
 
 /// Issue #929 (review F7): what a delegate to `roles` that got no answer
-/// prints, or `None` to stay silent and succeed. Against a daemon that does
-/// not start instances (`starts_instances` false) silence is an older daemon
-/// that does not answer this verb, and must stay a success (see the
-/// `NoReply` arm). Against one that does, the delegate is unconfirmed: it may
+/// prints, or `None` to stay silent and succeed. When the delegate cannot
+/// start instances (`starts_instances` false: the daemon does not start any,
+/// or the caller's orchestration is not on-demand, or every target is an open
+/// instance — [`dot_agent_deck::instance_cli::delegate_may_start_instances`])
+/// silence keeps its old meaning, an older daemon that does not answer this
+/// verb, and must stay a success (see the `NoReply` arm). Otherwise the
+/// delegate is unconfirmed: it may
 /// have started instances and posted the task, so the message says not to send
 /// it again — a resend would start more instances — and how to see what was
 /// started.
@@ -1509,10 +1495,37 @@ fn unanswered_delegate_message(starts_instances: bool, roles: &[String]) -> Opti
 /// and against one that does not, the config is read from the caller's
 /// registered directory ([`caller_registered_dir`]), falling back to this
 /// process's directory only when the daemon does not name it.
+///
+/// Review (PR #2778, Qodo "`--single` pays for the on-demand pre-flight"): an
+/// explicit `--single` opens no orchestration, so it returns before any config
+/// is read or the daemon is asked anything.
 fn on_demand_dispatch_refusal(
     dir: Option<&str>,
     shape: Option<&dot_agent_deck::event::DispatchShape>,
 ) -> Option<String> {
+    on_demand_dispatch_refusal_with(
+        dir,
+        shape,
+        on_demand_capability_refusal,
+        on_demand_capability_refusal_and_caller_dir,
+    )
+}
+
+/// [`on_demand_dispatch_refusal`], with the two questions to the daemon
+/// passed in: `capability` alone (with `--dir`), and `capability_and_dir`
+/// (without), so a test can show which, if either, is asked.
+fn on_demand_dispatch_refusal_with(
+    dir: Option<&str>,
+    shape: Option<&dot_agent_deck::event::DispatchShape>,
+    capability: impl FnOnce() -> Option<String>,
+    capability_and_dir: impl FnOnce() -> (Option<String>, Option<std::path::PathBuf>),
+) -> Option<String> {
+    if matches!(
+        shape,
+        Some(dot_agent_deck::event::DispatchShape::SingleAgent)
+    ) {
+        return None;
+    }
     let opens_on_demand = |dir: &std::path::Path| {
         let config = dot_agent_deck::spawn::load_config_for_dir(dir);
         dot_agent_deck::dispatch::dispatch_opens_on_demand(config.as_ref(), dir, shape)
@@ -1522,9 +1535,9 @@ fn on_demand_dispatch_refusal(
         if !opens_on_demand(&dir) {
             return None;
         }
-        return on_demand_capability_refusal();
+        return capability();
     }
-    match on_demand_capability_refusal_and_caller_dir() {
+    match capability_and_dir() {
         (None, _) => None,
         (Some(refusal), registered) => {
             let dir = registered.or_else(|| std::env::current_dir().ok())?;
@@ -1612,6 +1625,23 @@ fn resolve_dispatch_dir(path: &str) -> Result<String, String> {
     })
 }
 
+/// Resolve the task/summary text for `delegate` / `work-done` from the mutually
+/// exclusive `--task` / `--task-file` inputs.
+///
+/// `--task-file <path>` reads the text **verbatim** from a file — no shell is
+/// involved, so backticks, quotes, `$VAR`, and newlines survive unmangled
+/// (the whole point: `--task "…`code`…"` lets the caller's shell
+/// command-substitute the backticks before we ever run). `--task-file -` reads
+/// stdin instead. clap's `conflicts_with` already rejects passing *both*; this
+/// function rejects passing *neither* and surfaces file/stdin read errors.
+///
+/// Both reads are size-bounded at
+/// [`MAX_TASK_BYTES`](dot_agent_deck::bounded_read::MAX_TASK_BYTES) and
+/// refused — never
+/// truncated — past it, and the path branch additionally requires a **regular
+/// file** (issue #328): a FIFO with no writer would otherwise block the CLI
+/// forever inside `open`, and a character device such as `/dev/zero` never
+/// ends. See [`read_task_input`].
 fn resolve_task(
     task: Option<String>,
     task_file: Option<String>,
@@ -2625,11 +2655,15 @@ fn main() -> ExitCode {
             // real failure, the second has to stay a success or every delegate
             // against an older daemon reports a phantom error.
             use dot_agent_deck::hook::SocketReply;
-            // Issue #929 (review F7): a daemon that starts on-demand instances
-            // before it answers gets the longer wait, and its silence is
-            // reported; any other daemon keeps the 5 s wait and the silent
-            // success below.
-            let starts_instances = daemon_starts_on_demand_instances();
+            // Issue #929 (review F7): a delegate that may start on-demand
+            // instances before the daemon answers gets the longer wait, and
+            // its silence is reported; any other keeps the 5 s wait and the
+            // silent success below. Review (PR #2778, Qodo): "may start" is
+            // the caller's orchestration's answer, not the daemon's
+            // capability alone, so a delegate in an eager team, or to open
+            // instances only, keeps the old behaviour.
+            let starts_instances = daemon_starts_on_demand_instances()
+                && dot_agent_deck::instance_cli::delegate_may_start_instances(&signal_roles);
             let reply = if starts_instances {
                 dot_agent_deck::hook::send_and_await_on_demand_delegate_reply(&json)
             } else {
@@ -5800,6 +5834,29 @@ mod tests {
     /// resolves it from — the caller agent's registered `cwd` — not this
     /// process's directory; a caller the daemon does not list gives `None`,
     /// for the process's directory to stand in.
+    /// Review (PR #2778, Qodo "`--single` pays for the on-demand
+    /// pre-flight"): an explicit `--single` dispatch opens no orchestration,
+    /// so the pre-flight asks the daemon nothing, with or without `--dir`.
+    #[test]
+    fn a_single_agent_dispatch_asks_the_daemon_nothing() {
+        let single = dot_agent_deck::event::DispatchShape::SingleAgent;
+        let refusal = on_demand_dispatch_refusal_with(
+            None,
+            Some(&single),
+            || panic!("the capability was asked for a --single dispatch"),
+            || panic!("the capability and directory were asked for a --single dispatch"),
+        );
+        assert_eq!(refusal, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let refusal = on_demand_dispatch_refusal_with(
+            tmp.path().to_str(),
+            Some(&single),
+            || panic!("the capability was asked for a --single dispatch"),
+            || panic!("the capability and directory were asked for a --single dispatch"),
+        );
+        assert_eq!(refusal, None);
+    }
+
     #[test]
     fn the_dispatch_preflight_reads_the_callers_registered_directory() {
         let records: Vec<dot_agent_deck::agent_pty::AgentRecord> =

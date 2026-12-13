@@ -5816,7 +5816,7 @@ impl DaemonClient {
     /// The records are sanitised exactly as [`Self::list_agents`]'s are.
     pub async fn subscribe_events_with_snapshot(
         &self,
-    ) -> Result<GatedQuery<(EventSubscription, Vec<AgentRecord>)>, ClientError> {
+    ) -> Result<GatedQuery<(EventSubscription, Vec<AgentRecord>, Vec<String>)>, ClientError> {
         // A gated handle sends the request on the connection whose `Hello` it
         // checked; an ungated one checks on its own connection first, as it
         // did before the gate existed.
@@ -5861,6 +5861,10 @@ impl DaemonClient {
         for rec in &mut records {
             sanitize_record_tab_membership(rec);
         }
+        // Issue #929 (review, PR #2778): the listed agents that are on-demand
+        // instances, as `AgentListing::on_demand_instance_agents` carries
+        // them; empty from a daemon that does not say.
+        let instances = resp.on_demand_instance_agents.unwrap_or_default();
         // The write half stays alive with the subscription, for the reason
         // `subscribe_events` gives.
         Ok(GatedQuery::Answered((
@@ -5870,6 +5874,7 @@ impl DaemonClient {
                 incarnation,
             },
             records,
+            instances,
         )))
     }
 
@@ -13034,6 +13039,9 @@ pub(crate) mod restart_fixture {
         withheld: Vec<&'static str>,
         generate_reply: Option<AttachResponse>,
         silent_generate: bool,
+        /// Agent records every listing carries beside the fixture's own
+        /// `pane-1` ([`RestartingDaemon::list_also`]).
+        extra_agents: Vec<serde_json::Value>,
     }
 
     pub(crate) struct RestartingDaemon {
@@ -13098,6 +13106,12 @@ pub(crate) mod restart_fixture {
     }
 
     impl RestartingDaemon {
+        /// List `records` too, beside `pane-1`, in every listing and
+        /// snapshot from here on, so a test can attach more than one pane.
+        pub(crate) fn list_also(&self, records: Vec<serde_json::Value>) {
+            self.script.lock().unwrap().extra_agents.extend(records);
+        }
+
         /// Serve as the process `first` until told to restart. Call inside a
         /// tokio runtime.
         pub(crate) fn spawn(first: &'static str) -> Self {
@@ -13183,6 +13197,14 @@ pub(crate) mod restart_fixture {
                                 } else {
                                     serve(&op)
                                 };
+                                let mut reply = reply;
+                                if let Some(records) = reply.agent_records.as_mut() {
+                                    let extra = script.lock().unwrap().extra_agents.clone();
+                                    records.extend(extra.into_iter().map(|record| {
+                                        serde_json::from_value(record)
+                                            .expect("an extra agent record")
+                                    }));
+                                }
                                 let _ = write_resp(&mut stream, &reply).await;
                                 // Hold an attach or subscription open, as a
                                 // daemon would, until the client leaves.

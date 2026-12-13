@@ -615,8 +615,13 @@ pub async fn connection_of(
     let caller = caller_class(endpoint, placement, &panes);
     // PR #2778: one line per accepted attach connection, so a test can read
     // from the deck log which class and pane a peer was given. Every value is
-    // the kernel's or the daemon's own, never text a caller supplied.
-    tracing::info!(
+    // the kernel's or the daemon's own, never text a caller supplied. At
+    // `debug`, not `info` (Qodo "Attach traffic swells daemon logs"): a TUI
+    // or desktop app opens an attach connection for nearly every request, so
+    // at the default level this line would be most of the deck log. Turn it
+    // on with `RUST_LOG=dot_agent_deck::request_origin=debug`, as the
+    // control-plane tests do.
+    tracing::debug!(
         peer_pid = %peer.map_or_else(|| "unknown".to_string(), |pid| pid.to_string()),
         endpoint = endpoint.log_name(),
         caller_class = caller.log_name().as_str(),

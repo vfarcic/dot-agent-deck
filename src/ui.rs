@@ -6458,6 +6458,33 @@ fn surface_one_orchestration(
         return;
     }
 
+    // Issue #929 (review, PR #2778): a surface the resync rebuilt after a
+    // stream gap can carry on-demand instances of an orchestration that has
+    // no tab here yet. Each sits at its declared role's index, so building
+    // the tab from them would put one in the role's only slot and drop the
+    // rest. The tab is built from the other roles, and the instances are
+    // then placed into it as a live start places them, through the
+    // grow-existing-tab branch above.
+    let (instances, declared): (Vec<_>, Vec<_>) = surface.roles.iter().cloned().partition(|role| {
+        reported_instance_role(
+            &orch_config,
+            role.role_index,
+            &role.role_name,
+            role.on_demand_instance,
+        )
+        .is_some()
+    });
+    if !instances.is_empty() && !declared.is_empty() {
+        let pending = OrchestrationSurface {
+            roles: instances,
+            ..surface.clone()
+        };
+        surface.roles = declared;
+        surface_one_orchestration(state, embedded, tab_manager, surface, learned_from, ui);
+        surface_one_orchestration(state, embedded, tab_manager, pending, learned_from, ui);
+        return;
+    }
+
     // Attach each role's live daemon PTY (by its DOT_AGENT_DECK_PANE_ID) and
     // place it in the role-slot vector, mirroring the reconnect partition.
     let mut role_pane_ids: Vec<Option<String>> = vec![None; orch_config.roles.len()];
@@ -56780,6 +56807,84 @@ mod tests {
         card.display_name = Some(name.into());
         card.incarnation = crate::daemon_client::Incarnation::from(Some(process.to_string()));
         card
+    }
+
+    /// Issue #929 (review, PR #2778, Qodo "Instance metadata lost after a
+    /// stream-gap recovery"): the event stream comes back after a gap in
+    /// which the deck opened an on-demand orchestration and started two
+    /// instances of one role, and this TUI cannot read the project's config.
+    /// The resync's snapshot names the instances, so the orchestration's tab
+    /// is built with the orchestrator and gives each instance a slot of its
+    /// own, rather than one instance taking the role's slot and the other
+    /// left out.
+    #[cfg(unix)]
+    #[test]
+    fn a_resync_gives_each_on_demand_instance_its_own_slot() {
+        use crate::daemon_client::Incarnation;
+        use crate::daemon_client::restart_fixture::RestartingDaemon;
+        use crate::embedded_pane::EmbeddedPaneController;
+        use tokio::sync::RwLock;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let daemon = runtime.block_on(async { RestartingDaemon::spawn("a") });
+        daemon.list_also(vec![
+            serde_json::json!({ "id": "2", "pane_id_env": "pane-2", "rows": 24, "cols": 80 }),
+            serde_json::json!({ "id": "3", "pane_id_env": "pane-3", "rows": 24, "cols": 80 }),
+        ]);
+        let controller = Arc::new(
+            EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+                .with_protocol_gate(),
+        );
+        let pc: Arc<dyn PaneController> = controller.clone();
+        let mut tabs = TabManager::new(pc.clone());
+        // No `.dot-agent-deck.toml` here: the config cannot be read.
+        let cwd = tempfile::tempdir().unwrap();
+        let cwd = cwd.path().to_string_lossy().into_owned();
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(Incarnation::from(Some("a".to_string())));
+            let member = |role_index: usize, role_name: &str| {
+                serde_json::json!({
+                    "kind": "orchestration", "name": "team", "role_index": role_index,
+                    "role_name": role_name, "is_start_role": role_index == 0,
+                    "orchestration_cwd": cwd, "orchestration_id": "unit" })
+            };
+            let records: Vec<crate::agent_pty::AgentRecord> =
+                serde_json::from_value(serde_json::json!([
+                    { "id": "1", "pane_id_env": "pane-1",
+                      "tab_membership": member(0, "orchestrator") },
+                    { "id": "2", "pane_id_env": "pane-2",
+                      "tab_membership": member(1, "reviewer-1") },
+                    { "id": "3", "pane_id_env": "pane-3",
+                      "tab_membership": member(1, "reviewer-2") },
+                ]))
+                .unwrap();
+            st.card_unseen_agents_with_instances(&records, &["2".to_string(), "3".to_string()]);
+        }
+        let mut ui = default_ui();
+        process_pending_orchestration_surfaces(&state, &pc, &mut tabs, &mut ui);
+        let tab = tabs.tab_index_for_pane("pane-1");
+        assert!(tab.is_some(), "the orchestration got no tab");
+        for pane in ["pane-2", "pane-3"] {
+            assert_eq!(
+                tabs.tab_index_for_pane(pane),
+                tab,
+                "{pane}: an instance was not given a slot in its orchestration's tab"
+            );
+        }
+        let Some(Tab::Orchestration { config, .. }) = tab.and_then(|i| tabs.tabs().get(i)) else {
+            panic!("the tab is an orchestration tab");
+        };
+        let names: Vec<&str> = config.roles.iter().map(|r| r.name.as_str()).collect();
+        assert!(
+            names.contains(&"reviewer-1") && names.contains(&"reviewer-2"),
+            "each instance has a slot under its own name: {names:?}"
+        );
+        assert_eq!(tabs.tab_count(), 2, "one tab beside the dashboard");
     }
 
     /// Scenario: An orchestration tab already holds its orchestrator's pane when the event stream comes back after a gap in which the deck started a worker for it. The resync queues the orchestration's whole listed role set and cards the worker from the listing, which says it is working. The render loop places the worker in the existing tab rather than skipping the surface because the tab holds one of its roles, and the worker's card still says it is working (issue #1800).

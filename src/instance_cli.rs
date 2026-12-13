@@ -169,6 +169,57 @@ pub fn reply_of(sent: Gated, verb: &str) -> Result<InstanceReply, CliOutput> {
     Ok(reply)
 }
 
+/// Review (PR #2778, Qodo "Plain delegates now wait 60 s on silence"):
+/// whether a `delegate --to <to>` sent from this pane may start on-demand
+/// instances before the daemon answers it, so the CLI waits the longer
+/// [`crate::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT`] and reports silence as
+/// unconfirmed. The daemon advertising on-demand orchestrations is not enough:
+/// that is daemon-wide. So the caller's own orchestration is asked, with one
+/// `instance list` ([`targets_may_start_instances`] reads the answer). Asked
+/// only once the daemon advertises the capability.
+pub fn delegate_may_start_instances(to: &[String]) -> bool {
+    let Some(identity) = pane_identity() else {
+        // The daemon could not be asked which orchestration this is; keep
+        // the wait that cannot cut an on-demand start short.
+        return true;
+    };
+    let request = InstanceRequest {
+        pane_id: identity.pane_id,
+        agent_id: identity.agent_id,
+        token: identity.token,
+        action: InstanceAction::List,
+        timestamp: chrono::Utc::now(),
+    };
+    targets_may_start_instances(&crate::hook::send_instance_request(&request), to)
+}
+
+/// [`delegate_may_start_instances`]' reading of the daemon's answer to
+/// `instance list`. `false` when the caller's orchestration starts no
+/// instances (it is not on-demand, or the caller is not its orchestrator), or
+/// when every target is an open instance's name, which a delegate routes to
+/// as it is. `true` when a target is a role name of an on-demand
+/// orchestration, and whenever the answer does not settle it (the restore is
+/// still running, the list is too long, no answer), where a cut-short wait
+/// would read an on-demand start as silence.
+pub fn targets_may_start_instances(sent: &Gated, to: &[String]) -> bool {
+    use crate::state::on_demand::instance_code::{NOT_ON_DEMAND, NOT_ORCHESTRATOR};
+    let starts_none = |code: Option<&str>| matches!(code, Some(NOT_ON_DEMAND | NOT_ORCHESTRATOR));
+    match sent {
+        Gated::NotConfirmed {
+            refusal: Some((code, _)),
+            ..
+        } => !starts_none(Some(code.as_str())),
+        Gated::NotConfirmed { .. } | Gated::Unconfirmed(_) => true,
+        Gated::Reply(line) => match serde_json::from_str::<InstanceReply>(line.trim()) {
+            Ok(reply) if reply.ok => !to
+                .iter()
+                .all(|target| reply.instances.iter().any(|i| &i.name == target)),
+            Ok(reply) => !starts_none(reply.code.as_deref()),
+            Err(_) => true,
+        },
+    }
+}
+
 /// The listing: a JSON array, or a table with one line per instance, name
 /// first.
 pub fn list_output(instances: &[InstanceEntry], json: bool) -> CliOutput {
@@ -218,6 +269,66 @@ fn escape(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::event::InstanceState;
+
+    /// Review (PR #2778, Qodo "Plain delegates now wait 60 s on silence"): a
+    /// delegate from an orchestration that is not on-demand, or to instances
+    /// that are all open already, starts nothing, so it keeps the ordinary
+    /// wait; a role name in an on-demand orchestration, or an answer that
+    /// does not settle it, gets the longer one.
+    #[test]
+    fn only_an_on_demand_role_target_waits_for_instance_starts() {
+        use crate::state::on_demand::instance_code;
+        let to = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let refused = |code: &str| {
+            Gated::Reply(serde_json::to_string(&InstanceReply::refused(code, "no")).unwrap())
+        };
+        assert!(!targets_may_start_instances(
+            &refused(instance_code::NOT_ON_DEMAND),
+            &to(&["coder"])
+        ));
+        assert!(!targets_may_start_instances(
+            &refused(instance_code::NOT_ORCHESTRATOR),
+            &to(&["coder"])
+        ));
+        assert!(!targets_may_start_instances(
+            &Gated::NotConfirmed {
+                refusal: Some((instance_code::NOT_ON_DEMAND.to_string(), "no".to_string())),
+                why: "refused",
+            },
+            &to(&["coder"])
+        ));
+        let listed = Gated::Reply(
+            serde_json::to_string(&InstanceReply {
+                ok: true,
+                instances: vec![InstanceEntry {
+                    name: "coder-1".to_string(),
+                    role: "coder".to_string(),
+                    state: InstanceState::Busy,
+                    pane_id: None,
+                }],
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        assert!(!targets_may_start_instances(&listed, &to(&["coder-1"])));
+        assert!(targets_may_start_instances(&listed, &to(&["coder"])));
+        assert!(targets_may_start_instances(
+            &listed,
+            &to(&["coder-1", "reviewer"])
+        ));
+        assert!(targets_may_start_instances(
+            &refused(instance_code::RESTORING),
+            &to(&["coder"])
+        ));
+        assert!(targets_may_start_instances(
+            &Gated::Unconfirmed("timed out"),
+            &to(&["coder"])
+        ));
+        assert!(targets_may_start_instances(
+            &Gated::Reply("not json".to_string()),
+            &to(&["coder"])
+        ));
+    }
 
     /// Audit A5: only the daemon's `restoring` refusal is asked again; any
     /// other answer, or no answer, is final.

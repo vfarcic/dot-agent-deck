@@ -1475,6 +1475,7 @@ pub async fn handle_dispatch_at(
         bind_orchestration_name_to_unit(
             resolved_target,
             &config_dir,
+            caller_config.as_ref(),
             &unit_dir,
             unit_config.as_ref(),
         )
@@ -2014,15 +2015,21 @@ pub fn dispatch_opens_on_demand(
 /// the caller's checkout matched nothing there, and an on-demand team started
 /// no workers.
 ///
-/// The loader has already replaced an unnamed block's empty name by the time
-/// the target is resolved, so whether the block was unnamed is read from
-/// `unit_config`, the unit directory's config: the name is moved to the
-/// unit's directory name only when it is the caller's directory name, the
-/// unit's config has no block of that name, and it has one under the unit's
-/// directory name. Any other target is returned as it is.
+/// Review (PR #2778, Qodo "Dispatched teams can use unrelated roles"): the
+/// decision is made from what each file says, not from how the names are
+/// spelled. The loader has already replaced an unnamed block's empty name by
+/// the time the target is resolved, so an unnamed block and one named after
+/// the caller's directory read the same; [`crate::project_config::ProjectConfig::orchestration_was_unnamed`]
+/// keeps the difference. The name is moved to the unit's directory name only
+/// when the block the caller selected (`caller_config`'s block under `name`)
+/// was unnamed and the block the daemon will find under the unit's directory
+/// name in `unit_config` was unnamed too. A named block keeps its name
+/// whatever the unit holds, so an explicitly named block missing from the
+/// unit's config is never swapped for an unrelated unnamed one there.
 fn bind_orchestration_name_to_unit(
     target: crate::spawn::SpawnTarget,
     config_dir: &std::path::Path,
+    caller_config: Option<&crate::project_config::ProjectConfig>,
     unit_dir: &std::path::Path,
     unit_config: Option<&crate::project_config::ProjectConfig>,
 ) -> crate::spawn::SpawnTarget {
@@ -2036,17 +2043,17 @@ fn bind_orchestration_name_to_unit(
         return target;
     };
     let unit_name = resolve_orchestration_name("", unit_dir);
-    let named = |want: &str| {
-        unit_config.is_some_and(|c| {
-            c.orchestrations
-                .iter()
-                .any(|o| o.name == want && !o.roles.is_empty())
+    let unnamed_in = |config: Option<&crate::project_config::ProjectConfig>,
+                      want: &str,
+                      dir: &std::path::Path| {
+        config.is_some_and(|c| {
+            c.orchestration_index_named(want, dir)
+                .is_some_and(|index| c.orchestration_was_unnamed(index))
         })
     };
-    let rebind = name == resolve_orchestration_name("", config_dir)
-        && name != unit_name
-        && !named(&name)
-        && named(&unit_name);
+    let rebind = name != unit_name
+        && unnamed_in(caller_config, &name, config_dir)
+        && unnamed_in(unit_config, &unit_name, unit_dir);
     crate::spawn::SpawnTarget::Orchestration {
         name: if rebind { unit_name } else { name },
         roles,
@@ -2083,7 +2090,13 @@ mod tests {
         let target =
             crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
                 .unwrap();
-        let bound = bind_orchestration_name_to_unit(target, &caller, &unit, Some(&unit_config));
+        let bound = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        );
         let crate::spawn::SpawnTarget::Orchestration { name, .. } = bound else {
             panic!("an orchestration stays an orchestration");
         };
@@ -2105,12 +2118,67 @@ mod tests {
         let target =
             crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
                 .unwrap();
-        let crate::spawn::SpawnTarget::Orchestration { name, .. } =
-            bind_orchestration_name_to_unit(target, &caller, &unit, Some(&unit_config))
-        else {
+        let crate::spawn::SpawnTarget::Orchestration { name, .. } = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        ) else {
             panic!("an orchestration stays an orchestration");
         };
         assert_eq!(name, "repo");
+    }
+
+    /// Review (PR #2778, Qodo "Dispatched teams can use unrelated roles"): a
+    /// block the caller's working copy names explicitly after its directory
+    /// (`name = "repo"`) is not an unnamed block, so it keeps its name even
+    /// when the unit's committed config holds a different, unnamed block; the
+    /// unit's unrelated block is never put in its place.
+    #[test]
+    fn an_explicitly_named_block_is_not_rebound_to_the_units_unnamed_block() {
+        const EXPLICIT: &str = "[[orchestrations]]\nname = \"repo\"\non_demand = true\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"sh\"\n";
+        const OTHER_UNNAMED: &str = "[[orchestrations]]\n\n\
+            [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"tester\"\ncommand = \"sh\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (caller, unit) = (tmp.path().join("repo"), tmp.path().join("repo-dispatch-a"));
+        std::fs::create_dir_all(&caller).unwrap();
+        std::fs::create_dir_all(&unit).unwrap();
+        std::fs::write(
+            caller.join(crate::project_config::CONFIG_FILE_NAME),
+            EXPLICIT,
+        )
+        .unwrap();
+        std::fs::write(
+            unit.join(crate::project_config::CONFIG_FILE_NAME),
+            OTHER_UNNAMED,
+        )
+        .unwrap();
+        let load = |dir: &std::path::Path| {
+            crate::project_config::load_project_config(dir)
+                .unwrap()
+                .unwrap()
+        };
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let crate::spawn::SpawnTarget::Orchestration { name, .. } = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        ) else {
+            panic!("an orchestration stays an orchestration");
+        };
+        assert_eq!(
+            name, "repo",
+            "the explicitly named block keeps its name; the unit's unnamed block is unrelated"
+        );
     }
 
     /// Build a real git repo with one commit, so the `git worktree` primitives

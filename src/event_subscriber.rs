@@ -380,7 +380,7 @@ async fn subscribe(
 ) -> Result<crate::daemon_client::EventSubscription, Option<ProtocolRefusal>> {
     use crate::daemon_client::GatedQuery;
     match tokio::time::timeout(RESYNC_LIST_TIMEOUT, client.subscribe_events_with_snapshot()).await {
-        Ok(Ok(GatedQuery::Answered((sub, records)))) => {
+        Ok(Ok(GatedQuery::Answered((sub, records, _instances)))) => {
             let mut state = state.write().await;
             state.learn_stream_incarnation(learned_from(&sub));
             state.take_inbox_snapshot(&records);
@@ -557,7 +557,7 @@ async fn resubscribe(
     state: &SharedState,
 ) -> Result<crate::daemon_client::EventSubscription, Option<ProtocolRefusal>> {
     match subscribe_with_snapshot(client).await {
-        Ok((sub, records)) => {
+        Ok((sub, records, instances)) => {
             let mut state = state.write().await;
             // PRD #1666 part 2 (G-fix6): before the snapshot, which repaints
             // only the cards learned from the process that answered. G-fix7c:
@@ -568,8 +568,10 @@ async fn resubscribe(
             state.resync_after_event_gap(&records);
             state.seed_successor_cards(&dropped, &records);
             // G-fix7f: and an agent whose card-surfacing start was broadcast
-            // while no stream was open gets the card it missed.
-            state.card_unseen_agents(&records);
+            // while no stream was open gets the card it missed. Issue #929
+            // (review, PR #2778): an on-demand instance among them is placed
+            // as one, as the startup hydration places it.
+            state.card_unseen_agents_with_instances(&records, &instances);
             Ok(sub)
         }
         Err(ResyncFailure::Protocol(refusal)) => Err(Some(refusal)),
@@ -620,6 +622,7 @@ async fn subscribe_with_snapshot(
     (
         crate::daemon_client::EventSubscription,
         Vec<crate::agent_pty::AgentRecord>,
+        Vec<String>,
     ),
     ResyncFailure,
 > {
@@ -652,7 +655,7 @@ async fn subscribe_with_snapshot(
                         .zip(listing.incarnation.as_ref())
                         .is_some_and(|(stream, listed)| stream.same_process(listed)) =>
                 {
-                    Ok((sub, listing.records))
+                    Ok((sub, listing.records, listing.on_demand_instance_agents))
                 }
                 Ok(Ok(_)) if sub.incarnation().is_none_or(|i| i.is_unnamed()) => {
                     Err(ResyncFailure::Snapshot(ClientError::DaemonUnnamed))
@@ -2155,7 +2158,7 @@ mod tests {
                 // none; an unnamed one cannot, and refuses what answers.
                 assert_eq!(listed, !restarted || first != "a", "{case}");
                 match answer {
-                    Ok((sub, records)) => {
+                    Ok((sub, records, _instances)) => {
                         assert!(!restarted, "{case}: another process's listing was taken");
                         assert_eq!(first, "a", "{case}: an unnamed stream's listing was taken");
                         let process = sub.incarnation().and_then(|i| i.as_deref());

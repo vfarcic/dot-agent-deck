@@ -138,6 +138,15 @@ pub struct ProjectConfig {
     /// Appended at the end of the file it would silently become a key of the
     /// last table and be ignored.
     pub worker_response_timeout_minutes: u64,
+    /// Review (PR #2778, Qodo "Dispatched teams can use unrelated roles"):
+    /// which of [`Self::orchestrations`], index-aligned, the file left with no
+    /// `name`. [`load_project_config`] replaces such a name with the
+    /// directory's, after which an unnamed block and one named after the
+    /// directory read the same; this keeps the difference, for
+    /// [`Self::orchestration_was_unnamed`]. Kept beside the orchestrations,
+    /// like [`Self::inbox`], so the places that build one by hand need not
+    /// know about it.
+    pub unnamed_orchestrations: Vec<bool>,
     /// PRD #1666: the topics and offer pools this file subscribes its panes
     /// to — `subscribe` on an orchestration and on a role, `take_offers` on a
     /// role, `subscribe` under `[dispatch]`. Kept beside the orchestrations
@@ -612,6 +621,11 @@ impl TryFrom<RawProjectConfig> for ProjectConfig {
         let (orchestrations, subscriptions) = resolve_orchestrations(&raw.orchestrations)?;
         Ok(ProjectConfig {
             legacy_modes_declared: raw.modes.is_some(),
+            unnamed_orchestrations: raw
+                .orchestrations
+                .iter()
+                .map(|o| o.name.is_empty())
+                .collect(),
             orchestrations,
             worker_response_timeout_minutes: raw.worker_response_timeout_minutes,
             inbox: InboxConfig {
@@ -620,6 +634,32 @@ impl TryFrom<RawProjectConfig> for ProjectConfig {
             },
             fleet_view: FleetViewConfig::from_raw(raw.fleet_view),
         })
+    }
+}
+
+impl ProjectConfig {
+    /// Whether the orchestration at `index` was written with no `name`, so
+    /// its name is the directory's ([`resolve_orchestration_name`]) wherever
+    /// the file is read. A block still holding an empty name (a config not
+    /// read through [`load_project_config`]) is unnamed too.
+    pub fn orchestration_was_unnamed(&self, index: usize) -> bool {
+        self.unnamed_orchestrations
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+            || self
+                .orchestrations
+                .get(index)
+                .is_some_and(|o| o.name.is_empty())
+    }
+
+    /// The index of the orchestration the daemon finds under `name` when it
+    /// reads this file in `dir`: the first, in file order, with roles whose
+    /// resolved name is `name`.
+    pub fn orchestration_index_named(&self, name: &str, dir: &Path) -> Option<usize> {
+        self.orchestrations
+            .iter()
+            .position(|o| !o.roles.is_empty() && resolve_orchestration_name(&o.name, dir) == name)
     }
 }
 
