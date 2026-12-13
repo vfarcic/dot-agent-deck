@@ -114,6 +114,16 @@ Then act on exactly one outcome, and report it with the evidence (commit SHAs, `
 
 **Ambiguous evidence means "still needed": proceed, and say in your report what you could not settle.** Never close a PRD on ambiguity. A PRD closed wrongly drops real work without anyone being shown it, while one started wrongly costs a unit, which is likely to meet the landed code once it reads the files it is about to change.
 
+### Fit: does the plan still match the code?
+
+**A PRD that is still needed can still describe the wrong work.** The relevance check asks whether the work is done; this asks whether the plan was written against a codebase that has since moved. Run it whenever the outcome above is "still needed" or "partly landed", on `origin/main` as above. Look for:
+
+- **Names that moved**: files, functions, commands, config keys or behaviour the PRD names that have since been renamed, rewritten or removed.
+- **Scope that grew or shrank**: features landed since the PRD was written that its milestones do not account for (new code its change has to cover, a CI job switched off so nothing has tested its area since), or that make a milestone unnecessary.
+- **Dependencies whose state changed**: an issue or PRD it waits on that has landed, closed or been superseded, or a premise in its Problem section that no longer holds.
+
+When the plan no longer fits, **update the PRD before writing code**: post a `### PRD decision — YYYY-MM-DD` comment saying what changed and what the work now is ([`issue-prd.md`](issue-prd.md)), and change the body's milestones to match, so the issue describes the work actually being done. When the change is a product decision rather than a correction (a milestone dropped, a scope traded), put it to the user first. When it fits, say so in one line of the report.
+
 ### Readiness
 
 Before starting implementation, validate that the PRD is ready:
