@@ -1835,3 +1835,92 @@ fn on_demand_016_compaction_with_open_instances_passes_the_tui_trust_gate() {
     );
     assert_live(&deck, "reviewer-2", &worker);
 }
+
+/// Scenario: Delegate once so reviewer-1 is open and let it report, then overwrite the daemon's on-demand-instance-numbers.json with text that does not parse. A delegate to the reviewer role is refused with a message naming that file and saying deleting it restarts numbering, no new instance starts and the file is left as it was, while a follow-up to reviewer-1, instance list and instance close still work; after the file is deleted the next delegate starts a new instance.
+#[test]
+#[spec("orchestration/on-demand/021")]
+fn on_demand_021_an_unreadable_numbers_file_refuses_new_instances_only() {
+    let deck = launch();
+    open_orchestration(&deck);
+    delegate(&deck, 1);
+    let first = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    report(&deck, &first, "ON_DEMAND_TASK_1", "ON_DEMAND_BEFORE_DAMAGE");
+    let numbers = deck
+        .workdir()
+        .join("state")
+        .join("on-demand-instance-numbers.json");
+    assert!(
+        numbers.exists(),
+        "the first start must record its number in {}",
+        numbers.display()
+    );
+    const DAMAGED: &str = "{ this is not the numbers file";
+    std::fs::write(&numbers, DAMAGED).unwrap();
+    let orchestrator = orchestrator(&deck);
+
+    let refused = cli(
+        &deck,
+        &orchestrator,
+        &[
+            "delegate",
+            "--to",
+            "reviewer",
+            "--task",
+            "ON_DEMAND_REFUSED",
+        ],
+    );
+    refused.refuses("a new instance must not start past an unreadable numbers file");
+    assert!(
+        refused.output.contains("on-demand-instance-numbers.json")
+            && refused.output.contains("Delete that file")
+            && refused.output.contains("restart from 1"),
+        "the refusal must name the file and how to recover:\n{}",
+        refused.output
+    );
+    let names: Vec<_> = roles(&deck).into_iter().map(|(name, _)| name).collect();
+    assert!(
+        !names.iter().any(|name| name == "reviewer-2"),
+        "no new instance may start: {names:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&numbers).unwrap(),
+        DAMAGED,
+        "the damaged file must be left as it was"
+    );
+
+    cli(
+        &deck,
+        &orchestrator,
+        &[
+            "delegate",
+            "--to",
+            "reviewer-1",
+            "--task",
+            "ON_DEMAND_FOLLOW_UP_PAST_DAMAGE",
+        ],
+    )
+    .succeeds("a follow-up to a running instance must still be delivered");
+    wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_FOLLOW_UP_PAST_DAMAGE");
+    let listed = cli(&deck, &orchestrator, &["instance", "list", "--json"]);
+    listed.succeeds("instance list must still work");
+    let entries: serde_json::Value = serde_json::from_str(&listed.output).unwrap();
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{}", listed.output);
+    assert_eq!(entries[0]["name"], "reviewer-1");
+    cli(&deck, &orchestrator, &["instance", "close", "reviewer-1"])
+        .succeeds("instance close must still work");
+    assert!(
+        common::wait_until(TIMEOUT, || !common::agent_records_on(
+            deck.attach_socket_path()
+        )
+        .iter()
+        .any(|record| record.id == first.id)),
+        "the closed instance's agent must go; roles: {:?}",
+        roles(&deck)
+    );
+    assert_eq!(std::fs::read_to_string(&numbers).unwrap(), DAMAGED);
+
+    std::fs::remove_file(&numbers).unwrap();
+    delegate(&deck, 2);
+    // The running daemon still remembers reviewer-1, so the next one is 2.
+    wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+}

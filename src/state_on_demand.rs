@@ -167,7 +167,8 @@ pub(crate) const INSTANCE_NUMBERS_FILE: &str = "on-demand-instance-numbers.json"
 /// beside the open ones, which are as many as the daemon has tabs.
 const REMEMBERED_ORCHESTRATIONS: usize = 1024;
 
-/// The largest [`INSTANCE_NUMBERS_FILE`] read; a larger one is read as empty.
+/// The largest [`INSTANCE_NUMBERS_FILE`] read; a larger one is refused as
+/// unreadable ([`read_instance_numbers`]).
 const INSTANCE_NUMBERS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// [`INSTANCE_NUMBERS_FILE`]'s content.
@@ -194,44 +195,50 @@ struct RememberedNumbers {
 /// writes it back.
 static INSTANCE_NUMBERS_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn read_instance_numbers(state_dir: &std::path::Path) -> InstanceNumbersFile {
+/// Read [`INSTANCE_NUMBERS_FILE`] in `state_dir`. A missing file is the
+/// ordinary empty start. Qodo finding (PR #2778): a file that exists but
+/// cannot be read, does not parse or is over
+/// [`INSTANCE_NUMBERS_MAX_BYTES`] is an error, never read as empty, because
+/// empty would let a closed instance's number be handed out again. The error
+/// says why, for the refusal to name.
+fn read_instance_numbers(state_dir: &std::path::Path) -> Result<InstanceNumbersFile, String> {
     use std::io::Read;
     let path = state_dir.join(INSTANCE_NUMBERS_FILE);
-    let Ok(file) = std::fs::File::open(&path) else {
-        return InstanceNumbersFile::default();
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(InstanceNumbersFile::default());
+        }
+        Err(error) => return Err(format!("it cannot be opened: {error}")),
     };
     let mut text = String::new();
-    if file
+    if let Err(error) = file
         .take(INSTANCE_NUMBERS_MAX_BYTES + 1)
         .read_to_string(&mut text)
-        .is_err()
-        || text.len() as u64 > INSTANCE_NUMBERS_MAX_BYTES
     {
-        warn!(path = %path.display(), "on-demand: the instance numbers file could not be read");
-        return InstanceNumbersFile::default();
+        return Err(format!("it cannot be read: {error}"));
     }
-    serde_json::from_str(&text).unwrap_or_else(|error| {
-        warn!(
-            path = %path.display(),
-            %error,
-            "on-demand: the instance numbers file does not parse; numbering from what is open"
-        );
-        InstanceNumbersFile::default()
-    })
+    if text.len() as u64 > INSTANCE_NUMBERS_MAX_BYTES {
+        return Err(format!(
+            "it is larger than {INSTANCE_NUMBERS_MAX_BYTES} bytes"
+        ));
+    }
+    serde_json::from_str(&text).map_err(|error| format!("it does not parse: {error}"))
 }
 
 /// The last number of `role` in orchestration instance `orchestration_id`
-/// that [`remember_number`] kept, or 0. Blocking.
+/// that [`remember_number`] kept, or 0 when none is. `Err` when the file
+/// cannot be read ([`read_instance_numbers`]). Blocking.
 pub(crate) fn remembered_number(
     state_dir: &std::path::Path,
     orchestration_id: &str,
     role: &str,
-) -> u32 {
-    read_instance_numbers(state_dir)
+) -> Result<u32, String> {
+    Ok(read_instance_numbers(state_dir)?
         .orchestrations
         .get(orchestration_id)
         .and_then(|remembered| remembered.roles.get(role).copied())
-        .unwrap_or(0)
+        .unwrap_or(0))
 }
 
 /// Keep `number` as the last of `role` in `orchestration_id`, unless a higher
@@ -272,7 +279,9 @@ fn remember_number_within(
     let _writing = INSTANCE_NUMBERS_WRITE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let mut file = read_instance_numbers(state_dir);
+    // A file that cannot be read is left as it is: replacing it would
+    // forget the numbers it holds.
+    let mut file = read_instance_numbers(state_dir).map_err(std::io::Error::other)?;
     file.v = 1;
     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
     let remembered = file
@@ -923,7 +932,11 @@ async fn start_instance(
     let remembered = match numbers_dir.clone() {
         Some(dir) => {
             let (id, role) = (identity.id.clone(), plan.requested.clone());
-            off_runtime(0, move || remembered_number(&dir, &id, &role)).await
+            let read = off_runtime(Err("the read did not run".to_string()), move || {
+                remembered_number(&dir, &id, &role)
+            })
+            .await;
+            read_number_or_refuse(numbers_dir.as_deref(), &plan.requested, read)?
         }
         None => 0,
     };
@@ -984,6 +997,38 @@ async fn start_instance(
         event_tx,
     )
     .await
+}
+
+/// Qodo finding (PR #2778): the number `read` found for `role`, or the
+/// refusal of the start when [`INSTANCE_NUMBERS_FILE`] could not be read.
+/// Numbering past an unreadable file could give a new instance a closed
+/// one's name, so no new instance starts until the file is readable or gone;
+/// the file is not replaced, and a follow-up, `instance list` and
+/// `instance close` do not read it.
+fn read_number_or_refuse(
+    dir: Option<&std::path::Path>,
+    role: &str,
+    read: Result<u32, String>,
+) -> Result<u32, String> {
+    read.map_err(|reason| {
+        let path = dir
+            .map(|dir| dir.join(INSTANCE_NUMBERS_FILE))
+            .unwrap_or_else(|| INSTANCE_NUMBERS_FILE.into());
+        warn!(
+            role = %escape_id_for_log(role),
+            path = %path.display(),
+            reason = %reason,
+            "on-demand: the instance numbers file cannot be read; not starting an instance"
+        );
+        format!(
+            "a new `{}` instance was not started: the deck cannot read {}, where it records the \
+             instance numbers it has handed out ({reason}), so a new instance could take the \
+             name of a closed one. Delete that file to start new instances again; the deck \
+             then forgets the numbers of closed instances, so numbering can restart from 1",
+            crate::untrusted_text::escape_control_and_bidi(role),
+            path.display()
+        )
+    })
 }
 
 /// The orchestration instances still open in the daemon, for
@@ -1743,13 +1788,13 @@ mod tests {
     #[test]
     fn the_last_number_handed_out_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), 0);
+        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), Ok(0));
         remember_number(dir.path(), "tab-a", "reviewer", 2, no_open()).unwrap();
         remember_number(dir.path(), "tab-a", "reviewer", 1, no_open()).unwrap();
         remember_number(dir.path(), "tab-b", "reviewer", 7, no_open()).unwrap();
-        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), 2);
-        assert_eq!(remembered_number(dir.path(), "tab-a", "coder"), 0);
-        assert_eq!(remembered_number(dir.path(), "tab-b", "reviewer"), 7);
+        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), Ok(2));
+        assert_eq!(remembered_number(dir.path(), "tab-a", "coder"), Ok(0));
+        assert_eq!(remembered_number(dir.path(), "tab-b", "reviewer"), Ok(7));
 
         // The daemon after the restart: reviewer-1 came back and was adopted.
         let a = identity("tab-a");
@@ -1760,7 +1805,7 @@ mod tests {
         state.on_demand_instances.raise_floor(
             &a,
             "reviewer",
-            remembered_number(dir.path(), "tab-a", "reviewer"),
+            remembered_number(dir.path(), "tab-a", "reviewer").unwrap(),
         );
         assert_eq!(
             state
@@ -1793,13 +1838,13 @@ mod tests {
             remember_number_within(dir, &format!("tab-{n}"), "reviewer", 1, Some(&open), BOUND)
                 .unwrap();
         }
-        assert_eq!(remembered_number(dir, "tab-open", "reviewer"), 4);
-        let file = read_instance_numbers(dir);
+        assert_eq!(remembered_number(dir, "tab-open", "reviewer"), Ok(4));
+        let file = read_instance_numbers(dir).unwrap();
         assert_eq!(file.orchestrations.len(), BOUND);
-        assert_eq!(remembered_number(dir, "tab-0", "reviewer"), 0);
+        assert_eq!(remembered_number(dir, "tab-0", "reviewer"), Ok(0));
 
         remember_number_within(dir, "tab-late", "reviewer", 1, None, BOUND).unwrap();
-        let file = read_instance_numbers(dir);
+        let file = read_instance_numbers(dir).unwrap();
         assert_eq!(
             file.orchestrations.len(),
             BOUND + 1,
@@ -1838,20 +1883,37 @@ mod tests {
         }
         for t in 0..THREADS {
             assert_eq!(
-                remembered_number(dir.path(), &format!("tab-{t}"), "reviewer"),
+                remembered_number(dir.path(), &format!("tab-{t}"), "reviewer").unwrap(),
                 ROUNDS,
                 "tab-{t}"
             );
             assert_eq!(
-                remembered_number(dir.path(), "shared", &format!("role-{t}")),
+                remembered_number(dir.path(), "shared", &format!("role-{t}")).unwrap(),
                 ROUNDS,
                 "role-{t}"
             );
         }
-        assert_eq!(remembered_number(dir.path(), "shared", "common"), 3);
+        assert_eq!(remembered_number(dir.path(), "shared", "common"), Ok(3));
     }
 
     /// A planned instance of role `reviewer` (index 1) running `command`.
+    /// A registry whose work journal keeps its state in `state_dir`, so
+    /// instance numbers are kept on disk there.
+    fn registry_with_journal(state_dir: &std::path::Path) -> Arc<AgentPtyRegistry> {
+        std::fs::create_dir_all(state_dir).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            crate::work_journal::WorkJournal::try_open_with(
+                state_dir,
+                "r1",
+                &crate::deck_identity::DeckId::parse("abcdefgh").unwrap(),
+                crate::work_journal::JournalOptions::default(),
+            )
+            .expect("open the journal"),
+        );
+        registry
+    }
+
     fn reviewer_plan(command: &str) -> PlannedInstance {
         PlannedInstance {
             requested: "reviewer".into(),
@@ -1915,22 +1977,137 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_number_that_cannot_be_kept_refuses_the_start() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let state_dir = tmp.path().join("state");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        let registry = Arc::new(AgentPtyRegistry::new());
-        registry.work().install(
-            crate::work_journal::WorkJournal::try_open_with(
-                &state_dir,
-                "r1",
-                &crate::deck_identity::DeckId::parse("abcdefgh").unwrap(),
-                crate::work_journal::JournalOptions::default(),
-            )
-            .expect("open the journal"),
+        let registry = registry_with_journal(&state_dir);
+        // No file yet, so the read finds nothing kept; a state folder that
+        // cannot be written means the number cannot be kept.
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(state_dir.join("probe"), "").is_ok() {
+            eprintln!("SKIP: the state folder stays writable (running as root?)");
+            return;
+        }
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(16);
+        let a = identity("a");
+        state.write().await.register_orchestration_role(
+            "p0",
+            "orchestrator",
+            true,
+            a.clone(),
+            None,
         );
-        // A directory where the file goes: it cannot be replaced.
-        let blocked = state_dir.join(INSTANCE_NUMBERS_FILE);
-        std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+        let declared = names(&["reviewer"]);
+        let reserved = HashSet::new();
+        let seat = InstanceSeat {
+            orchestrator_pane: "p0",
+            identity: &a,
+            cwd: "/",
+            display_title: None,
+            names: &declared,
+            reserved: &reserved,
+        };
+        let refused = start_instance(
+            &reviewer_plan("sleep 30"),
+            &seat,
+            &state,
+            &registry,
+            &event_tx,
+        )
+        .await;
+        let live = registry.live_pane_agents();
+        for (_, agent) in &live {
+            let _ = registry.close_agent(agent);
+        }
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains(INSTANCE_NUMBERS_FILE)
+                && refused.contains("was not started")
+                && refused.contains("could not record its number"),
+            "{refused}"
+        );
+        assert!(live.is_empty(), "no agent may start: {live:?}");
+        let state = state.read().await;
+        assert!(state.on_demand_instances.of_orchestration(&a).is_empty());
+        assert_eq!(
+            state.registered_names_of(&a).len(),
+            1,
+            "only the orchestrator"
+        );
+    }
+
+    /// Audit A2: the file is bounded in orchestrations.
+    #[test]
+    fn the_numbers_file_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), Ok(0));
+        const BOUND: usize = 4;
+        for n in 0..BOUND + 3 {
+            remember_number_within(
+                dir.path(),
+                &format!("tab-{n}"),
+                "reviewer",
+                1,
+                no_open(),
+                BOUND,
+            )
+            .unwrap();
+        }
+        let file = read_instance_numbers(dir.path()).unwrap();
+        assert_eq!(file.orchestrations.len(), BOUND);
+        let last = format!("tab-{}", BOUND + 2);
+        assert_eq!(remembered_number(dir.path(), &last, "reviewer"), Ok(1));
+    }
+
+    /// Qodo finding (PR #2778): a numbers file that exists but does not
+    /// parse, is over the size limit or cannot be read is an error, never
+    /// "nothing kept", and a write leaves it as it is; a missing file is the
+    /// ordinary empty start.
+    #[test]
+    fn an_unreadable_numbers_file_is_an_error_and_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INSTANCE_NUMBERS_FILE);
+        let oversized = format!(
+            "{{\"v\":1,\"orchestrations\":{{}},\"pad\":\"{}\"}}",
+            "x".repeat(INSTANCE_NUMBERS_MAX_BYTES as usize)
+        );
+        for (damage, content) in [
+            ("unparsable", "{not json".to_string()),
+            ("oversized", oversized),
+        ] {
+            std::fs::write(&path, &content).unwrap();
+            let read = remembered_number(dir.path(), "tab-a", "reviewer");
+            assert!(read.is_err(), "{damage}: {read:?}");
+            assert!(
+                remember_number(dir.path(), "tab-a", "reviewer", 1, no_open()).is_err(),
+                "{damage}: a write must not replace the file"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                content,
+                "{damage}: the file is left as it was"
+            );
+        }
+        // Not a file that can be read: a directory in its place.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(remembered_number(dir.path(), "tab-a", "reviewer").is_err());
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), Ok(0));
+    }
+
+    /// Qodo finding (PR #2778): with a numbers file that does not parse, a
+    /// new instance is refused, naming the file and how to recover, no agent
+    /// starts, and the file is not replaced.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_numbers_file_refuses_the_start_and_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let registry = registry_with_journal(&state_dir);
+        let path = state_dir.join(INSTANCE_NUMBERS_FILE);
+        std::fs::write(&path, "{not json").unwrap();
         let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
         let (event_tx, _) = broadcast::channel(16);
         let a = identity("a");
@@ -1965,42 +2142,22 @@ mod tests {
         }
         let refused = refused.unwrap_err();
         assert!(
-            refused.contains(INSTANCE_NUMBERS_FILE) && refused.contains("was not started"),
+            refused.contains(&path.display().to_string())
+                && refused.contains("was not started")
+                && refused.contains("Delete that file")
+                && refused.contains("restart from 1"),
             "{refused}"
         );
         assert!(live.is_empty(), "no agent may start: {live:?}");
-        let state = state.read().await;
-        assert!(state.on_demand_instances.of_orchestration(&a).is_empty());
-        assert_eq!(
-            state.registered_names_of(&a).len(),
-            1,
-            "only the orchestrator"
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
+        assert!(
+            state
+                .read()
+                .await
+                .on_demand_instances
+                .of_orchestration(&a)
+                .is_empty()
         );
-    }
-
-    /// Audit A2: a file that does not parse reads as nothing kept, and the
-    /// next write replaces it; the file is bounded in orchestrations.
-    #[test]
-    fn a_damaged_numbers_file_is_replaced_and_the_file_stays_bounded() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(INSTANCE_NUMBERS_FILE), "{not json").unwrap();
-        assert_eq!(remembered_number(dir.path(), "tab-a", "reviewer"), 0);
-        const BOUND: usize = 4;
-        for n in 0..BOUND + 3 {
-            remember_number_within(
-                dir.path(),
-                &format!("tab-{n}"),
-                "reviewer",
-                1,
-                no_open(),
-                BOUND,
-            )
-            .unwrap();
-        }
-        let file = read_instance_numbers(dir.path());
-        assert_eq!(file.orchestrations.len(), BOUND);
-        let last = format!("tab-{}", BOUND + 2);
-        assert_eq!(remembered_number(dir.path(), &last, "reviewer"), 1);
     }
 
     /// Review R1: a restored instance read through the paths that do not

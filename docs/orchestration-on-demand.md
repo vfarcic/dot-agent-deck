@@ -71,6 +71,8 @@ A follow-up that names an instance still coming back waits a moment for it. If t
 
 If the deck cannot save an instance's number (a full disk, or a state folder it cannot write to), it does not start that instance. The delegate's answer names the file and the error, so a later restart never gives that name to a different worker.
 
+If the file that keeps those numbers is damaged or cannot be read, the deck starts no new instance until it can: the delegate's answer names the file. Instances already open keep working, and you can still list and close them. Delete the file to start new instances again; the deck then no longer knows which numbers closed instances had, so numbering can restart from 1.
+
 ## When the daemon is older than the mode
 
 An on-demand orchestration needs a daemon that supports it. With an older daemon:

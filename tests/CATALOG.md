@@ -7727,6 +7727,15 @@ without depending on the config struct API.
 - **Does not assert:** an instance started while the file is absent (the live surface's `on_demand_instance` flag; unit `a_reported_instance_keeps_its_own_slot_without_the_config`), or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
+##### orchestration/on-demand/021 — An unreadable instance-numbers file refuses new instances and leaves running ones working.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
+- **Agent:** shell orchestrator and reviewer, no agent credential.
+- **Asserts:** with reviewer-1 open and the daemon's `on-demand-instance-numbers.json` overwritten with text that does not parse, `delegate --to reviewer` exits non-zero naming that file, saying to delete it and that numbering can restart from 1, starts no reviewer-2 and leaves the file byte for byte; a follow-up to reviewer-1, `instance list --json` and `instance close reviewer-1` still succeed; once the file is deleted the next delegate starts reviewer-2.
+- **Test:** `on_demand_021_an_unreadable_numbers_file_refuses_new_instances_only`.
+- **Does not assert:** an oversized or unopenable file (unit `an_unreadable_numbers_file_is_an_error_and_is_not_replaced`), numbering across a restart after the deletion, or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
 ### Orchestration delegation
 
 #### orchestration/delegate
