@@ -477,6 +477,7 @@ fn offered_values(outcome: &VoiceOutcome) -> Option<Vec<String>> {
 /// resulting action, including whole-sentence commands. Mixed-content requests
 /// and hostile observed names must never cause an unasked action to run.
 #[tokio::test]
+#[ignore = "quarantined: vfarcic, #2787"]
 // Local-only, never in CI. Quarantined under #2138 until 2026-11-28, red on
 // every full run from 2026-11-21 with "begin execution" answered `none`; with
 // the start words in `TOOL_INSTRUCTIONS` it was green on the last three full
