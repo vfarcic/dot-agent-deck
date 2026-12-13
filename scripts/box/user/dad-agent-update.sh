@@ -139,6 +139,19 @@ installer_arg() {
 # npm commands that write a package tree, with their aliases ("audit fix" is
 # checked on its own: plain audit writes nothing).
 NPM_WRITERS=' install i in isntall add ci clean-install install-test it install-ci-test cit update up upgrade uninstall un remove rm r unlink rebuild rb prune dedupe ddp link ln '
+# Whether word $1 (an index) of the words after it names a writing npm
+# command: a writer, or `audit` with `fix` after it.
+npm_writer_at() {
+  local i=$1 w; shift
+  local -a words=("$@")
+  w=${words[i]:-}
+  case "$NPM_WRITERS" in *" $w "*) return 0 ;; esac
+  if [ "$w" = audit ]; then
+    for w in "${words[@]:i+1}"; do [ "$w" = fix ] && return 0; done
+  fi
+  return 1
+}
+
 # Whether the argv in "$@" is an npm whose command writes a package tree.
 npm_writes() {
   local -a rest=()
@@ -172,7 +185,7 @@ npm_writes() {
         -*) maybe=1 ;;
         *)
           if [ -n "$maybe" ]; then
-            case "$NPM_WRITERS" in *" $w "*) return 0 ;; esac
+            npm_writer_at "$i" "${rest[@]}" && return 0
             maybe=
             continue
           fi
@@ -181,11 +194,7 @@ npm_writes() {
     done
   fi
   [ -n "$cmd" ] || return 1
-  case "$NPM_WRITERS" in *" $cmd "*) return 0 ;; esac
-  if [ "$cmd" = audit ]; then
-    for w in "${rest[@]:i+1}"; do [ "$w" = fix ] && return 0; done
-  fi
-  return 1
+  npm_writer_at "$i" "${rest[@]}"
 }
 
 # The process table busy_pids reads; a test points it at a fixture.

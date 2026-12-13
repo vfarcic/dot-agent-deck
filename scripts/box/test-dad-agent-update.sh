@@ -173,6 +173,13 @@ unfake 132
 fake 133 /usr/bin/npm npm /tmp npm --some-flag install view
 OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 133:"
 unfake 133
+# `audit fix` after an option of unknown arity is a writer; `audit` alone not.
+fake 135 /usr/bin/npm npm /tmp npm --package-lock audit fix
+OUT=$("$U" --dry-run); check npm-writer "sa-codex: 0.169.0 -> 0.177.4 skipped, busy (pid 135:"
+unfake 135
+fake 136 /usr/bin/npm npm /tmp npm --package-lock audit
+OUT=$("$U" --dry-run); check not-npm-writer "sa-codex: would upgrade 0.169.0 -> 0.177.4"
+unfake 136
 fake 113 /usr/bin/node node /tmp "npm audit"
 fake 114 /usr/bin/claude claude /tmp claude -p "run npm install in the repo"
 fake 115 /usr/bin/node node /tmp npm view @x/y version
