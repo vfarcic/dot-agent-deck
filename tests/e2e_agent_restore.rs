@@ -4351,16 +4351,22 @@ fn journal_restore_288_a_restored_agent_keeps_its_authoring_kind() {
     let plain = decks.start_pane("plain-288");
     let (unit, _) = decks.dispatch_from(&dispatcher, "fleet-288");
     let fleet = |decks: &Decks| inbox::attach(&decks.live, json!({"op":"list-fleet-views"}));
+    // The dispatcher is listed, its row lists the unit's pane as its own,
+    // and the unit's pane is not among the agents with no dispatcher.
     let owned = |fleet: &Value, dispatcher: &Value, unit: &Value| {
         let list = &fleet["fleet_views"];
-        let listed = list["dispatchers"].as_array().is_some_and(|d| {
-            d.iter()
-                .any(|d| d["dispatcher_pane_id"] == dispatcher["pane"])
+        let owns = list["dispatchers"].as_array().is_some_and(|d| {
+            d.iter().any(|d| {
+                d["dispatcher_pane_id"] == dispatcher["pane"]
+                    && d["unit_panes"]
+                        .as_array()
+                        .is_some_and(|panes| panes.contains(&unit["pane"]))
+            })
         });
         let unowned = list["unowned_agents"]
             .as_array()
-            .is_some_and(|u| u.contains(&unit["pane"]));
-        listed && !unowned
+            .is_none_or(|u| u.contains(&unit["pane"]));
+        owns && !unowned
     };
     // Control: before the restart the setup is what the user had.
     let before = fleet(&decks);
@@ -6926,20 +6932,35 @@ fn assert_interrupted_housekeeping_is_person_only(verb: &str) {
         let started = decks.starts().into_iter().next().unwrap();
         let worktree = PathBuf::from(string(&started, "cwd"));
         // Automatic restore is off on this daemon, so it brings nothing back
-        // and holds nothing, however long its start takes to see that: the
-        // delay stretches that moment, in which a loaded machine sent the
-        // person's request (a `being-restored` refusal seen under load).
-        decks.restart_with(&[("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "3000")]);
+        // and holds nothing while it plans: the person's request is sent
+        // while its planning is held open (a `being-restored` refusal seen
+        // under load, PR #2788). The delay is the time to arm the hold.
+        decks.restart_with(&[
+            ("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "auto-race"),
+            ("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "3000"),
+        ]);
+        let seams = decks.live.home.join("auto-race");
+        std::fs::create_dir_all(&seams).unwrap();
+        std::fs::write(seams.join("auto-restore-planning.armed"), b"").unwrap();
+        wait_restore_marker(&seams, "auto-restore-planning.reached");
+        let release = || std::fs::write(seams.join("auto-restore-planning.release"), b"").unwrap();
         let id = string(&decks.item_for(&attempt), "id");
         let args = ["interrupted", verb, &id];
         if outside_person {
+            assert_eq!(
+                decks.list()["auto_restore"]["phase"],
+                "planning",
+                "fixture: the person's request must reach a daemon still planning"
+            );
             let reply = decks.person(&args);
+            release();
             exit(&reply, 0);
             decks.assert_gone_from_list(&id);
             assert_eq!(worktree.exists(), verb == "dismiss", "{}", text(&reply));
             eprintln!("GREEN person control: {verb}: {}", text(&reply));
             continue;
         }
+        release();
         let caller = decks.start_pane_with(
             "housekeeping-caller",
             &decks.folder("housekeeping-caller"),

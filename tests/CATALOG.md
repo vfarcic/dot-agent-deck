@@ -2772,7 +2772,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's dismissal succeeds, sent while the restarted daemon, whose automatic restore is off, is still in a planning phase stretched to 3 s by the e2e-only plan delay (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's dismissal succeeds, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 
@@ -2780,7 +2780,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude Code, no credential.
-- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing, sent while the restarted daemon, whose automatic restore is off, is still in a planning phase stretched to 3 s by the e2e-only plan delay (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing, sent while the restarted daemon, whose automatic restore is off, is still planning, held there by the e2e-only `auto-restore-planning` pause and checked to read `planning` (a deck that brings nothing back holds nothing: before, it was refused `being-restored` on a loaded machine); a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
 - **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux.
 

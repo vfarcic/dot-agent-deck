@@ -1454,14 +1454,23 @@ pub enum Switch {
 /// when there is no config file; held when the file exists and could not be
 /// read). Never on off Unix, where no agent can be restored.
 pub fn switch() -> Switch {
-    if !cfg!(unix) {
-        return Switch::Off;
-    }
-    let env = std::env::var(AUTO_RESTORE_ENV).ok();
-    if let Some(decided) = env.as_deref().and_then(env_decides) {
+    if let Some(decided) = switch_from_environment() {
         return decided;
     }
+    let env = std::env::var(AUTO_RESTORE_ENV).ok();
     switch_from(env.as_deref(), crate::config::restore_after_restart())
+}
+
+/// [`switch`] when it is decided without reading the config file: off Unix,
+/// or by a value of [`AUTO_RESTORE_ENV`] this build understands.
+fn switch_from_environment() -> Option<Switch> {
+    if !cfg!(unix) {
+        return Some(Switch::Off);
+    }
+    std::env::var(AUTO_RESTORE_ENV)
+        .ok()
+        .as_deref()
+        .and_then(env_decides)
 }
 
 /// What a value of [`AUTO_RESTORE_ENV`] decides, when it is one this build
@@ -2136,13 +2145,14 @@ pub fn spawn(
     let process = crate::daemon_protocol::try_daemon_instance_id()
         .ok()?
         .to_string();
-    // Read once, here, so what a person's request is told while this start
-    // plans agrees with what the plan decides.
-    let switch = switch();
+    // PR #2788 review: decided here only when the environment decides it,
+    // which reads no file on the daemon's startup path; otherwise the
+    // restore task reads the config before it plans.
+    let early = switch_from_environment();
     {
         let mut inner = registry.auto_restore().lock();
         inner.state_dir = Some(state_dir.clone());
-        inner.brings_nothing_back = switch != Switch::On;
+        inner.brings_nothing_back = early.is_some_and(|switch| switch != Switch::On);
         inner.status = Some(AutoRestoreStatus {
             process: process.clone(),
             phase: AutoRestorePhase::Planning,
@@ -2155,7 +2165,7 @@ pub fn spawn(
         });
     }
     Some(tokio::spawn(run(
-        registry, state, event_tx, journal, state_dir, process, switch,
+        registry, state, event_tx, journal, state_dir, process, early,
     )))
 }
 
@@ -2166,8 +2176,24 @@ async fn run(
     journal: crate::work_journal::WorkJournal,
     state_dir: PathBuf,
     process: String,
-    switch: Switch,
+    early: Option<Switch>,
 ) {
+    // Read once, before planning, so what a person's request is told while
+    // this start plans agrees with what the plan decides.
+    let switch = early.unwrap_or_else(switch);
+    registry.auto_restore().lock().brings_nothing_back = switch != Switch::On;
+    // e2e only: a planning phase stretched, then held, so a test can act
+    // while this start is still planning.
+    #[cfg(feature = "e2e")]
+    {
+        if let Some(ms) = std::env::var(PLAN_DELAY_MS_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
+        crate::task_completion::e2e_seams::pause("auto-restore-planning").await;
+    }
     let retained = registry.inbox().retained_store();
     let boot = boot_id();
     let boot_time = boot_time_ms();
@@ -2175,13 +2201,6 @@ async fn run(
         let journal = journal.clone();
         let state_dir = state_dir.clone();
         tokio::task::spawn_blocking(move || {
-            #[cfg(feature = "e2e")]
-            if let Some(ms) = std::env::var(PLAN_DELAY_MS_ENV)
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-            {
-                std::thread::sleep(Duration::from_millis(ms));
-            }
             journal.wait_recovery_attempted(RECOVERY_WAIT);
             let plan = plan(
                 &journal,
