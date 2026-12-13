@@ -30,8 +30,10 @@
 #   - a root-owned global prefix is installed with `sudo -n npm`, root's own
 #     npm, as bootstrap installs it (DAD_AGENT_UPDATE_SUDO=0 skips it instead);
 #   - an install gets INSTALL_TIMEOUT (20m) before it is stopped;
-#   - OpenCode's own prefix is installed fresh with the working copy moved
-#     aside, and put back unless the new binary answers with the new release;
+#   - OpenCode's own prefix (one holding nothing else) is installed fresh with
+#     the working copy moved aside, and put back unless the new binary answers
+#     with the new release, or when the run is stopped; a copy a killed run
+#     left aside is put back by the next run;
 #   - a failed upgrade warns and leaves the agent where it was.
 # One line per agent goes to stdout (the journal) and to $LOG, naming the
 # version moved from and to. It always exits 0 once it has run: a failure is a
@@ -65,15 +67,17 @@ say() {
 }
 
 # The agent's own executable on PATH: the first `name` that is not a launcher
-# the deck writes (the telemetry shim, whose second line marks it).
+# the deck writes (the telemetry shim, whose second line marks it). A link
+# that dangles counts: it may point into a node_modules a stopped run left
+# moved aside, which update() then restores.
 agent_bin() {
   local name=$1 dir c l1 l2
   local IFS=:
   for dir in $PATH; do
     c="${dir:-.}/$name"
-    [ -f "$c" ] && [ -x "$c" ] || continue
+    { [ -f "$c" ] && [ -x "$c" ]; } || [ -L "$c" ] || continue
     l1=; l2=
-    { IFS= read -r l1 && IFS= read -r l2; } < "$c" 2>/dev/null
+    { IFS= read -r l1 && IFS= read -r l2; } 2>/dev/null < "$c"
     [ "$l1" = '#!/bin/sh' ] && case "$l2" in '# Written by dot-agent-deck:'*) continue ;; esac
     echo "$c"
     return 0
@@ -182,6 +186,43 @@ answers() {
   return 1
 }
 
+# Where a non-global prefix's working node_modules waits during an upgrade.
+MOVED=node_modules.dad-agent-update-prev
+# The prefix whose node_modules is moved aside right now, for the trap.
+PENDING=
+
+# Put prefix $1's moved-aside node_modules back in place.
+restore_moved() {
+  [ -d "$1/$MOVED" ] || return 0
+  rm -rf -- "$1/node_modules" && mv -- "$1/$MOVED" "$1/node_modules"
+}
+# Stopped mid-upgrade (systemctl stop, Ctrl-C): put the working copy back.
+# A stop this cannot catch (SIGKILL, a power cut) is repaired by the next run.
+trap 'if [ -n "$PENDING" ]; then restore_moved "$PENDING" && say "WARNING stopped mid-upgrade; restored $PENDING/node_modules"; fi; exit 143' TERM INT HUP
+
+# Whether prefix $1's node_modules holds nothing but package $2 and its
+# same-named platform packages (@opencode/cli, @opencode/cli-linux-x64, ...),
+# so moving it aside cannot take anything else with it.
+holds_only() {
+  local nm="$1/node_modules" pkg=$2 scope= base=$2 e f n
+  case "$pkg" in @*/*) scope=${pkg%%/*}; base=${pkg#*/} ;; esac
+  for e in "$nm"/* "$nm"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    n=${e##*/}
+    case "$n" in .bin|.package-lock.json) continue ;; esac
+    if [ -n "$scope" ] && [ "$n" = "$scope" ]; then
+      for f in "$e"/* "$e"/.[!.]*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        case "${f##*/}" in "$base"|"$base"-*) ;; *) return 1 ;; esac
+      done
+    elif [ -z "$scope" ] && { [ "$n" = "$base" ] || case "$n" in "$base"-*) true ;; *) false ;; esac; }; then
+      :
+    else
+      return 1
+    fi
+  done
+}
+
 # update NAME PACKAGE [hold-major]
 update() {
   local name=$1 pkg=$2 hold=${3:-} bin real prefix pkgdir mode have latest pids said
@@ -189,6 +230,25 @@ update() {
   if ! bin=$(agent_bin "$name"); then
     say "$name: not installed; skipped"
     return
+  fi
+  real=$(readlink -m -- "$bin")
+  # A run stopped mid-upgrade left this prefix's node_modules moved aside
+  # (this run holds the lock, so no other run is mid-install): put it back.
+  local stranded=
+  case "$real" in
+    */node_modules/.bin/*) stranded=${real%%/node_modules/.bin/*} ;;
+    */lib/node_modules/*) ;;
+    */node_modules/"$pkg"/*) stranded=${real%%/node_modules/"$pkg"/*} ;;
+  esac
+  if [ -n "$stranded" ] && [ -d "$stranded/$MOVED" ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      say "WARNING $name: would restore $stranded/node_modules, left moved aside by a stopped run"
+    elif restore_moved "$stranded"; then
+      say "WARNING $name: restored $stranded/node_modules, left moved aside by a stopped run"
+    else
+      say "WARNING $name: could NOT restore $stranded/node_modules from $stranded/$MOVED"
+      return
+    fi
   fi
   real=$(readlink -f -- "$bin")
   case "$real" in
@@ -250,6 +310,13 @@ update() {
     return
   fi
 
+  # A non-global prefix is replaced whole (below), which is safe only when it
+  # holds nothing but this agent; a shared one is left for a person.
+  if [ "$mode" = local ] && ! holds_only "$prefix" "$pkg"; then
+    say "WARNING $name: $have -> $latest skipped, $prefix/node_modules holds packages besides $pkg; upgrade it by hand"
+    return
+  fi
+
   # npm's ignore-scripts would leave OpenCode's platform binary out: skip
   # before touching the working install rather than replace it with one that
   # cannot start. Asked of the npm, user and prefix that would install, so a
@@ -270,9 +337,10 @@ update() {
   # unless the new binary answers with the new release.
   local prev=
   if [ "$mode" = local ] && [ -d "$prefix/node_modules" ]; then
-    prev="$prefix/node_modules.dad-agent-update-prev"
-    rm -rf -- "$prev"
+    prev="$prefix/$MOVED"
+    PENDING=$prefix
     if ! mv -- "$prefix/node_modules" "$prev"; then
+      PENDING=
       say "WARNING $name: $have -> $latest skipped, could not move $prefix/node_modules aside"
       return
     fi
@@ -291,13 +359,14 @@ update() {
     fi
   fi
   if [ -z "$problem" ]; then
+    PENDING=
     [ -n "$prev" ] && rm -rf -- "$prev"
     say "$name: upgraded $have -> $latest"
     return
   fi
   if [ -n "$prev" ]; then
-    rm -rf -- "$prefix/node_modules"
-    if mv -- "$prev" "$prefix/node_modules"; then
+    if restore_moved "$prefix"; then
+      PENDING=
       say "WARNING $name: upgrade $have -> $latest $problem; restored $have"
     else
       say "WARNING $name: upgrade $have -> $latest $problem; could NOT restore $have from $prev"

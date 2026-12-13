@@ -38,6 +38,7 @@ case "$1" in
     while [ $# -gt 0 ]; do case "$1" in -g) g=1;; --prefix) prefix=$2; shift;; -*) ;; *) spec=$1;; esac; shift; done
     pkg=${spec%@*}; ver=${spec##*@}
     f=FAIL_$(key "$pkg"); [ -n "${!f:-}" ] && { echo "npm ERR! stand-in failure for $pkg" >&2; exit 1; }
+    sl=SLOW_$(key "$pkg"); [ -n "${!sl:-}" ] && sleep "${!sl}"
     if [ $g = 1 ]; then d=$prefix/lib/node_modules/$pkg; else d=$prefix/node_modules/$pkg; fi
     if [ -d "$d" ]; then [ -w "$d" ]; else [ -w "$prefix" ]; fi || { echo "EACCES $d" >&2; exit 1; }
     # Into an empty prefix: the package and, unless NO_POSTINSTALL_<pkg> says
@@ -160,6 +161,28 @@ check restore-failed "WARNING sa-oc: upgrade 2.5.1 -> 2.5.3 failed or timed out"
 check restore-failed "restored 2.5.1"
 OUT=$("$U" --dry-run); check restored-works "sa-oc: 2.5.1 is current"
 [ ! -e "$W/sa-oc/node_modules.dad-agent-update-prev" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [restore]: the moved-aside copy is left behind"; }
+
+# A shared prefix (another package beside OpenCode's) is not replaced.
+mkdir -p "$W/sa-oc/node_modules/left-pad"
+OUT=$(LATEST2__standin_cli=2.5.3 "$U")
+check shared-prefix "WARNING sa-oc: 2.5.1 -> 2.5.3 skipped, $W/sa-oc/node_modules holds packages besides @standin/cli"
+[ -d "$W/sa-oc/node_modules/left-pad" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL [shared-prefix]: the other package is gone"; }
+rm -rf "$W/sa-oc/node_modules/left-pad"
+
+# A run killed mid-upgrade (node_modules moved aside, nothing in its place)
+# is repaired by the next run, which then reports the agent current.
+mv "$W/sa-oc/node_modules" "$W/sa-oc/node_modules.dad-agent-update-prev"
+OUT=$("$U")
+check stranded "WARNING sa-oc: restored $W/sa-oc/node_modules, left moved aside by a stopped run"
+check stranded "sa-oc: 2.5.1 is current"
+
+# A run stopped while installing puts the working copy back.
+LATEST2__standin_cli=2.5.3 SLOW__standin_cli=3 "$U" > "$W/stopped.out" 2>&1 & RUN=$!
+for _ in $(seq 100); do [ -d "$W/sa-oc/node_modules.dad-agent-update-prev" ] && break; sleep 0.05; done
+kill -TERM "$RUN"; wait "$RUN" 2>/dev/null
+OUT=$(cat "$W/stopped.out")
+check stopped "WARNING stopped mid-upgrade; restored $W/sa-oc/node_modules"
+OUT=$("$U" --dry-run); check stopped "sa-oc: 2.5.1 is current"
 
 # An install whose binary does not answer is not reported current.
 touch "$OC_PKG/BROKEN"
