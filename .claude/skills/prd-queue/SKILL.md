@@ -88,6 +88,7 @@ jq -r --arg me "$ME" '.[]
   | select((.labels|map(.name)|index("PRD")))
   | select((.assignees|length)==0 or ([.assignees[].login]|index($me)))
   | select((.labels|map(.name)|index("in-progress"))==null)
+  | select((.labels|map(.name)|index("decision-needed"))==null)
   | "\(.number)\t[\([.labels[].name]|join(","))]\t\(.title)"' "$PRDS"
 ```
 
@@ -552,7 +553,20 @@ lifecycle, and it covers what /prd-full does not.
   (.claude/skills/prd-start/SKILL.md, "Relevance") is your FIRST delegation:
   one worker verifies the PRD and each milestone against origin/main and
   reports the outcome with its evidence (commit SHAs, file:line, PR numbers),
-  so the code reading stays out of your context. Fully landed or obsolete:
+  so the code reading stays out of your context. When the PRD is still needed
+  or partly landed (a fully landed or obsolete one is closed as below, and no
+  Fit result holds it open), the same worker also runs Step 2's Fit check
+  ("Fit") and reports each correction and product decision it finds.
+  Treat its report as candidates: check the commits, files or PRs each one
+  cites before you act on it, and leave the issue unchanged for any claim you
+  cannot confirm. A confirmed product decision comes first: it ends the unit
+  as that Fit section says for a run with nobody to ask (the `Decision needed`
+  comment and the `decision-needed` label, no edit to the issue body, not even
+  the corrections), then send the `needs input` notification and your final
+  `work-done` report saying which decision is pending, where the comment is,
+  and that no PR was opened, and delegate no implementation. Otherwise apply
+  the confirmed corrections as prd-start's "Apply the Fit update" says, and
+  read the PRD again, BEFORE you build your test plan. Fully landed or obsolete:
   close it with that evidence and delegate no implementation. /prd-close asks
   for a yes/no before closing; under dispatch nobody is there to answer, so
   the worker's evidence IS that answer, and you do not wait for one. A PRD
