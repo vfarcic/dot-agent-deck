@@ -33,6 +33,22 @@ fn native(path: &str) -> String {
     path.replace('/', std::path::MAIN_SEPARATOR_STR)
 }
 
+/// Windows reads `/` and `\` alike and names without regard to case,
+/// non-ASCII letters included, so each spelling below carries the home.
+#[cfg(windows)]
+#[test]
+fn a_home_in_another_windows_spelling_is_still_the_home() {
+    let home = r"C:\Users\Élodie";
+    for text in [
+        r"see C:\Users\Élodie\notes",
+        "see c:/users/élodie/notes",
+        "see C:/USERS/ÉLODIE",
+    ] {
+        assert!(super::contains_home(text, home), "{text}");
+    }
+    assert!(!super::contains_home(r"see C:\Users\Elodie", home));
+}
+
 fn options() -> JournalOptions {
     JournalOptions {
         home: home(),

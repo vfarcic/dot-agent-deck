@@ -3927,6 +3927,15 @@ mod tests {
                 MarkedLaunch::Unnamed
             }
         };
+        // What the marker on disk names, read directly rather than through the
+        // reader, so every platform checks that a creation writes its launch.
+        let stored = |dir: &Path| -> Option<String> {
+            let git_dir = crate::worktree_owner::git_dir_of(dir).expect("git dir resolves");
+            let marker = git_dir.join(crate::worktree_owner::OWNER_MARKER_FILENAME);
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(marker).ok()?).ok()?;
+            doc["creator"]["launch"].as_str().map(str::to_owned)
+        };
 
         assert_eq!(
             create_worktree(
@@ -3939,6 +3948,7 @@ mod tests {
             Ok(WorktreeCreation::Created)
         );
         assert_eq!(launch_of(&worktree_dir), names(first.clone()));
+        assert_eq!(stored(&worktree_dir).as_deref(), Some(first.as_str()));
 
         remove_worktree(&worktree_dir, &repo, RemovalPolicy::Force).await;
         assert!(!worktree_dir.exists(), "fixture precondition: removed");
@@ -3953,6 +3963,11 @@ mod tests {
             .await,
             Ok(WorktreeCreation::Created),
             "the same path and branch are created again"
+        );
+        assert_eq!(
+            stored(&worktree_dir).as_deref(),
+            Some(second.as_str()),
+            "the recreated tree's marker file names the latest launch"
         );
         assert_eq!(
             launch_of(&worktree_dir),

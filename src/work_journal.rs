@@ -1016,11 +1016,18 @@ fn contains_home(text: &str, home: &str) -> bool {
 }
 
 /// `text` carries `home` somewhere in it. Windows takes `/` and `\` alike as
-/// a separator and compares names without regard to case, so `C:/users/me`
-/// names the home `C:\Users\me` and has to be refused just the same.
+/// a separator and compares names without regard to case, non-ASCII letters
+/// included, so `C:/users/ÉLODIE` names the home `C:\Users\élodie` and has to
+/// be refused just the same. Folding to Unicode uppercase can match more than
+/// Windows would (`ß` becomes `SS`), which only refuses more.
 #[cfg(windows)]
 fn contains_home(text: &str, home: &str) -> bool {
-    let fold = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+    let fold = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c == '\\' { '/' } else { c })
+            .flat_map(char::to_uppercase)
+            .collect()
+    };
     fold(text).contains(&fold(home))
 }
 

@@ -9,15 +9,16 @@
 //! The frames are real Codex 0.164.0 output (`tests/fixtures/codex-inbox/
 //! release-0.164.0/session-cwd/`, recorded by `tests/support/
 //! codex_editor_measure.py`'s `cwd` and `worktree` modes); the rest is pure.
-// Off Unix the two tests that read the fixtures' recorded paths and Codex's
-// settings files do not compile, which leaves their helpers unused.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
-use dot_agent_deck::composer_probe::keymap::{
-    CodexBaseline, CodexReads, CodexSession, Hold, codex_cwd_display, codex_session_cwd,
-};
+// The Unix-only tests below are the only readers of these.
+#[cfg(unix)]
+use dot_agent_deck::composer_probe::keymap::{CodexBaseline, CodexReads, CodexSession};
+use dot_agent_deck::composer_probe::keymap::{Hold, codex_cwd_display, codex_session_cwd};
+#[cfg(unix)]
 use dot_agent_deck::doorbell_activation::KeymapSource;
 use dot_agent_deck::doorbell_screen::{Grid, codex_status_line};
 use spec::spec;
@@ -28,6 +29,7 @@ mod test_temp;
 const FIXTURES: &str = "tests/fixtures/codex-inbox/release-0.164.0/session-cwd";
 
 /// The recording's sandbox root, which every captured path starts with.
+#[cfg(unix)]
 fn summary() -> serde_json::Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(FIXTURES)
@@ -43,6 +45,7 @@ fn frame(name: &str, rows: u16, cols: u16) -> Grid {
     Grid::parse(&std::fs::read(path).unwrap(), rows, cols)
 }
 
+#[cfg(unix)]
 fn root(recording: &str) -> PathBuf {
     PathBuf::from(summary()[recording]["root"].as_str().unwrap())
 }

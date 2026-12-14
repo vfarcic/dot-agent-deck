@@ -195,7 +195,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-#[cfg(unix)]
+#[cfg(any(unix, feature = "e2e"))]
 use std::time::Instant;
 
 use tokio::sync::broadcast;
@@ -220,8 +220,8 @@ use crate::work_journal::{AttemptId, CloseHow, Event, RestoredHow, WorkId, WorkJ
 /// conversation.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often the confirmation looks.
-#[cfg(unix)]
+/// How often the confirmation looks, and the e2e test barrier with it.
+#[cfg(any(unix, feature = "e2e"))]
 const CONFIRM_POLL: Duration = Duration::from_millis(50);
 
 /// How long [`stop_proven`] keeps killing what is left in a stopped agent's
