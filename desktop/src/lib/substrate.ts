@@ -123,10 +123,13 @@ export interface SubstrateApi {
    * PRD #2662 M5c fix round 6 — save the Cluster step's kubeconfig (absent:
    * keep the saved one) and context as one choice. The deck refuses a context
    * the kubeconfig does not offer when it can read the kubeconfig, and saves
-   * neither then. Optional: without
+   * neither then. With no context (fix round 7, A7-1), the deck's stored
+   * values decide it: the saved context goes with the kubeconfig only when
+   * that is the saved kubeconfig, which the guide cannot tell from the
+   * escaped and shortened text it shows. Optional: without
    * it the guide saves the two one at a time.
    */
-  setCluster?(deckId: string, kubeconfig: string | undefined, context: string): Promise<SubstrateSetReply>;
+  setCluster?(deckId: string, kubeconfig: string | undefined, context: string | undefined): Promise<SubstrateSetReply>;
   /** PRD #2662 M5c — the cluster's control API and router addresses, as proposals; `unsupported` as `kubeContexts`. */
   discover?(deckId: string): Promise<SubstrateReply<SubstrateDiscovery>>;
 }
@@ -270,7 +273,7 @@ export function tauriSubstrateApi(invoke: () => Promise<Invoke>): SubstrateApi {
       return normalizeSetReply(await (await invoke())<unknown>("substrate_set", { deckId, key, value }));
     },
     async setCluster(deckId, kubeconfig, context) {
-      return normalizeSetReply(await (await invoke())<unknown>("substrate_set_cluster", { deckId, kubeconfig: kubeconfig ?? null, context }));
+      return normalizeSetReply(await (await invoke())<unknown>("substrate_set_cluster", { deckId, kubeconfig: kubeconfig ?? null, context: context ?? null }));
     },
     async test(deckId) {
       return normalizeReply(await (await invoke())<unknown>("substrate_test", { deckId }), normalizeReport);
@@ -655,8 +658,14 @@ export function fixtureSubstrateApi(
       }
       return { state: "answered", answer: view(deckId) };
     },
-    async setCluster(deckId, kubeconfig, context) {
+    async setCluster(deckId, kubeconfig, typedContext) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };
+      // No context (fix round 7, A7-1): the saved one goes with the saved
+      // kubeconfig, judged on the stored values, as the bridge does; an empty
+      // kubeconfig is the saved one when none is saved (R7-1).
+      const savedKubeconfig = of(deckId).get("kubeconfig");
+      const unchanged = kubeconfig === undefined || (savedKubeconfig === undefined ? /^ *$/.test(kubeconfig) : kubeconfig === savedKubeconfig);
+      const context = typedContext ?? (unchanged ? of(deckId).get("context") ?? "" : "");
       // As the daemon does (fix round 6): the pair is judged before either is
       // saved, each value as a save of it alone would be, and then a context
       // the kubeconfig the pair leaves in effect does not offer is refused,

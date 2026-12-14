@@ -635,7 +635,7 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
     assert_ne!(context["source"], "set", "nothing was chosen: {context}");
 }
 
-/// Scenario: Give a sandboxed daemon two synthetic kubeconfigs, A offering a1 and B offering b1, and its own kubeconfig in its HOME offering f1, with A and a1 saved. Ask it to save b1 with A, and a1 with B: it refuses both and saves nothing. Saved as a pair, B and b1 land together; an emptied kubeconfig field lists the daemon's own kubeconfig, not the one still saved. Then the CLI guide is given A at its first prompt while B and b1 are saved: it says the saved context was cleared with the new kubeconfig, lists A's a1, and Enter leaves the context following A's current-context, a1. A kubeconfig the daemon cannot read lists no contexts, so a context saved with it is not refused.
+/// Scenario: Give a sandboxed daemon two synthetic kubeconfigs, A offering a1 and B offering b1, and its own kubeconfig in its HOME offering f1, with A and a1 saved. Ask it to save b1 with A, and a1 with B: it refuses both and saves nothing. Saved as a pair, B and b1 land together; an emptied kubeconfig field lists the daemon's own kubeconfig, not the one still saved. Then the CLI guide is given A at its first prompt while B and b1 are saved: it says the saved context was cleared with the new kubeconfig, lists A's a1, and Enter leaves the context following A's current-context, a1. A kubeconfig the daemon cannot read lists no contexts, so a context saved with it is not refused. Last, a kubeconfig saved with no context keeps the saved context only when it is the saved path as stored, not a shorter path that reads the same in the desktop app.
 #[spec("substrate/setup/024")]
 #[test]
 fn setup_024_the_daemon_saves_a_kubeconfig_and_its_context_as_one_choice() {
@@ -736,6 +736,36 @@ fn setup_024_the_daemon_saves_a_kubeconfig_and_its_context_as_one_choice() {
         view.entry("context").and_then(|e| e.value.as_deref()),
         Some("m1")
     );
+
+    // A kubeconfig typed with no context (fix round 7, A7-1): the saved
+    // context goes with it only when it is the saved kubeconfig as stored.
+    // The desktop shows a value cut to 2,048 characters, so a saved path
+    // longer than that and its first 2,048 characters read the same there.
+    let long = format!("{}{}/k.yaml", fixture.path().display(), "/d".repeat(1150));
+    let shown: String = long.chars().take(2048).collect();
+    assert_ne!(shown, long);
+    for typed in [shown.as_str(), long.as_str()] {
+        rt.block_on(save_cluster_within(&client, Some(&long), "l1", limit))
+            .unwrap();
+        let GatedQuery::Answered(view) = rt
+            .block_on(dot_agent_deck::substrate::save_kubeconfig_keeping_context(
+                &client, typed, limit,
+            ))
+            .unwrap()
+        else {
+            panic!("the current daemon saves the pair")
+        };
+        let context = view.entry("context").and_then(|e| e.value.clone());
+        if typed == long {
+            assert_eq!(
+                context.as_deref(),
+                Some("l1"),
+                "the saved kubeconfig keeps it"
+            );
+        } else {
+            assert_eq!(context, None, "another kubeconfig, shown alike, clears it");
+        }
+    }
 }
 
 /// Scenario: Point a sandboxed daemon's kubeconfig at a user whose exec credential plugin sleeps for a few seconds, then ask the daemon for Substrate's addresses three times at once. The daemon looks up at most two at a time and refuses the third at once, saying a lookup is already running, instead of starting another plugin and another set of blocking reads.

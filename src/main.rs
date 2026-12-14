@@ -1214,6 +1214,9 @@ enum SubstrateAction {
     /// or substrate).
     /// Paths are on the daemon's machine; no key holds a secret (the
     /// *_secret keys name a Kubernetes Secret).
+    /// One key at a time: a new kubeconfig keeps the saved context, and the
+    /// context is not checked against the kubeconfig. `substrate setup` saves
+    /// the two as one choice; `substrate test` checks them.
     Set {
         /// The setting to change.
         key: String,
