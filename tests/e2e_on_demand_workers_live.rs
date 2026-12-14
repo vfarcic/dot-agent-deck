@@ -69,7 +69,7 @@ fn wait_step(deck: &TuiDeck, deadline: Instant, step: &str) -> String {
     output
 }
 
-/// Scenario: Open an on_demand orchestration from the TUI and delegate once from its scripted orchestrator to a real interactive Claude Haiku worker. See worker-1 work in the tab, create a unique sentinel and report with work-done naming the instance; instance list then shows it idle, and instance close removes its card and agent while the orchestrator stays open.
+/// Scenario: Open an on_demand orchestration from the TUI and delegate once from its scripted orchestrator to a real interactive Claude Haiku worker. See worker-1 work in the tab, create a unique sentinel and report with work-done naming the sentinel and instance with task provenance; instance list then shows it idle, and instance close removes its card and agent while the orchestrator stays open.
 #[test]
 #[spec("orchestration/on-demand/012")]
 fn on_demand_012_a_real_interactive_worker_reports_and_closes() {
@@ -156,6 +156,7 @@ exec cat
     );
     let orchestrator = role(&deck, "orchestrator").expect("live orchestrator");
     let pane = orchestrator.pane_id_env.as_deref().unwrap();
+    // The agent may paraphrase REPORT; the sentinel identifies the completed work.
     wait_for(
         &deck,
         deadline,
@@ -165,17 +166,16 @@ exec cat
                 .iter()
                 .any(|message| {
                     message.provenance.is_some()
-                        && message
-                            .text
-                            .as_deref()
-                            .is_some_and(|text| text.contains(REPORT) && text.contains("worker-1"))
+                        && message.text.as_deref().is_some_and(|text| {
+                            text.contains(SENTINEL) && text.contains("worker-1")
+                        })
                 })
         },
     );
     release(&deck, "report-now");
     let report = wait_step(&deck, deadline, "report-now");
     assert!(
-        report.contains(REPORT) && report.contains("worker-1"),
+        report.contains(SENTINEL) && report.contains("worker-1"),
         "{report}"
     );
     release(&deck, "list-now");
