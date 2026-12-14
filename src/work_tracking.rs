@@ -1172,6 +1172,54 @@ impl WorkTracker {
         }
     }
 
+    /// Issue #2835: live generation `agent_id`, restored from a launch
+    /// record that recorded no authoring kind, is now known to be `kind`.
+    /// Rewrites its launch record with it, so the next restart restores it
+    /// as `kind` ([`crate::launch_records::LaunchRecord::authoring_kind`]).
+    /// A record that already names a kind is left alone. File I/O: call it
+    /// with no lock held. A failure is logged; the running agent keeps the
+    /// kind on its record either way.
+    pub fn authoring_kind_recovered(
+        &self,
+        agent_id: &str,
+        kind: crate::authoring_seeds::AuthoringKind,
+    ) {
+        let Some(journal) = self.journal().filter(|j| j.is_enabled()) else {
+            return;
+        };
+        let (Some(state_dir), Some(attempt)) = (
+            journal.state_dir(),
+            agent_id
+                .parse::<u64>()
+                .ok()
+                .and_then(|agent| journal.attempt_id(agent)),
+        ) else {
+            return;
+        };
+        // The lock `launch_decided` and `launch_recorded` hold across their
+        // writes of the same record, so neither undoes the other's field.
+        let _held = self
+            .outside_launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let written = match crate::launch_records::read_attempt(state_dir, &attempt) {
+            Ok(Some(record)) if record.authoring_kind.is_some() => Ok(()),
+            Ok(Some(mut record)) => {
+                record.authoring_kind = Some(kind);
+                crate::launch_records::write(state_dir, &record)
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(
+                %error,
+                agent_id,
+                "launch records: could not record the authoring kind an agent was recovered as"
+            );
+        }
+    }
+
     /// PRD #1790 PR C: the launch decision held for each live agent of
     /// `ids`, by agent id ([`Self::launch_decided`]): what its launch record
     /// says, or should say when rewriting it failed.

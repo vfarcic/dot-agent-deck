@@ -4844,6 +4844,14 @@ pub struct RunningAgent {
     /// agent. Per record, so a respawn — a new record with a new prompt —
     /// starts without one.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// Issue #2835: this generation is a plain pane whose conversation a
+    /// restore brought back from a launch record that recorded no kind, so
+    /// the kind it was started as is not known: a daemon from before issue
+    /// #2781 recorded none, even for a dispatcher. A unit the deck records
+    /// it as having dispatched then makes it a dispatcher
+    /// ([`AgentPtyRegistry::recover_dispatcher_kind`]). Per record, so a
+    /// respawn — a new record with a new prompt — starts without it.
+    pub authoring_kind_unrecorded: bool,
     /// PRD #1790 PR C: whether this generation's launch is expected to pass
     /// the deck's launch shim, and what its agent's first report said
     /// ([`crate::launch_mark`]). Per record, so a respawn decides again.
@@ -17482,6 +17490,8 @@ impl AgentPtyRegistry {
             // client's accepted authoring start, or a restore replaying the
             // kind its launch record kept.
             authoring_kind: spawn_authoring_kind,
+            // Issue #2835: set by the restore, once the spawn returns.
+            authoring_kind_unrecorded: false,
             launch_check,
             // PRD #1666 part 3, round 5: moved from the reservation, under
             // the lock that publishes the record.
@@ -18667,6 +18677,8 @@ impl AgentPtyRegistry {
             // Issue #1496: dropped — the fresh child is started with the
             // respawn's prompt, not the authoring seed the kind names.
             authoring_kind: _,
+            // Issue #2835: dropped with it.
+            authoring_kind_unrecorded: _,
             // Issue #1650: dropped — the replacement boots afresh, and
             // `spawn_agent` stamps its own record.
             // The replacement gets a writer, and a PTY thread, of its own.
@@ -22037,6 +22049,7 @@ impl AgentPtyRegistry {
                 crashed: None,
                 quota_block: None,
                 authoring_kind: None,
+                authoring_kind_unrecorded: false,
                 launch_check: crate::launch_mark::LaunchCheck::default(),
                 attest_facts: crate::hook_provenance::AttestFacts::default(),
                 composer_install: None,
@@ -22063,6 +22076,75 @@ impl AgentPtyRegistry {
             .ok_or_else(|| AgentPtyError::NotFound(id.to_string()))?;
         agent.authoring_kind = Some(kind);
         Ok(())
+    }
+
+    /// Issue #2835: agent `id`, a plain pane whose conversation a restore
+    /// just brought back, was restored from a launch record that recorded no
+    /// authoring kind, so the kind it was started as is not known
+    /// ([`RunningAgent::authoring_kind_unrecorded`]). A unit the deck
+    /// already records it as having dispatched (one the restore carried
+    /// over) makes it a dispatcher now; a later one does when it is
+    /// recorded. File I/O when it recovers the kind: call it with no lock
+    /// held.
+    pub fn note_authoring_kind_unrecorded(&self, id: &str) {
+        let pane_id = {
+            let mut inner = self.inner.lock();
+            let Some(agent) = inner.agents.get_mut(id) else {
+                return;
+            };
+            if agent.authoring_kind.is_some() {
+                return;
+            }
+            agent.authoring_kind_unrecorded = true;
+            agent.pane_id_env.clone()
+        };
+        let Some(pane_id) = pane_id else {
+            return;
+        };
+        let dispatched = self
+            .dispatched_units()
+            .live()
+            .any(|unit| unit.dispatcher.pane_id == pane_id && unit.dispatcher.agent_id == id);
+        if dispatched {
+            self.recover_dispatcher_kind(&pane_id, id);
+        }
+    }
+
+    /// Issue #2835: the deck records agent `agent_id`, in `pane_id`, as the
+    /// dispatcher of a unit. When it is the pane's live agent and its kind
+    /// is not known because the restore that brought its conversation back
+    /// read none ([`Self::note_authoring_kind_unrecorded`]), it is a
+    /// dispatcher: it is recorded as one on its record, which both clients
+    /// and the Fleet view read, and in its launch record, so the next
+    /// restart restores it as one (issue #2781). Answers whether it did.
+    /// A pane that was never restored, a start over and a pane with a kind
+    /// are left as they are: their kind is known. File I/O when it recovers
+    /// the kind: call it with no lock held.
+    pub fn recover_dispatcher_kind(&self, pane_id: &str, agent_id: &str) -> bool {
+        use crate::authoring_seeds::AuthoringKind;
+        {
+            let mut inner = self.inner.lock();
+            let Some(agent) = inner.agents.get_mut(agent_id) else {
+                return false;
+            };
+            if !agent.authoring_kind_unrecorded
+                || agent.authoring_kind.is_some()
+                || agent.pane_id_env.as_deref() != Some(pane_id)
+                || agent.exited.load(Ordering::SeqCst)
+            {
+                return false;
+            }
+            agent.authoring_kind = Some(AuthoringKind::Dispatcher);
+            agent.authoring_kind_unrecorded = false;
+        }
+        tracing::info!(
+            agent_id,
+            pane_id,
+            "restore: an agent the deck records as a unit's dispatcher is a dispatcher again"
+        );
+        self.work
+            .authoring_kind_recovered(agent_id, AuthoringKind::Dispatcher);
+        true
     }
 
     /// PRD #1790 PR C: take what a hook line of the agent `id` — attested to

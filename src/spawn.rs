@@ -618,7 +618,8 @@ pub async fn spawn_dispatched_unit(
     unit: crate::dispatched_units::UnitOrigin,
     return_to: crate::dispatch_return::DispatchCaller,
 ) -> Result<SpawnHandle, SpawnError> {
-    spawn_with_unit(
+    let dispatcher = unit.dispatcher.clone();
+    let spawned = spawn_with_unit(
         req,
         registry,
         notifier,
@@ -627,7 +628,14 @@ pub async fn spawn_dispatched_unit(
         state,
         Some((unit, return_to)),
     )
-    .await
+    .await;
+    // Issue #2835: the deck now records the caller as this unit's
+    // dispatcher, which settles the kind of a restored caller whose launch
+    // record kept none.
+    if spawned.is_ok() {
+        registry.recover_dispatcher_kind(&dispatcher.pane_id, &dispatcher.agent_id);
+    }
+    spawned
 }
 
 /// [`spawn_dispatched_unit`]'s registration, at the one point both spawn

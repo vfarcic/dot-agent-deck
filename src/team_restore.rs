@@ -1298,6 +1298,8 @@ mod relinking {
             match dispatcher {
                 Some(dispatcher) => {
                     tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit dispatched before the restart reports to its restored dispatcher");
+                    // Issue #2835: the carried-over unit names it.
+                    registry.recover_dispatcher_kind(&dispatcher.pane, &dispatcher.agent);
                 }
                 None => {
                     registry.orphan_caller_routes("", "");
@@ -1338,6 +1340,8 @@ mod relinking {
         registry
             .work()
             .unit_carried_over(unit_id, work, Some(&dispatcher.agent), None);
+        // Issue #2835: the adopted unit names it.
+        registry.recover_dispatcher_kind(&dispatcher.pane, &dispatcher.agent);
         tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit restored before its dispatcher reports to it, back now");
     }
 }
