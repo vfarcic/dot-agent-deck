@@ -390,6 +390,15 @@ jobs:
 
   build:
     needs: prepare
+    # Issue #2797: this job compiles every crate's `build.rs` and installs
+    # `cross`, third-party code that Renovate can land on `main` with no human
+    # in the loop, so it gets a read-only token instead of the workflow-level
+    # `contents: write`. It writes nothing to the repository: its outputs are
+    # run artifacts (`upload-artifact`) and the Rust cache, which authenticate
+    # with the runner's own token, not GITHUB_TOKEN. `finalize` is what
+    # publishes them. Job-level permissions REPLACE the workflow-level set.
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -418,6 +427,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # Issue #2797: keep the token out of `.git/config`, where the build
+          # scripts this job runs could read it. Nothing after the checkout
+          # talks to the remote: `build.rs` runs `git describe` on the local
+          # tags `fetch-depth: 0` already fetched.
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1
@@ -431,128 +445,55 @@ jobs:
         # Issue #323: `--locked` pins cross's own dependency GRAPH, not the
         # version of cross being installed, so without `--version` this resolved
         # whatever crates.io called newest. 0.2.5 is not an arbitrary choice —
-        # it is the version the `CROSS_BUILD_ENV_PASSTHROUGH` measurement below
-        # was taken on, and an unpinned install is what let that measurement
+        # it is the version the `CROSS_BUILD_ENV_PASSTHROUGH` measurement in
+        # `.github/actions/cross-build` was taken on, and an unpinned install is what let that measurement
         # silently stop describing the binary actually running. The same pin is
         # in aarch64-crossbuild-check.yml, which exists to mirror this leg.
         run: cargo install cross --locked --version 0.2.5
+      # Issue #250: bake the version being released into the binary rather than
+      # letting `build.rs` re-derive it from the checkout.
+      #
+      # On a TAG PUSH this changes nothing: `prepare` computes
+      # `${GITHUB_REF_NAME#v}`, which is exactly what
+      # `git describe --tags --abbrev=0` already resolved to in the tagged
+      # checkout, and `build.rs` strips the same `v` prefix. Same value, same
+      # artifact.
+      #
+      # On `workflow_dispatch` the checkout is `main` and the new tag does not
+      # exist yet, so `git describe` returns the *previous* release and the
+      # binary published as vX.Y.Z claimed to be the version before it. The
+      # injection is the only thing that can fix that, because the version is
+      # only known to the `prepare` job.
+      #
+      # The native legs get DAD_VERSION straight from this step's `env:` with
+      # no boundary to lose it at. An empty value degrades safely: `build.rs`
+      # treats blank as "not injected" and falls back to git.
       - name: Build
-        # Issue #250: bake the version being released into the binary rather than
-        # letting `build.rs` re-derive it from the checkout.
-        #
-        # On a TAG PUSH this changes nothing: `prepare` computes
-        # `${GITHUB_REF_NAME#v}`, which is exactly what
-        # `git describe --tags --abbrev=0` already resolved to in the tagged
-        # checkout, and `build.rs` strips the same `v` prefix. Same value, same
-        # artifact.
-        #
-        # On `workflow_dispatch` the checkout is `main` and the new tag does not
-        # exist yet, so `git describe` returns the *previous* release and the
-        # binary published as vX.Y.Z claimed to be the version before it. The
-        # injection is the only thing that can fix that, because the version is
-        # only known to the `prepare` job.
-        #
-        # An empty value degrades safely: `build.rs` treats blank as "not
-        # injected" and falls back to git, i.e. today's behavior.
+        if: ${{ !matrix.use_cross }}
         env:
           DAD_VERSION: ${{ needs.prepare.outputs.version }}
-          # `cross` runs cargo inside a container and forwards only the
-          # `CARGO_*` / `CROSS_*` host variables by default, so DAD_VERSION has
-          # to be named explicitly. This env var is cross's equivalent of
-          # `build.env.passthrough` in a `Cross.toml` (whitespace-separated
-          # list) and is inert for the plain `cargo build` targets.
-          #
-          # MEASURED, not assumed (cross 0.2.5, now the version the install step
-          # above pins explicitly): with this set, the build script inside
-          # the aarch64 container observes DAD_VERSION and resolves
-          # `source=INJECTED`; with it unset the variable is absent inside the
-          # container and the script falls back to the checkout's git tag. That
-          # fallback is exactly issue #250's failure — a `workflow_dispatch`
-          # release would publish the ARM64 artifact under the new tag while the
-          # binary reported the previous one.
-          CROSS_BUILD_ENV_PASSTHROUGH: DAD_VERSION
-          # Second, independent channel for the same value, because the line
-          # above is the only thing standing between a dispatch release and a
-          # mislabeled ARM64 binary — a cross release could rename or retire its
-          # passthrough allowlist and this leg would go quiet rather than fail.
-          # Since #323 the install is version-pinned, so such a change can now
-          # only arrive with a visible bump to that pin rather than on its own;
-          # this channel stays as the second, independent line of defense.
-          # `CROSS_CONTAINER_OPTS` is appended to cross's `docker run` argv, so
-          # `-e DAD_VERSION` forwards the host value through docker itself,
-          # below cross's own config layer. Measured to be sufficient ON ITS OWN
-          # with the passthrough allowlist removed, and to combine with it
-          # without a duplicate-argument error. Both degrade safely: with
-          # DAD_VERSION empty or unset, `docker run -e` sets nothing (or an
-          # empty string, which `build.rs` treats as "not injected") and the
-          # build falls back to git exactly as it does today.
-          CROSS_CONTAINER_OPTS: -e DAD_VERSION
-          # `matrix.*` values are static literals in this file, so these two are
-          # defense in depth rather than a live hole — bound anyway so that every
-          # `run:` script in this workflow is uniformly free of `${{ … }}` and a
-          # future matrix entry cannot silently reintroduce the pattern.
-          MATRIX_USE_CROSS: ${{ matrix.use_cross }}
+          # `matrix.*` values are static literals in this file, so this is
+          # defense in depth rather than a live hole — bound anyway so that
+          # every `run:` script in this workflow is uniformly free of `${{ … }}`
+          # and a future matrix entry cannot silently reintroduce the pattern.
           MATRIX_TARGET: ${{ matrix.target }}
-        run: |
-          if [ "$MATRIX_USE_CROSS" = "true" ]; then
-            cross build --release --target "$MATRIX_TARGET"
-          else
-            cargo build --release --target "$MATRIX_TARGET"
-          fi
-      # Issue #250 is "an artifact published under one version while reporting
-      # another", so the release path asserts that it did not just do that.
-      #
-      # WHY THIS EXISTS EVEN THOUGH THE TWO ENV CHANNELS ABOVE ARE BOTH MEASURED
-      # TO WORK: both are *preventive*, and both live on the far side of the
-      # container boundary — if forwarding ever breaks, whatever depended on
-      # forwarding breaks with it, silently. A strictness flag baked into
-      # `build.rs` would have exactly that defect: it would have to be forwarded
-      # too. This check runs on the HOST, against the finished artifact, so it
-      # cannot be defeated by the failure it is looking for.
-      #
-      # SCOPED TO THE CROSS LEG on purpose. The native legs get DAD_VERSION
-      # straight from this job's `env:` block with no boundary to lose it at;
-      # the container is the only place the value travels between environments.
-      #
-      # `build.rs` deliberately keeps falling back (env -> git -> placeholder)
-      # rather than failing, and that stays: its audience is packagers, Nix,
-      # `cargo install --git` and dev checkouts, where no version is injected
-      # and a hard failure would break every such build. The release job is the
-      # one caller that knows exactly which version it is publishing, so it is
-      # the right place — and the only correct place — to turn a silent fallback
-      # into a failed release.
-      - name: Verify the released version is baked into the artifact
+        run: cargo build --release --target "$MATRIX_TARGET"
+      # The cross leg: the container is the one place the version travels
+      # between environments, so the build forwards it through two channels
+      # and then asserts, on the host, that the finished binary carries it --
+      # turning a lost injection into a failed release rather than an ARM64
+      # artifact published under one version while reporting another (#250).
+      # Issue #2798: the build and that assertion live in
+      # `.github/actions/cross-build`, which `aarch64-crossbuild-check.yml`
+      # runs too, so the presubmit check exercises this exact injection
+      # instead of a bare `cross build` that could pass while this leg failed.
+      # The action's comments carry the measurements behind each channel.
+      - name: Build with cross and verify the released version
         if: matrix.use_cross
-        env:
-          DAD_VERSION: ${{ needs.prepare.outputs.version }}
-          MATRIX_TARGET: ${{ matrix.target }}
-          MATRIX_BINARY_EXT: ${{ matrix.binary_ext }}
-        run: |
-          set -euo pipefail
-          BIN="target/${MATRIX_TARGET}/release/dot-agent-deck${MATRIX_BINARY_EXT}"
-          # An empty needle would make `grep -F` match anything, so the vacuous
-          # pass is rejected explicitly rather than relying on `prepare`'s
-          # SemVer gate to have made it impossible.
-          if [ -z "$DAD_VERSION" ]; then
-            echo "::error::Refusing to publish: the prepared release version is empty, so the artifact cannot be verified."
-            exit 1
-          fi
-          # Checked separately so a build that produced no binary reports that,
-          # rather than being blamed on the injection below.
-          if [ ! -f "$BIN" ]; then
-            echo "::error::Refusing to publish: expected ${MATRIX_TARGET} binary at ${BIN}, but it does not exist."
-            exit 1
-          fi
-          # `env!("DAD_VERSION")` is a &'static str reached at runtime, so the
-          # exact version is in the binary's rodata (measured: 6 occurrences in
-          # a real aarch64 artifact). When injection is lost the value is a
-          # different string entirely and the count is 0 — verified by building
-          # this crate for aarch64 both ways.
-          if ! grep -a -q -F -- "$DAD_VERSION" "$BIN"; then
-            echo "::error::${MATRIX_TARGET} artifact does not contain the version being released (${DAD_VERSION}). The injected DAD_VERSION did not reach the build script inside the cross container, so this binary reports a different version than the tag it would be published under (issue #250). Refusing to publish it."
-            exit 1
-          fi
-          echo "OK: ${MATRIX_TARGET} artifact reports ${DAD_VERSION}"
+        uses: ./.github/actions/cross-build
+        with:
+          target: ${{ matrix.target }}
+          version: ${{ needs.prepare.outputs.version }}
       - name: Package
         env:
           MATRIX_TARGET: ${{ matrix.target }}
@@ -781,9 +722,21 @@ jobs:
             # supply-chain property a release pipeline should have. Re-adding
             # it is one word here once it is pinned. See PRD #740 Decision 7.
             bundles: deb
+    # Issue #2797: read-only for the same reason as `build`. This job compiles
+    # the desktop crate's Rust graph and runs `pnpm install` over `desktop/`'s
+    # npm graph, both of which Renovate can update unattended, and it writes
+    # nothing to the repository: it hands its bundles on as run artifacts, and
+    # `desktop-publish` uploads them to the release.
+    permissions:
+      contents: read
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Issue #2797: keep the token out of `.git/config`, where the build
+          # scripts and npm install scripts this job runs could read it.
+          # Nothing after the checkout talks to the remote.
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1

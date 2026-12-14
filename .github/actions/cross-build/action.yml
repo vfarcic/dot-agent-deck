@@ -1,0 +1,65 @@
+# Issue #2798 — the `cross` build of the release binary, with the release
+# version injected, shared by the two workflows that build it:
+#
+#   - `release.yml`'s aarch64 leg, which publishes the binary, and
+#   - `aarch64-crossbuild-check.yml`, which exists to predict that leg before a
+#     tag and builds with a sentinel version instead.
+#
+# Before this action the check ran a bare `cross build` with neither of the
+# forwarding settings below nor the version assertion, so a `cross` release
+# that stopped forwarding DAD_VERSION into its container passed the check and
+# failed only at tag time. One copy here means the check runs exactly the build
+# and the assertion the release runs; `release_workflow_wiring.rs` fails if
+# either workflow goes back to building with `cross` itself.
+#
+# `cross` is NOT installed here: each workflow installs it with the same
+# `cargo install cross --locked --version <pin>` line, which Renovate's
+# `cross` manager reads in both files and moves in one PR (issue #323).
+name: cross-build
+description: Build the release binary with cross, forward an injected DAD_VERSION into the build container, and check the binary carries it.
+inputs:
+  target:
+    description: The Rust target triple to build, e.g. aarch64-unknown-linux-gnu.
+    required: true
+  version:
+    description: The version to inject as DAD_VERSION and then find in the binary. Must be non-empty; the check refuses an empty one.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build with cross, forwarding DAD_VERSION into the container
+      shell: bash
+      env:
+        # Issue #250: bake the version being built into the binary rather than
+        # letting `build.rs` re-derive it from the checkout. On a release
+        # `workflow_dispatch` the checkout is `main` and the new tag does not
+        # exist yet, so `git describe` would return the PREVIOUS release.
+        DAD_VERSION: ${{ inputs.version }}
+        # `cross` runs cargo inside a container and forwards only the
+        # `CARGO_*` / `CROSS_*` host variables by default, so DAD_VERSION has to
+        # be named explicitly. This is cross's equivalent of
+        # `build.env.passthrough` in a `Cross.toml` (whitespace-separated list).
+        #
+        # MEASURED, not assumed (cross 0.2.5): with this set, the build script
+        # inside the aarch64 container observes DAD_VERSION and resolves
+        # `source=INJECTED`; with it unset the variable is absent inside the
+        # container and the script falls back to the checkout's git tag.
+        CROSS_BUILD_ENV_PASSTHROUGH: DAD_VERSION
+        # Second, independent channel for the same value, because a cross
+        # release could rename or retire its passthrough allowlist. It is
+        # appended to cross's `docker run` argv, so `-e DAD_VERSION` forwards
+        # the host value through docker itself, below cross's own config layer.
+        # Measured to be sufficient ON ITS OWN with the passthrough allowlist
+        # removed, and to combine with it without a duplicate-argument error.
+        CROSS_CONTAINER_OPTS: -e DAD_VERSION
+        TARGET: ${{ inputs.target }}
+      run: cross build --release --target "$TARGET"
+    # Both channels above are preventive and live on the far side of the
+    # container boundary; this check runs on the host against the finished
+    # binary, so a lost forwarding fails here instead of shipping.
+    - name: Verify the injected version is baked into the binary
+      shell: bash
+      env:
+        DAD_VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/verify-baked-version.sh" "target/$TARGET/release/dot-agent-deck" "$DAD_VERSION"'
