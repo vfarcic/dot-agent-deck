@@ -6628,7 +6628,39 @@ fn surface_one_orchestration(
                 "live orchestration surface: built tab for daemon-spawned orchestration"
             );
             if let Some(pending) = pending_instances {
+                let tab_id = match tab_manager.tabs().get(tab_index) {
+                    Some(Tab::Orchestration { id, .. }) => Some(*id),
+                    _ => None,
+                };
                 surface_one_orchestration(state, embedded, tab_manager, pending, learned_from, ui);
+                // Review on PR #2778 ("Reconnect can leave an empty team
+                // tab"): the tab was built only from dead slots, for the
+                // instances to be placed into. If none of them attached (each
+                // exited after the snapshot, or its attach failed), it holds
+                // no live pane, and goes as a tab whose agents are all gone
+                // goes (`TabManager::forget_externally_closed_pane`), with
+                // its dead-slot placeholder cards.
+                if let Some(index) = tab_id.and_then(|id| {
+                    tab_manager.tabs().iter().position(
+                        |tab| matches!(tab, Tab::Orchestration { id: open, .. } if *open == id),
+                    )
+                }) {
+                    let outcome = tab_manager.remove_tab_if_no_live_pane(index);
+                    if outcome.tab_removed {
+                        ui.forget_closed_orchestration_tabs(tab_manager);
+                        let mut st = state.blocking_write();
+                        for dead in &outcome.dead_slot_pane_ids {
+                            st.remove_sessions_for_pane(dead);
+                        }
+                        drop(st);
+                        ui.mark_session_dirty();
+                        tracing::info!(
+                            cwd = %surface.cwd,
+                            orchestration = %surface.name,
+                            "live orchestration surface: no instance attached to the rebuilt tab; removed it"
+                        );
+                    }
+                }
             }
         }
         Err(e) => {
@@ -56992,6 +57024,79 @@ mod tests {
             "an instance was registered as the orchestrator"
         );
         assert_eq!(tabs.tab_count(), 2, "one tab beside the dashboard");
+    }
+
+    /// Issue #929 (review, PR #2778, Qodo "Reconnect can leave an empty team
+    /// tab"): as above, but both instances are gone by the time the TUI
+    /// attaches (the daemon no longer lists them). The tab built from dead
+    /// slots for them never gets a live pane, so it goes, with its dead-slot
+    /// placeholder cards, as a tab whose agents are all gone does.
+    #[cfg(unix)]
+    #[test]
+    fn a_resync_whose_instances_all_fail_to_attach_leaves_no_tab() {
+        use crate::daemon_client::Incarnation;
+        use crate::daemon_client::restart_fixture::RestartingDaemon;
+        use crate::embedded_pane::EmbeddedPaneController;
+        use tokio::sync::RwLock;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        // Unlike the test above, the daemon does not list the instances: each
+        // exited after the snapshot, so neither can be attached.
+        let daemon = runtime.block_on(async { RestartingDaemon::spawn("a") });
+        let controller = Arc::new(
+            EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+                .with_protocol_gate(),
+        );
+        let pc: Arc<dyn PaneController> = controller.clone();
+        let mut tabs = TabManager::new(pc.clone());
+        let cwd = tempfile::tempdir().unwrap();
+        let cwd = cwd.path().to_string_lossy().into_owned();
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(Incarnation::from(Some("a".to_string())));
+            let member = |role_index: usize, role_name: &str| {
+                serde_json::json!({
+                    "kind": "orchestration", "name": "team", "role_index": role_index,
+                    "role_name": role_name, "is_start_role": false,
+                    "orchestration_cwd": cwd, "orchestration_id": "unit" })
+            };
+            let records: Vec<crate::agent_pty::AgentRecord> =
+                serde_json::from_value(serde_json::json!([
+                    { "id": "2", "pane_id_env": "pane-2",
+                      "tab_membership": member(1, "reviewer-1") },
+                    { "id": "3", "pane_id_env": "pane-3",
+                      "tab_membership": member(1, "reviewer-2") },
+                ]))
+                .unwrap();
+            st.card_unseen_agents_with_instances(&records, &["2".to_string(), "3".to_string()]);
+        }
+        let mut ui = default_ui();
+        process_pending_orchestration_surfaces(&state, &pc, &mut tabs, &mut ui);
+        assert_eq!(
+            tabs.tab_count(),
+            1,
+            "a tab of only dead slots was left behind when no instance attached"
+        );
+        assert_eq!(tabs.active_index(), 0, "the dashboard stays the active tab");
+        let st = state.blocking_read();
+        let leftover: Vec<&String> = st
+            .sessions
+            .values()
+            .filter_map(|s| s.pane_id.as_ref())
+            .filter(|p| is_dead_slot_pane_id(p))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "the removed tab's dead-slot placeholder cards were left: {leftover:?}"
+        );
+        assert!(
+            ui.orchestration_tabs.is_empty(),
+            "the removed tab's team record was kept"
+        );
     }
 
     /// Scenario: An orchestration tab already holds its orchestrator's pane when the event stream comes back after a gap in which the deck started a worker for it. The resync queues the orchestration's whole listed role set and cards the worker from the listing, which says it is working. The render loop places the worker in the existing tab rather than skipping the surface because the tab holds one of its roles, and the worker's card still says it is working (issue #1800).

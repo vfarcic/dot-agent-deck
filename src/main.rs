@@ -1441,18 +1441,93 @@ enum ConfigAction {
     },
 }
 
-/// Issue #929 (review F7): whether the daemon advertises
-/// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`], so a
-/// delegate to it may start instances before it answers. `false` when the
-/// daemon does not say within two seconds: the delegate then keeps the
-/// ordinary wait and contract.
+/// Issue #929 (review F7): what the `Hello` capability probe learned about
+/// whether the daemon may start instances before it answers a delegate
+/// (review on PR #2778, Qodo "Slow probes hide unconfirmed delegates").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnDemandSupport {
+    /// The daemon answered and advertised
+    /// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`].
+    Supported,
+    /// The daemon positively did not advertise it: it answered `Hello`
+    /// without it, refused or garbled the handshake (a daemon of another
+    /// protocol), or nothing listens on the attach socket at all. Only this
+    /// keeps the legacy 5 s wait and silent success.
+    Unsupported,
+    /// The probe learned nothing: it ran out of time, or the connection broke
+    /// before an answer was read. A current daemon that is busy starting
+    /// instances looks exactly like this, so the delegate is treated as one
+    /// that may start them: the long wait, and silence reported as
+    /// unconfirmed.
+    Unknown,
+}
+
+impl OnDemandSupport {
+    /// Whether a delegate gets the long wait, and an unanswered one is
+    /// reported as unconfirmed rather than as a silent success.
+    fn may_start_instances(self) -> bool {
+        self != OnDemandSupport::Unsupported
+    }
+}
+
+/// Classify the capability probe's outcome; `None` is a probe that ran out of
+/// its two seconds.
+fn classify_on_demand_probe(
+    outcome: Option<
+        Result<
+            dot_agent_deck::daemon_client::DaemonCapabilities,
+            dot_agent_deck::daemon_client::ClientError,
+        >,
+    >,
+) -> OnDemandSupport {
+    use dot_agent_deck::daemon_client::ClientError;
+    match outcome {
+        None => OnDemandSupport::Unknown,
+        Some(Ok(capabilities)) => {
+            if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION) {
+                OnDemandSupport::Supported
+            } else {
+                OnDemandSupport::Unsupported
+            }
+        }
+        // The daemon answered, and its answer was a refusal or a frame this
+        // build cannot read: a daemon of another protocol, which is not one
+        // that starts instances for this CLI's delegate.
+        Some(Err(
+            ClientError::Server(_)
+            | ClientError::Malformed(_)
+            | ClientError::ProtocolMismatch { .. }
+            | ClientError::NotAdmitted(_),
+        )) => OnDemandSupport::Unsupported,
+        // Nothing listens on the attach socket: every daemon that advertises
+        // the capability serves one, so there is no such daemon to wait for.
+        // The hook socket then decides, and reports `Unreachable` when no
+        // daemon is there either.
+        Some(Err(ClientError::SocketMissing(_))) => OnDemandSupport::Unsupported,
+        Some(Err(ClientError::Io(e)))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            OnDemandSupport::Unsupported
+        }
+        // A timeout, a connection that broke mid-exchange, an answer that
+        // never came: the probe learned nothing.
+        Some(Err(_)) => OnDemandSupport::Unknown,
+    }
+}
+
+/// Issue #929 (review F7): ask the daemon, within two seconds, whether it
+/// advertises [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`],
+/// so a delegate to it may start instances before it answers.
 #[tokio::main(flavor = "current_thread")]
-async fn daemon_starts_on_demand_instances() -> bool {
+async fn daemon_starts_on_demand_instances() -> OnDemandSupport {
     let client = DaemonClient::new(client_attach_socket_path());
-    matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(2), client.capabilities()).await,
-        Ok(Ok(capabilities))
-            if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION)
+    classify_on_demand_probe(
+        tokio::time::timeout(std::time::Duration::from_secs(2), client.capabilities())
+            .await
+            .ok(),
     )
 }
 
@@ -2670,7 +2745,13 @@ fn main() -> ExitCode {
             // guess from target names; the daemon answers a delegate that
             // starts nothing as promptly as before, so the longer budget only
             // bounds a daemon that is starting instances or not answering.
-            let capable = daemon_starts_on_demand_instances();
+            //
+            // Review (PR #2778, Qodo "Slow probes hide unconfirmed
+            // delegates"): a probe that learned nothing (`Unknown`) is
+            // treated like a daemon that advertises, since a current daemon
+            // busy starting instances looks exactly like that; only a daemon
+            // that positively did not advertise keeps the legacy contract.
+            let capable = daemon_starts_on_demand_instances().may_start_instances();
             let reply = if capable {
                 dot_agent_deck::hook::send_and_await_on_demand_delegate_reply(&json)
             } else {
@@ -5821,6 +5902,80 @@ mod tests {
     /// does, whatever the targets are: a role name, an open instance's name
     /// (which a later config edit can make a declared role that starts a
     /// worker), or a role of an eager team.
+    /// Review (PR #2778, Qodo "Slow probes hide unconfirmed delegates"): only
+    /// a daemon that positively did not advertise keeps the legacy 5 s wait
+    /// and silent success. A probe that ran out of time or broke mid-exchange
+    /// learned nothing, and is treated like an advertising daemon.
+    #[test]
+    fn a_probe_that_learned_nothing_is_not_read_as_an_older_daemon() {
+        use dot_agent_deck::daemon_client::{ClientError, DaemonCapabilities};
+        use dot_agent_deck::daemon_protocol::{AttachResponse, CAP_ON_DEMAND_ORCHESTRATION};
+        let mut advertising = AttachResponse::ok();
+        advertising.capabilities = Some(vec![CAP_ON_DEMAND_ORCHESTRATION.to_string()]);
+        let mut other = AttachResponse::ok();
+        other.capabilities = Some(vec!["something-else".to_string()]);
+        let io = |kind| ClientError::Io(std::io::Error::from(kind));
+        let cases = [
+            (
+                Some(Ok(DaemonCapabilities::from_hello(&advertising))),
+                OnDemandSupport::Supported,
+            ),
+            (
+                Some(Ok(DaemonCapabilities::from_hello(&other))),
+                OnDemandSupport::Unsupported,
+            ),
+            (
+                Some(Ok(DaemonCapabilities::absent())),
+                OnDemandSupport::Unsupported,
+            ),
+            (
+                Some(Err(ClientError::Server("unknown op".into()))),
+                OnDemandSupport::Unsupported,
+            ),
+            (
+                Some(Err(ClientError::Malformed("garbled".into()))),
+                OnDemandSupport::Unsupported,
+            ),
+            (
+                Some(Err(io(std::io::ErrorKind::NotFound))),
+                OnDemandSupport::Unsupported,
+            ),
+            (
+                Some(Err(io(std::io::ErrorKind::ConnectionRefused))),
+                OnDemandSupport::Unsupported,
+            ),
+            (None, OnDemandSupport::Unknown),
+            (
+                Some(Err(io(std::io::ErrorKind::UnexpectedEof))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(io(std::io::ErrorKind::ConnectionReset))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::TimedOut(std::time::Duration::from_secs(
+                    2,
+                )))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::Unanswered("cut off".into()))),
+                OnDemandSupport::Unknown,
+            ),
+        ];
+        for (outcome, expected) in cases {
+            let label = format!("{outcome:?}");
+            let got = classify_on_demand_probe(outcome);
+            assert_eq!(got, expected, "{label}");
+            assert_eq!(
+                got.may_start_instances(),
+                expected != OnDemandSupport::Unsupported,
+                "{label}"
+            );
+        }
+    }
+
     #[test]
     fn an_unanswered_delegate_is_unconfirmed_whenever_the_daemon_starts_instances() {
         for targets in [&["reviewer"][..], &["reviewer-1"], &["coder", "reviewer-2"]] {

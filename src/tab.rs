@@ -1624,8 +1624,20 @@ impl TabManager {
             Tab::Dashboard { .. } => false,
         })?;
         self.forget_closed_panes(index, &[pane_id.to_string()]);
-        let (has_live_pane, dead_slot_pane_ids) = match &self.tabs[index] {
-            Tab::Orchestration { role_pane_ids, .. } => (
+        Some(self.remove_tab_if_no_live_pane(index))
+    }
+
+    /// Remove the orchestration tab at `index` when it holds no live pane at
+    /// all — every role slot empty or a synthetic dead slot — with
+    /// `close_tab`'s active-index rule, as
+    /// [`Self::forget_externally_closed_pane`] does once it has struck a pane.
+    /// A tab with a live pane, and a Dashboard tab, are kept. Issue #929
+    /// (review on PR #2778, "Reconnect can leave an empty team tab"): also
+    /// what the resync runs on a tab it built only from dead slots once none
+    /// of the instances it was built for attached.
+    pub fn remove_tab_if_no_live_pane(&mut self, index: usize) -> ExternalPaneClose {
+        let (has_live_pane, dead_slot_pane_ids) = match self.tabs.get(index) {
+            Some(Tab::Orchestration { role_pane_ids, .. }) => (
                 role_pane_ids
                     .iter()
                     .any(|id| !id.is_empty() && !crate::ui::is_dead_slot_pane_id(id)),
@@ -1635,14 +1647,14 @@ impl TabManager {
                     .cloned()
                     .collect(),
             ),
-            Tab::Dashboard { .. } => (true, Vec::new()),
+            Some(Tab::Dashboard { .. }) | None => (true, Vec::new()),
         };
         if has_live_pane {
-            return Some(ExternalPaneClose {
+            return ExternalPaneClose {
                 tab_removed: false,
                 was_active: index == self.active_index,
                 dead_slot_pane_ids: Vec::new(),
-            });
+            };
         }
         let was_active = index == self.active_index;
         self.tabs.remove(index);
@@ -1654,11 +1666,11 @@ impl TabManager {
         } else if self.active_index == index {
             self.active_index = 0;
         }
-        Some(ExternalPaneClose {
+        ExternalPaneClose {
             tab_removed: true,
             was_active,
             dead_slot_pane_ids,
-        })
+        }
     }
 
     /// Collect every live pane ID owned by an orchestration tab — the panes
