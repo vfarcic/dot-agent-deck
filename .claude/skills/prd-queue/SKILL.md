@@ -553,8 +553,10 @@ lifecycle, and it covers what /prd-full does not.
   (.claude/skills/prd-start/SKILL.md, "Relevance") is your FIRST delegation:
   one worker verifies the PRD and each milestone against origin/main and
   reports the outcome with its evidence (commit SHAs, file:line, PR numbers),
-  so the code reading stays out of your context. The same worker runs Step 2's
-  Fit check ("Fit") and reports each correction and product decision it finds.
+  so the code reading stays out of your context. When the PRD is still needed
+  or partly landed (a fully landed or obsolete one is closed as below, and no
+  Fit result holds it open), the same worker also runs Step 2's Fit check
+  ("Fit") and reports each correction and product decision it finds.
   Treat its report as candidates: check the commits, files or PRs each one
   cites before you act on it, and leave the issue unchanged for any claim you
   cannot confirm. A confirmed product decision comes first: it ends the unit
