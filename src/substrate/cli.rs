@@ -29,9 +29,11 @@ fn err(message: String, code: u8) -> CliOutput {
     }
 }
 
-// PRD #2662 M5c fix rounds 1 to 4: the line this module prints from a
-// kubeconfig, the cluster, the settings file or the daemon goes through this
-// one helper, so a hostile name cannot drive the terminal it is written to.
+// PRD #2662 M5c fix rounds 1 to 5: text this module prints from a kubeconfig,
+// the cluster, the settings file or the daemon is escaped with this helper,
+// so a hostile name cannot drive the terminal it is written to. A context
+// name the guide offers is printed as it is: the offer holds only names with
+// no character to escape (`discovery::offerable`).
 use crate::untrusted_text::escape_control_and_bidi;
 
 const UNSUPPORTED: &str = "The running daemon does not support Substrate settings: it is older than this command. Restart it on this version (`dot-agent-deck daemon restart`), then try again.";
@@ -260,12 +262,16 @@ fn not_sent(error: ClientError) -> CliOutput {
     match error {
         ClientError::TimedOut(_) => err(
             format!(
-                "The deck's daemon did not answer: {error}. The change was not sent, so it was not saved; try again."
+                "The deck's daemon did not answer: {}. The change was not sent, so it was not saved; try again.",
+                escape_control_and_bidi(&error.to_string())
             ),
             1,
         ),
         other => err(
-            format!("The change was not sent to the deck's daemon ({other}), so it was not saved."),
+            format!(
+                "The change was not sent to the deck's daemon ({}), so it was not saved.",
+                escape_control_and_bidi(&other.to_string())
+            ),
             1,
         ),
     }
@@ -343,22 +349,31 @@ pub async fn run_work(client: &DaemonClient, pane: &str, fetch: bool, as_json: b
 }
 
 /// An agent's kept work as `pane work` prints it.
+/// The daemon's words (the repository, the refs, the error) are escaped for
+/// the terminal (PRD #2662 M5c fix round 5, R5-4).
 pub fn render_work(work: &crate::daemon_protocol::AgentWork, now: u64) -> String {
+    let repo = escape_control_and_bidi(&work.repo);
     let mut text = match work.saved_at {
-        Some(at) => format!(
-            "Saved {} in {}\n",
-            super::saved_work::ago(at, now),
-            work.repo
-        ),
-        None => format!("Nothing saved yet in {}\n", work.repo),
+        Some(at) => format!("Saved {} in {repo}\n", super::saved_work::ago(at, now)),
+        None => format!("Nothing saved yet in {repo}\n"),
     };
-    let width = work.refs.iter().map(|r| r.name.len()).max().unwrap_or(0);
-    for kept in &work.refs {
-        let commit = kept.commit.get(..12).unwrap_or(&kept.commit);
-        text.push_str(&format!("  {:width$}  {commit}\n", kept.name));
+    let refs: Vec<(String, String)> = work
+        .refs
+        .iter()
+        .map(|kept| {
+            let commit = kept.commit.get(..12).unwrap_or(&kept.commit);
+            (
+                escape_control_and_bidi(&kept.name),
+                escape_control_and_bidi(commit),
+            )
+        })
+        .collect();
+    let width = refs.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    for (name, commit) in &refs {
+        text.push_str(&format!("  {name:width$}  {commit}\n"));
     }
     if let Some(error) = &work.error {
-        text.push_str(&format!("not saved: {error}\n"));
+        text.push_str(&format!("not saved: {}\n", escape_control_and_bidi(error)));
     }
     text
 }
@@ -403,12 +418,15 @@ pub enum SetupAnswer {
 }
 
 /// One line typed at a guide prompt, read as an answer; `None` is end of
-/// input.
+/// input. Keep and Clear are read with spaces ignored; a value is sent as
+/// typed, so the daemon judges what the person wrote (PRD #2662 M5c fix
+/// round 5, A5-3) and refuses a name with spaces at either end rather than
+/// saving the name without them.
 pub fn setup_answer(line: Option<&str>) -> SetupAnswer {
-    match line.map(str::trim) {
+    match line {
         None => SetupAnswer::Stop,
-        Some("") => SetupAnswer::Keep,
-        Some("-") => SetupAnswer::Clear,
+        Some(line) if line.trim().is_empty() => SetupAnswer::Keep,
+        Some(line) if line.trim() == "-" => SetupAnswer::Clear,
         Some(value) => SetupAnswer::Value(value.to_string()),
     }
 }
@@ -508,7 +526,7 @@ pub async fn run_setup(
             let _ = write!(errors, "{}", tested.stderr);
             return tested.code;
         }
-        let mut proposals = setup_proposals(client, &keys, &view, output).await;
+        let mut proposals = setup_proposals(client, &keys, output).await;
         let asks_context = keys.iter().any(|k| k == "context");
         for key in keys {
             // Asked again after a refusal, until it is saved or kept.
@@ -545,13 +563,14 @@ pub async fn run_setup(
                 };
                 match super::save_within(client, &key, &value, super::SETTINGS_TIMEOUT).await {
                     Ok(GatedQuery::Answered(next)) => {
+                        let shown = escape_control_and_bidi(&key);
                         let _ = writeln!(
                             output,
                             "  {}",
                             if value.is_empty() {
-                                format!("Cleared {key}.")
+                                format!("Cleared {shown}.")
                             } else {
-                                format!("Saved {key}.")
+                                format!("Saved {shown}.")
                             }
                         );
                         view = next;
@@ -559,8 +578,7 @@ pub async fn run_setup(
                         // again for the context prompt that follows.
                         if key == "kubeconfig" && asks_context {
                             let fresh =
-                                setup_proposals(client, &["context".to_string()], &view, output)
-                                    .await;
+                                setup_proposals(client, &["context".to_string()], output).await;
                             proposals.retain(|(k, _)| k != "context");
                             proposals.extend(fresh);
                         }
@@ -574,7 +592,8 @@ pub async fn run_setup(
                     Err(super::SaveFailure::Refused(reason)) => {
                         let _ = writeln!(
                             output,
-                            "  {key} was not saved: {}",
+                            "  {} was not saved: {}",
+                            escape_control_and_bidi(&key),
                             escape_control_and_bidi(&reason)
                         );
                     }
@@ -620,22 +639,15 @@ fn stopped(output: &mut dyn std::io::Write) -> u8 {
 async fn setup_proposals(
     client: &DaemonClient,
     keys: &[String],
-    view: &SubstrateSettingsView,
     output: &mut dyn std::io::Write,
 ) -> Vec<(String, String)> {
     let has = |key: &str| keys.iter().any(|k| k == key);
     let mut proposals = Vec::new();
     if has("context") {
-        let kubeconfig = view
-            .entry("kubeconfig")
-            .filter(|e| e.source == SettingSource::Set)
-            .and_then(|e| e.value.clone());
-        match within(
-            super::SETTINGS_TIMEOUT,
-            client.list_kube_contexts(kubeconfig.as_deref()),
-        )
-        .await
-        {
+        // The daemon reads the kubeconfig it resolves from its settings, the
+        // one the connection uses (fix round 5, R5-3, A5-2); a saved value it
+        // does not use is not sent back to it as a path to read.
+        match within(super::SETTINGS_TIMEOUT, client.list_kube_contexts(None)).await {
             Ok(GatedQuery::Answered(found)) => {
                 // Every line and the proposal from the offer (fix round 4,
                 // R4-4, A4-1): a context it does not offer is named only in
@@ -743,6 +755,32 @@ mod tests {
         assert_eq!(sent, report, "--json keeps the daemon's report");
     }
 
+    /// PRD #2662 M5c fix round 5 (R5-4): a change that was not sent, and
+    /// `pane work`, print the daemon's words escaped, as `substrate show`
+    /// and the guide print theirs.
+    #[test]
+    fn a_change_not_sent_and_pane_work_escape_the_daemon_s_words() {
+        let hostile = "bad\u{1b}[2J\u{202e}";
+        let failed = not_sent(ClientError::Server(hostile.into()));
+        assert!(!failed.stderr.contains('\u{1b}'), "{:?}", failed.stderr);
+        assert!(!failed.stderr.contains('\u{202e}'), "{:?}", failed.stderr);
+        let work = crate::daemon_protocol::AgentWork {
+            repo: format!("/src/{hostile}"),
+            prefix: None,
+            refs: vec![crate::daemon_protocol::AgentWorkRef {
+                name: format!("refs/{hostile}"),
+                commit: format!("ab{hostile}"),
+            }],
+            saved_at: Some(1_000),
+            error: Some(format!("git failed: {hostile}")),
+            lost: None,
+        };
+        let shown = render_work(&work, 1_120);
+        assert!(!shown.contains('\u{1b}'), "{shown:?}");
+        assert!(!shown.contains('\u{202e}'), "{shown:?}");
+        assert_eq!(shown.matches("\\u{202e}").count(), 4, "{shown:?}");
+    }
+
     /// PRD #2662 M5c fix round 4 (R4-3, A4-4): `substrate set` escapes the
     /// daemon's refusal and the value it echoes, as the guide does.
     #[test]
@@ -817,15 +855,9 @@ mod tests {
             }
         });
         let client = DaemonClient::new(socket);
-        let view = super::super::settings::view(
-            &super::super::settings::SubstrateSettings::default(),
-            std::path::Path::new("/cfg/substrate.toml"),
-            "unit",
-            vec![],
-        );
         let keys = ["context", "control_api", "router"].map(String::from);
         let mut out = Vec::new();
-        let proposals = setup_proposals(&client, &keys, &view, &mut out).await;
+        let proposals = setup_proposals(&client, &keys, &mut out).await;
         let out = String::from_utf8(out).unwrap();
         assert!(proposals.is_empty(), "{proposals:?}");
         assert!(
@@ -963,9 +995,10 @@ mod tests {
         assert_eq!(setup_answer(None), SetupAnswer::Stop);
         assert_eq!(setup_answer(Some("  ")), SetupAnswer::Keep);
         assert_eq!(setup_answer(Some(" - ")), SetupAnswer::Clear);
+        // Sent as typed: the daemon judges it (fix round 5, A5-3).
         assert_eq!(
             setup_answer(Some(" r:2 ")),
-            SetupAnswer::Value("r:2".into())
+            SetupAnswer::Value(" r:2 ".into())
         );
         let unset = entry(SettingSource::Unset);
         let set = entry(SettingSource::Set);

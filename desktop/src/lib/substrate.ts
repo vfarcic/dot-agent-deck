@@ -337,6 +337,10 @@ const FIXTURE_DISCOVERY: SubstrateDiscovery = {
 const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle", "checkout.import_memory"]);
 
 /** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. */
+/** The settings the daemon judges as given (`IDENTIFIER_KEYS` in `src/substrate/settings.rs`). */
+const FIXTURE_IDENTIFIER_KEYS = new Set(["kubeconfig", "context", "control_api", "router"]);
+const FIXTURE_SPACES = "it has spaces at either end, which would make it name another value";
+
 function fixtureRefusal(key: string, value: string): string | undefined {
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
   if ((key === "control_api" || key === "router") && value.includes("://")) return "give host:port, without a scheme such as https://";
@@ -610,6 +614,9 @@ export function fixtureSubstrateApi(
       if (options.heldSaves?.has(key)) return new Promise<never>(() => {});
       if (options.unsentSaves?.has(key)) throw new Error(FIXTURE_NOT_SENT);
       const trimmed = value.trim();
+      // As the daemon does (PRD #2662 M5c fix round 5): a kubeconfig, context
+      // or address is judged as given, and refused with spaces at either end.
+      if (trimmed && trimmed !== value && FIXTURE_IDENTIFIER_KEYS.has(key)) throw new Error(FIXTURE_SPACES);
       if (trimmed) {
         const refusal = fixtureRefusal(key, trimmed);
         if (refusal) throw new Error(refusal);

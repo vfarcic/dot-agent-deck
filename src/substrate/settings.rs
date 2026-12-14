@@ -299,17 +299,21 @@ impl SubstrateSettings {
     }
 
     /// Set `key` to `value` after [`validate_value`], or clear it when
-    /// `value` is empty (after trimming). Answers why it was refused. A
+    /// `value` is empty or only spaces. Answers why it was refused. A
     /// control or direction character is refused in the value as given,
-    /// before trimming (PRD #2662 M5c fix round 4, A4-1): trimmed, a
-    /// context `prod\n` would be saved as another context, `prod`.
+    /// before anything trims it (PRD #2662 M5c fix round 4, A4-1): trimmed, a
+    /// context `prod\n` would be saved as another context, `prod`. An
+    /// [`IDENTIFIER_KEYS`] value is judged as given, spaces included (fix
+    /// round 5, A5-3): ` prod ` is refused, not saved as `prod`. Other
+    /// values are trimmed.
     pub fn apply(&mut self, key: &str, value: &str) -> Result<(), String> {
         hidden_characters_refused(value)?;
-        let value = value.trim();
-        let normalized = if value.is_empty() {
+        let normalized = if value.trim().is_empty() {
             None
-        } else {
+        } else if IDENTIFIER_KEYS.contains(&key) {
             Some(validate_value(key, value)?)
+        } else {
+            Some(validate_value(key, value.trim())?)
         };
         let slot = self.slot(key).ok_or_else(|| unknown_key(key))?;
         *slot = normalized;
@@ -360,9 +364,11 @@ impl SubstrateSettings {
         KEYS.iter()
             .filter_map(|key| {
                 let value = self.get(key)?;
-                // The value itself, escaped, when it is the hidden characters
-                // that refuse it (fix round 4, A4-2): it is not used.
-                if super::discovery::holds_hidden_characters(value) {
+                // The value itself, escaped, when its characters are what
+                // refuse it (fix rounds 4 and 5, A4-2, R5-2): it is not used.
+                if super::discovery::holds_hidden_characters(value)
+                    || (IDENTIFIER_KEYS.contains(key) && !super::discovery::offerable(value))
+                {
                     return Some(super::discovery::saved_not_offered(key, value));
                 }
                 validate_value(key, value)
@@ -412,6 +418,13 @@ pub fn default_atespace(deck_id: &str) -> String {
     format!("{ATESPACE_PREFIX}{deck_id}")
 }
 
+/// PRD #2662 M5c fix round 5 (R5-2, A5-3): the settings that name a
+/// kubeconfig, a context or an address. Their values are judged by
+/// [`super::discovery::offerable`] as written, by the daemon: one with
+/// spaces at either end is refused rather than trimmed into another name,
+/// and one already stored is treated as unset by [`resolve`].
+pub const IDENTIFIER_KEYS: [&str; 4] = ["kubeconfig", "context", "control_api", "router"];
+
 /// Why `value` is refused for holding a character the deck does not save
 /// ([`super::discovery::holds_hidden_characters`]).
 fn hidden_characters_refused(value: &str) -> Result<(), String> {
@@ -424,13 +437,16 @@ fn hidden_characters_refused(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `value` as `key` stores it, or why it is refused. Values are trimmed by
-/// the caller; this refuses anything with a control or direction character
+/// `value` as `key` stores it, or why it is refused. Values other than
+/// [`IDENTIFIER_KEYS`] are trimmed by the caller; this refuses anything with a control or direction character
 /// (PRD #2662 M5c fix round 4, A4-2), which also keeps a pasted kubeconfig
 /// (its newlines) out of the `kubeconfig` key. A stored value it refuses is
 /// treated as unset by [`resolve`].
 pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
     hidden_characters_refused(value)?;
+    if IDENTIFIER_KEYS.contains(&key) && value.trim() != value {
+        return Err("it has spaces at either end, which would make it name another value".into());
+    }
     match key {
         "control_api" | "router" => validate_address(value).map(|()| value.to_string()),
         "kubeconfig" | "token_file" => validate_path(value).map(|()| value.to_string()),
@@ -623,6 +639,15 @@ pub fn validate_address(value: &str) -> Result<(), String> {
     match port.parse::<u16>() {
         Ok(port) if port > 0 => Ok(()),
         _ => Err(format!("{port:?} is not a port (1-65535)")),
+    }
+}
+
+/// `value`, a path setting, with its home prefix ([`home_relative`])
+/// resolved against `home`.
+pub fn expand_home(value: &str, home: Option<&Path>) -> PathBuf {
+    match (home_relative(value), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(value),
     }
 }
 
@@ -1005,12 +1030,7 @@ pub fn resolve(settings: &SubstrateSettings, deck_id: &str, home: Option<&Path>)
             .filter(|v| validate_value(key, v).is_ok())
             .map(str::to_string)
     };
-    let expand = |value: String| -> PathBuf {
-        match (home_relative(&value), home) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ => PathBuf::from(value),
-        }
-    };
+    let expand = |value: String| expand_home(&value, home);
     let cpu = valid("size.cpu").unwrap_or_else(|| DEFAULT_CPU.into());
     let memory = valid("size.memory").unwrap_or_else(|| DEFAULT_MEMORY.into());
     let disk = valid("size.disk").unwrap_or_else(|| DEFAULT_DISK.into());
@@ -1571,5 +1591,48 @@ mod checkout_settings_tests {
         assert!(why.contains("not a size"), "{why}");
         settings.apply("checkout.import_memory", "").unwrap();
         assert_eq!(settings.import_memory(), Some(2 << 30));
+    }
+}
+
+#[cfg(test)]
+mod identifier_tests {
+    use super::*;
+
+    /// PRD #2662 M5c fix round 5 (R5-2, A5-3): a kubeconfig, context or
+    /// address is judged as written. Typed with spaces at either end it is
+    /// refused rather than trimmed into another name; stored that way (a
+    /// hand edit) it is reported as not used, and the deck treats it as
+    /// unset. A value that only clears, and other settings, are trimmed.
+    #[test]
+    fn an_identifier_is_judged_as_written_and_never_trimmed_into_another() {
+        let mut settings = SubstrateSettings::default();
+        for (key, padded) in [
+            ("context", " prod "),
+            ("context", "prod "),
+            ("kubeconfig", " /k/config"),
+            ("control_api", "10.0.0.1:443 "),
+            ("router", " 10.0.0.2:4443"),
+        ] {
+            let why = settings.apply(key, padded).unwrap_err();
+            assert!(why.contains("spaces at either end"), "{key}: {why}");
+            assert_eq!(settings.get(key), None, "{key} was saved");
+        }
+        settings.apply("context", "prod").unwrap();
+        settings.apply("context", "   ").unwrap();
+        assert_eq!(settings.get("context"), None, "only spaces clears");
+        settings.apply("size.cpu", " 2 ").unwrap();
+        assert_eq!(settings.get("size.cpu"), Some("2"));
+
+        let stored = parse("context = \" prod \"\nrouter = \"10.0.0.2:4443 \"\n").unwrap();
+        assert_eq!(resolve(&stored, "", None).context, None);
+        assert_eq!(resolve(&stored, "", None).router, None);
+        let problems = stored.problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(
+            problems.contains(&crate::substrate::discovery::saved_not_offered(
+                "context", " prod "
+            )),
+            "{problems:?}"
+        );
     }
 }
