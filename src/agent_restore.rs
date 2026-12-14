@@ -2914,6 +2914,22 @@ async fn start(
         pane_id: pane_id.clone(),
         role_name: None,
     };
+    // Issue #2835: a plain pane whose conversation comes back from a launch
+    // record with no kind may have been started as an authoring agent by a
+    // daemon that recorded none (before issue #2781). Its kind is not known,
+    // so the deck's record of the units it dispatched decides it. A unit's
+    // agent and an orchestration role were never started as one, and a
+    // start over is a new conversation, whose kind is known: none.
+    if want == Want::Resume
+        && record.authoring_kind.is_none()
+        && fresh_item.kind == crate::interrupted_work::ItemKind::Agent
+        && tab_membership.is_none()
+    {
+        daemon
+            .registry
+            .note_authoring_kind_unrecorded_off_runtime(&agent_id)
+            .await;
+    }
     // Audit F4, F4a, round-4 F5: the new agent's session leader, named by
     // the pid and start time the registry read as it spawned it, before
     // anything could reap it, so a stop is proven against that process's

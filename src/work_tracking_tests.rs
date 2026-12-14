@@ -1827,6 +1827,178 @@ async fn a_launch_decision_is_written_onto_the_launch_record() {
     registry.shutdown_all();
 }
 
+/// Issue #2835: a unit `dispatcher_agent` in `dispatcher_pane` dispatched,
+/// as the deck records it.
+fn record_unit(
+    registry: &AgentPtyRegistry,
+    name: &str,
+    dispatcher_pane: &str,
+    dispatcher_agent: &str,
+) {
+    registry
+        .dispatched_units()
+        .register(crate::dispatched_units::NewUnit {
+            name: name.to_string(),
+            worktree: PathBuf::from(format!("/repo-dispatch-{name}")),
+            branch: format!("agent/dispatch-{name}"),
+            clone_dir: PathBuf::from("/repo"),
+            existing_dir: false,
+            dispatcher: crate::dispatched_units::Dispatcher {
+                pane_id: dispatcher_pane.to_string(),
+                agent_id: dispatcher_agent.to_string(),
+            },
+            kind: crate::dispatched_units::UnitKind::Single {
+                pane_id: format!("{name}-pane"),
+                agent_id: format!("{name}-agent"),
+            },
+            dispatched_at_ms: 1,
+        });
+}
+
+/// Issue #2835 (journal/restore/289): the kind is recovered only for the
+/// pane's live agent that a restore marked as brought back without a
+/// recorded kind, and only once the deck records it dispatching: never for
+/// an agent the restore did not mark (a fresh pane, a start over, a unit's
+/// agent, a role), one with a kind, one no live unit names with that pane,
+/// or one that has exited. A unit already recorded when the mark is set
+/// settles it then.
+#[tokio::test]
+async fn recover_dispatcher_kind_needs_a_restored_agent_with_no_recorded_kind() {
+    use crate::authoring_seeds::AuthoringKind;
+    let registry = Arc::new(AgentPtyRegistry::new());
+    let spawn = |pane: &str, kind: Option<AuthoringKind>| {
+        registry
+            .spawn_agent(SpawnOptions {
+                command: Some("cat"),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
+                authoring_kind: kind,
+                ..SpawnOptions::default()
+            })
+            .expect("spawn")
+    };
+    let kind_of = |id: &str| registry.agent_record_any(id).unwrap().authoring_kind;
+
+    // Not marked: a pane the restore did not bring back with an unknown kind.
+    let fresh = spawn("fresh-pane", None);
+    record_unit(&registry, "fresh-unit", "fresh-pane", &fresh);
+    assert!(!registry.recover_dispatcher_kind("fresh-pane", &fresh));
+    assert_eq!(kind_of(&fresh), None);
+
+    // Marked, then a unit recorded: recovered, once.
+    let restored = spawn("restored-pane", None);
+    registry.note_authoring_kind_unrecorded(&restored);
+    assert_eq!(kind_of(&restored), None, "no unit names it yet");
+    assert!(
+        !registry.recover_dispatcher_kind("other-pane", &restored),
+        "a unit naming another pane does not settle it"
+    );
+    record_unit(&registry, "restored-unit", "restored-pane", &restored);
+    assert!(registry.recover_dispatcher_kind("restored-pane", &restored));
+    assert_eq!(kind_of(&restored), Some(AuthoringKind::Dispatcher));
+    assert!(
+        !registry.recover_dispatcher_kind("restored-pane", &restored),
+        "already recovered"
+    );
+
+    // A unit recorded before the mark (one the restore carried over).
+    let carried = spawn("carried-pane", None);
+    record_unit(&registry, "carried-unit", "carried-pane", &carried);
+    registry.note_authoring_kind_unrecorded(&carried);
+    assert_eq!(kind_of(&carried), Some(AuthoringKind::Dispatcher));
+
+    // A kind it already has is kept.
+    let schedule = spawn("schedule-pane", Some(AuthoringKind::Schedule));
+    registry.note_authoring_kind_unrecorded(&schedule);
+    record_unit(&registry, "schedule-unit", "schedule-pane", &schedule);
+    assert!(!registry.recover_dispatcher_kind("schedule-pane", &schedule));
+    assert_eq!(kind_of(&schedule), Some(AuthoringKind::Schedule));
+
+    // An agent that has exited is no longer the pane's dispatcher.
+    let gone = spawn("gone-pane", None);
+    registry.note_authoring_kind_unrecorded(&gone);
+    registry.mark_exited_for_test(&gone);
+    record_unit(&registry, "gone-unit", "gone-pane", &gone);
+    assert!(!registry.recover_dispatcher_kind("gone-pane", &gone));
+    assert_eq!(kind_of(&gone), None);
+    registry.shutdown_all();
+}
+
+/// Issue #2835 (journal/restore/289): a recovered kind is written onto the
+/// agent's launch record, so the next restart restores it; a write that
+/// failed is tried again by the next recovery call, nothing else on the
+/// record changes, and a record that already names a kind is left alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_authoring_kind_recovered_is_written_to_the_launch_record_once() {
+    use crate::authoring_seeds::AuthoringKind;
+    let state = crate::test_temp::tempdir().unwrap();
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.work().install(journal(state.path(), "run1"));
+    let agent = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("cat"),
+            display_name: Some("Recovered pane"),
+            env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), "rk-pane".to_string())],
+            agent_type: Some(AgentType::ClaudeCode),
+            ..SpawnOptions::default()
+        })
+        .expect("spawn");
+    let read = || {
+        let records = crate::launch_records::read_all(state.path()).unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        records.into_iter().next().unwrap()
+    };
+    let spawned = read();
+    assert_eq!(spawned.authoring_kind, None, "no kind at spawn");
+    registry.note_authoring_kind_unrecorded(&agent);
+    record_unit(&registry, "rk-unit", "rk-pane", &agent);
+    // A store the write fails on: the agent is a dispatcher at once, and
+    // the write is tried again by the next call.
+    let store = state.path().join(crate::launch_records::DIR_NAME);
+    let mode = |m: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o500);
+    assert!(registry.recover_dispatcher_kind("rk-pane", &agent));
+    mode(0o700);
+    assert_eq!(read().authoring_kind, None, "the write failed");
+    assert_eq!(
+        registry.agent_record_any(&agent).unwrap().authoring_kind,
+        Some(AuthoringKind::Dispatcher)
+    );
+    assert!(
+        !registry.recover_dispatcher_kind("rk-pane", &agent),
+        "already a dispatcher; only the write is tried again"
+    );
+    let recovered = read();
+    assert_eq!(recovered.authoring_kind, Some(AuthoringKind::Dispatcher));
+    assert_eq!(
+        (
+            &recovered.work,
+            &recovered.attempt,
+            &recovered.command,
+            &recovered.name
+        ),
+        (
+            &spawned.work,
+            &spawned.attempt,
+            &spawned.command,
+            &spawned.name
+        ),
+        "only the kind changed"
+    );
+    registry
+        .work()
+        .authoring_kind_recovered(&agent, AuthoringKind::Schedule);
+    assert_eq!(
+        read().authoring_kind,
+        Some(AuthoringKind::Dispatcher),
+        "a record that names a kind is left alone"
+    );
+    registry.shutdown_all();
+}
+
 /// PRD #1790 (R5): a journal read that skipped a line of a kind this build
 /// does not know cannot show that a work is gone, since that line may be the
 /// one naming it, so no launch record is pruned on it; with the line gone,
