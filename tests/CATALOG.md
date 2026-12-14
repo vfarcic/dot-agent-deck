@@ -16695,7 +16695,7 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/model/006 — A question with more than sixteen options of its own makes its whole form keyboard-only.
 - **Layer:** L1/fast unit (`src/question.rs`).
 - **Agent:** none (a Claude Code `AskUserQuestion`, an OpenCode `question.asked` and a Pi `select` dialog built by the deck's own parsers).
-- **Asserts:** a form whose second question has seventeen options is shown with the channel `unsupported`, offers no option, and refuses an answer picking option 1 or option 16 as `unsupported`, for Claude Code and OpenCode; a Pi select of seventeen is the same; at sixteen options each stays held and answerable, Claude Code's Type something. and Chat about this and OpenCode's Type your own answer still listed after the sixteenth, Claude Code's free-text option still answerable; every agent's appended options fit `MAX_APPENDED_OPTIONS`.
+- **Asserts:** a form whose second question has seventeen options is shown with the channel `unsupported`, offers no option, and refuses an answer picking option 1 or option 16 as `unsupported`, for Claude Code and OpenCode; a Pi select of seventeen is the same; at sixteen options each stays held and answerable, Claude Code 2.1.337's Type something. and Chat about this, the newest Claude Code's Type something else and OpenCode's Type your own answer still listed after the sixteenth, Claude Code's free-text option still answerable on both; every agent's appended options fit `MAX_APPENDED_OPTIONS` on each release its table names.
 - **Does not assert:** that any agent sends a question of more than sixteen options; the desktop's keyboard-only row (`question/desktop/*`).
 - **Platform coverage:** mac+linux.
 
@@ -16733,8 +16733,8 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 ##### question/detect/003 — A two-question `AskUserQuestion` form becomes a held Choice question with Claude Code's appended options.
 - **Layer:** L1/fast unit (`src/hook.rs`, `claude-ask-user-question-form.json`, reconstructed in the observed shape).
 - **Agent:** none.
-- **Asserts:** both questions with their prompts, headers and options, the second multi-select, and each followed by "Type something." (free text) and "Chat about this" (keyboard-only); channel held; the tool named so its own `ToolEnd` clears it.
-- **Version coverage:** on Claude 2.2 the held form's appended free-text answer stays answerable and Chat about this stays keyboard-only.
+- **Asserts:** both questions with their prompts, headers and options, the second multi-select, and each followed by "Type something else" (free text) alone when the version is unknown; channel held; the tool named so its own `ToolEnd` clears it.
+- **Version coverage:** through the hook, with 2.1.337, 2.1.339, 2.1.346 or 2.2 installed, each question ends with an answerable "Type something else", because the hook builds a held form without the version; the question builder given 2.1.337 follows each with "Type something." (free text, answerable) and "Chat about this" (keyboard-only), the options Claude Code drew through 2.1.337 (issue #2805).
 - **Does not assert:** that a real two-question form's payload matches the reconstruction (`question/live/*`).
 - **Platform coverage:** mac+linux.
 
@@ -17339,9 +17339,8 @@ The desktop half of answering by voice. These tests live in the desktop crate (`
 ##### question/live/002 — One client answer fills a real Claude form, including multiple choices.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Haiku Claude Code.
-- **Asserts:** the whole two-question form, multi-select sizes, appended free-text and keyboard-only options, one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
-- **Does not assert:** free-text dictation or keyboard form navigation.
-- **Quarantined** (`#[ignore = "quarantined: vfarcic, #2805"]`): Claude Code 2.1.346 draws its form's free-text option as "Type something else" and no "Chat about this", while the deck's table still lists "Type something." and "Chat about this" (verified on 2.1.289); #2805 updates the table and lifts this, with the body unchanged.
+- **Asserts:** the whole two-question form, multi-select sizes, each question followed in the deck's form by the newest Claude Code's one appended option, an answerable free-text "Type something else", whatever release is installed; the screen showing the appended options the table says the release under test (`claude --version` on the harness's `PATH`, so a `DAD_AGENT_BIN` pin) draws and none of the others, so on 2.1.346 "Type something else" with neither "Type something." nor "Chat about this"; one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
+- **Does not assert:** free-text dictation or keyboard form navigation; that the deck's labels match the screen on a release before 2.1.339, which they do not, because the deck does not probe the version for a form (issue #2805).
 - **Platform coverage:** mac+linux.
 
 ##### question/live/003 — Keyboard denial clears a held Claude question and rejects a late answer.

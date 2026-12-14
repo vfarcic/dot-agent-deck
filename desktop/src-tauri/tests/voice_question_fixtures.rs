@@ -76,7 +76,7 @@ enum Planted {
     OpenCodePermission,
     /// Claude Code's two-question form: Colour (Red, Green, Blue — single
     /// choice) and Sizes (Small, Medium, Large — multiple choice), each with
-    /// "Type something." and a keyboard-only "Chat about this" appended.
+    /// the newest Claude Code's "Type something else" appended.
     ClaudeForm,
 }
 
