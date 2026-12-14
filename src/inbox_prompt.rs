@@ -33,11 +33,14 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
+#[cfg(unix)]
+use crate::agent_pty::DOT_AGENT_DECK_AGENT_ID;
+use crate::agent_pty::DOT_AGENT_DECK_PANE_ID;
 use crate::event::{
-    AgentEvent, DaemonMessage, InboxAttemptRef, InboxBudget, InboxFetchConsumer, InboxFetchRequest,
-    InboxWaitReply,
+    AgentEvent, InboxAttemptRef, InboxBudget, InboxFetchConsumer, InboxFetchRequest,
 };
+#[cfg(unix)]
+use crate::event::{DaemonMessage, InboxWaitReply};
 
 /// Event metadata, set by the hook: every deck message id the prompt carries,
 /// comma-separated. The daemon reads it to label the card and removes it.

@@ -458,6 +458,10 @@ fn workspace_refuses_group_writable_ancestor_before_seeding() {
 }
 
 /// Scenario: Cleanup deletes the invocation's fresh child and preserves existing base files.
+// Unix only: the workspace these use refuses to run off Unix
+// (`UNSUPPORTED_PLATFORM`), since only there can it hold the work directory
+// by descriptor and kill a timed-out agent's process tree.
+#[cfg(unix)]
 #[test]
 fn workspace_cleanup_preserves_unrelated_base_files() {
     let tmp = private_tempdir();
@@ -505,6 +509,10 @@ fn workspace_cleanup_preserves_unrelated_base_files() {
 }
 
 /// Scenario: Concurrent invocations sharing a base allocate different fresh children.
+// Unix only: the workspace these use refuses to run off Unix
+// (`UNSUPPORTED_PLATFORM`), since only there can it hold the work directory
+// by descriptor and kill a timed-out agent's process tree.
+#[cfg(unix)]
 #[test]
 fn workspace_allocations_do_not_collide_in_the_same_second() {
     let tmp = private_tempdir();
@@ -639,6 +647,10 @@ fn seed_fake_login(home: &Path) -> Result<(), String> {
 }
 
 /// Scenario: Credential HOME disappears after success and run errors, including with keep-work.
+// Unix only: the workspace these use refuses to run off Unix
+// (`UNSUPPORTED_PLATFORM`), since only there can it hold the work directory
+// by descriptor and kill a timed-out agent's process tree.
+#[cfg(unix)]
 #[test]
 fn credential_home_is_removed_on_success_error_and_keep_work() {
     for keep in [false, true] {

@@ -124,15 +124,18 @@ pub const MAX_RESPONSE_BODY: usize = 64 * 1024;
 pub const USAGE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// The directory, under the per-run configuration directory, that holds the
 /// usage files the deck's Pi extension and OpenCode plugin append to.
+#[cfg(unix)]
 pub(crate) const USAGE_DIR: &str = "usage";
 /// How many tokens one attempt to take a usage lease tries
 /// ([`take_usage_lease`]).
+#[cfg(unix)]
 const LEASE_TOKENS: usize = 4;
 /// How long after an attempt to take a usage lease failed a later run's
 /// start tries again ([`LeaseSlot`]).
 const LEASE_RETRY_AFTER: Duration = Duration::from_secs(10);
 /// How old a lease file still being made is before a starting daemon's
 /// cleanup removes it ([`remove_leftover_usage_files`]).
+#[cfg(unix)]
 const ABANDONED_LEASE_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// The deck's usage directory, [`USAGE_DIR`] in `config_dir`, made if it is
@@ -199,6 +202,7 @@ struct UsageLease {
 /// A lease token: 16 bytes from the operating system's random source, as
 /// hexadecimal. `None` when that source fails: there is no fallback, as a
 /// token from a clock or a counter could be another daemon's.
+#[cfg(unix)]
 fn lease_token() -> Option<String> {
     let mut token = [0u8; 16];
     getrandom::fill(&mut token).ok()?;

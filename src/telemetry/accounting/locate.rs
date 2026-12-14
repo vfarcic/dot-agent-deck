@@ -484,21 +484,28 @@ mod tests {
     #[test]
     fn config_dirs_come_from_the_variable_then_home_and_must_be_absolute() {
         let os = |s: &str| Some(OsStr::new(s).to_owned());
+        // Absolute where the tests run: a path that starts with `/` is not on
+        // Windows, which wants a drive.
+        let (c, h) = if cfg!(windows) {
+            (r"C:\c", r"C:\h")
+        } else {
+            ("/c", "/h")
+        };
         assert_eq!(
-            claude_config_dir(os("/c").as_deref(), os("/h").as_deref()),
-            Some(PathBuf::from("/c"))
+            claude_config_dir(os(c).as_deref(), os(h).as_deref()),
+            Some(PathBuf::from(c))
         );
         assert_eq!(
-            claude_config_dir(None, os("/h").as_deref()),
-            Some(PathBuf::from("/h/.claude"))
+            claude_config_dir(None, os(h).as_deref()),
+            Some(PathBuf::from(h).join(".claude"))
         );
         assert_eq!(
             claude_config_dir(os("rel").as_deref(), os("rel").as_deref()),
             None
         );
         assert_eq!(
-            codex_home(None, os("/h").as_deref()),
-            Some(PathBuf::from("/h/.codex"))
+            codex_home(None, os(h).as_deref()),
+            Some(PathBuf::from(h).join(".codex"))
         );
         assert_eq!(codex_home(os("").as_deref(), None), None);
     }

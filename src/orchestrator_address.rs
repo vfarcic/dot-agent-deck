@@ -1894,9 +1894,16 @@ mod tests {
         assert!(text[frame..].contains("SENTINEL_addr"), "{text}");
         assert!(text[..frame].contains("pane caller"), "{text}");
         assert!(!text[..frame].contains(&caller_dir), "{text}");
+        // The folder is quoted for the shell when it needs it, as every
+        // Windows path does for its `\`.
+        let folder = if cfg!(windows) {
+            format!("'{caller_dir}'")
+        } else {
+            caller_dir.to_string()
+        };
         assert!(
             text[frame..].contains(&format!(
-                "reply with: {} inbox send --folder {caller_dir}",
+                "reply with: {} inbox send --folder {folder}",
                 crate::platform::paths::binary_name()
             )),
             "{text}"
