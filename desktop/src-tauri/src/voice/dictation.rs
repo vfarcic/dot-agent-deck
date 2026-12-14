@@ -519,8 +519,15 @@ fn starts_a_clause(after: &str) -> bool {
 /// A mark that is not the front of the transcript is `false` here and refused
 /// by [`strip_opening`]'s own `None`.
 pub fn introduction_ends_a_clause(text: &str, introduction: &str) -> bool {
-    strip_opening(text, introduction)
-        .is_some_and(|rest| rest.strip_prefix(CLAUSE_ENDS).is_some_and(starts_a_clause))
+    strip_opening(text, introduction).is_some_and(|rest| {
+        // Joined to its text by the colon, comma or dash `strip_opening`
+        // dropped, the introduction leads up to what follows, whatever that
+        // opens with ("tell it to: … continued").
+        let joined = text[..text.len() - rest.len()]
+            .trim_end()
+            .ends_with([':', ',', '-', '\u{2013}', '\u{2014}']);
+        !joined && rest.strip_prefix(CLAUSE_ENDS).is_some_and(starts_a_clause)
+    })
 }
 
 /// Whether `text` holds more than one clause: `;`, `.`, `!`, `?` or `…`
@@ -653,10 +660,14 @@ mod tests {
         ] {
             assert!(introduction_ends_a_clause(said, "start typing"), "{said}");
         }
-        // A point that opens the first word to type ends no clause.
+        // A point that opens the first word to type ends no clause, and an
+        // introduction joined to its text by a colon leads up to it whatever
+        // the text opens with.
         for said in [
             "tell it to .NET is the target",
             "tell it to .gitignore the logs",
+            "tell it to: \u{2026} continued",
+            "tell it to: ... continued",
         ] {
             assert!(!introduction_ends_a_clause(said, "tell it to"), "{said}");
         }
