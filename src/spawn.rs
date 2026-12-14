@@ -618,8 +618,7 @@ pub async fn spawn_dispatched_unit(
     unit: crate::dispatched_units::UnitOrigin,
     return_to: crate::dispatch_return::DispatchCaller,
 ) -> Result<SpawnHandle, SpawnError> {
-    let dispatcher = unit.dispatcher.clone();
-    let spawned = spawn_with_unit(
+    spawn_with_unit(
         req,
         registry,
         notifier,
@@ -628,17 +627,25 @@ pub async fn spawn_dispatched_unit(
         state,
         Some((unit, return_to)),
     )
-    .await;
-    // Issue #2835: once the deck records the caller as this unit's
-    // dispatcher, that settles the kind of a restored caller whose launch
-    // record kept none. Asked whatever the spawn answered: a spawn that
-    // failed after the unit was recorded (its first prompt cut short by a
-    // shutdown) leaves the unit kept for the restart, and the recovery
-    // checks the unit records itself, so one never recorded recovers nothing.
-    registry
-        .recover_dispatcher_kind_off_runtime(&dispatcher.pane_id, &dispatcher.agent_id)
-        .await;
-    spawned
+    .await
+}
+
+/// Issue #2835: unit `unit_id` is now recorded with `dispatcher` as its
+/// dispatcher, which settles the kind of a restored dispatcher whose launch
+/// record kept none ([`AgentPtyRegistry::recover_dispatcher_kind`]). Called
+/// once the publication guard is released and before the unit's first
+/// prompt is posted, so a shutdown that cuts that prompt short (and drains
+/// the dispatcher) cannot get in first.
+async fn settle_dispatcher_kind(
+    registry: &Arc<AgentPtyRegistry>,
+    unit_id: Option<&str>,
+    dispatcher: Option<&crate::dispatched_units::Dispatcher>,
+) {
+    if let (Some(_), Some(dispatcher)) = (unit_id, dispatcher) {
+        registry
+            .recover_dispatcher_kind_off_runtime(&dispatcher.pane_id, &dispatcher.agent_id)
+            .await;
+    }
 }
 
 /// [`spawn_dispatched_unit`]'s registration, at the one point both spawn
@@ -776,6 +783,8 @@ async fn spawn_with_unit(
         crate::dispatch_return::DispatchCaller,
     )>,
 ) -> Result<SpawnHandle, SpawnError> {
+    // Issue #2835: the caller the unit will name as its dispatcher.
+    let dispatcher = unit.as_ref().map(|(origin, _)| origin.dispatcher.clone());
     // PRD #1666 part 3, round 5 (plan D7): a dispatch is the `Some(unit)`
     // argument; every other caller started its orchestration directly.
     let unit_origin = if unit.is_some() {
@@ -987,6 +996,7 @@ async fn spawn_with_unit(
             if let Some(work) = &req.work_id {
                 registry.work().flush_open(work);
             }
+            settle_dispatcher_kind(registry, unit_id.as_deref(), dispatcher.as_ref()).await;
             // PRD #1666 S5: the prompt is the pane's first inbox message, posted
             // now and bound to the agent just spawned. Nothing waits for it to
             // start a session; nothing is typed.
@@ -1505,6 +1515,7 @@ async fn spawn_with_unit(
             if let Some(work) = &req.work_id {
                 registry.work().flush_open(work);
             }
+            settle_dispatcher_kind(registry, unit_id.as_deref(), dispatcher.as_ref()).await;
             // PRD #1666 S5: posted to the orchestrator role's inbox, as above.
             registry.pause_point(PAUSE_DISPATCH_SEED).await;
             if let Err(error) = post_seed(
