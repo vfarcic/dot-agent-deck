@@ -132,3 +132,103 @@ fn setup_006_discovery_has_its_own_capability_and_requests() {
         );
     }
 }
+
+/// Two contexts that look alike, `prod` and a twin whose name holds a line
+/// break or a direction character, on two clusters; the twin is current.
+/// Fabricated, on the reserved `.invalid` domain: nothing is contacted.
+fn twin_kubeconfig(twin_yaml: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\ncurrent-context: {twin_yaml}\ncontexts:\n- name: prod\n  context: {{cluster: clean}}\n- name: {twin_yaml}\n  context: {{cluster: odd}}\nclusters:\n- name: clean\n  cluster: {{server: 'https://clean.invalid'}}\n- name: odd\n  cluster: {{server: 'https://odd.invalid'}}\n"
+    )
+}
+
+/// Scenario: Read a kubeconfig whose current context is a twin of `prod` with a line break or a direction character in its name, save such values as settings, and print the settings. The guide proposes no current context and says why, naming the twin escaped, also when only `current-context` names it; the twin is not turned into `prod` anywhere; the deck refuses to save a hidden character and, finding one in its file, neither uses that value nor connects through the twin as the kubeconfig's current context, and says so with the value escaped; `substrate show` prints every value and problem escaped (PRD #2662 M5c fix round 4: A4-1, A4-2, A4-4, R4-2).
+#[spec("substrate/setup/023")]
+#[test]
+fn setup_023_a_value_the_guide_does_not_offer_is_neither_proposed_saved_nor_used() {
+    use dot_agent_deck::substrate::{cli, discovery, kube};
+    for (twin_yaml, twin) in [
+        ("\"prod\\n\"", "prod\n"),
+        ("\"pr\\u202eod\"", "pr\u{202e}od"),
+    ] {
+        let config = twin_kubeconfig(twin_yaml);
+        // A4-1: the current context is read as it is written, not trimmed.
+        let (names, current) = discovery::contexts_in(&config).unwrap();
+        assert_eq!(names, ["prod", twin]);
+        assert_eq!(current.as_deref(), Some(twin), "the current context, raw");
+        let found = discovery::KubeContexts {
+            files: vec!["/synthetic/config".into()],
+            contexts: names,
+            current,
+            problems: vec![],
+        };
+        let offer = found.offer();
+        assert_eq!(offer.contexts, ["prod"]);
+        assert_eq!(offer.current, None, "the twin is not proposed");
+        assert_eq!(offer.not_offered, [discovery::context_not_offered(twin)]);
+        // With no context saved, the deck does not connect through the twin.
+        let unset = kube::parse_kubeconfig(&config, Path::new("/synthetic/config"), None);
+        let why = unset
+            .expect_err("a hidden current context is refused")
+            .to_string();
+        assert!(why.contains("current-context"), "{why}");
+        assert!(!why.contains(twin), "the twin is named escaped: {why}");
+        assert_eq!(
+            kube::parse_kubeconfig(&config, Path::new("/synthetic/config"), Some("prod"))
+                .unwrap()
+                .server,
+            "https://clean.invalid"
+        );
+        // A4-1, A4-2: a hidden character is refused before any trimming.
+        let mut typed = settings::SubstrateSettings::default();
+        for key in ["context", "control_api", "router"] {
+            let value = if key == "context" {
+                twin.to_string()
+            } else {
+                format!("{twin}.invalid:443")
+            };
+            assert!(typed.apply(key, &value).is_err(), "{key} = {value:?}");
+            assert_eq!(typed.get(key), None);
+        }
+    }
+
+    // R4-2: a current context that no listed context names is still said.
+    let dangling = discovery::KubeContexts {
+        files: vec![],
+        contexts: vec!["prod".into()],
+        current: Some("pr\u{202e}od".into()),
+        problems: vec![],
+    }
+    .offer();
+    assert_eq!(dangling.current, None);
+    assert_eq!(
+        dangling.not_offered,
+        [discovery::context_not_offered("pr\u{202e}od")]
+    );
+
+    // A4-2, A4-4: a value already in the file is not used, and is shown escaped.
+    let stored = settings::parse(
+        "context = \"pr\\u202eod\"\nrouter = \"legacy\\u001b[2J:443\"\nkubeconfig = \"/home/dev/.kube/con\\u202efig\"\n",
+    )
+    .unwrap();
+    let resolved = settings::resolve(&stored, "k7m2q4xa", None);
+    assert_eq!(resolved.context, None);
+    assert_eq!(resolved.router, None);
+    assert_eq!(resolved.kubeconfig, None);
+    let problems = stored.problems();
+    assert!(
+        problems.contains(&discovery::saved_not_offered("context", "pr\u{202e}od")),
+        "{problems:?}"
+    );
+    let view = settings::view(
+        &stored,
+        Path::new("/synthetic/sub\u{202e}strate.toml"),
+        "k7m2q4xa",
+        vec!["kubeconfig /synthetic/pr\u{202e}od: failed".into()],
+    );
+    let shown = cli::render_settings(&view);
+    for hidden in ['\u{202e}', '\u{1b}'] {
+        assert!(!shown.contains(hidden), "{hidden:?} in {shown}");
+    }
+    assert!(shown.contains("pr\\u{202e}od"), "{shown}");
+}

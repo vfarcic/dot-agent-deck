@@ -368,6 +368,20 @@ pub fn parse_kubeconfigs(
             })?
             .to_string(),
     };
+    // PRD #2662 M5c fix round 4 (A4-1, A4-2): the deck connects through no
+    // context the guide would not offer, the kubeconfig's current one
+    // included, so a name that reads as another is never the one used.
+    if !super::discovery::offerable(&context_name) {
+        return Err(invalid(format!(
+            "its {} {} is not used: it holds control or direction characters, or spaces at either end. Rename it in the kubeconfig, or set the Substrate context setting",
+            if context.is_some() {
+                "context"
+            } else {
+                "current-context"
+            },
+            crate::untrusted_text::escape_control_and_bidi(&context_name)
+        )));
+    }
     let (ctx, _) = named(&docs, "contexts", &context_name, "context")
         .ok_or_else(|| invalid(format!("it has no context named {context_name:?}")))?;
     let cluster_name = s(ctx, "cluster")

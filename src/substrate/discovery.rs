@@ -58,14 +58,22 @@ pub struct SubstrateDiscovery {
     pub notes: Vec<String>,
 }
 
-/// PRD #2662 M5c fix round 3 (A3-1): whether a guide may offer `value`, a
-/// context name or an address read from a kubeconfig or a cluster, as a
-/// setting. A value holding a control or direction character is not offered:
-/// shown escaped it is not the value, and stripped it can name another
-/// context. The guide does not propose it; it lists it escaped and says why
-/// ([`context_not_offered`], [`address_not_offered`]).
+/// PRD #2662 M5c fix rounds 3 and 4 (A3-1, A4-1, A4-2): whether `value`, a
+/// context name or an address read from a kubeconfig, a cluster or the
+/// settings file, may be offered by a guide or used as a setting. This is
+/// the one rule every client and the deck apply, to the value as it was
+/// written, before anything trims or rewrites it. A value holding a control
+/// or direction character is not offered: shown escaped it is not the value,
+/// and stripped it can name another context. Nor is one with spaces at
+/// either end, which saving trims into another name.
 pub fn offerable(value: &str) -> bool {
-    !value
+    !holds_hidden_characters(value) && value.trim() == value
+}
+
+/// Whether `value` holds a control or direction character, which the deck
+/// neither offers, saves nor uses ([`offerable`]).
+pub fn holds_hidden_characters(value: &str) -> bool {
+    value
         .chars()
         .any(|c| c.is_control() || crate::untrusted_text::is_bidi_format_char(c))
 }
@@ -74,7 +82,7 @@ pub fn offerable(value: &str) -> bool {
 /// every client's words.
 pub fn context_not_offered(name: &str) -> String {
     format!(
-        "The context {} is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
+        "The context {} is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
         crate::untrusted_text::escape_control_and_bidi(name)
     )
 }
@@ -82,15 +90,100 @@ pub fn context_not_offered(name: &str) -> String {
 /// What a guide says about an address it does not offer ([`offerable`]).
 pub fn address_not_offered(key: &str, address: &str) -> String {
     format!(
-        "The {key} address the cluster gave, {}, is not offered: it holds control or direction characters. Type the address.",
+        "The {key} address the cluster gave, {}, is not offered: it holds control or direction characters, or spaces at either end. Type the address.",
         crate::untrusted_text::escape_control_and_bidi(address)
     )
 }
 
+/// What every client says about a value in the settings file that holds a
+/// control or direction character: it is shown escaped, and the deck treats
+/// it as unset ([`super::settings::resolve`]).
+pub fn saved_not_offered(key: &str, value: &str) -> String {
+    format!(
+        "The saved {key}, {}, is not used: it holds control or direction characters. Choose or type another value.",
+        crate::untrusted_text::escape_control_and_bidi(value)
+    )
+}
+
+/// What a guide offers from a kubeconfig's contexts ([`KubeContexts::offer`]):
+/// the only result a client reads, for its proposals and every line it shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextOffer {
+    /// The files read, escaped for display.
+    pub files: Vec<String>,
+    /// The contexts it may propose, listing order.
+    pub contexts: Vec<String>,
+    /// The kubeconfig's current context, when it may be proposed.
+    pub current: Option<String>,
+    /// Why a file could not be read, escaped.
+    pub problems: Vec<String>,
+    /// One sentence for each context it does not offer, the current one
+    /// included when no listed context names it ([`context_not_offered`]).
+    pub not_offered: Vec<String>,
+}
+
+/// What a guide offers from the cluster's addresses ([`SubstrateDiscovery::offer`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddressOffer {
+    pub control_api: Option<String>,
+    pub router: Option<String>,
+    /// The deck's notes, escaped.
+    pub notes: Vec<String>,
+    /// One sentence for each address it does not offer ([`address_not_offered`]).
+    pub not_offered: Vec<String>,
+}
+
 impl KubeContexts {
-    /// The contexts a guide does not offer ([`offerable`]), in listing order.
-    pub fn not_offered(&self) -> impl Iterator<Item = &String> {
-        self.contexts.iter().filter(|name| !offerable(name))
+    /// What a guide offers from these contexts, by [`offerable`] on each name
+    /// as the kubeconfig wrote it.
+    pub fn offer(&self) -> ContextOffer {
+        let escape = crate::untrusted_text::escape_control_and_bidi;
+        let mut refused: Vec<&String> = self.contexts.iter().filter(|n| !offerable(n)).collect();
+        if let Some(current) = self.current.as_ref().filter(|c| !offerable(c))
+            && !refused.contains(&current)
+        {
+            refused.push(current);
+        }
+        ContextOffer {
+            files: self.files.iter().map(|f| escape(f)).collect(),
+            contexts: self
+                .contexts
+                .iter()
+                .filter(|n| offerable(n))
+                .cloned()
+                .collect(),
+            current: self.current.clone().filter(|c| offerable(c)),
+            problems: self.problems.iter().map(|p| escape(p)).collect(),
+            not_offered: refused
+                .into_iter()
+                .map(|n| context_not_offered(n))
+                .collect(),
+        }
+    }
+}
+
+impl SubstrateDiscovery {
+    /// What a guide offers from these addresses, by [`offerable`].
+    pub fn offer(&self) -> AddressOffer {
+        let mut offer = AddressOffer {
+            notes: self
+                .notes
+                .iter()
+                .map(|n| crate::untrusted_text::escape_control_and_bidi(n))
+                .collect(),
+            ..AddressOffer::default()
+        };
+        for (key, found, offered) in [
+            ("control_api", &self.control_api, &mut offer.control_api),
+            ("router", &self.router, &mut offer.router),
+        ] {
+            match found {
+                Some(address) if offerable(address) => *offered = Some(address.clone()),
+                Some(address) => offer.not_offered.push(address_not_offered(key, address)),
+                None => {}
+            }
+        }
+        offer
     }
 }
 
@@ -167,9 +260,10 @@ pub fn contexts_in(text: &str) -> Result<(Vec<String>, Option<String>), String> 
                 .collect()
         })
         .unwrap_or_default();
+    // As written (fix round 4, A4-1): kubectl selects this exact name, so
+    // nothing trims it before [`offerable`] judges it.
     let current = doc["current-context"]
         .as_str()
-        .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     Ok((contexts, current))

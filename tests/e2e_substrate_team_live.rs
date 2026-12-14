@@ -75,7 +75,9 @@ fn haiku_delegate(sleepy: bool) {
         serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     seeded["hooks"] = installed["hooks"].clone();
     std::fs::write(&settings, serde_json::to_vec(&seeded).unwrap()).unwrap();
-    team::type_line(&deck, &worker, "continue");
+    // `continue` is the line the gate reads, not a shell command, so the
+    // attach is held until Claude Code has started instead of until a mark.
+    team::type_input_until(&deck, &worker, "continue", "Claude Code", team::LIMIT);
     team::wait_output(&deck, &worker, "Claude Code", team::LIMIT);
     let (col, row) = deck.wait_for_in_grid("substrate-team");
     deck.click(col, row);

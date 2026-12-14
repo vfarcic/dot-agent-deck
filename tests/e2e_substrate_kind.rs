@@ -397,7 +397,7 @@ done"#;
     );
 }
 
-/// Scenario: Attach the TUI to a local orchestrator and a configured Substrate shell worker on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, its fresh pane and card still say Substrate and use the same actor; stopping the worker deletes that actor. Prints SKIP without the cluster or image.
+/// Scenario: Attach the TUI to a local orchestrator and a configured Substrate shell worker on KinD, then delegate a task and read its work-done report back in the orchestrator's pane. After another delegation clears the worker, fetch its report with substantial history already in the orchestrator's terminal; the report must still appear, and the worker's fresh pane and card still say Substrate and use the same actor. Stopping the worker deletes that actor; prints SKIP without the cluster or image.
 #[spec("substrate/kind/002")]
 #[test]
 fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
@@ -459,7 +459,14 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
         );
         assert!(
             common::wait_until(remaining(team::LIMIT), || {
-                team::role(&deck, "worker")["id"].as_str() != Some(&current)
+                // Clear can retire the old worker before listing its
+                // replacement; keep polling through that gap.
+                team::records(&deck).iter().any(|record| {
+                    record["pane_id_env"] == "worker"
+                        && record["id"]
+                            .as_str()
+                            .is_some_and(|id| id != current.as_str())
+                })
             }),
             "clear delegation must replace the worker generation"
         );
@@ -492,6 +499,33 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
             }),
             "the worker's correlated work-done must arrive at the local orchestrator"
         );
+        if marker == "KIND-TEAM-CLEAR-2662" {
+            // Exercise the second report with substantial terminal history.
+            // Keep this setup attach alive through its output so a missing
+            // report below cannot be mistaken for a failed history setup.
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async {
+                let client = DaemonClient::new(deck.attach_socket_path().into());
+                let mut attached = client.attach(&orchestrator).await.unwrap();
+                attached
+                    .write_input(b"printf '%524288s' ' '; printf '\\nKIND-TEAM-HISTORY-READY\\n'\n")
+                    .await
+                    .unwrap();
+                let mut seen = String::new();
+                tokio::time::timeout(remaining(team::LIMIT), async {
+                    while !seen.contains("KIND-TEAM-HISTORY-READY") {
+                        let bytes = attached
+                            .next_output()
+                            .await
+                            .expect("read orchestrator history")
+                            .expect("the orchestrator stays alive");
+                        seen.push_str(&String::from_utf8_lossy(&bytes));
+                    }
+                })
+                .await
+                .expect("the orchestrator prints terminal history before fetching the report");
+            });
+        }
         team::type_line(&deck, &orchestrator, "\"$DOT_AGENT_DECK_EXE\" inbox fetch");
         team::wait_output(
             &deck,

@@ -29,6 +29,11 @@ fn err(message: String, code: u8) -> CliOutput {
     }
 }
 
+// PRD #2662 M5c fix rounds 1 to 4: the line this module prints from a
+// kubeconfig, the cluster, the settings file or the daemon goes through this
+// one helper, so a hostile name cannot drive the terminal it is written to.
+use crate::untrusted_text::escape_control_and_bidi;
+
 const UNSUPPORTED: &str = "The running daemon does not support Substrate settings: it is older than this command. Restart it on this version (`dot-agent-deck daemon restart`), then try again.";
 
 /// A failed request as the CLI reports it. Exit 3, "start DOT Deck", only
@@ -39,16 +44,18 @@ fn client_error(error: ClientError, was_set: bool) -> CliOutput {
     match error {
         // Fix round 3 (A3-2, R3-3): the daemon's words can quote a
         // kubeconfig or a cluster, so they are escaped as the report is.
-        ClientError::Server(reason) => err(safe(&reason), 1),
+        ClientError::Server(reason) => err(escape_control_and_bidi(&reason), 1),
         ClientError::SocketMissing(_) | ClientError::Io(_) => err(
             format!(
-                "Could not reach the deck's daemon: {error}. Start DOT Deck (`dot-agent-deck`), then try again."
+                "Could not reach the deck's daemon: {}. Start DOT Deck (`dot-agent-deck`), then try again.",
+                escape_control_and_bidi(&error.to_string())
             ),
             3,
         ),
         ClientError::Unanswered(_) | ClientError::TimedOut(_) => err(
             format!(
-                "The deck's daemon did not answer: {error}.{}",
+                "The deck's daemon did not answer: {}.{}",
+                escape_control_and_bidi(&error.to_string()),
                 if was_set {
                     " The change was not confirmed: it may or may not have been saved. Run `dot-agent-deck substrate show` to see."
                 } else {
@@ -58,7 +65,7 @@ fn client_error(error: ClientError, was_set: bool) -> CliOutput {
             1,
         ),
         other => err(
-            safe(&format!("The deck's daemon answered badly: {other}")),
+            escape_control_and_bidi(&format!("The deck's daemon answered badly: {other}")),
             1,
         ),
     }
@@ -79,9 +86,13 @@ async fn within<T>(
 /// The settings as `substrate show` prints them.
 pub fn render_settings(view: &SubstrateSettingsView) -> String {
     let width = view.entries.iter().map(|e| e.key.len()).max().unwrap_or(0);
-    let mut text = format!("Substrate settings ({})\n", view.file);
+    let mut text = format!(
+        "Substrate settings ({})\n",
+        escape_control_and_bidi(&view.file)
+    );
     for entry in &view.entries {
-        let value = entry.value.as_deref().unwrap_or("");
+        // Escaped (fix round 4, A4-4): a hand-edited file can hold anything.
+        let value = escape_control_and_bidi(entry.value.as_deref().unwrap_or(""));
         let note = match (entry.source, entry.value.is_some(), entry.required) {
             (SettingSource::Set, _, _) => String::new(),
             (SettingSource::Default, true, _) => "  (default)".into(),
@@ -89,7 +100,10 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
             (SettingSource::Unset, _, true) => "  (not set; required)".into(),
             (SettingSource::Unset, _, false) => "  (not set)".into(),
         };
-        text.push_str(&format!("  {:width$}  {value}{note}\n", entry.key));
+        text.push_str(&format!(
+            "  {:width$}  {value}{note}\n",
+            escape_control_and_bidi(&entry.key)
+        ));
     }
     // PRD #2662 M5a: the deck's allow list as it resolves, from a daemon
     // that has the network keys.
@@ -100,12 +114,12 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
             if list.is_empty() {
                 "only its credential and git hosts".to_string()
             } else {
-                list.join(", ")
+                escape_control_and_bidi(&list.join(", "))
             }
         ));
     }
     for problem in &view.problems {
-        text.push_str(&format!("problem: {problem}\n"));
+        text.push_str(&format!("problem: {}\n", escape_control_and_bidi(problem)));
     }
     text
 }
@@ -188,14 +202,31 @@ pub async fn run_set_within(
     as_json: bool,
     timeout: Duration,
 ) -> CliOutput {
-    match super::save_within(client, key, value, timeout).await {
+    set_output(
+        key,
+        value,
+        as_json,
+        super::save_within(client, key, value, timeout).await,
+    )
+}
+
+/// What `substrate set` prints for how the save of `key` ended: the
+/// daemon's refusal and the stored value escaped (fix round 4, R4-3, A4-4).
+fn set_output(
+    key: &str,
+    value: &str,
+    as_json: bool,
+    outcome: Result<GatedQuery<SubstrateSettingsView>, super::SaveFailure>,
+) -> CliOutput {
+    match outcome {
         Ok(GatedQuery::Answered(view)) => out(
             if as_json {
                 json(&view)
             } else {
                 let shown = view
                     .entry(key)
-                    .and_then(|e| e.value.clone())
+                    .and_then(|e| e.value.as_deref())
+                    .map(escape_control_and_bidi)
                     .unwrap_or_default();
                 if value.trim().is_empty() {
                     format!("Cleared {key}.\n")
@@ -206,7 +237,7 @@ pub async fn run_set_within(
             0,
         ),
         Ok(GatedQuery::Unsupported) => err(UNSUPPORTED.into(), 2),
-        Err(super::SaveFailure::Refused(reason)) => err(reason, 1),
+        Err(super::SaveFailure::Refused(reason)) => err(escape_control_and_bidi(&reason), 1),
         Err(super::SaveFailure::NotSent(e)) => not_sent(e),
         Err(super::SaveFailure::Unconfirmed(e)) => client_error(e, true),
     }
@@ -355,13 +386,6 @@ pub async fn run_test_within(client: &DaemonClient, as_json: bool, timeout: Dura
     }
 }
 
-/// PRD #2662 M5c fix round 1 (A2): text from a kubeconfig, the cluster or
-/// the daemon, with its control characters escaped, so a hostile context
-/// name cannot drive the terminal the guide writes to.
-fn safe(text: &str) -> String {
-    crate::untrusted_text::escape_control_and_bidi(text)
-}
-
 /// PRD #2662 M5c: how long the guide waits for the cluster's addresses.
 const DISCOVERY_WAIT: Duration = Duration::from_secs(40);
 
@@ -441,15 +465,22 @@ pub async fn run_setup(
     let _ = writeln!(
         output,
         "Set up Substrate for this deck ({}).\nEach answer is saved when you give it. Press Enter to keep what is shown, type - to clear a value, Ctrl+D to stop; what was saved stays.",
-        view.file
+        escape_control_and_bidi(&view.file)
     );
+    // What is wrong with the settings already saved, as `substrate show` and
+    // both apps say it (fix round 4, A4-2): a value the deck does not use.
+    for problem in &view.problems {
+        let _ = writeln!(output, "Problem: {}", escape_control_and_bidi(problem));
+    }
     let steps = view.steps.clone();
     let total = steps.len();
     for step in &steps {
         let _ = writeln!(
             output,
             "\nStep {} of {total}: {}\n  {}",
-            step.order, step.title, step.intro
+            step.order,
+            escape_control_and_bidi(&step.title),
+            escape_control_and_bidi(&step.intro)
         );
         let mut keys: Vec<String> = view
             .entries
@@ -496,9 +527,13 @@ pub async fn run_setup(
                     .find(|(k, _)| *k == key)
                     .map(|(_, v)| v.as_str());
                 let shown = match (&entry.value, entry.source, proposal) {
-                    (_, SettingSource::Unset, Some(p)) => format!(" [{}, found]", safe(p)),
-                    (Some(v), SettingSource::Set, _) => format!(" [{}]", safe(v)),
-                    (Some(v), _, _) => format!(" [{}, default]", safe(v)),
+                    (_, SettingSource::Unset, Some(p)) => {
+                        format!(" [{}, found]", escape_control_and_bidi(p))
+                    }
+                    (Some(v), SettingSource::Set, _) => {
+                        format!(" [{}]", escape_control_and_bidi(v))
+                    }
+                    (Some(v), _, _) => format!(" [{}, default]", escape_control_and_bidi(v)),
                     (None, SettingSource::Default, _) => " [decided when connecting]".into(),
                     (None, _, _) if entry.required => " (required)".into(),
                     (None, _, _) => String::new(),
@@ -508,7 +543,7 @@ pub async fn run_setup(
                     SIGN_IN_KEY => {
                         format!("Claude Code signs in with, {key} (api_key or subscription)")
                     }
-                    _ => key.clone(),
+                    _ => escape_control_and_bidi(&key),
                 };
                 let _ = write!(output, "  {label}{shown}: ");
                 let _ = output.flush();
@@ -548,7 +583,11 @@ pub async fn run_setup(
                     }
                     // The daemon's reason; ask again.
                     Err(super::SaveFailure::Refused(reason)) => {
-                        let _ = writeln!(output, "  {key} was not saved: {}", safe(&reason));
+                        let _ = writeln!(
+                            output,
+                            "  {key} was not saved: {}",
+                            escape_control_and_bidi(&reason)
+                        );
                     }
                     Err(super::SaveFailure::NotSent(e)) => {
                         let failed = not_sent(e);
@@ -622,30 +661,28 @@ async fn setup_proposals(
         .await
         {
             Ok(GatedQuery::Answered(found)) => {
-                if !found.contexts.is_empty() {
+                // Every line and the proposal from the offer (fix round 4,
+                // R4-4, A4-1): a context it does not offer is named only in
+                // its own sentence, and the current one is proposed only
+                // when it is offered, as the kubeconfig wrote it.
+                let offer = found.offer();
+                if !offer.contexts.is_empty() {
                     let _ = writeln!(
                         output,
                         "  Contexts in {}: {}{}",
-                        safe(&found.files.join(", ")),
-                        safe(&found.contexts.join(", ")),
-                        found
+                        offer.files.join(", "),
+                        offer.contexts.join(", "),
+                        offer
                             .current
                             .as_deref()
-                            .map(|c| format!(" (current: {})", safe(c)))
+                            .map(|c| format!(" (current: {c})"))
                             .unwrap_or_default()
                     );
                 }
-                for problem in &found.problems {
-                    let _ = writeln!(output, "  {}", safe(problem));
+                for line in offer.problems.iter().chain(&offer.not_offered) {
+                    let _ = writeln!(output, "  {line}");
                 }
-                for name in found.not_offered() {
-                    let _ = writeln!(output, "  {}", super::discovery::context_not_offered(name));
-                }
-                // The kubeconfig's current context is the proposal, as
-                // kubectl would use it, unless the guide does not offer it
-                // (fix round 3, A3-1): then it is shown escaped and not
-                // proposed.
-                if let Some(current) = found.current.filter(|c| super::discovery::offerable(c)) {
+                if let Some(current) = offer.current {
                     proposals.push(("context".to_string(), current));
                 }
             }
@@ -655,7 +692,7 @@ async fn setup_proposals(
                 let _ = writeln!(
                     output,
                     "  The deck could not list the kubeconfig's contexts: {}. Type the context.",
-                    safe(&e.to_string())
+                    escape_control_and_bidi(&e.to_string())
                 );
             }
         }
@@ -668,20 +705,14 @@ async fn setup_proposals(
         let _ = output.flush();
         match within(DISCOVERY_WAIT, client.discover_substrate()).await {
             Ok(GatedQuery::Answered(found)) => {
-                for note in &found.notes {
-                    let _ = writeln!(output, "  {}", safe(note));
+                let offer = found.offer();
+                for line in offer.notes.iter().chain(&offer.not_offered) {
+                    let _ = writeln!(output, "  {line}");
                 }
-                for (key, address) in [("control_api", found.control_api), ("router", found.router)]
+                for (key, address) in [("control_api", offer.control_api), ("router", offer.router)]
                 {
-                    let Some(address) = address else { continue };
-                    if super::discovery::offerable(&address) {
+                    if let Some(address) = address {
                         proposals.push((key.to_string(), address));
-                    } else {
-                        let _ = writeln!(
-                            output,
-                            "  {}",
-                            super::discovery::address_not_offered(key, &address)
-                        );
                     }
                 }
             }
@@ -690,7 +721,7 @@ async fn setup_proposals(
                 let _ = writeln!(
                     output,
                     "  The deck could not look Substrate's addresses up: {}. Type them.",
-                    safe(&e.to_string())
+                    escape_control_and_bidi(&e.to_string())
                 );
             }
         }
@@ -734,6 +765,32 @@ mod tests {
         assert!(text.contains("look \\u{202e}here"), "{text}");
         let sent: SubstrateTestReport = serde_json::from_str(&json(&report)).unwrap();
         assert_eq!(sent, report, "--json keeps the daemon's report");
+    }
+
+    /// PRD #2662 M5c fix round 4 (R4-3, A4-4): `substrate set` escapes the
+    /// daemon's refusal and the value it echoes, as the guide does.
+    #[test]
+    fn substrate_set_escapes_the_refusal_and_the_saved_value() {
+        let refused = set_output(
+            "image",
+            "repo/img\u{202e}gnp",
+            false,
+            Err(super::super::SaveFailure::Refused(
+                "\"repo/img\u{202e}gnp\" is not pinned by digest".into(),
+            )),
+        );
+        assert_eq!(refused.code, 1);
+        assert!(!refused.stderr.contains('\u{202e}'), "{refused:?}");
+        assert!(
+            refused.stderr.contains("repo/img\\u{202e}gnp"),
+            "{refused:?}"
+        );
+        let legacy = super::super::settings::parse("kubeconfig = \"/k/x\\u001b[2J\"\n").unwrap();
+        let view =
+            super::super::settings::view(&legacy, std::path::Path::new("/x"), "unit", vec![]);
+        let saved = set_output("kubeconfig", "/k/x", false, Ok(GatedQuery::Answered(view)));
+        assert!(!saved.stdout.contains('\u{1b}'), "{saved:?}");
+        assert!(saved.stdout.contains("/k/x\\u{1b}[2J"), "{saved:?}");
     }
 
     /// Scenario: `dot-agent-deck pane work <pane>` for an agent whose work was saved two minutes ago and whose last save failed, and for one with nothing saved yet. The first prints when and where it was saved, each ref with its commit, and why the last save failed; the second says nothing is saved yet.
