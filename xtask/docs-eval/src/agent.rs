@@ -503,11 +503,11 @@ enum Stop {
 }
 
 /// How often the child's exit (and the cancellation flag) is polled.
-const POLL: Duration = Duration::from_millis(10);
+pub(crate) const POLL: Duration = Duration::from_millis(10);
 
 /// How long a killed run's pipes get to drain before what was read so far is
 /// taken without them.
-const KILL_GRACE: Duration = Duration::from_millis(200);
+pub(crate) const KILL_GRACE: Duration = Duration::from_millis(200);
 
 /// Owns a spawned child from the moment `spawn` succeeds. Unless
 /// [`ChildGuard::disarm`] is called after the child was reaped, dropping it

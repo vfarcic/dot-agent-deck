@@ -4,11 +4,14 @@ use super::*;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(unix)]
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::sync::atomic::AtomicBool;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
+#[cfg(unix)]
 fn fake_seed(home: &Path) -> Result<(), String> {
     fs::write(home.join("fake-token"), "not-a-real-credential").map_err(|e| e.to_string())
 }
@@ -131,6 +134,10 @@ fn workspace_creates_base_mode_0700_before_seeding() {
 }
 
 /// Scenario: A run callback panics after seeding; unwinding removes HOME even when the site is kept.
+// Unix only: the workspace these use refuses to run off Unix
+// (`UNSUPPORTED_PLATFORM`), since only there can it hold the work directory
+// by descriptor and kill a timed-out agent's process tree.
+#[cfg(unix)]
 #[test]
 fn credential_home_is_removed_when_run_panics() {
     for keep in [false, true] {

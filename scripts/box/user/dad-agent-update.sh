@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Agent CLI updater, installed by scripts/box/bootstrap.sh as ~/.local/bin/dad-agent-update.
-# Runs every 4 hours from the dad-agent-update.timer user unit (issue #2806), so the
-# box's real-agent tests run against the releases users get. Why it exists and
+# Run by hand after a release, when the agents are usually stopped (the
+# tag-release skill's last step, issue #2806), so the box's real-agent tests run
+# against the releases users get. Why it exists and
 # what it leaves alone: docs/develop/box-agent-updates.md.
 #
 #   dad-agent-update             # upgrade what is behind
@@ -35,11 +36,9 @@
 #     with the new release, or when the run is stopped; a copy a killed run
 #     left aside is put back by the next run;
 #   - a failed upgrade warns and leaves the agent where it was.
-# One line per agent goes to stdout (the journal) and to $LOG, naming the
-# version moved from and to. A failed upgrade is a warning and the run exits 0;
-# a run stopped mid-way (TERM, INT, HUP) exits 143, which
-# dad-agent-update.service counts as success. The unit still fails when systemd
-# gives up on the run at its TimeoutStartSec, or when the script cannot start.
+# One line per agent goes to stdout and to $LOG, naming the version moved from
+# and to. A failed upgrade is a warning and the run exits 0; a run stopped
+# mid-way (TERM, INT, HUP) puts back what it moved aside and exits 143.
 set -u
 
 DRY_RUN="${DRY_RUN:-0}"

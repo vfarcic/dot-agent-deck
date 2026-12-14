@@ -8,6 +8,7 @@ dot_agent_deck_test_harness::link!();
 mod questions;
 
 use common::TuiDeck;
+use dot_agent_deck::agent_registry::{CLAUDE_CODE_QUESTIONS, MenuKind};
 use dot_agent_deck::daemon_client::AnswerReport;
 use dot_agent_deck::question::{AnswerChannel, AnswerRefusal, OptionRole, QuestionKind};
 use questions::*;
@@ -119,7 +120,6 @@ fn question_live_001_claude_permission_allow_once_continues() {
 /// all three chosen labels and the pending form clears.
 #[spec("question/live/002")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2805"]
 fn question_live_002_claude_whole_multiselect_form() {
     skip_unless!(common::check_claude_available());
     let deck = claude();
@@ -130,17 +130,38 @@ fn question_live_002_claude_whole_multiselect_form() {
     submit_claude(&deck, &id, &prompt, "question_form_248bf106");
     let q = pending(&deck, &id, QuestionKind::Choice);
     assert_eq!(q.channel, AnswerChannel::Held);
-    assert_form(&q, true, "Type something.");
+    assert_form(&q, true, "Type something else");
     for question in &q.questions {
-        assert!(
-            question
-                .options
-                .iter()
-                .any(|o| o.label == "Chat about this" && o.keyboard_only)
+        let appended: Vec<_> = question.options[3..]
+            .iter()
+            .map(|o| (o.label.as_str(), o.role, o.keyboard_only))
+            .collect();
+        assert_eq!(
+            appended,
+            [("Type something else", OptionRole::FreeText, false)],
+            "Claude Code appends only its free-text option (issue #2805)"
         );
     }
-    visible(&deck, "Type something.");
-    visible(&deck, "Chat about this");
+    // The deck lists the newest release's options whatever is installed (it
+    // does not probe the version for a form); the screen shows the options of
+    // the release under test, which `DAD_AGENT_BIN` may pin to an older one.
+    let release = installed_claude_release();
+    eprintln!("Claude Code release under test: {release:?}");
+    let (drawn, not_drawn): (Vec<_>, Vec<_>) = CLAUDE_CODE_QUESTIONS
+        .menu(MenuKind::ChoiceAppended)
+        .iter()
+        .partition(|o| o.drawn_on(Some(release)));
+    for option in &drawn {
+        visible(&deck, option.label);
+    }
+    let screen = deck.snapshot_grid();
+    for option in &not_drawn {
+        assert!(
+            !screen.contains(option.label),
+            "Claude Code {release:?} does not draw {:?}:\n{screen}",
+            option.label
+        );
+    }
     assert_eq!(
         answer(
             &deck,
@@ -152,6 +173,19 @@ fn question_live_002_claude_whole_multiselect_form() {
     );
     finished(&deck, &id);
     visible(&deck, "Green|Small|Large");
+}
+
+/// The Claude Code release the harness's `PATH` resolves, which a pane spawns.
+fn installed_claude_release() -> (u64, u64, u64) {
+    let output = std::process::Command::new("claude")
+        .arg("--version")
+        .env("PATH", path())
+        .output()
+        .expect("claude --version runs");
+    let line = String::from_utf8(output.stdout).unwrap();
+    let version = semver::Version::parse(line.split_whitespace().next().unwrap_or_default())
+        .unwrap_or_else(|e| panic!("unparseable claude --version {line:?}: {e}"));
+    (version.major, version.minor, version.patch)
 }
 
 /// Scenario: Deny a genuine held Haiku permission prompt by typing the number Claude draws beside No.

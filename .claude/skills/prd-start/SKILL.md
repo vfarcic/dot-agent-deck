@@ -114,6 +114,19 @@ Then act on exactly one outcome, and report it with the evidence (commit SHAs, `
 
 **Ambiguous evidence means "still needed": proceed, and say in your report what you could not settle.** Never close a PRD on ambiguity. A PRD closed wrongly drops real work without anyone being shown it, while one started wrongly costs a unit, which is likely to meet the landed code once it reads the files it is about to change.
 
+### Fit: does the plan still match the code?
+
+**A PRD that is still needed can still describe the wrong work.** The relevance check asks whether the work is done; this asks whether the plan was written against a codebase that has since moved. Run it whenever the outcome above is "still needed" or "partly landed", on `origin/main` as above. Look for:
+
+- **Names that moved**: files, functions, commands, config keys or behaviour the PRD names that have since been renamed, rewritten or removed.
+- **Scope that grew or shrank**: features landed since the PRD was written that its milestones do not account for (new code its change has to cover, a CI job switched off so nothing has tested its area since), or that make a milestone unnecessary.
+- **Dependencies whose state changed**: an issue or PRD it waits on that has landed, closed or been superseded, or a premise in its Problem section that no longer holds.
+
+**This step only reads.** When the plan no longer fits, write down what changed and what the work now is, and apply it in Step 3 once the claim holds ("Apply the Fit update"), so a run that turns out to collide with another worker's claim has changed nothing on their issue. When it fits, say so in one line of the report. Sort each change into one of two kinds:
+
+- **A correction** keeps the PRD's goal and scope and brings the plan up to date with the code: a file or function that moved, a milestone that already landed, a dependency now satisfied. It is applied without asking.
+- **A product decision** changes what the PRD delivers: a milestone dropped or added, a scope traded, a premise that no longer holds. It is the user's to make, before any of it is implemented: run interactively, put it to the user and wait. In a run with nobody to ask (`/prd-full`, a dispatched unit), post it on the issue as a comment that starts `Decision needed` with the evidence and the options, add the `decision-needed` label (`gh label create decision-needed --description "A run stopped for a product decision; answer on the issue, then remove the label" 2>/dev/null; gh issue edit <n> --add-label decision-needed`), leave the issue body as it is, report it, and stop without implementing anything. The queues skip an issue with that label. The user answers in a comment and removes the label; a later run then reads the newest collaborator comment that answers the `Decision needed` comment as the approval, checks it still fits the code, and applies it in Step 3. A question that is unanswered, ambiguous or overtaken by later changes stops the run again. This is an exception to `/prd-full`'s rule against pausing.
+
 ### Readiness
 
 Before starting implementation, validate that the PRD is ready:
@@ -159,6 +172,10 @@ For documentation-first PRDs:
 - **A claim that does not read back** is reported to the user before going on; `issue-claim`'s "Backing out of a claim that did not hold" says what to remove.
 
 The claim needs no release once the issue closes (`/prd-close`, or the PR that closes it), because selection reads open issues only. A PRD worked by hand across several PRs keeps its claim between them; if you stop before the issue closes, release it with `issue-claim`'s "Release", or the queues will report it as `claimed, possibly stale` after three days.
+
+### Apply the Fit update
+
+Once the claim holds, yours or your dispatcher's, apply what Step 2's Fit check found, before writing code: the corrections, and the product decisions the user approved. Read the issue again first and compare it with what Fit read: skip a change someone has already made, check again any finding whose section was edited in the meantime, and ask again when an edit changed the question the user answered. Post a `### PRD decision — YYYY-MM-DD` comment saying what changed and what the work now is ([`issue-prd.md`](issue-prd.md)), and change every section of the body that the change affects, as [`/prd-update-decisions`](../prd-update-decisions/SKILL.md) does: the milestones, and the Scope, Success Criteria and Dependencies wherever they still name the old plan, so no section requires what the decision removed. A correction that only changes where something lives is recorded in the comment and the sections that name it, and leaves the rest alone. Then go over Step 2's Readiness again against the updated body.
 
 ### Git Branch Management
 

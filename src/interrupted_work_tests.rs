@@ -15,7 +15,12 @@ const RESTORE_SESSION: &str = "01234567-89ab-4cde-8fab-0123456789ab";
 /// A launch record as this build writes it: with the process identity a
 /// restore checks first (review R#2 makes a record without one Start over).
 fn restore_record(w: &WorkId, a: &AttemptId, agent: crate::event::AgentType) -> LaunchRecord {
-    let mut r = record(w, a, "saved agent", Some("/home/someone/code/p"));
+    let mut r = record(
+        w,
+        a,
+        "saved agent",
+        Some(abs("/home/someone/code/p").as_str()),
+    );
     r.agent_type = Some(agent);
     r.pid = Some(4242);
     r.pid_start = Some(7);
@@ -64,7 +69,7 @@ fn journal_restore_001_single_agents_offer_resume_from_the_latest_session() {
                 launch,
                 None,
                 Refs::default(),
-                Some("/home/someone/code/p"),
+                Some(abs("/home/someone/code/p").as_str()),
             )
             .started(&w, &a);
             restore_session(&mut j, &w, &a, agent_type.clone(), "old-invalid-id");
@@ -83,7 +88,10 @@ fn journal_restore_001_single_agents_offer_resume_from_the_latest_session() {
             assert_eq!(agent.name.as_deref(), Some("saved agent"));
             assert_eq!(agent.agent_type, Some(agent_type));
             assert_eq!(agent.role, None);
-            assert_eq!(agent.folder.as_deref(), Some("/home/someone/code/p"));
+            assert_eq!(
+                agent.folder.as_deref(),
+                Some(abs("/home/someone/code/p").as_str())
+            );
             assert_eq!(
                 restore_verdict(agent),
                 serde_json::json!({"kind": "resume"})
@@ -144,7 +152,7 @@ fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conver
         Launch::Pane,
         None,
         pane_refs("pane-1"),
-        Some("/home/someone/code/p"),
+        Some(abs("/home/someone/code/p").as_str()),
     );
     let mut records = Vec::new();
     let count = MAX_ITEM_AGENTS as u64 + 1;
@@ -573,7 +581,7 @@ fn journal_restore_003_bad_evidence_never_offers_resume() {
         }
         if case == "moved" {
             r.cwd = None;
-            r.cwd_moved_from = Some("/home/someone/code/p".into());
+            r.cwd_moved_from = Some(abs("/home/someone/code/p"));
         }
         if case == "wrong-work" {
             r.work = work(99);
@@ -660,7 +668,18 @@ const OLD: &str = "runold";
 const LIVE: &str = "runlive";
 
 fn home() -> PathBuf {
-    PathBuf::from("/home/someone")
+    PathBuf::from(abs("/home/someone"))
+}
+
+/// `path`, written as a Unix absolute path, as an absolute path where the
+/// tests run: under `C:` with `\\` separators on Windows, where a path that
+/// starts with `/` is not absolute and so names no folder an agent ran in.
+fn abs(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", path.replace('/', "\\"))
+    } else {
+        path.to_string()
+    }
 }
 
 fn work(n: u64) -> WorkId {
@@ -855,7 +874,7 @@ fn pane(j: &mut Journal, n: u64) -> (WorkId, AttemptId) {
         Launch::Pane,
         None,
         pane_refs(&format!("pane-{n}")),
-        Some("/home/someone/code/p"),
+        Some(abs("/home/someone/code/p").as_str()),
     );
     j.started(&w, &a);
     (w, a)
@@ -883,7 +902,10 @@ fn an_interrupted_work_is_listed_and_a_finished_or_closed_one_is_not() {
     let item = &list.items[0];
     assert_eq!(item.kind, ItemKind::Agent);
     assert_eq!(item.name.as_deref(), Some("pane-1"));
-    assert_eq!(item.worktree.as_deref(), Some("/home/someone/code/p"));
+    assert_eq!(
+        item.worktree.as_deref(),
+        Some(abs("/home/someone/code/p").as_str())
+    );
     assert_eq!(item.launcher, None);
     assert!(!list.incomplete);
 }
@@ -939,7 +961,7 @@ fn a_dispatch_with_an_orchestration_child_rolls_up_to_one_unit_item() {
             unit_id: Some("u-1".into()),
             ..Refs::default()
         },
-        Some("/home/someone/code/repo-fix"),
+        Some(abs("/home/someone/code/repo-fix").as_str()),
     );
     let team = work(3);
     j.opened(
@@ -951,7 +973,7 @@ fn a_dispatch_with_an_orchestration_child_rolls_up_to_one_unit_item() {
             orchestration_id: Some("o-1".into()),
             ..Refs::default()
         },
-        Some("/home/someone/code/repo-fix"),
+        Some(abs("/home/someone/code/repo-fix").as_str()),
     );
     let (orchestrator, coder) = (attempt(OLD, 3), attempt(OLD, 4));
     j.started(&team, &orchestrator).started(&team, &coder);
@@ -978,12 +1000,17 @@ fn a_dispatch_with_an_orchestration_child_rolls_up_to_one_unit_item() {
     let records = vec![
         record(&dispatcher, &dispatcher_attempt, "dispatcher", None),
         // Joined although a delegation also holds the coder's attempt.
-        record(&team, &coder, "coder", Some("/srv/real/repo-fix")),
+        record(
+            &team,
+            &coder,
+            "coder",
+            Some(abs("/srv/real/repo-fix").as_str()),
+        ),
         record(
             &team,
             &orchestrator,
             "orchestrator",
-            Some("/home/someone/code/repo-fix"),
+            Some(abs("/home/someone/code/repo-fix").as_str()),
         ),
     ];
     let list = derive_in(&j, records, &[]);
@@ -997,7 +1024,7 @@ fn a_dispatch_with_an_orchestration_child_rolls_up_to_one_unit_item() {
     // the same place.
     assert_eq!(
         item.worktree.as_deref(),
-        Some("/home/someone/code/repo-fix")
+        Some(abs("/home/someone/code/repo-fix").as_str())
     );
     assert_eq!(list.items[1].kind, ItemKind::Agent);
 
@@ -1223,23 +1250,31 @@ fn the_list_serialises_with_the_agreed_field_names() {
 
 #[test]
 fn a_workspace_resolves_to_a_matching_cwd_or_expands_under_home() {
-    let ws = workspace("/home/someone/code/x");
+    let ws = workspace(&abs("/home/someone/code/x"));
     assert_eq!(ws.as_str(), "~/code/x");
     assert_eq!(
-        workspace_path(&ws, ["/elsewhere/x", "/home/someone/code/x"], &home()).as_deref(),
-        Some("/home/someone/code/x")
+        workspace_path(
+            &ws,
+            [
+                abs("/elsewhere/x").as_str(),
+                abs("/home/someone/code/x").as_str()
+            ],
+            &home()
+        )
+        .as_deref(),
+        Some(abs("/home/someone/code/x").as_str())
     );
     assert_eq!(
-        workspace_path(&ws, [], &PathBuf::from("/home/other")).as_deref(),
-        Some("/home/other/code/x")
+        workspace_path(&ws, [], &PathBuf::from(abs("/home/other"))).as_deref(),
+        Some(abs("/home/other/code/x").as_str())
     );
     assert_eq!(
-        workspace("/home/someone").to_path_with_home(&home()),
+        workspace(&abs("/home/someone")).to_path_with_home(&home()),
         Some(home())
     );
     assert_eq!(
-        workspace("/srv/x").to_path_with_home(&home()),
-        Some(PathBuf::from("/srv/x"))
+        workspace(&abs("/srv/x")).to_path_with_home(&home()),
+        Some(PathBuf::from(abs("/srv/x")))
     );
     // A `~` with no home to expand it against names nothing.
     assert_eq!(ws.to_path_with_home(Path::new("/")), None);
@@ -1993,7 +2028,7 @@ fn a_failed_resume_offers_start_over_and_a_restore_or_start_over_leaves_the_list
             Launch::Pane,
             None,
             Refs::default(),
-            Some("/home/someone/code/p"),
+            Some(abs("/home/someone/code/p").as_str()),
         )
         .started(&w, &a);
         restore_session(&mut j, &w, &a, AgentType::ClaudeCode, RESTORE_SESSION);
@@ -2054,7 +2089,7 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
         Launch::Pane,
         None,
         pane_refs("pane-1"),
-        Some("/home/someone/code/p"),
+        Some(abs("/home/someone/code/p").as_str()),
     );
     let (first, second) = (attempt(OLD, 1), attempt(OLD, 2));
     let mut records = Vec::new();
@@ -2293,7 +2328,7 @@ fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_i
             Launch::Dispatch,
             None,
             Refs::default(),
-            Some("/home/someone/code/p"),
+            Some(abs("/home/someone/code/p").as_str()),
         )
         .started(&unit, &from)
         .ended(&unit, &from, EndHow::Interrupted)
@@ -2302,7 +2337,7 @@ fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_i
             Launch::Pane,
             None,
             Refs::default(),
-            Some("/home/someone/code/p"),
+            Some(abs("/home/someone/code/p").as_str()),
         )
         .started(&successor_work, &to)
         .push(

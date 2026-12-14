@@ -45,7 +45,7 @@ pub const MAX_QUESTIONS: usize = 8;
 /// with more makes its whole form keyboard-only ([`own_options_fit`]).
 pub const MAX_OPTIONS: usize = 16;
 /// Most options the deck appends to a question's own: Claude Code's
-/// "Type something." and "Chat about this".
+/// "Type something." and "Chat about this" (through 2.1.337).
 pub const MAX_APPENDED_OPTIONS: usize = 2;
 /// The options a Codex form question can be answered with by one digit,
 /// `1`-`9` [read from Codex 0.160.0's `request_user_input` source].
@@ -807,7 +807,7 @@ fn table_options(
     tables
         .menu(menu)
         .iter()
-        .filter(|option| when(option.when))
+        .filter(|option| when(option.when) && option.drawn_on(version))
         .enumerate()
         .map(|(i, option)| table_option(option, first_index + i as u32, covered, fill))
         .collect()
@@ -3363,7 +3363,9 @@ mod tests {
                 .map(|i| serde_json::json!({"label": format!("Option {i}")}))
                 .collect()
         };
-        let claude = |n: usize| {
+        // On a release that appends two options (Claude Code through
+        // 2.1.337), or `None` for the newest.
+        let claude_on = |n: usize, version: Option<(u64, u64, u64)>| {
             let input = serde_json::json!({"questions": [
                 {"question": "First?", "header": "First", "options": options(2), "multiSelect": false},
                 {"question": "Second?", "header": "Second", "options": options(n), "multiSelect": false},
@@ -3376,12 +3378,13 @@ mod tests {
                 None,
                 None,
                 1,
-                None,
+                version,
             )
             .question
             .sanitized()
             .expect("still shown")
         };
+        let claude = |n: usize| claude_on(n, Some((2, 1, 337)));
         let opencode = |n: usize| {
             let props = serde_json::json!({"id": "que_wide", "questions": [
                 {"question": "First?", "header": "First", "options": options(2)},
@@ -3458,6 +3461,19 @@ mod tests {
             .is_ok(),
             "Claude Code's own free-text option is still offered"
         );
+        let newest = claude_on(16, None);
+        assert_eq!(newest.channel, AnswerChannel::Held);
+        assert_eq!(newest.questions[1].options.len(), 17);
+        assert_eq!(newest.questions[1].options[16].label, "Type something else");
+        assert!(
+            newest
+                .validate(
+                    &[answer(0, &[1], None), answer(1, &[17], Some("my own"))],
+                    false
+                )
+                .is_ok(),
+            "the newest Claude Code's free-text option is offered"
+        );
 
         let full = opencode(16);
         assert_eq!(full.channel, AnswerChannel::Held);
@@ -3470,7 +3486,8 @@ mod tests {
         assert!(full.validate(&[answer(0, &[16], None)], false).is_ok());
 
         // The room sanitizing leaves for appended options covers every
-        // agent's, so a question at sixteen loses none of them.
+        // agent's on every release its table names, so a question at sixteen
+        // loses none of them.
         for agent in [
             AgentType::ClaudeCode,
             AgentType::OpenCode,
@@ -3479,9 +3496,28 @@ mod tests {
             AgentType::Devin,
             AgentType::None,
         ] {
-            let appended =
-                agent_tables(&agent).map_or(0, |t| t.menu(MenuKind::ChoiceAppended).len());
-            assert!(appended <= MAX_APPENDED_OPTIONS, "{agent:?}: {appended}");
+            let Some(menu) = agent_tables(&agent).map(|t| t.menu(MenuKind::ChoiceAppended)) else {
+                continue;
+            };
+            let bounds = menu
+                .iter()
+                .flat_map(|o| [o.drawn_from, o.drawn_until])
+                .flatten();
+            let releases = bounds
+                .flat_map(|(major, minor, patch)| {
+                    [
+                        Some((major, minor, patch)),
+                        patch.checked_sub(1).map(|p| (major, minor, p)),
+                    ]
+                })
+                .chain([None]);
+            for version in releases {
+                let appended = menu.iter().filter(|o| o.drawn_on(version)).count();
+                assert!(
+                    appended <= MAX_APPENDED_OPTIONS,
+                    "{agent:?} on {version:?}: {appended}"
+                );
+            }
         }
     }
 

@@ -11,6 +11,7 @@ Open the agent's [pane](dashboard.md#the-agent-pane) and start by asking to type
 - **Countdown.** A five-second countdown then sends the prompt. Speaking stops it; another "type …" adds to the prompt and restarts it.
 - **Send** by saying "send", "send it", "submit", "enter", "press enter", "go ahead", "end", "finished" or "the prompt is finished" on its own, or press `Enter`. Inside a longer sentence ("go ahead and close it"), none of them sends.
 - **A waiting question blocks typing**: nothing is typed or sent until it is [answered](#answering-an-agents-question).
+- **Say the text straight after the request.** When the words asking to type are a complete sentence followed by another one, as in "capture my speech as text from now on; the meeting begins at noon", nothing is typed. Say "tell it to run the tests" or "type the meeting begins at noon" instead, or say "type on" for [typing mode](#typing-mode).
 
 Nothing is typed, and the app says why, if a confirmation is open, the pane shows another tab, or the pane changed while the app worked out what you said. If you leave the pane, switch daemons, or a confirmation opens before the send, the words stay in the prompt, unsent.
 
@@ -59,7 +60,7 @@ When an agent stops to ask you something (a permission prompt, a menu of options
 - **By its words:** "No", "Allow once", or a part only that option has, such as "proceed" for Codex's "Yes, proceed". Filler such as "um" or "please" is ignored.
 - **By what you mean** (typing mode off): "go ahead" allows once, "don't" denies, "always allow" chooses the "always" option after you confirm it.
 - **A form:** answer one question at a time in order, or several at once ("red for colour and large for size"); for several answers to one question, "one and three". The row names the next question and its options.
-- **Your own words:** choose an option such as Claude Code's "Type something.", then say the answer.
+- **Your own words:** choose an option such as Claude Code's "Type something else", then say the answer.
 
 When what you say begins several options, the whole label wins ("yes" is **Yes**), then the one that allows once; otherwise the row lists the candidates and nothing is chosen.
 
@@ -87,7 +88,7 @@ Nothing is sent, and the row says why, when the question was answered or changed
 
 | Agent | By voice | By keyboard only |
 | --- | --- | --- |
-| Claude Code 2.1.136 or newer | Permission prompts: **Yes**, the "always" option, **No**. Multiple-choice questions and forms, including several answers and **Type something.** Plan approval on 2.1.x. | Plan approval on a newer minor or major; **Yes, and switch to auto mode**; **Chat about this**; **Tell Claude what to change**; over 16 options or over eight questions; forms from MCP servers; the folder-trust question. |
+| Claude Code 2.1.136 or newer | Permission prompts: **Yes**, the "always" option, **No**. Multiple-choice questions and forms, including several answers and **Type something else** (**Type something.** on Claude Code 2.1.337 or older, which the deck still lists as Type something else). Plan approval on 2.1.x. | Plan approval on a newer minor or major; **Yes, and switch to auto mode**; **Chat about this**, which only Claude Code 2.1.337 or older draws and the deck does not list; **Tell Claude what to change**; over 16 options or over eight questions; forms from MCP servers; the folder-trust question. |
 | Codex | On 0.160.x: command approvals (**Yes, proceed**, "don't ask again", **No**) and Plan-mode questions and forms, one answer each. | Newer minor or major; **None of the above**; over nine options or over eight questions; the folder-trust question. |
 | OpenCode | Permission prompts (**Allow once**, **Allow always**, **Reject**), question menus and forms, including several answers and **Type your own answer**. On OpenCode 2, forms in `opencode`. | Over 16 options or over eight questions. On OpenCode 2: forms in `opencode mini`, and forms with conditional, hidden or prefilled fields. |
 | Pi | Dialogs other Pi extensions show: a list, a yes-or-no, a text box. | Over 16 choices; other dialogs such as an editor. |
