@@ -26,7 +26,8 @@
 # KEPT DELIBERATELY, not temporary. It runs for PRs that touch the build inputs
 # listed under `paths:` below (the root manifest, the lockfile, the vendored
 # crates, the cargo configuration and its host linker scripts, a toolchain file,
-# the shared build step and its version check, this file), so it costs
+# the shared build step and its version check, the build script that resolves
+# the injected version, this file), so it costs
 # nothing on PRs that touch none of them. A change to the dependency graph — the
 # thing that can break a C-library cross-build — normally moves the lockfile;
 # many changes to those paths move no graph at all (a vendored crate's docs,
@@ -56,8 +57,9 @@ on:
   # that linker (`scripts/link-gate.sh`) and the `scripts/build-gate.sh` it runs, a
   # toolchain file (it would override the toolchain this job installs), the
   # build step this job shares with `release.yml` (`.github/actions/cross-build`
-  # and the `verify-baked-version.sh` it runs) or this file, so it does not add
-  # ~10 minutes of cross-compilation to every unrelated PR.
+  # and the `verify-baked-version.sh` it runs), the build script that resolves
+  # the injected version (`build.rs`, `build_version_resolve.rs`) or this file,
+  # so it does not add ~10 minutes of cross-compilation to every unrelated PR.
   workflow_dispatch:
   pull_request:
     paths:
@@ -72,6 +74,8 @@ on:
       - "rust-toolchain.toml"
       - ".github/actions/cross-build/**"
       - ".github/scripts/verify-baked-version.sh"
+      - "build.rs"
+      - "build_version_resolve.rs"
       - ".github/workflows/aarch64-crossbuild-check.yml"
 
 permissions:

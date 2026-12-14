@@ -3030,7 +3030,7 @@ fn third_party_build_jobs_do_not_persist_checkout_credentials() {
         let checkouts: Vec<String> = steps(job(&all, name))
             .iter()
             .map(|s| step_code(s))
-            .filter(|s| s.contains("uses: actions/checkout@"))
+            .filter(|s| step_uses(s).is_some_and(|u| u.starts_with("actions/checkout@")))
             .collect();
         assert!(
             !checkouts.is_empty(),
@@ -3039,8 +3039,11 @@ fn third_party_build_jobs_do_not_persist_checkout_credentials() {
         );
         for step in checkouts {
             assert!(
-                step.lines()
-                    .any(|l| l.trim() == "persist-credentials: false"),
+                step.lines().any(|l| {
+                    l.trim()
+                        .strip_prefix("persist-credentials:")
+                        .is_some_and(|v| unquote(v.trim()) == "false")
+                }),
                 "`{name}`'s checkout must set `persist-credentials: false` (issue #2797): \
                  otherwise the token sits in `.git/config` for every build script and \
                  install script the job runs.\n{step}"
@@ -3049,9 +3052,30 @@ fn third_party_build_jobs_do_not_persist_checkout_credentials() {
     }
 }
 
+/// A YAML scalar with one layer of matching single or double quotes removed.
+fn unquote(value: &str) -> &str {
+    for q in ['"', '\''] {
+        if let Some(inner) = value.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
+            return inner;
+        }
+    }
+    value
+}
+
+/// The action a step's code runs, from its `uses:` key in either position
+/// (`- uses:` or a `uses:` line under `- name:`), unquoted.
+fn step_uses(step: &str) -> Option<&str> {
+    step.lines().find_map(|l| {
+        let l = l.trim();
+        let l = l.strip_prefix("- ").unwrap_or(l);
+        l.strip_prefix("uses:").map(|v| unquote(v.trim()))
+    })
+}
+
 /// Scenario: Feeds the two guards above a release.yml with `build`'s
-/// permissions widened, `desktop-bundle`'s permissions removed, and a checkout's
-/// `persist-credentials: false` deleted, and checks each edit is rejected.
+/// permissions widened, `desktop-bundle`'s permissions removed, a checkout's
+/// `persist-credentials: false` deleted, and a second, quoted checkout without
+/// it added, and checks each edit is rejected.
 #[test]
 fn third_party_build_job_guards_reject_workflow_mutations() {
     let original = workflow();
@@ -3074,7 +3098,16 @@ fn third_party_build_job_guards_reject_workflow_mutations() {
         &build,
         &replace_once(&build, "          persist-credentials: false\n", ""),
     );
-    let cases: [(&str, String, fn()); 3] = [
+    let quoted_checkout = replace_once(
+        &original,
+        &bundle,
+        &bundle.replacen(
+            "    steps:\n",
+            "    steps:\n      - name: Second checkout\n        uses: \"actions/checkout@pinned\"\n",
+            1,
+        ),
+    );
+    let cases: [(&str, String, fn()); 4] = [
         (
             "build takes contents: write",
             widened,
@@ -3088,6 +3121,11 @@ fn third_party_build_job_guards_reject_workflow_mutations() {
         (
             "build persists checkout credentials",
             persisted,
+            third_party_build_jobs_do_not_persist_checkout_credentials,
+        ),
+        (
+            "desktop-bundle adds a quoted checkout that persists credentials",
+            quoted_checkout,
             third_party_build_jobs_do_not_persist_checkout_credentials,
         ),
     ];
@@ -3191,43 +3229,178 @@ fn the_crossbuild_check_and_the_release_share_the_cross_build_step() {
     );
 
     // A change to the shared step must run the check that exercises it.
-    for path in [".github/actions/cross-build/**", VERIFY_BAKED_VERSION] {
+    for path in [
+        ".github/actions/cross-build/**",
+        VERIFY_BAKED_VERSION,
+        "build.rs",
+        "build_version_resolve.rs",
+    ] {
         assert!(
             code(&check).contains(&format!("- \"{path}\"")),
             "{CROSSBUILD_CHECK}'s `paths:` must list `{path}`, or a change to the \
-             shared build step merges without the check that exercises it"
+             shared build step, or to the build script that resolves the injected \
+             version, merges without the check that exercises it"
         );
     }
 }
 
-/// Scenario: Reads `.github/actions/cross-build/action.yml` and checks it
-/// injects the version, forwards it into the cross container through both the
-/// passthrough allowlist and `docker run -e`, and then runs the baked-version
-/// check against the binary it built.
-#[test]
-fn the_cross_build_step_forwards_and_verifies_the_version() {
-    let action = code(&read_repo_file(CROSS_BUILD_ACTION));
+/// The steps of a composite action's `runs.steps`, each as its code lines.
+fn action_steps(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current: Option<Vec<String>> = None;
+    for line in code(text).lines() {
+        if line.starts_with("    - ") {
+            if let Some(body) = current.take() {
+                out.push(body.join("\n"));
+            }
+            current = Some(vec![line.to_string()]);
+            continue;
+        }
+        if !line.trim().is_empty() && !line.starts_with("      ") {
+            if let Some(body) = current.take() {
+                out.push(body.join("\n"));
+            }
+            continue;
+        }
+        if let Some(body) = current.as_mut() {
+            body.push(line.to_string());
+        }
+    }
+    if let Some(body) = current.take() {
+        out.push(body.join("\n"));
+    }
+    out
+}
+
+/// The checks behind [`the_cross_build_step_forwards_and_verifies_the_version`],
+/// over the action's text so the mutation test can feed it an edited copy.
+fn assert_cross_build_action(text: &str) {
+    let all_steps = action_steps(text);
+    let find = |needle: &str| {
+        all_steps
+            .iter()
+            .position(|s| s.contains(needle))
+            .unwrap_or_else(|| panic!("{CROSS_BUILD_ACTION} has no step running `{needle}`"))
+    };
+    let build_at = find("cross build --release --target \"$TARGET\"");
+    let verify_at = find(
+        "scripts/verify-baked-version.sh\" \"target/$TARGET/release/dot-agent-deck\" \"$DAD_VERSION\"",
+    );
+    let build = &all_steps[build_at];
     for required in [
         "DAD_VERSION: ${{ inputs.version }}",
         "CROSS_BUILD_ENV_PASSTHROUGH: DAD_VERSION",
         "CROSS_CONTAINER_OPTS: -e DAD_VERSION",
-        "cross build --release --target \"$TARGET\"",
-        "scripts/verify-baked-version.sh\" \"target/$TARGET/release/dot-agent-deck\" \"$DAD_VERSION\"",
     ] {
         assert!(
-            action.contains(required),
-            "{CROSS_BUILD_ACTION} lost `{required}`. The release's ARM64 binary and \
-             the presubmit check both depend on it (issues #250 and #2798)."
+            build.lines().any(|l| l.trim() == required),
+            "{CROSS_BUILD_ACTION}'s build step lost `{required}`. The release's ARM64 \
+             binary and the presubmit check both depend on it (issues #250 and #2798)."
         );
     }
-    let build_at = action.find("cross build").expect("checked above");
-    let verify_at = action
-        .find("verify-baked-version.sh")
-        .expect("checked above");
     assert!(
         build_at < verify_at,
         "the version check must run after the build it checks"
     );
+    let verify = &all_steps[verify_at];
+    assert!(
+        verify
+            .lines()
+            .any(|l| l.trim() == "DAD_VERSION: ${{ inputs.version }}"),
+        "the version check must be given the injected version"
+    );
+    // Every step between and including the two must run unconditionally and
+    // fail the job, or the check can be skipped while the build stays green.
+    for step in &all_steps[build_at..=verify_at] {
+        for key in ["if:", "continue-on-error:"] {
+            assert!(
+                !step.lines().any(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("- ").unwrap_or(l).starts_with(key)
+                }),
+                "{CROSS_BUILD_ACTION} sets `{key}` on a step of the build-and-verify \
+                 sequence; the version check must run, and fail the job, whenever the \
+                 build does.\n{step}"
+            );
+        }
+    }
+}
+
+/// Scenario: Reads `.github/actions/cross-build/action.yml` and checks its
+/// build step injects the version and forwards it into the cross container
+/// through both the passthrough allowlist and `docker run -e`, and that a later
+/// step, with no `if:` or `continue-on-error:`, runs the baked-version check
+/// against the binary it built.
+#[test]
+fn the_cross_build_step_forwards_and_verifies_the_version() {
+    assert_cross_build_action(&read_repo_file(CROSS_BUILD_ACTION));
+}
+
+/// Scenario: Feeds the action guard copies of the cross-build action with the
+/// version check disabled by `if:`, made non-fatal, moved before the build, and
+/// with the container forwarding removed, and checks each copy is rejected.
+#[test]
+fn the_cross_build_step_guard_rejects_action_mutations() {
+    let original = read_repo_file(CROSS_BUILD_ACTION);
+    let verify_header = "    - name: Verify the injected version is baked into the binary\n";
+    let build_header = "    - name: Build with cross, forwarding DAD_VERSION into the container\n";
+    let cases = [
+        (
+            "verify disabled",
+            replace_once(
+                &original,
+                verify_header,
+                &format!("{verify_header}      if: ${{{{ false }}}}\n"),
+            ),
+        ),
+        (
+            "verify non-fatal",
+            replace_once(
+                &original,
+                verify_header,
+                &format!("{verify_header}      continue-on-error: true\n"),
+            ),
+        ),
+        (
+            "build conditional",
+            replace_once(
+                &original,
+                build_header,
+                &format!("{build_header}      if: ${{{{ false }}}}\n"),
+            ),
+        ),
+        (
+            "passthrough removed",
+            replace_once(
+                &original,
+                "        CROSS_BUILD_ENV_PASSTHROUGH: DAD_VERSION\n",
+                "",
+            ),
+        ),
+        (
+            "container opts removed",
+            replace_once(
+                &original,
+                "        CROSS_CONTAINER_OPTS: -e DAD_VERSION\n",
+                "",
+            ),
+        ),
+        ("verify moved before build", {
+            let at = original.find(build_header).expect("build step");
+            let verify_start = original
+                .find("    # Both channels above")
+                .expect("verify comment");
+            let (head, rest) = original.split_at(at);
+            let build_and_comment = &rest[..verify_start - at];
+            let verify = &rest[verify_start - at..];
+            format!("{head}{verify}{build_and_comment}")
+        }),
+    ];
+    for (label, mutated) in cases {
+        let text = mutated.clone();
+        let rejected = std::panic::catch_unwind(move || assert_cross_build_action(&text)).is_err();
+        assert!(rejected, "mutation accepted: {label}");
+    }
 }
 
 /// Scenario: Runs `verify-baked-version.sh` against fixture binaries and checks
