@@ -1894,6 +1894,10 @@ fn launch_records_are_kept_while_the_read_skipped_an_unknown_kind() {
 /// here an env overlay's, and its launch record keeps that folder as an
 /// absolute path, while the registry's own `cwd` stays what the caller gave
 /// (nothing).
+// Unix only: what it tests, a start with no folder falling back to the
+// child's `HOME`, is Unix's. Off Unix the child starts in its `USERPROFILE`,
+// and the record names no folder it was not given (`effective_launch_dir`).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_spawn_without_a_folder_records_the_home_it_started_in() {
     let state = crate::test_temp::tempdir().unwrap();

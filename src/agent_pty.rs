@@ -1125,6 +1125,7 @@ pub struct AgentPty {
 
 /// PRD #1790: where a prepared start's launch record says its child started.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum PreparedLaunchFolder {
     /// An absolute path that, when it was checked, named the verified
     /// directory (a final symlink followed, as `chdir` follows it).
@@ -1574,6 +1575,7 @@ fn force_kill_and_wait(pty: &mut AgentPty) {
 /// [`spawn_with_dir`] saw it right after `spawn_command` returned: the
 /// child's pid and its start time, read before anything could reap it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum Forked {
     /// No child was started: the spawn failed before `spawn_command`, or
     /// `spawn_command` failed, which leaves no child (a child whose `exec`
@@ -1596,12 +1598,14 @@ pub(crate) struct ForkWatch(());
 
 impl ForkWatch {
     /// Start watching. Dropping the watch stops it.
+    #[cfg(unix)]
     pub(crate) fn arm() -> Self {
         FORK_WATCH.with(|watch| watch.set(Some(Forked::Nothing)));
         ForkWatch(())
     }
 
     /// What the spawns since [`Self::arm`] forked; the last one wins.
+    #[cfg(unix)]
     pub(crate) fn forked(self) -> Forked {
         FORK_WATCH
             .with(|watch| watch.get())
@@ -14353,6 +14357,7 @@ impl AgentPtyRegistry {
     /// PRD #1790 Stage 4: unit `unit_id`'s route, registered orphaned with
     /// no caller when the unit came back before its dispatcher, reports to
     /// `caller` from now on ([`crate::dispatch_return::DispatchReturns::adopt_caller`]).
+    #[cfg(unix)]
     pub(crate) fn adopt_orphaned_dispatch_caller(
         &self,
         unit_id: &str,
@@ -41701,7 +41706,11 @@ mod shell_agent_session_tests {
     }
 }
 
-#[cfg(test)]
+// Unix only: both tests ring an unwrapped pane, whose input mode is read from
+// the PTY's termios (`unwrapped_mode`). Windows has no termios, so such a pane
+// never reads as raw there and the ring never reaches its writer; and the
+// fixture's `stty raw` pane is a POSIX shell's.
+#[cfg(all(test, unix))]
 mod paced_withdrawal_tests {
     //! PRD #211 (audit suggestion 3): a doorbell transaction's paced
     //! withdrawal ([`crate::doorbell_txn::Txn::pace_deletes`]) on the real

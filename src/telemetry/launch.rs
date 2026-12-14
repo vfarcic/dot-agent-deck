@@ -753,6 +753,7 @@ fn pi_exports(env: &EnvMap) -> bool {
 }
 
 /// `value` as one POSIX shell word.
+#[cfg(unix)]
 pub(super) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }

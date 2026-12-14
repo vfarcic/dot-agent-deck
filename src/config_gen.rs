@@ -916,9 +916,16 @@ mod tests {
             update != original,
             "an existing file must change the request to an update"
         );
+        // The request joins the folder and the file name with `/`, which is
+        // the exact path on Unix and one Windows also takes as a separator.
         assert!(
-            update.contains(path.to_str().unwrap()),
+            update.contains(&format!("{cwd}/.dot-agent-deck.toml")),
             "name the exact existing file"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            format!("{cwd}/.dot-agent-deck.toml"),
+            path.to_str().unwrap()
         );
         let words = update.to_lowercase();
         for required in ["already exists", "read", "update", "preserve", "approval"] {

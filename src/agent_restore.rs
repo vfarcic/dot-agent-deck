@@ -194,13 +194,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(unix, feature = "e2e"))]
+use std::time::Instant;
 
 use tokio::sync::broadcast;
 
+use crate::agent_pty::AgentPtyRegistry;
 #[cfg(unix)]
-use crate::agent_pty::SignalAuthority;
-use crate::agent_pty::{AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, SpawnOptions};
+use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, SignalAuthority, SpawnOptions};
 use crate::event::{AgentType, BroadcastMsg};
 use crate::interrupted_work::{
     CloseSets, GitFacts, InterruptedItem, ItemKind, MAX_ITEM_AGENTS, PrFact, Resolved, RestoreMode,
@@ -208,23 +210,28 @@ use crate::interrupted_work::{
     StartOverOutcome, resolve, still_interrupted,
 };
 use crate::launch_records::{LaunchRecord, ProcessNotGone};
-use crate::work_journal::{
-    AttemptId, CloseHow, Event, RestoreFailure, RestoredHow, ShimOutcome, WorkId, WorkJournal,
-};
+#[cfg(any(unix, test))]
+use crate::work_journal::RestoreFailure;
+#[cfg(unix)]
+use crate::work_journal::ShimOutcome;
+use crate::work_journal::{AttemptId, CloseHow, Event, RestoredHow, WorkId, WorkJournal};
 
 /// How long a restore waits for the restored agent to confirm its
 /// conversation.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often the confirmation looks.
+/// How often the confirmation looks, and the e2e test barrier with it.
+#[cfg(any(unix, feature = "e2e"))]
 const CONFIRM_POLL: Duration = Duration::from_millis(50);
 
 /// How long [`stop_proven`] keeps killing what is left in a stopped agent's
 /// session before it answers that it could not confirm the stop.
+#[cfg(unix)]
 const STOP_PROOF_BOUND: Duration = Duration::from_secs(5);
 
 /// How long past the confirmation's bound a restore's resume token stays
 /// usable: room for the agent's launch script to reach the shim.
+#[cfg(unix)]
 const TOKEN_SLACK_SECS: u64 = 60;
 
 /// The inbox reason the restart note is posted under.
@@ -243,6 +250,7 @@ pub const MAX_ITEM_ID_BYTES: usize = 512;
 
 /// The bound on a restore's confirmation: [`CONFIRM_TIMEOUT`], or in an e2e
 /// build the seconds `DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS` names.
+#[cfg(unix)]
 fn confirm_timeout() -> Duration {
     #[cfg(feature = "e2e")]
     if let Some(secs) = std::env::var("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS")
@@ -259,6 +267,7 @@ fn confirm_timeout() -> Duration {
 /// and a start over's saved task's when
 /// `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_TASK` is `1`, so lane 1 can reach the
 /// path a full inbox takes after the agent started (review R#4, Qodo #2).
+#[cfg(unix)]
 fn seed_post_refused_for_test(reason: &str) -> bool {
     #[cfg(feature = "e2e")]
     {
@@ -310,11 +319,13 @@ static REQUESTS: LazyLock<tokio::sync::Semaphore> =
 /// What the running restores and start-overs hold: each one's attempt, and
 /// for a restore the conversation it resumes into.
 #[derive(Default)]
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Held {
     attempts: HashSet<AttemptId>,
     sessions: HashSet<String>,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 static IN_FLIGHT: LazyLock<Mutex<Held>> = LazyLock::new(|| Mutex::new(Held::default()));
 
 /// One attempt, and the conversation a restore of it resumes into, held
@@ -325,11 +336,13 @@ static IN_FLIGHT: LazyLock<Mutex<Held>> = LazyLock::new(|| Mutex::new(Held::defa
 /// the same against another daemon on the state directory. A dry run takes
 /// these too, so it answers `already-restoring` while one acts; what keeps
 /// two restores that act from interleaving is [`claim::restore_lock`].
+#[cfg_attr(not(unix), allow(dead_code))]
 struct InFlight {
     attempt: AttemptId,
     session: Option<String>,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl InFlight {
     fn take(attempt: &AttemptId, session: Option<&str>) -> Result<Self, RestoreRefusal> {
         let mut held = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
@@ -838,6 +851,7 @@ enum Want {
 }
 
 /// One agent the checks passed, ready to start.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Target {
     attempt: AttemptId,
     record: LaunchRecord,
@@ -856,6 +870,7 @@ struct Target {
 }
 
 /// What the journal checks found for a request.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Prepared {
     journal: WorkJournal,
     /// The item, as this request's own read found it.
@@ -1653,6 +1668,7 @@ fn old_session_left(pid: u32) -> Result<(), ProcessNotGone> {
 /// An absent or empty `current` gives `shim` alone, never `<shim>:`, whose
 /// trailing empty entry would make the current directory searched (audit
 /// "later slices" 5).
+#[cfg_attr(not(unix), allow(dead_code))]
 fn restore_path(shim: &str, current: Option<&std::ffi::OsStr>) -> Option<String> {
     let current = current.unwrap_or_default();
     if current.is_empty() {
@@ -1862,6 +1878,7 @@ fn folder_refusal(
 /// each daemon, so without the random part a restore would reuse the pane id
 /// the agent it brings back had under the daemon before. A pane id names no
 /// launch for a fence: the launch nonce does ([`launch_nonce`]).
+#[cfg_attr(not(unix), allow(dead_code))]
 fn restored_pane_id(name: Option<&str>) -> String {
     let mut bytes = [0u8; 3];
     let _ = getrandom::fill(&mut bytes);
@@ -1878,6 +1895,7 @@ fn restored_pane_id(name: Option<&str>) -> String {
 /// carry ([`crate::launch_records::LaunchRecord::launch_nonce`]). `None` when
 /// no randomness could be had: the fence then lifts only by the leader or
 /// attempt it is narrowed to.
+#[cfg(unix)]
 fn launch_nonce() -> Option<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
@@ -1909,6 +1927,7 @@ async fn prepared(
 /// Audit F1: every check of [`prepare`] again for one agent, from a fresh
 /// read, with its claims held: the answer a start acts on. A conversation
 /// that is no longer the one claimed refuses (`session-in-use`).
+#[cfg(unix)]
 async fn revalidate(
     registry: &AgentPtyRegistry,
     item: &WorkId,
@@ -2499,6 +2518,7 @@ async fn acting_lock(_journal: &WorkJournal) -> Result<(), RestoreRefusal> {
 }
 
 /// What starting one agent came to.
+#[cfg_attr(not(unix), allow(dead_code))]
 enum Started {
     Would(AttemptId),
     Done(RestoredAgent, Closing),
@@ -3333,11 +3353,13 @@ async fn close_item(journal: &WorkJournal, works: &[WorkId], how: CloseHow) -> b
 /// it reported or was confirmed in, when it did; and whether the one it is
 /// in is not known.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Fence {
     sessions: Vec<String>,
     unknown: bool,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl Fence {
     fn new(sessions: impl IntoIterator<Item = String>) -> Self {
         let mut out: Vec<String> = Vec::new();
@@ -3460,6 +3482,7 @@ fn lift_marker(placed: claim::Placed, state_dir: &Path, attempt: &AttemptId) {
 /// build only, when `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW` is `1`, so
 /// lane 1 can reach a fence that only its pre-spawn marker holds (round 6,
 /// B1).
+#[cfg(unix)]
 fn narrow_refused_for_test() -> bool {
     #[cfg(feature = "e2e")]
     if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_NARROW").as_deref() == Ok("1") {
@@ -3472,6 +3495,7 @@ fn narrow_refused_for_test() -> bool {
 /// only, when `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE` is `1`, so lane 1
 /// can reach the path an unproven stop whose `restore_failed` cannot be
 /// written takes (round-4 B2).
+#[cfg(unix)]
 fn failure_refused_for_test() -> bool {
     #[cfg(feature = "e2e")]
     if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_FAILURE").as_deref() == Ok("1") {
@@ -3483,6 +3507,7 @@ fn failure_refused_for_test() -> bool {
 /// Whether the successor link's write fails on purpose: in an e2e build
 /// only, when `DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE` is `1`, so lane 1
 /// can reach the path a journal that cannot take it takes (audit B1).
+#[cfg(unix)]
 fn edge_refused_for_test() -> bool {
     #[cfg(feature = "e2e")]
     if std::env::var("DOT_AGENT_DECK_TEST_RESTORE_REFUSE_EDGE").as_deref() == Ok("1") {
@@ -3494,6 +3519,7 @@ fn edge_refused_for_test() -> bool {
 /// A new conversation id for a start over that names one (audit B3): a
 /// random version-4 UUID in canonical lowercase form, `None` without OS
 /// randomness.
+#[cfg(unix)]
 fn new_conversation_id() -> Option<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
@@ -4040,6 +4066,7 @@ async fn confirm_fresh(
 }
 
 /// Seconds since the Unix epoch, now.
+#[cfg(unix)]
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4054,6 +4081,7 @@ fn now_secs() -> u64 {
 /// agents; only a client's own plain start can be a person's shell, and only
 /// when neither its agent type nor its command names an agent (review
 /// finding R6).
+#[cfg_attr(not(unix), allow(dead_code))]
 fn migrated_pane_kind(
     record: &LaunchRecord,
     tab_membership: Option<&crate::agent_pty::TabMembership>,
@@ -6029,13 +6057,7 @@ mod tests {
                 how: CloseHow::PaneClosed,
             },
         ]);
-        let dir = state.path().join(crate::work_journal::DIR_NAME);
-        std::fs::create_dir_all(&dir).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        let dir = crate::work_journal::make_dir_for_test(state.path());
         let mut text = String::new();
         for (seq, event) in events.into_iter().enumerate() {
             let seq = seq as u64 + 1;

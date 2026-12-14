@@ -1066,7 +1066,9 @@ mod tests {
                 .into_iter()
                 .map(|wt| wt.path),
         );
-        let main_real = std::fs::canonicalize(&main).unwrap();
+        // As Git lists it: on Windows without `canonicalize`'s verbatim prefix.
+        let main_real =
+            crate::worktree::as_git_resolves(&std::fs::canonicalize(&main).unwrap()).into_owned();
         assert!(
             all.contains(&main_real),
             "the listing keeps the main tree: {all:?}"

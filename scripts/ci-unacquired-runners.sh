@@ -51,7 +51,7 @@ set -euo pipefail
 
 # The aggregate jobs in ci.yml: each one only reads `needs` and fails when one
 # of them did not pass. Keep in step with ci.yml. `build-windows` is not one:
-# it is `if: false` today (so it reports skipped), but it builds and tests.
+# it builds and tests.
 AGGREGATES='["build","build-macos","e2e-deterministic"]'
 
 # GitHub's annotation on a job it gave up queueing.

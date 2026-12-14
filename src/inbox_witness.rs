@@ -273,6 +273,7 @@ fn claude_hooks() -> crate::event::InboxOneShotSender {
 
 impl Plan {
     /// Every attempt the witness looks for.
+    #[cfg(unix)]
     fn expected(&self) -> Vec<InboxAttemptRef> {
         let mut out: Vec<InboxAttemptRef> = Vec::new();
         let batch = self

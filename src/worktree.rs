@@ -218,7 +218,10 @@ pub async fn nested_in_listing(worktree_dir: &Path, listing: &[u8]) -> Result<Ve
         // worktree elsewhere in the repository cannot fail every close. Git
         // records absolute paths, so an entry inside starts with the tree's
         // path, as git resolved it or as the deck holds it.
-        if !(listed.starts_with(&own) || listed.starts_with(worktree_dir)) {
+        if !(listed.starts_with(&own)
+            || listed.starts_with(as_git_resolves(&own))
+            || listed.starts_with(worktree_dir))
+        {
             continue;
         }
         match tokio::fs::canonicalize(&listed).await {
@@ -242,6 +245,29 @@ pub async fn nested_in_listing(worktree_dir: &Path, listing: &[u8]) -> Result<Ve
                 .into_owned()
         })
         .collect())
+}
+
+/// `path`, a resolved path, as Git spells one it resolved. On Windows
+/// `canonicalize` gives the verbatim form (`\\?\C:\…`), which no path Git
+/// lists starts with, so the drive is written as Git writes it.
+#[cfg(windows)]
+pub(crate) fn as_git_resolves(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::path::{Component, Prefix};
+    let mut components = path.components();
+    if let Some(Component::Prefix(prefix)) = components.next()
+        && let Prefix::VerbatimDisk(drive) = prefix.kind()
+    {
+        let mut out = PathBuf::from(format!("{}:\\", char::from(drive)));
+        out.extend(components.filter(|c| !matches!(c, Component::RootDir)));
+        return std::borrow::Cow::Owned(out);
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
+/// `path` as Git spells a resolved path: off Windows, `canonicalize`'s form.
+#[cfg(not(windows))]
+pub(crate) fn as_git_resolves(path: &Path) -> std::borrow::Cow<'_, Path> {
+    std::borrow::Cow::Borrowed(path)
 }
 
 /// PRD #1790 stage 2 (final review, auditor 1): the Git working trees inside
@@ -3891,6 +3917,25 @@ mod tests {
         let launch_of = |dir: &Path| {
             marked_launch_in(&crate::worktree_owner::git_dir_of(dir).expect("git dir resolves"))
         };
+        // Off Unix a marker never names a launch: its read could have followed
+        // a symlink planted between the check and the open, so it authorises
+        // no removal (`marked_launch_in`).
+        let names = |launch: crate::work_journal::WorkId| {
+            if cfg!(unix) {
+                MarkedLaunch::Names(launch)
+            } else {
+                MarkedLaunch::Unnamed
+            }
+        };
+        // What the marker on disk names, read directly rather than through the
+        // reader, so every platform checks that a creation writes its launch.
+        let stored = |dir: &Path| -> Option<String> {
+            let git_dir = crate::worktree_owner::git_dir_of(dir).expect("git dir resolves");
+            let marker = git_dir.join(crate::worktree_owner::OWNER_MARKER_FILENAME);
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(marker).ok()?).ok()?;
+            doc["creator"]["launch"].as_str().map(str::to_owned)
+        };
 
         assert_eq!(
             create_worktree(
@@ -3902,7 +3947,8 @@ mod tests {
             .await,
             Ok(WorktreeCreation::Created)
         );
-        assert_eq!(launch_of(&worktree_dir), MarkedLaunch::Names(first.clone()));
+        assert_eq!(launch_of(&worktree_dir), names(first.clone()));
+        assert_eq!(stored(&worktree_dir).as_deref(), Some(first.as_str()));
 
         remove_worktree(&worktree_dir, &repo, RemovalPolicy::Force).await;
         assert!(!worktree_dir.exists(), "fixture precondition: removed");
@@ -3919,8 +3965,13 @@ mod tests {
             "the same path and branch are created again"
         );
         assert_eq!(
+            stored(&worktree_dir).as_deref(),
+            Some(second.as_str()),
+            "the recreated tree's marker file names the latest launch"
+        );
+        assert_eq!(
             launch_of(&worktree_dir),
-            MarkedLaunch::Names(second),
+            names(second),
             "the recreated tree's marker names the latest launch"
         );
 

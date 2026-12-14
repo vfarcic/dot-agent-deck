@@ -622,10 +622,17 @@ mod tests {
 
     #[test]
     fn a_relative_folder_is_made_absolute_and_not_canonicalised() {
-        let cwd = Path::new("/w/here");
-        assert_eq!(absolute_folder(".", cwd), "/w/here/.");
-        assert_eq!(absolute_folder("../x", cwd), "/w/here/../x");
-        assert_eq!(absolute_folder("/abs", cwd), "/abs");
+        // A folder is joined with the platform's separator, and only a path
+        // absolute there is left as it is: on Windows one with a drive.
+        let (here, sep, abs) = if cfg!(windows) {
+            (r"C:\w\here", '\\', r"C:\abs")
+        } else {
+            ("/w/here", '/', "/abs")
+        };
+        let cwd = Path::new(here);
+        assert_eq!(absolute_folder(".", cwd), format!("{here}{sep}."));
+        assert_eq!(absolute_folder("../x", cwd), format!("{here}{sep}../x"));
+        assert_eq!(absolute_folder(abs, cwd), abs);
     }
 
     #[test]

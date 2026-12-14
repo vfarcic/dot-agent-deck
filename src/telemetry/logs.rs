@@ -636,9 +636,15 @@ mod tests {
             "message,pane_id,reason"
         );
         assert_eq!(attr("deck.log.target").unwrap()["stringValue"], DAEMON);
+        // The callsite's file as the compiler names it, with the platform's
+        // separator.
         assert_eq!(
             attr("code.file.path").unwrap()["stringValue"],
-            "src/telemetry/logs.rs"
+            if cfg!(windows) {
+                r"src\telemetry\logs.rs"
+            } else {
+                "src/telemetry/logs.rs"
+            }
         );
         assert!(attr("code.line.number").is_some());
         assert!(record.get("body").is_none());

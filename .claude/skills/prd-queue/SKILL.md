@@ -408,8 +408,9 @@ GATES — CLAUDE.md is the authority, this is the summary:
   above: the helper stays the per-task gate. Use it after a push, for what no
   local gate covers (build-macos above all) or when the box is busy, never as
   the per-edit gate. Sweep only the half you are missing:
-  `gh workflow run ci.yml --ref <branch> -f linux_jobs=false` for build-macos
-  alone, since the pull request runs the Linux jobs itself, or
+  `gh workflow run ci.yml --ref <branch> -f linux_jobs=false
+  -f build_windows=false` for build-macos alone, since the pull request runs
+  the Linux jobs and build-windows itself, or
   `gh workflow run ci.yml --ref <branch>` for the whole matrix, with
   `-f build_macos=false` when your gates ran `cargo test-fast` on macOS and
   the change leaves build-macos's own job alone. Take the run id from the URL
@@ -587,8 +588,8 @@ lifecycle, and it covers what /prd-full does not.
   chat_id and has no inbound path, so those two rules hold by construction.
 - The full matrix can run on GitHub's runners, and it is yours to pass on.
   After a push, `gh workflow run ci.yml --ref agent/dispatch-prd-<n>` runs it
-  there; sweep only the half that is missing (`-f linux_jobs=false`
-  or `-f build_macos=false` on the dispatch, per
+  there; sweep only the half that is missing (`-f linux_jobs=false
+  -f build_windows=false` or `-f build_macos=false` on the dispatch, per
   docs/develop/ci-on-demand.md's table). Use it for what no local gate covers
   (build-macos above all), never as a worker's per-edit gate. It relieves NO
   gate a worker owes: `cargo xtask affected-checks --run` is still the gate
