@@ -269,7 +269,7 @@ The maintainer ran this on v0.42.0 on 2026-09-26, which is what closed PRD #757'
 On a Mac that has never built this source, download the release's `.dmg`, then:
 
 ```sh
-DMG=dot-agent-deck-desktop-alpha-macos-arm64.dmg
+DMG=dot-agent-deck-desktop-macos-arm64.dmg
 gh attestation verify "$DMG" --repo vfarcic/dot-agent-deck --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
 xcrun stapler validate "$DMG"
 spctl -a -t open --context context:primary-signature -v "$DMG"      # accepted, source=Notarized Developer ID

@@ -2899,7 +2899,7 @@ export function fixtureSelfUpgradeApi(search: string = window.location.search): 
   const app: SelfUpgradePlan = mode === "cli" || mode === "collector"
     ? { copy: "app", label: "DOT Deck (desktop app)", headline: appHeadline, current: latest, latest, action: "up-to-date", actionable: false, confirmQuestion: null, provenance: { checked: true, reason: null }, lines: [line(appHeadline)] }
     : fixtureSelfPlan("app", "DOT Deck (desktop app)", "swap-app", [
-      `DOT Deck at /Applications/Agent Deck.app. Upgrading downloads \`dot-agent-deck-desktop-alpha-macos-arm64.dmg\` from release v${latest}, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v${latest}.`,
+      `DOT Deck at /Applications/Agent Deck.app. Upgrading downloads \`dot-agent-deck-desktop-macos-arm64.dmg\` from release v${latest}, checks its checksum, signature and notarization, and replaces the app. DOT Deck then restarts to run v${latest}.`,
       "Its checksum is checked against the release's checksum file, and that file's build provenance with `gh attestation verify`.",
     ]);
   const cli = mode === "collector" ? fixtureCollectorPlan() : fixtureSelfPlan("cli", "dot-agent-deck CLI", "brew-upgrade", [

@@ -1,4 +1,4 @@
-//! PRD #740: the desktop GUI's alpha bundles are published by two jobs added to
+//! PRD #740: the desktop GUI's bundles are published by two jobs added to
 //! `.github/workflows/release.yml`, and the whole reason they are safe to run
 //! on every tag is a property of the job graph rather than of the code inside
 //! them:
@@ -714,9 +714,14 @@ fn named_step<'a>(block: &'a str, name: &str) -> &'a str {
 // Windows can find the unusable WSL bash stub, so keep the fixtures on Unix.
 #[cfg(unix)]
 fn step_script(name: &str) -> String {
+    job_step_script("desktop-sign", name)
+}
+
+/// [`step_script`] for a step of any job.
+#[cfg(unix)]
+fn job_step_script(job_name: &str, name: &str) -> String {
     let all = jobs(&workflow());
-    let sign = job(&all, "desktop-sign");
-    let step = named_step(sign, name);
+    let step = named_step(job(&all, job_name), name);
     let mut lines = step.lines();
     let run = lines
         .find(|line| line.trim() == "run: |")
@@ -1306,7 +1311,7 @@ fn desktop_artifacts_are_named_outside_the_cli_pattern() {
          `dot-agent-deck-*` pattern that `finalize` selects on. Naming the \
          ARTIFACT `dot-agent-deck-desktop-…` would re-open the collision that \
          `pattern:` closes — note the FILES inside are named \
-         `dot-agent-deck-desktop-alpha-*` on purpose; it is the artifact name \
+         `dot-agent-deck-desktop-*` on purpose; it is the artifact name \
          that must differ."
     );
 }
@@ -1513,9 +1518,9 @@ fn the_attest_job_holds_no_credential_and_needs_none() {
     );
 }
 
-/// The code lines of `desktop-publish`'s "Note the unsigned alpha in the
-/// release body" step, from its `name:` to the next step at the same
-/// indentation.
+/// The code lines of `desktop-publish`'s "Note the desktop app and how it is
+/// signed in the release body" step, from its `name:` to the next step at the
+/// same indentation.
 ///
 /// Scoped to the step rather than the job because the two assertions below are
 /// substring checks, and over a whole job block a substring can be satisfied by
@@ -1532,9 +1537,11 @@ fn the_attest_job_holds_no_credential_and_needs_none() {
 fn note_step(block: &str) -> String {
     let mut lines = block
         .lines()
-        .skip_while(|l| !l.contains("Note the unsigned alpha"));
+        .skip_while(|l| !l.contains("Note the desktop app and how it is signed"));
     let first = lines.next().unwrap_or_else(|| {
-        panic!("`desktop-publish` has no \"Note the unsigned alpha\" step:\n{block}")
+        panic!(
+            "`desktop-publish` has no \"Note the desktop app and how it is signed\" step:\n{block}"
+        )
     });
     let indent = first.len() - first.trim_start().len();
     std::iter::once(first)
@@ -1571,7 +1578,7 @@ fn desktop_uploads_replace_artifacts_on_rerun() {
     }
 }
 
-/// Scenario: A desktop publish retry rewrites its bounded alpha note instead
+/// Scenario: A desktop publish retry rewrites its bounded desktop note instead
 /// of leaving the previous attempt's signing and platform claims in the body.
 #[test]
 fn desktop_note_is_replaced_on_every_run() {
@@ -1579,11 +1586,16 @@ fn desktop_note_is_replaced_on_every_run() {
     let note = note_step(job(&all, "desktop-publish"));
     assert!(
         !note.lines().any(|line| line.contains("exit 0")),
-        "the note step must not exit early when an alpha marker is present"
+        "the note step must not exit early when a note marker is present"
     );
     for line in [
-        "MARKER=\"<!-- desktop-alpha -->\"",
-        "END_MARKER=\"<!-- /desktop-alpha -->\"",
+        "MARKER=\"<!-- desktop-app -->\"",
+        "END_MARKER=\"<!-- /desktop-app -->\"",
+        // Issue #2833: the markers before the rename are still recognised, so
+        // rewriting an earlier release's note replaces it.
+        "OLD_MARKER=\"<!-- desktop-alpha -->\"",
+        "OLD_END_MARKER=\"<!-- /desktop-alpha -->\"",
+        "\"$OLD_MARKER\" \"$OLD_END_MARKER\" <<'SPLICE'",
         "printf \"%s\\n\" \"$MARKER\"",
         "printf \"\\n%s\\n\" \"$END_MARKER\"",
     ] {
@@ -1614,8 +1626,8 @@ fn desktop_rerun_guards_reject_workflow_mutations() {
 
     let early_exit = replace_once(
         &original,
-        "          END_MARKER=\"<!-- /desktop-alpha -->\"",
-        "          END_MARKER=\"<!-- /desktop-alpha -->\"\n          case *\"$MARKER\"*) exit 0 ;;",
+        "          END_MARKER=\"<!-- /desktop-app -->\"",
+        "          END_MARKER=\"<!-- /desktop-app -->\"\n          case *\"$MARKER\"*) exit 0 ;;",
     );
     WORKFLOW_OVERRIDE.with(|slot| *slot.borrow_mut() = Some(early_exit));
     let note_failed = std::panic::catch_unwind(desktop_note_is_replaced_on_every_run).is_err();
@@ -1628,7 +1640,7 @@ fn desktop_note_splice_script() -> String {
     let all = jobs(&workflow());
     let step = named_step(
         job(&all, "desktop-publish"),
-        "Note the unsigned alpha, or the signed macOS build, in the release body",
+        "Note the desktop app and how it is signed in the release body",
     );
     let mut lines = step.lines().skip_while(|line| !line.contains("<<'SPLICE'"));
     assert!(
@@ -1649,6 +1661,13 @@ fn desktop_note_splice_script() -> String {
         .join("\n")
 }
 
+/// The release note's marker lines, and the pair it carried before issue #2833
+/// renamed them, which the splice still recognises.
+const NOTE_START: &str = "<!-- desktop-app -->";
+const NOTE_END: &str = "<!-- /desktop-app -->";
+const OLD_NOTE_START: &str = "<!-- desktop-alpha -->";
+const OLD_NOTE_END: &str = "<!-- /desktop-alpha -->";
+
 #[cfg(unix)]
 fn run_desktop_note_splice(body: &str) -> (String, String) {
     use std::process::Command;
@@ -1659,13 +1678,17 @@ fn run_desktop_note_splice(body: &str) -> (String, String) {
     let script_path = dir.path().join("splice.py");
     fs::write(&body_path, body).expect("write release body");
     fs::write(&script_path, desktop_note_splice_script()).expect("write extracted SPLICE");
+    // The arguments in the order the workflow passes them: the current marker
+    // pair, the two output paths, then the pair from before issue #2833.
     let output = Command::new("python3")
         .arg(&script_path)
         .arg(&body_path)
-        .arg("<!-- desktop-alpha -->")
-        .arg("<!-- /desktop-alpha -->")
+        .arg(NOTE_START)
+        .arg(NOTE_END)
         .arg(&prefix_path)
         .arg(&suffix_path)
+        .arg(OLD_NOTE_START)
+        .arg(OLD_NOTE_END)
         .output()
         .expect("run SPLICE under python3");
     assert!(
@@ -1682,8 +1705,9 @@ fn run_desktop_note_splice(body: &str) -> (String, String) {
 
 /// Scenario: The release workflow's actual Python splice preserves changelog
 /// text (including trailing spaces) and human suffixes (including indented code)
-/// while replacing alpha notes. An inline quoted marker stays in the changelog,
-/// and a second run preserves both sides byte for byte.
+/// while replacing desktop notes, including one written with the markers from
+/// before issue #2833. An inline quoted marker stays in the changelog, and a
+/// second run preserves both sides byte for byte.
 #[cfg(unix)]
 #[test]
 fn desktop_note_splice_replaces_old_notes_and_is_idempotent() {
@@ -1692,11 +1716,13 @@ fn desktop_note_splice_replaces_old_notes_and_is_idempotent() {
         println!("SKIP: the desktop note splice test needs `python3` on PATH");
         return;
     }
-    const START: &str = "<!-- desktop-alpha -->";
-    const END: &str = "<!-- /desktop-alpha -->";
+    const START: &str = NOTE_START;
+    const END: &str = NOTE_END;
+    const OLD_START: &str = OLD_NOTE_START;
+    const OLD_END: &str = OLD_NOTE_END;
     let changelog = "# Release notes\nA changelog entry with exact punctuation.";
     let suffix = "A human addendum with exact punctuation.";
-    let quoted = "# Release notes\nThe changelog quotes `<!-- desktop-alpha -->` inline.";
+    let quoted = "# Release notes\nThe changelog quotes `<!-- desktop-app -->` and `<!-- desktop-alpha -->` inline.";
     let spaced_prefix = "# Release notes\nA changelog line with trailing spaces.   ";
     let indented_suffix = "    command --flag\n    continued  ";
     let cases = [
@@ -1722,6 +1748,30 @@ fn desktop_note_splice_replaces_old_notes_and_is_idempotent() {
             indented_suffix,
         ),
         ("inline quote", quoted.to_string(), quoted, ""),
+        // Issue #2833: a note written before the markers were renamed is
+        // replaced, not kept beside a second one.
+        (
+            "note with the old markers and a suffix",
+            format!("{changelog}\n\n{OLD_START}\nold unsigned note\n{OLD_END}\n\n{suffix}\n"),
+            changelog,
+            suffix,
+        ),
+        (
+            "old-marker note that runs to the end",
+            format!("{changelog}\n\n{OLD_START}\nold unsigned note"),
+            changelog,
+            "",
+        ),
+        // An old pair's END does not close a current block, nor the reverse:
+        // each block is closed by its own pair's END.
+        (
+            "old end line inside a current note",
+            format!(
+                "{changelog}\n\n{START}\nold unsigned note\n{OLD_END}\nold unsigned note\n{END}\n\n{suffix}\n"
+            ),
+            changelog,
+            suffix,
+        ),
     ];
     for (label, body, expected_prefix, expected_suffix) in cases {
         let (prefix, kept_suffix) = run_desktop_note_splice(&body);
@@ -1748,6 +1798,12 @@ fn desktop_note_splice_replaces_old_notes_and_is_idempotent() {
             !rendered.contains("old unsigned note"),
             "{label}: stale note"
         );
+        assert!(
+            !rendered
+                .lines()
+                .any(|line| line == OLD_START || line == OLD_END),
+            "{label}: an old marker line survived"
+        );
         let (again_prefix, again_suffix) = run_desktop_note_splice(&rendered);
         assert_eq!(again_prefix, prefix, "{label}: second run changed prefix");
         assert_eq!(
@@ -1757,10 +1813,10 @@ fn desktop_note_splice_replaces_old_notes_and_is_idempotent() {
     }
 }
 
-/// The release-body note is the only installation instruction this project
-/// publishes for the desktop bundles -- PRD #740 Decision 11 ships the alpha
-/// unadvertised, so there is no `docs/` page to correct it. Two properties of
-/// it are load-bearing enough to guard, and both were defects until PRD #757.
+/// The release-body note is the installation instruction that travels with
+/// each release's desktop bundles, and the only place that says how that
+/// release's macOS build was signed. Two properties of it are load-bearing
+/// enough to guard, and both were defects until PRD #757.
 ///
 /// **A no-terminal route must exist wherever the terminal one does.** macOS
 /// Sequoia removed the Control-click Gatekeeper bypass, so a note offering
@@ -1780,7 +1836,7 @@ fn desktop_note_splice_replaces_old_notes_and_is_idempotent() {
 /// wrote a Linux sentence" -- a single sentence written for macOS cannot
 /// satisfy it.
 #[test]
-fn the_alpha_note_does_not_leave_a_user_with_only_a_terminal_command() {
+fn the_desktop_note_does_not_leave_a_user_with_only_a_terminal_command() {
     let all = jobs(&workflow());
     let code = note_step(job(&all, "desktop-publish"));
 
@@ -1820,7 +1876,7 @@ fn the_alpha_note_does_not_leave_a_user_with_only_a_terminal_command() {
 /// release workflow" true. Measured on v0.41.0's `.dmg` and `.deb`: exit 0
 /// naming `release.yml`, exit 1 naming `ci.yml`.
 #[test]
-fn the_alpha_note_verifies_provenance_before_it_overrides_gatekeeper() {
+fn the_desktop_note_verifies_provenance_before_it_overrides_gatekeeper() {
     let all = jobs(&workflow());
     let code = note_step(job(&all, "desktop-publish"));
 
@@ -2291,13 +2347,13 @@ fn the_reserve_covers_the_note_desktop_publish_appends() {
         .sum();
     assert!(
         printed > 0,
-        "found no `printf` lines in the alpha-note step"
+        "found no `printf` lines in the desktop-note step"
     );
 
     let (_, reserve) = clamp_limits();
     assert!(
         reserve >= printed,
-        "`desktop-publish`'s alpha note is ~{printed} characters but `prepare` \
+        "`desktop-publish`'s desktop note is ~{printed} characters but `prepare` \
          reserves only {reserve} for it. A clamped release body would be \
          accepted and the note that follows it rejected with `HTTP 422: body \
          is too long` -- the v0.41.1 failure exactly. Raise RESERVE in the \
@@ -2427,7 +2483,11 @@ fn uploaded_as(block: &str, path: &str) -> Option<(String, bool)> {
         if !code.contains("actions/upload-artifact@") {
             return None;
         }
-        if !code.lines().any(|l| l.trim() == format!("path: {path}")) {
+        // A single `path:` value, or one line of a `path: |` list.
+        if !code
+            .lines()
+            .any(|l| l.trim() == format!("path: {path}") || l.trim() == path)
+        {
             return None;
         }
         let name = code
@@ -2456,7 +2516,8 @@ fn downloads_artifact(block: &str, name: &str) -> bool {
 ///
 /// **Neither manifest is reachable from `attest` by default, and that is what
 /// this guards.** `checksums.txt` is written inside `finalize` and
-/// `checksums-desktop-alpha.txt` inside `desktop-publish`; `attest` has no
+/// `checksums-desktop.txt` and `checksums-desktop-alpha.txt` inside
+/// `desktop-publish`; `attest` has no
 /// checkout and neither generates them, so each has to travel as an artifact of
 /// its own. The obvious-looking alternative -- re-running `shasum` in `attest`
 /// -- is the one outcome that must not happen: it would mint provenance over
@@ -2480,6 +2541,10 @@ fn both_checksum_manifests_are_attested_subjects() {
 
     let cases = [
         ("finalize", "dist/checksums.txt"),
+        ("desktop-publish", "dist-desktop/checksums-desktop.txt"),
+        // Issue #2833: the manifest of the copies under the names installs from
+        // before the rename look for. Its bytes differ from the current one's
+        // (it lists other names), so it needs an attestation of its own.
         (
             "desktop-publish",
             "dist-desktop/checksums-desktop-alpha.txt",
@@ -2611,28 +2676,32 @@ fn manifest_uploads_directly_follow_the_steps_that_publish_them() {
     );
 
     let desktop = steps(job(&all, "desktop-publish"));
-    let generate = step_index(&desktop, "writes `checksums-desktop-alpha.txt`", |c| {
-        c.contains("> checksums-desktop-alpha.txt")
-    });
     let publish = step_index(&desktop, "runs `gh release upload`", |c| {
         c.contains("gh release upload")
     });
+    for manifest in ["checksums-desktop.txt", "checksums-desktop-alpha.txt"] {
+        let generate = step_index(&desktop, &format!("writes `{manifest}`"), |c| {
+            c.contains(&format!("> {manifest}"))
+        });
+        assert!(
+            generate < publish,
+            "`desktop-publish` uploads the release assets before `{manifest}` is written"
+        );
+    }
     let upload = step_index(
         &desktop,
-        "uploads `dist-desktop/checksums-desktop-alpha.txt`",
+        "uploads both desktop manifests in one artifact",
         |c| {
             c.contains("actions/upload-artifact@")
                 && c.lines()
-                    .any(|l| l.trim() == "path: dist-desktop/checksums-desktop-alpha.txt")
+                    .any(|l| l.trim() == "dist-desktop/checksums-desktop.txt")
+                && c.lines()
+                    .any(|l| l.trim() == "dist-desktop/checksums-desktop-alpha.txt")
         },
     );
-    let note = step_index(&desktop, "appends the alpha note", |c| {
+    let note = step_index(&desktop, "appends the desktop note", |c| {
         c.contains("gh release edit")
     });
-    assert!(
-        generate < publish,
-        "`desktop-publish` uploads the release assets before the desktop manifest is written"
-    );
     assert_eq!(
         upload,
         publish + 1,
@@ -2805,8 +2874,12 @@ fn run_subjects(files: &[&str], desktop_result: &str) -> Option<SubjectsRun> {
     })
 }
 
-/// The ten assets a full release publishes are the ten subjects attested: the
-/// eight of issue #1152 plus PRD #1859's two Linux collector binaries.
+/// Every asset a full release builds, and every manifest it publishes, is a
+/// subject attested: the eight of issue #1152, PRD #1859's two Linux collector
+/// binaries, and issue #2833's second desktop manifest. The `-alpha-` copies
+/// of the bundles are not subjects of their own: they never reach `attest`,
+/// and they are byte-identical to the bundles here, which `gh attestation
+/// verify` matches by digest ([`the_old_desktop_names_are_published_beside_the_new`]).
 ///
 /// This is the assertion issue #1152 is actually about. The subject collection
 /// matched six of them, and the two it missed were the checksum manifests — the
@@ -2822,8 +2895,9 @@ fn a_full_release_attests_every_asset_it_publishes() {
         "dist/dot-agent-deck-collector-linux-amd64",
         "dist/dot-agent-deck-collector-linux-arm64",
         "dist/checksums.txt",
-        "dist-desktop/dot-agent-deck-desktop-alpha-linux-amd64.deb",
-        "dist-desktop/dot-agent-deck-desktop-alpha-macos-arm64.dmg",
+        "dist-desktop/dot-agent-deck-desktop-linux-amd64.deb",
+        "dist-desktop/dot-agent-deck-desktop-macos-arm64.dmg",
+        "dist-desktop/checksums-desktop.txt",
         "dist-desktop/checksums-desktop-alpha.txt",
     ];
     let Some(run) = run_subjects(&files, "success") else {
@@ -2927,7 +3001,7 @@ fn a_missing_desktop_manifest_fails_only_when_its_claim_was_published() {
     let files = [
         "dist/dot-agent-deck-linux-amd64",
         "dist/checksums.txt",
-        "dist-desktop/dot-agent-deck-desktop-alpha-linux-amd64.deb",
+        "dist-desktop/dot-agent-deck-desktop-linux-amd64.deb",
     ];
     let Some(claimed) = run_subjects(&files, "success") else {
         eprintln!("SKIP: the subject-collection tests need `bash` on PATH");
@@ -2936,10 +3010,27 @@ fn a_missing_desktop_manifest_fails_only_when_its_claim_was_published() {
     assert!(
         !claimed.ok,
         "`desktop-publish` succeeded -- so the release body already says \
-         `checksums-desktop-alpha.txt` carries provenance -- and the collector attested without \
-         it anyway. A green run must not leave that claim false.\n{}",
+         the desktop manifests carry provenance -- and the collector attested without \
+         them anyway. A green run must not leave that claim false.\n{}",
         claimed.diagnostics()
     );
+    // Issue #2833: each of the two desktop manifests missing alone is the
+    // same broken hand-off.
+    for (present, absent) in [
+        ("checksums-desktop.txt", "checksums-desktop-alpha.txt"),
+        ("checksums-desktop-alpha.txt", "checksums-desktop.txt"),
+    ] {
+        let present_path = format!("dist-desktop/{present}");
+        let mut with_one: Vec<&str> = files.to_vec();
+        with_one.push(&present_path);
+        let half = run_subjects(&with_one, "success").expect("bash was there a moment ago");
+        assert!(
+            !half.ok,
+            "`desktop-publish` succeeded and `{absent}` did not arrive, and the collector \
+             attested without it.\n{}",
+            half.diagnostics()
+        );
+    }
 
     let unclaimed = run_subjects(&files, "failure").expect("bash was there a moment ago");
     assert!(
@@ -2957,6 +3048,191 @@ fn a_missing_desktop_manifest_fails_only_when_its_claim_was_published() {
         unclaimed.subjects,
         unclaimed.diagnostics()
     );
+}
+
+/// The asset names a desktop app installed before issue #2833 asks every newer
+/// release for, as `src/self_upgrade/detect.rs` and `src/self_upgrade/mod.rs`
+/// spelled them until then. Literal on purpose: they are what shipped builds
+/// carry, so they cannot follow a rename here.
+const OLD_DESKTOP_ASSETS: [&str; 2] = [
+    "dot-agent-deck-desktop-alpha-macos-arm64.dmg",
+    "dot-agent-deck-desktop-alpha-linux-amd64.deb",
+];
+const OLD_DESKTOP_MANIFEST: &str = "checksums-desktop-alpha.txt";
+
+/// The names this build's self-upgrade asks for (`Platform::desktop_asset`
+/// and `DESKTOP_MANIFEST`, pinned to the same strings by
+/// `platform_assets_match_release_names` in `src/self_upgrade/detect.rs`).
+const NEW_DESKTOP_ASSETS: [&str; 2] = [
+    "dot-agent-deck-desktop-macos-arm64.dmg",
+    "dot-agent-deck-desktop-linux-amd64.deb",
+];
+const NEW_DESKTOP_MANIFEST: &str = "checksums-desktop.txt";
+
+/// The SHA-256 `manifest` lists for `asset`, read the way self-upgrade's
+/// `manifest_entry` reads it: `<64 hex>  <name>` lines, exactly one entry for
+/// the name. `None` when there is none or more than one.
+fn manifest_entry(manifest: &str, asset: &str) -> Option<String> {
+    let entries: Vec<&str> = manifest
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (Some(hash), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+                return None;
+            };
+            (name.strip_prefix('*').unwrap_or(name) == asset && hash.len() == 64).then_some(hash)
+        })
+        .collect();
+    match entries[..] {
+        [hash] => Some(hash.to_string()),
+        _ => None,
+    }
+}
+
+/// What `desktop-publish`'s "Generate desktop checksums" step leaves in
+/// `dist-desktop/` when the downloaded bundles are `bundles`, each file's
+/// content being its own name: every file by name, and whether the step
+/// succeeded. `None` when `bash` or `shasum` is missing.
+#[cfg(unix)]
+fn run_desktop_checksums(bundles: &[&str]) -> Option<(bool, BTreeMap<String, Vec<u8>>, String)> {
+    use std::process::Command;
+    let usable = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    if !usable("bash", &["--version"]) || !usable("shasum", &["--version"]) {
+        return None;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dist = dir.path().join("dist-desktop");
+    fs::create_dir_all(&dist).expect("create dist-desktop");
+    for bundle in bundles {
+        fs::write(dist.join(bundle), format!("bytes of {bundle}\n")).expect("write a bundle");
+    }
+    let script_path = dir.path().join("checksums.sh");
+    fs::write(
+        &script_path,
+        job_step_script("desktop-publish", "Generate desktop checksums"),
+    )
+    .expect("write the checksums script");
+    // The flags GitHub Actions runs `shell: bash` with, as `run_subjects` does.
+    let out = Command::new("bash")
+        .args(["--noprofile", "--norc", "-eo", "pipefail"])
+        .arg(&script_path)
+        .current_dir(dir.path())
+        .output()
+        .expect("run the checksums step");
+    let files = fs::read_dir(&dist)
+        .expect("read dist-desktop")
+        .map(|entry| {
+            let entry = entry.expect("a dist-desktop entry");
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                fs::read(entry.path()).expect("read a dist-desktop file"),
+            )
+        })
+        .collect();
+    let log = format!(
+        "--- stdout ---\n{}\n--- stderr ---\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some((out.status.success(), files, log))
+}
+
+/// Scenario: run the release's real "Generate desktop checksums" step over a
+/// full set of renamed bundles, then over a release whose macOS leg failed.
+/// An app installed before issue #2833 asks for the `-alpha-` asset and its
+/// manifest and finds exactly one matching entry for byte-identical bytes; a
+/// current app asks for the new names and finds them the same way, and no
+/// manifest mixes the two sets.
+#[cfg(unix)]
+#[test]
+fn the_old_desktop_names_are_published_beside_the_new() {
+    let full: Vec<&str> = NEW_DESKTOP_ASSETS.to_vec();
+    let partial = vec!["dot-agent-deck-desktop-linux-amd64.deb"];
+    for bundles in [full, partial] {
+        let Some((ok, files, log)) = run_desktop_checksums(&bundles) else {
+            eprintln!("SKIP: the desktop checksums test needs `bash` and `shasum` on PATH");
+            return;
+        };
+        assert!(ok, "the checksums step failed on {bundles:?}\n{log}");
+        let manifest = |name: &str| {
+            String::from_utf8(
+                files
+                    .get(name)
+                    .unwrap_or_else(|| panic!("no {name} in {:?}\n{log}", files.keys()))
+                    .clone(),
+            )
+            .expect("a UTF-8 manifest")
+        };
+        let new_manifest = manifest(NEW_DESKTOP_MANIFEST);
+        let old_manifest = manifest(OLD_DESKTOP_MANIFEST);
+        for new in &bundles {
+            let suffix = new
+                .strip_prefix("dot-agent-deck-desktop-")
+                .expect("a current bundle name");
+            let old = format!("dot-agent-deck-desktop-alpha-{suffix}");
+            assert!(
+                OLD_DESKTOP_ASSETS.contains(&old.as_str()),
+                "{old} is not a name an install from before #2833 asks for"
+            );
+            let bytes = &files[*new];
+            assert_eq!(
+                files.get(&old),
+                Some(bytes),
+                "{old} is missing or differs from {new}: an app installed before the rename \
+                 would not find its upgrade\n{log}"
+            );
+            let digest = manifest_entry(&new_manifest, new);
+            assert!(
+                digest.is_some(),
+                "{NEW_DESKTOP_MANIFEST} has no single entry for {new}:\n{new_manifest}"
+            );
+            assert_eq!(
+                manifest_entry(&old_manifest, &old),
+                digest,
+                "{OLD_DESKTOP_MANIFEST} does not list {old} with {new}'s digest:\n{old_manifest}"
+            );
+        }
+        // Each manifest lists its own name set and nothing else.
+        for (manifest_name, text, names) in [
+            (NEW_DESKTOP_MANIFEST, &new_manifest, NEW_DESKTOP_ASSETS),
+            (OLD_DESKTOP_MANIFEST, &old_manifest, OLD_DESKTOP_ASSETS),
+        ] {
+            assert_eq!(
+                text.lines().count(),
+                bundles.len(),
+                "{manifest_name}:\n{text}"
+            );
+            for line in text.lines() {
+                let listed = line.split_whitespace().nth(1).unwrap_or_default();
+                assert!(
+                    names.contains(&listed),
+                    "{manifest_name} lists {listed}, outside its own name set:\n{text}"
+                );
+            }
+        }
+    }
+}
+
+/// Scenario: a downloaded `desktop-bundle-*` artifact that already carries an
+/// `-alpha-` file makes the checksums step fail instead of listing an old name
+/// in the current manifest.
+#[cfg(unix)]
+#[test]
+fn an_old_desktop_name_in_a_bundle_artifact_fails_the_checksums_step() {
+    let Some((ok, _, log)) = run_desktop_checksums(&[
+        "dot-agent-deck-desktop-linux-amd64.deb",
+        "dot-agent-deck-desktop-alpha-linux-amd64.deb",
+    ]) else {
+        eprintln!("SKIP: the desktop checksums test needs `bash` and `shasum` on PATH");
+        return;
+    };
+    assert!(!ok, "the checksums step accepted an -alpha- bundle\n{log}");
 }
 
 /// The jobs that run third-party build code Renovate can land on `main`

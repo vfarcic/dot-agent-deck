@@ -4,7 +4,7 @@ The desktop app of DOT Deck (`dot-agent-deck`) is a graphical client of the same
 
 The daemon owns every agent, whichever client started it: an agent started in the desktop app appears in the TUI, and the reverse. Quitting the app leaves your agents running, as detaching the TUI does.
 
-The desktop app is an **alpha**: its downloads are named `dot-agent-deck-desktop-alpha-*`, are not covered by the CLI's support expectations, and exist for macOS on Apple Silicon (`.dmg`) and Linux amd64 (`.deb`) only. [Installation → Desktop app](../installation.md#desktop-app) says how to install it.
+The desktop app is released with the CLI, at the same version, for macOS on Apple Silicon (`.dmg`) and Linux amd64 (`.deb`) only; its downloads are named `dot-agent-deck-desktop-<platform>.<ext>`. [Installation → Desktop app](../installation.md#desktop-app) says how to install it.
 
 ## Before you start: a daemon
 
