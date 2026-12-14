@@ -1742,10 +1742,16 @@ jobs:
       # capability probe sees from this build's CLI.
       - name: Probe reproduction
         shell: bash
+        continue-on-error: true
         run: |
-          target/debug/dot-agent-deck.exe inbox wait --adapter-integration 2 --help > probe.out 2> probe.err; echo "exit=$?"
-          echo "--- stdout"; cat -A probe.out | head -60
-          echo "--- stderr"; cat -A probe.err | head -20
+          set +e
+          ls -la target/debug/ | grep -i "dot-agent-deck" || true
+          ./target/debug/dot-agent-deck.exe inbox wait --adapter-integration 2 --help > probe.out 2> probe.err
+          echo "exit=$?"
+          echo "--- stdout"; od -c probe.out | head -80
+          echo "--- stderr"; od -c probe.err | head -30
+          ./target/debug/dot-agent-deck.exe --version; echo "version exit=$?"
+          pwsh -NoProfile -Command '& .\target\debug\dot-agent-deck.exe inbox wait --adapter-integration 2 --help; "pwsh exit=$LASTEXITCODE"' 2>&1 | head -60
       # Match the Linux `build` job's clippy invocation (no --all-targets) so a
       # test-only lint can't fail Windows-only and be unreproducible on the
       # Linux pre-push gate (PRD #42 review S1).
