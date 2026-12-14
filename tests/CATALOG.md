@@ -17339,8 +17339,8 @@ The desktop half of answering by voice. These tests live in the desktop crate (`
 ##### question/live/002 — One client answer fills a real Claude form, including multiple choices.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Haiku Claude Code.
-- **Asserts:** the whole two-question form, multi-select sizes, each question followed by the one appended option Claude Code draws from 2.1.339, an answerable free-text "Type something else", which the screen shows, with neither "Type something." nor "Chat about this" (drawn through 2.1.337) on screen; one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
-- **Does not assert:** free-text dictation or keyboard form navigation; the options of a Claude Code release before 2.1.339, which the deck does not probe for a form (issue #2805).
+- **Asserts:** the whole two-question form, multi-select sizes, each question followed in the deck's form by the newest Claude Code's one appended option, an answerable free-text "Type something else", whatever release is installed; the screen showing the appended options the table says the release under test (`claude --version` on the harness's `PATH`, so a `DAD_AGENT_BIN` pin) draws and none of the others, so on 2.1.346 "Type something else" with neither "Type something." nor "Chat about this"; one held reply selecting Green/Small/Large, the reported choices, and Idle with no pending question.
+- **Does not assert:** free-text dictation or keyboard form navigation; that the deck's labels match the screen on a release before 2.1.339, which they do not, because the deck does not probe the version for a form (issue #2805).
 - **Platform coverage:** mac+linux.
 
 ##### question/live/003 — Keyboard denial clears a held Claude question and rejects a late answer.
