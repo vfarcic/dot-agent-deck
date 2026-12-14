@@ -1076,13 +1076,18 @@ fn kind_005_claude_code_signs_in_with_a_subscription_token() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let client = DaemonClient::new(daemon.attach_socket.clone());
 
-    // Claude Code, on the subscription.
+    // Claude Code, on the subscription. The `claude -p` probe gets a home of
+    // its own: the agent's home carries the deck's Claude Code hooks, whose
+    // SessionStart `inbox wait` holds a session until the pane's first task
+    // arrives, so the probe would never send its request. The placeholder
+    // token comes from the agent's environment either way.
     let script = format!("S='{stub}'; N='{nonce}'\n")
         + r#"printf 'kind5-dummies-in-env-%s\n' "$(env | grep -c DUMMY-)"
 case "$CLAUDE_CODE_OAUTH_TOKEN" in sk-ant-oat-dad-placeholder-*) printf 'kind5-oauth-placeholder\n' ;; esac
 if [ -n "${ANTHROPIC_API_KEY+x}" ]; then printf 'kind5-api-key-set\n'; else printf 'kind5-api-key-unset\n'; fi
 curl -s -o /dev/null -w 'kind5-bearer-%{http_code}\n' -H "Authorization: Bearer $CLAUDE_CODE_OAUTH_TOKEN" "http://api-anthropic-com.$S/$N/curl"
-ANTHROPIC_BASE_URL="http://api-anthropic-com.$S/$N" timeout -k 5 60 claude -p 'say hi' </dev/null >"$HOME/kind5-claude.out" 2>&1
+P="$(mktemp -d)"
+HOME="$P" ANTHROPIC_BASE_URL="http://api-anthropic-com.$S/$N" timeout -k 5 60 claude -p 'say hi' </dev/null >"$HOME/kind5-claude.out" 2>&1
 printf 'kind5-claude-done-%s\n' "$?"
 printf 'kind5-claude-said: %s\n' "$(tail -c 300 "$HOME/kind5-claude.out" | tr -d '\r' | tr '\n' ' ')"
 printf 'kind5-ready\n'
