@@ -103,6 +103,27 @@ fn recording_hook_stub(listener: UnixListener, reply: String) -> Vec<String> {
     lines
 }
 
+/// A hook socket that reads the first line of one connection and closes it
+/// at once without answering, returning that line. The accept is bounded, so
+/// a CLI that never sends fails the test in seconds with a message saying so,
+/// rather than hanging until the suite's timeout.
+fn closing_hook_stub(listener: UnixListener) -> String {
+    listener.set_nonblocking(true).expect("nonblocking");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("the CLI sent nothing to the hook socket within 30 s: {e}"),
+        }
+    };
+    stream.set_nonblocking(false).expect("blocking stream");
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    let _ = reader.read_line(&mut line);
+    line
+}
+
 /// Scenario: an orchestrator runs the real `delegate --to reviewer-1` CLI against a daemon that advertises on-demand orchestrations and answers the delegate seven seconds later, saying reviewer-1 reached no worker. The CLI sends the delegate as its only request to the hook socket, asking nothing first, and waits for the late answer, so it exits non-zero naming reviewer-1 instead of reporting silence as a success.
 #[test]
 fn a_delegate_to_an_advertising_daemon_asks_nothing_first_and_waits_for_a_late_answer() {
@@ -276,13 +297,7 @@ fn a_delegate_an_advertising_daemon_closes_unanswered_says_it_closed() {
         let stop = stop.clone();
         std::thread::spawn(move || advertising_attach_stub(attach, stop))
     };
-    let hook_stub = std::thread::spawn(move || {
-        let (stream, _) = hook.accept().expect("accept the delegate");
-        let mut reader = std::io::BufReader::new(stream);
-        let mut line = String::new();
-        let _ = reader.read_line(&mut line);
-        line
-    });
+    let hook_stub = std::thread::spawn(move || closing_hook_stub(hook));
 
     let started = Instant::now();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
@@ -311,6 +326,49 @@ fn a_delegate_an_advertising_daemon_closes_unanswered_says_it_closed() {
             && !stderr.contains("seconds"),
         "an immediate close is reported as what happened, not as a timeout; exited {:?} after \
          {elapsed:?}, stderr: {stderr}",
+        output.status.code()
+    );
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "the daemon closed at once, so the CLI must not wait out its budget: {elapsed:?}"
+    );
+}
+
+/// Scenario: an orchestrator runs the real `delegate --to reviewer-1` CLI while the daemon's attach socket is missing, so the capability probe learns nothing, and its hook socket reads the delegate and closes the connection at once without answering. A failed probe does not show the daemon is an older one (that one answers `Hello` without the capability), so the CLI exits non-zero within seconds saying the daemon closed the connection without answering and that delivery is unconfirmed, instead of exiting 0 on a delivery nobody confirmed.
+#[test]
+fn a_delegate_with_no_attach_socket_closed_unanswered_is_unconfirmed() {
+    let dir = common::harness_tempdir().expect("temp dir for the stub sockets");
+    let hook_path = dir.path().join("hook.sock");
+    let attach_path = dir.path().join("attach.sock");
+    let hook = UnixListener::bind(&hook_path).expect("bind stub hook socket");
+    assert!(!attach_path.exists(), "the attach socket must be missing");
+    let hook_stub = std::thread::spawn(move || closing_hook_stub(hook));
+
+    let started = Instant::now();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["delegate", "--to", "reviewer-1", "--task", "review it"])
+        .env("DOT_AGENT_DECK_SOCKET", &hook_path)
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach_path)
+        .env("DOT_AGENT_DECK_PANE_ID", "cli-pane")
+        .env_remove("DOT_AGENT_DECK_PANE_CAPABILITY")
+        .output()
+        .expect("run the real CLI");
+    let elapsed = started.elapsed();
+    let line = hook_stub.join().expect("hook stub");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        line.contains("\"delegate\""),
+        "the hook socket got the delegate: {line}"
+    );
+    assert!(
+        output.status.code() == Some(1)
+            && stderr
+                .contains("closed the connection without answering the delegate to reviewer-1")
+            && stderr.contains("unconfirmed")
+            && stderr.contains("do NOT send it again"),
+        "a probe that learned nothing must not turn an unanswered close into a silent \
+         success; exited {:?} after {elapsed:?}, stderr: {stderr}",
         output.status.code()
     );
     assert!(

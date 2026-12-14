@@ -1535,11 +1535,15 @@ async fn daemon_starts_on_demand_instances() -> OnDemandSupport {
 ///
 /// Review (PR #2778, CI on `0eedb6b9`): the message says what happened. A
 /// daemon that closed the connection without writing a byte did not "fail to
-/// answer within 60 seconds". Every daemon that answers delegates writes a
-/// reply line to each one, so when the probe learned nothing (`Unknown`) such
-/// a close is an older daemon's, and keeps the legacy silent success; a daemon
-/// that advertised the capability and then closed is reported as unconfirmed,
-/// in those words.
+/// answer within 60 seconds"; it is reported as unconfirmed, in those words.
+///
+/// Review (PR #2778, r4916492676): that holds when the probe learned nothing
+/// (`Unknown`) too. An older daemon answers `Hello` without the capability,
+/// so it reads as `Unsupported` and keeps the silent success; `Unknown` means
+/// the probe itself failed, which a current daemon that then died or was
+/// interrupted after reading the delegate also produces. A false "unconfirmed,
+/// do NOT send it again" there costs little, and a false success hides a lost
+/// task, so only `Unsupported` stays silent.
 fn unanswered_delegate_message(
     support: OnDemandSupport,
     silence: Option<dot_agent_deck::hook::NoReplyKind>,
@@ -1548,8 +1552,7 @@ fn unanswered_delegate_message(
     use dot_agent_deck::hook::NoReplyKind;
     let what_happened = match (support, silence) {
         (OnDemandSupport::Unsupported, _) => return None,
-        (OnDemandSupport::Unknown, Some(NoReplyKind::ClosedWithoutReply)) => return None,
-        (OnDemandSupport::Supported, Some(NoReplyKind::ClosedWithoutReply)) => format!(
+        (_, Some(NoReplyKind::ClosedWithoutReply)) => format!(
             "the daemon closed the connection without answering the delegate to {}",
             roles.join(", ")
         ),
@@ -6037,37 +6040,35 @@ mod tests {
     }
 
     /// Review (PR #2778, CI on `0eedb6b9`): a delegate whose connection
-    /// closed at once with no reply is not reported as a 60 s timeout. With
-    /// a probe that learned nothing, that close is an older daemon's (every
-    /// daemon that answers delegates writes a reply), so it stays the legacy
-    /// silent success; a daemon that advertised the capability and closed is
-    /// unconfirmed, in words that say it closed. A broken exchange says so.
+    /// closed at once with no reply is not reported as a 60 s timeout, but as
+    /// unconfirmed, in words that say the daemon closed. Review (PR #2778,
+    /// r4916492676): that holds when the probe learned nothing (`Unknown`)
+    /// too, since a current daemon whose probe failed and which then died
+    /// looks the same; only a daemon that answered `Hello` without the
+    /// capability (`Unsupported`) stays silent. A broken exchange says so.
     #[test]
     fn an_unanswered_delegate_says_how_it_went_unanswered() {
         use dot_agent_deck::hook::NoReplyKind;
         let roles = vec!["worker".to_string()];
         assert_eq!(
             unanswered_delegate_message(
-                OnDemandSupport::Unknown,
+                OnDemandSupport::Unsupported,
                 Some(NoReplyKind::ClosedWithoutReply),
                 &roles
             ),
             None
         );
-        let closed = unanswered_delegate_message(
-            OnDemandSupport::Supported,
-            Some(NoReplyKind::ClosedWithoutReply),
-            &roles,
-        )
-        .expect("reported");
-        assert!(
-            closed.contains("closed the connection without answering the delegate to worker")
-                && closed.contains("unconfirmed")
-                && closed.contains("do NOT send it again")
-                && !closed.contains("seconds"),
-            "{closed}"
-        );
         for support in [OnDemandSupport::Supported, OnDemandSupport::Unknown] {
+            let closed =
+                unanswered_delegate_message(support, Some(NoReplyKind::ClosedWithoutReply), &roles)
+                    .expect("reported");
+            assert!(
+                closed.contains("closed the connection without answering the delegate to worker")
+                    && closed.contains("unconfirmed")
+                    && closed.contains("do NOT send it again")
+                    && !closed.contains("seconds"),
+                "{support:?}: {closed}"
+            );
             let broken = unanswered_delegate_message(support, Some(NoReplyKind::Broken), &roles)
                 .expect("reported");
             assert!(

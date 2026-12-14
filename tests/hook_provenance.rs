@@ -21,8 +21,42 @@
 
 dot_agent_deck_test_harness::link!();
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use dot_agent_deck::daemon_protocol::{AttachResponse, KIND_RESP};
+
+/// An older daemon's attach socket: it answers every `Hello` with no
+/// capabilities, until `stop` is set. Against it the CLI's capability probe
+/// reads the daemon as one that does not start on-demand instances, which is
+/// what a real older daemon tells it.
+fn older_daemon_attach_stub(listener: UnixListener, stop: Arc<AtomicBool>) {
+    listener.set_nonblocking(true).expect("nonblocking");
+    while !stop.load(Ordering::SeqCst) {
+        let Ok((mut stream, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        stream.set_nonblocking(false).expect("blocking stream");
+        let mut header = [0u8; 5];
+        if stream.read_exact(&mut header).is_err() {
+            continue;
+        }
+        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        let mut payload = vec![0u8; len];
+        if stream.read_exact(&mut payload).is_err() {
+            continue;
+        }
+        let body = serde_json::to_vec(&AttachResponse::ok()).expect("serialize Hello reply");
+        let mut frame = vec![KIND_RESP];
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&body);
+        let _ = stream.write_all(&frame);
+    }
+}
 
 /// Run the real CLI against a stub listener that captures one line, and return
 /// what it captured.
@@ -32,11 +66,14 @@ use std::os::unix::net::UnixListener;
 /// `delegate` is `SocketReply::NoReply`, a documented success.
 ///
 /// The daemon it models is an older one: its hook socket closes a delegate
-/// without answering it, and it serves no attach socket this CLI can reach
-/// (`DOT_AGENT_DECK_ATTACH_SOCKET` names a path nothing listens on), so the
-/// `Hello` capability probe learns nothing. Pinned rather than inherited, so
-/// a run inside a deck pane cannot probe the developer's real daemon. A
-/// current daemon answers every delegate, so its delegate path is
+/// without answering it, and its attach socket answers `Hello` without the
+/// on-demand capability ([`older_daemon_attach_stub`]), which is what keeps
+/// that unanswered close a silent success. Without an attach answer the probe
+/// would learn nothing, and an unanswered delegate after a failed probe is
+/// reported as unconfirmed (review on PR #2778, r4916492676).
+/// `DOT_AGENT_DECK_ATTACH_SOCKET` is pinned to the stub rather than
+/// inherited, so a run inside a deck pane cannot probe the developer's real
+/// daemon. A current daemon answers every delegate, so its delegate path is
 /// `tests/delegate_reply_wait.rs`'s; what this file is about is the token on
 /// the wire.
 fn capture_one_line(args: &[&str], token: Option<&str>) -> String {
@@ -47,6 +84,13 @@ fn capture_one_line_with_input(args: &[&str], token: Option<&str>, input: Option
     let dir = common::harness_tempdir().expect("create temp dir for the stub hook socket");
     let socket_path = dir.path().join("hook.sock");
     let listener = UnixListener::bind(&socket_path).expect("bind stub hook socket");
+    let attach_path = dir.path().join("attach.sock");
+    let attach = UnixListener::bind(&attach_path).expect("bind stub attach socket");
+    let stop = Arc::new(AtomicBool::new(false));
+    let attach_stub = {
+        let stop = stop.clone();
+        std::thread::spawn(move || older_daemon_attach_stub(attach, stop))
+    };
 
     let captured = std::thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
@@ -71,10 +115,7 @@ fn capture_one_line_with_input(args: &[&str], token: Option<&str>, input: Option
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"));
     cmd.args(args)
         .env("DOT_AGENT_DECK_SOCKET", &socket_path)
-        .env(
-            "DOT_AGENT_DECK_ATTACH_SOCKET",
-            dir.path().join("attach.sock"),
-        )
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach_path)
         .env("DOT_AGENT_DECK_PANE_ID", "cli-pane");
     match token {
         Some(t) => {
@@ -102,6 +143,8 @@ fn capture_one_line_with_input(args: &[&str], token: Option<&str>, input: Option
         drop(child.stdin.take());
     }
     let output = child.wait_with_output().expect("wait for CLI");
+    stop.store(true, Ordering::SeqCst);
+    attach_stub.join().expect("attach stub thread");
     let line = captured.join().expect("stub thread");
     assert!(
         output.status.success(),
@@ -230,9 +273,10 @@ fn cli_against_stub_reply(args: &[&str], reply: Option<&str>) -> std::process::O
         }
     });
 
-    // No attach socket listens at this path, as for `capture_one_line`: the
-    // stub is the hook socket alone, and the developer's real daemon stays
-    // out of reach of a run inside a deck pane.
+    // No attach socket listens at this path: the verbs driven here
+    // (`dispatch` and `work-done`) are not `delegate`, so the capability
+    // probe's verdict on an unanswered close does not apply, and pinning keeps
+    // the developer's real daemon out of reach of a run inside a deck pane.
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
         .args(args)
         .env("DOT_AGENT_DECK_SOCKET", &socket_path)
