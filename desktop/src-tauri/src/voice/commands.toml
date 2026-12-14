@@ -2198,7 +2198,8 @@ try_saying  = "use {agent_type}"
 id          = "name_new_agent"
 description = """In the New agent form, set the Name field to what the user says. Use for name it
 billing worker, call it the api reviewer, set the name to docs bot — or any other words for naming
-it (title it, label it, give it the name). Answer with `prefix` set to
+it (title it, label it, give it the name). The words after them are the new name, so they name
+nothing that already exists and need not match any agent, daemon or directory. Answer with `prefix` set to
 the exact introducing words and NOTHING else — "name it", "call it", "set the name to" — copied
 from the user's own sentence; the app takes the name from the words after them. Never answer with
 the name itself. Only the Name field: never the Command field, which is `set_new_agent_command`,
@@ -2497,7 +2498,7 @@ id          = "discard_new_agent"
 description = """Discard what is entered in the New agent dialog and close it — the dialog's Discard
 button, whose accessible name is "Discard new agent". Use for discard, discard it, discard this,
 discard the form, discard the draft, discard new agent, discard the new agent, or discard the new
-agent form — said on their own. Every OTHER way of closing the dialog — close, cancel, never mind —
+agent form — said on their own — or the same request in other words. Every OTHER way of closing the dialog — close, cancel, never mind —
 keeps what was entered for the next time it opens, and that is `close`, not this one. It starts
 nothing and stops nothing."""
 invoke      = "discardNewAgent"

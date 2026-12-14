@@ -472,6 +472,80 @@ pub fn strip_opening<'a>(text: &'a str, opening: &str) -> Option<&'a str> {
     Some(rest.trim_start())
 }
 
+/// The characters that end a clause, for [`introduction_ends_a_clause`] and
+/// [`holds_more_than_one_clause`].
+const CLAUSE_ENDS: [char; 5] = [';', '.', '!', '?', '\u{2026}'];
+
+/// What may close the clause a clause-ending character ends, between it and
+/// the space: quotation marks and closing brackets ("switch to \u{201c}typing.\u{201d}
+/// The meeting begins at noon").
+const CLAUSE_CLOSERS: [char; 8] = ['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '}', '\u{00bb}'];
+
+/// Whether `after`, the text right after a clause-ending character, starts a
+/// new clause: any closing quotation marks or brackets, then whitespace, then
+/// a word — a run of non-whitespace holding a letter or a digit, so one that
+/// opens with a quotation mark, a bracket or a point counts ("\"the", ".NET",
+/// "#12"). A point inside a word or a number ("v1.2", "e.g.config") or one
+/// that opens the first word (".NET" right after an introduction) has no
+/// whitespace after it, so it ends nothing here.
+fn starts_a_clause(after: &str) -> bool {
+    let closed = after.trim_start_matches(CLAUSE_CLOSERS);
+    let rest = closed.trim_start();
+    rest.len() < closed.len()
+        && rest
+            .split(char::is_whitespace)
+            .next()
+            .is_some_and(|word| word.chars().any(char::is_alphanumeric))
+}
+
+/// Whether the words marked as a dictation's introduction end a clause in
+/// `text`: the transcript, right after the last marked word, carries `;`, `.`,
+/// `!`, `?` or `…` and then a new clause ([`starts_a_clause`], issue #2787).
+///
+/// An introduction leads UP TO what is to be written — "tell it to", "let's
+/// write a prompt", "write this down:" — so the words after it are its object,
+/// joined to it by nothing, a colon, a comma or a dash ([`strip_opening`]
+/// drops one of those). Words followed by a clause's end are a complete
+/// sentence of their own, and what follows them is something else the user
+/// said, not what they asked to have written: "capture my speech as text from
+/// now on; the meeting begins at noon" is a request for typing mode and a
+/// remark, and `gpt-6-luna` marked its first clause as the introduction in 11
+/// of 30 runs, each of which typed "; the meeting begins at noon" into the
+/// agent. This holds whatever any model answers, because it reads only the
+/// transcript. A mark of the whole utterance leaves at most its closing
+/// punctuation, which is the case the row's own fallback reads ("tell it to
+/// run the tests." marked whole still types "run the tests."), and text that
+/// opens with a point ("tell it to .NET is the target") does not end a clause.
+/// A mark that is not the front of the transcript is `false` here and refused
+/// by [`strip_opening`]'s own `None`.
+pub fn introduction_ends_a_clause(text: &str, introduction: &str) -> bool {
+    strip_opening(text, introduction).is_some_and(|rest| {
+        // Joined to its text by the colon, comma or dash `strip_opening`
+        // dropped, the introduction leads up to what follows, whatever that
+        // opens with ("tell it to: … continued").
+        let joined = text[..text.len() - rest.len()]
+            .trim_end()
+            .ends_with([':', ',', '-', '\u{2013}', '\u{2014}']);
+        !joined && rest.strip_prefix(CLAUSE_ENDS).is_some_and(starts_a_clause)
+    })
+}
+
+/// Whether `text` holds more than one clause: `;`, `.`, `!`, `?` or `…`
+/// followed by a new clause ([`starts_a_clause`]) anywhere in it (issue
+/// #2787). Read over the whole utterance a dictation came from, so a second
+/// clause counts wherever the model's mark put it: in the text to type
+/// ("from now on; the meeting begins at noon", marked after "as text") or in
+/// the introduction ("…from now on; the meeting begins", leaving "at noon").
+/// A closing full stop, a point inside a word or a number ("v1.2", ".NET")
+/// and an abbreviation glued to the next word do not make a second clause; an
+/// abbreviation followed by a space ("e.g. by Friday") does, which costs only
+/// the wait for a second vote.
+pub fn holds_more_than_one_clause(text: &str) -> bool {
+    text.char_indices().any(|(at, character)| {
+        CLAUSE_ENDS.contains(&character) && starts_a_clause(&text[at + character.len_utf8()..])
+    })
+}
+
 /// One word of a transcript: where it is, and what it normalises to.
 struct Token {
     at: Range<usize>,
@@ -554,6 +628,110 @@ mod tests {
         let rest = strip_opening(heard, "type").expect("a genuine prefix");
         assert_eq!(rest, "Run the login tests, then report \"DONE\"");
         assert_eq!(rest, &heard[heard.len() - rest.len()..]);
+    }
+
+    /// Scenario: issue #2787. Marked words followed by a clause's end and a
+    /// new clause, quoted or not, are a sentence of their own, whether or not
+    /// the model's mark carries the punctuation; an introduction joined to its
+    /// words by nothing, a colon, a comma or a dash leads up to them, and so
+    /// does one followed by a word that opens with a point (".NET"); a mark
+    /// that is not the front of the transcript is not judged here.
+    #[test]
+    fn voice_dictation_an_introduction_that_ends_a_clause_is_found() {
+        let mixed = "capture my speech as text from now on; the meeting begins at noon";
+        assert!(introduction_ends_a_clause(
+            mixed,
+            "capture my speech as text from now on"
+        ));
+        assert!(introduction_ends_a_clause(
+            mixed,
+            "capture my speech as text from now on;"
+        ));
+        for ending in [".", "!", "?", "\u{2026}"] {
+            let said = format!("start typing{ending} the meeting begins at noon");
+            assert!(introduction_ends_a_clause(&said, "start typing"), "{said}");
+        }
+        // A quoted or bracketed second clause still starts one.
+        for said in [
+            "start typing; \"the meeting begins at noon\"",
+            "start typing. \u{201c}The meeting begins at noon\u{201d}",
+            "start typing; (the meeting begins at noon)",
+            "start typing; .NET is the target",
+        ] {
+            assert!(introduction_ends_a_clause(said, "start typing"), "{said}");
+        }
+        // A point that opens the first word to type ends no clause, and an
+        // introduction joined to its text by a colon leads up to it whatever
+        // the text opens with.
+        for said in [
+            "tell it to .NET is the target",
+            "tell it to .gitignore the logs",
+            "tell it to: \u{2026} continued",
+            "tell it to: ... continued",
+        ] {
+            assert!(!introduction_ends_a_clause(said, "tell it to"), "{said}");
+        }
+        for said in [
+            "tell it to run the tests",
+            "write this down: the build is green",
+            "tell it, the build is green",
+            "let's write a prompt - run the login tests",
+            "tell it to run the tests; then lint",
+        ] {
+            let introduction = if said.starts_with("tell it to") {
+                "tell it to"
+            } else if said.starts_with("tell it") {
+                "tell it"
+            } else if said.starts_with("write") {
+                "write this down"
+            } else {
+                "let's write a prompt"
+            };
+            assert!(!introduction_ends_a_clause(said, introduction), "{said}");
+        }
+        // The mark is not the front of the transcript, and a mark of the whole
+        // utterance leaves only its closing punctuation: neither is this
+        // guard's to refuse.
+        assert!(!introduction_ends_a_clause(mixed, "the meeting"));
+        assert!(!introduction_ends_a_clause(
+            "tell it to run the tests.",
+            "tell it to run the tests"
+        ));
+    }
+
+    /// Scenario: issue #2787. Text with a clause's end followed by more words,
+    /// quoted or bracketed or not, holds more than one clause; a point inside
+    /// a version, a word or an abbreviation, a leading point and a closing
+    /// full stop do not make a second one.
+    #[test]
+    fn voice_dictation_text_with_a_second_clause_is_found() {
+        for text in [
+            "from now on; the meeting begins at noon",
+            "run the tests. Then lint",
+            "is it green? Tell me",
+            "wait\u{2026} run it again",
+            "from now on; \"the meeting begins at noon\"",
+            "from now on; \u{2018}the meeting begins at noon\u{2019}",
+            "from now on. (The meeting begins at noon.)",
+            "from now on; .NET is the target",
+            "switch to \u{201c}typing.\u{201d} The meeting begins at noon",
+            "switch to \"typing.\" The meeting begins at noon",
+            "start typing (now). The meeting begins at noon",
+            "capture my speech as text from now on; the meeting begins at noon",
+        ] {
+            assert!(holds_more_than_one_clause(text), "{text}");
+        }
+        for text in [
+            "run the tests",
+            "run the tests.",
+            "bump it to v1.2 and tag it",
+            "fix the e.g.config parsing",
+            "make .NET the target",
+            "run the tests;",
+            "run the tests; \"",
+        ] {
+            assert!(!holds_more_than_one_clause(text), "{text}");
+        }
     }
 
     #[test]
