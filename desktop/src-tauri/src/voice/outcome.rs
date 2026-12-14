@@ -22040,12 +22040,20 @@ mod tests {
     async fn voice_outcome_a_dictation_whose_introduction_ends_a_clause_types_nothing() {
         use Vote::Lists;
         let mixed = "capture my speech as text from now on; the meeting begins at noon";
-        for marked in [
-            "capture my speech as text from now on",
-            "capture my speech as text from now on;",
+        for (said, marked) in [
+            (mixed, "capture my speech as text from now on"),
+            (mixed, "capture my speech as text from now on;"),
+            (
+                "capture my speech as text from now on; .NET is the target",
+                "capture my speech as text from now on",
+            ),
+            (
+                "Switch to \u{201c}typing.\u{201d} The meeting begins at noon",
+                "Switch to typing",
+            ),
         ] {
             let (outcome, _) = voted(
-                mixed,
+                said,
                 Screen::Agent,
                 &fleet(),
                 false,
@@ -22055,7 +22063,7 @@ mod tests {
             .await;
             assert!(
                 matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == DICTATE_ROW),
-                "{marked}: {outcome:?}"
+                "{said} / {marked}: {outcome:?}"
             );
         }
         for (said, marked, expected) in [

@@ -476,20 +476,26 @@ pub fn strip_opening<'a>(text: &'a str, opening: &str) -> Option<&'a str> {
 /// [`holds_more_than_one_clause`].
 const CLAUSE_ENDS: [char; 5] = [';', '.', '!', '?', '\u{2026}'];
 
-/// What may open a clause before its first word: quotation marks and opening
-/// brackets ("from now on; \"the meeting begins at noon\"").
-const CLAUSE_OPENERS: [char; 8] = ['"', '\'', '\u{201c}', '\u{2018}', '(', '[', '{', '\u{00ab}'];
+/// What may close the clause a clause-ending character ends, between it and
+/// the space: quotation marks and closing brackets ("switch to \u{201c}typing.\u{201d}
+/// The meeting begins at noon").
+const CLAUSE_CLOSERS: [char; 8] = ['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '}', '\u{00bb}'];
 
 /// Whether `after`, the text right after a clause-ending character, starts a
-/// new clause: whitespace, then any quotation marks or opening brackets, then
-/// a word. A point inside a word or a number (".NET", "v1.2", "e.g.config")
-/// has no whitespace after it, so it ends nothing here.
+/// new clause: any closing quotation marks or brackets, then whitespace, then
+/// a word — a run of non-whitespace holding a letter or a digit, so one that
+/// opens with a quotation mark, a bracket or a point counts ("\"the", ".NET",
+/// "#12"). A point inside a word or a number ("v1.2", "e.g.config") or one
+/// that opens the first word (".NET" right after an introduction) has no
+/// whitespace after it, so it ends nothing here.
 fn starts_a_clause(after: &str) -> bool {
-    let rest = after.trim_start();
-    rest.len() < after.len()
+    let closed = after.trim_start_matches(CLAUSE_CLOSERS);
+    let rest = closed.trim_start();
+    rest.len() < closed.len()
         && rest
-            .trim_start_matches(CLAUSE_OPENERS)
-            .starts_with(char::is_alphanumeric)
+            .split(char::is_whitespace)
+            .next()
+            .is_some_and(|word| word.chars().any(char::is_alphanumeric))
 }
 
 /// Whether the words marked as a dictation's introduction end a clause in
@@ -643,6 +649,7 @@ mod tests {
             "start typing; \"the meeting begins at noon\"",
             "start typing. \u{201c}The meeting begins at noon\u{201d}",
             "start typing; (the meeting begins at noon)",
+            "start typing; .NET is the target",
         ] {
             assert!(introduction_ends_a_clause(said, "start typing"), "{said}");
         }
@@ -695,6 +702,10 @@ mod tests {
             "from now on; \"the meeting begins at noon\"",
             "from now on; \u{2018}the meeting begins at noon\u{2019}",
             "from now on. (The meeting begins at noon.)",
+            "from now on; .NET is the target",
+            "switch to \u{201c}typing.\u{201d} The meeting begins at noon",
+            "switch to \"typing.\" The meeting begins at noon",
+            "start typing (now). The meeting begins at noon",
             "capture my speech as text from now on; the meeting begins at noon",
         ] {
             assert!(holds_more_than_one_clause(text), "{text}");
