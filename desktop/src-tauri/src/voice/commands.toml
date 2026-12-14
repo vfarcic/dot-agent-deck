@@ -2497,7 +2497,7 @@ id          = "discard_new_agent"
 description = """Discard what is entered in the New agent dialog and close it — the dialog's Discard
 button, whose accessible name is "Discard new agent". Use for discard, discard it, discard this,
 discard the form, discard the draft, discard new agent, discard the new agent, or discard the new
-agent form — said on their own. Every OTHER way of closing the dialog — close, cancel, never mind —
+agent form — said on their own — or the same request in other words. Every OTHER way of closing the dialog — close, cancel, never mind —
 keeps what was entered for the next time it opens, and that is `close`, not this one. It starts
 nothing and stops nothing."""
 invoke      = "discardNewAgent"

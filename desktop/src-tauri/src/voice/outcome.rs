@@ -50,7 +50,8 @@ use super::dictation::{
     CLEAR_PROMPT_PHRASES, CLOSE_OVER_DIALOG_PHRASES, DICTATION_OFF_PHRASES, DICTATION_ON_PHRASES,
     DICTATION_OPENERS, INTERRUPT_PHRASES, QUIET_PHRASES, READING_OFF_PHRASES, READING_ON_PHRASES,
     SCRATCH_PHRASES, SUBMIT_PHRASES, SUBMIT_WHERE_CALLABLE_PHRASES, TRAILING_SEND_PHRASES,
-    TYPING_STOP_PHRASES, VOICE_OFF_PHRASES, opening_with, strip_opening,
+    TYPING_STOP_PHRASES, VOICE_OFF_PHRASES, holds_more_than_one_clause, introduction_ends_a_clause,
+    opening_with, strip_opening,
 };
 use super::filter::grounded_filter_text;
 use super::meaning::{Ballot, MeaningRequest, MeaningVerdict, Place, Strictness, every_action};
@@ -1902,7 +1903,20 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
     // A pick the meaning check refuses is answered as one of its eligible
     // readings ([`UNGROUNDED_READS_AS`]) that the check answers `yes` — read
     // as a row reached in place of the pick ([`Judged::reaches`]).
-    let asked = judged.asks_for(row);
+    //
+    // A dictation is read for its shape first ([`DictationReading`]): one
+    // whose introduction ends a clause is refused before either vote is read,
+    // so no vote can let it through and none is waited for, and one whose
+    // text holds a second clause needs both votes (issue #2787).
+    let asked = if row.id == DICTATE_ROW {
+        match DictationReading::of(transcript.text(), answer) {
+            DictationReading::IntroductionEndsAClause => false,
+            DictationReading::SeveralClauses => judged.held(row, true),
+            DictationReading::OneClause => judged.asks_for(row),
+        }
+    } else {
+        judged.asks_for(row)
+    };
     let read_as = if asked {
         None
     } else {
@@ -3247,21 +3261,6 @@ fn resolve_param(
         deck_id: None,
         names: Vec::new(),
     };
-    // What follows the longest of `introductions` the transcript opens with,
-    // marked as that introduction: dictation's boundary when the model's own
-    // mark is not one to trust ([`MARKED_WHOLE_INTRODUCTIONS`],
-    // [`INFINITIVE_INTRODUCTIONS`]).
-    let typed_after =
-        |introductions: &[&'static str]| match opening_with(transcript.text(), introductions)
-            .and_then(|opening| Some((opening, strip_opening(transcript.text(), opening)?)))
-            .filter(|(_, rest)| !rest.trim().is_empty())
-        {
-            Some((opening, rest)) => Ok(ResolvedParam {
-                spoken: opening.to_string(),
-                ..param(rest.to_string(), rest.to_string())
-            }),
-            None => Err(Unmet::NoMatch),
-        };
     let choice_param = |found: ChoiceMatch| match found {
         ChoiceMatch::One { id, label } => Ok(param(id, label)),
         ChoiceMatch::None => Err(Unmet::NoMatch),
@@ -3351,41 +3350,27 @@ fn resolve_param(
         // no arm that falls back to the model's own string, which is the
         // whole difference between a model locating content and a model
         // supplying it.
-        ParamKind::SpokenPrefix => match strip_opening(transcript.text(), spoken) {
-            // The model marked one word too late: "tell it to put" for "tell
-            // it to put END after the report", which `gpt-5-mini` did about
-            // one time in ten on `main` (issue #1496, found by the phrase
-            // fixtures), dropping the verb of what the user asked for. After
-            // "tell it to" or "ask it to" what follows is that request, which
-            // the row says belongs to the text, so the boundary is the
-            // introduction — found in OUR transcript, and what is typed is a
-            // longer slice of it, never the model's string.
-            Some(_)
-                if row.id == DICTATE_ROW
-                    && opening_with(transcript.text(), &INFINITIVE_INTRODUCTIONS)
-                        .and_then(|opening| strip_opening(spoken, opening))
-                        .is_some_and(|past| !past.trim().is_empty()) =>
-            {
-                typed_after(&INFINITIVE_INTRODUCTIONS)
+        // Dictation's boundary is [`dictation_boundary`]'s, which [`decide`]
+        // reads too ([`DictationReading`]), so the two can never judge
+        // different introductions.
+        ParamKind::SpokenPrefix if row.id == DICTATE_ROW => {
+            match dictation_boundary(transcript.text(), spoken) {
+                Some((introduction, rest)) => Ok(ResolvedParam {
+                    spoken: introduction.to_string(),
+                    ..param(rest.to_string(), rest.to_string())
+                }),
+                // Two situations, one refusal, because the user's position is
+                // the same in both: nothing was typed. Either the marked words
+                // are not how the utterance started, or they are the whole of
+                // it and there is nothing left to type.
+                None => Err(Unmet::NoMatch),
             }
+        }
+        // `name_new_agent` marks its own prefix, and a name marked whole is not
+        // one of dictation's introductions (Qodo on PR #1529).
+        ParamKind::SpokenPrefix => match strip_opening(transcript.text(), spoken) {
             Some(rest) if !rest.trim().is_empty() => Ok(param(rest.to_string(), rest.to_string())),
-            // The model marked the WHOLE utterance as the introduction, which
-            // its row says never to do and `gpt-5-mini` was measured doing for
-            // "tell it to put END after the report" four times in five on
-            // `main` (issue #1495, found by the phrase fixtures). When the
-            // transcript itself opens with one of the introductions the row
-            // names, that is the boundary — found in OUR transcript, so what
-            // is typed is still its own slice and never the model's string.
-            // Dictation's only: `name_new_agent` marks its own prefix, and a
-            // name marked whole is not one of these introductions (Qodo on
-            // PR #1529).
-            Some(_) if row.id != DICTATE_ROW => Err(Unmet::NoMatch),
-            Some(_) => typed_after(&MARKED_WHOLE_INTRODUCTIONS),
-            // Two situations, one refusal, because the user's position is
-            // the same in both: nothing was typed. Either the marked words
-            // are not how the utterance started, or they are the whole of
-            // it and there is nothing left to type.
-            None => Err(Unmet::NoMatch),
+            _ => Err(Unmet::NoMatch),
         },
         // PR #1451 round 3, change 5 — the directory Filter box. The model
         // extracted the value ("letter D" is `d`), so it is held to the user's
@@ -4548,8 +4533,9 @@ enum Refusal {
 /// remote, and turning it off cannot recall what was sent. Closing an
 /// orchestration stops nothing itself — it opens the confirmation that names
 /// every role it would stop — and is held to both votes all the same, so a
-/// misread sentence does not put that confirmation in front of the user. The
-/// interrupt, the clear and the scratch are refused as a pick anyway
+/// misread sentence does not put that confirmation in front of the user. A
+/// dictation is held to both votes only when what it would type holds more
+/// than one clause ([`DictationReading`]). The interrupt, the clear and the scratch are refused as a pick anyway
 /// ([`TYPING_MODE_ROWS`]); they are here so that wall is not the only one.
 /// The local fast paths dispatch some of these rows with no vote at all, by
 /// design: typing mode's [`dictation_intercept`] the send, the interrupt, the
@@ -5402,6 +5388,99 @@ const MARKED_WHOLE_INTRODUCTIONS: [&str; 4] = ["tell it to", "ask it to", "tell 
 /// words the user wanted typed. "tell it" and "ask it" are not here, because
 /// what follows them may still be introduction ("tell it that …").
 const INFINITIVE_INTRODUCTIONS: [&str; 2] = ["tell it to", "ask it to"];
+
+/// Where a dictation's introduction ends: the introduction, and the slice of
+/// OUR transcript after it, which is what is typed — or `None`, which types
+/// nothing, when `marked` is not how the utterance started or nothing is left
+/// to type. The model only marks the boundary; both corrections below find
+/// theirs in the transcript, so what is typed is never the model's string.
+///
+/// The one boundary for both readers of it: the `spoken_prefix` resolution
+/// ([`resolve_param`]) and the meaning check's reading of a dictation's shape
+/// ([`DictationReading`]), so that reading judges the introduction and the
+/// text that would be typed, not the model's raw mark.
+fn dictation_boundary<'a>(text: &'a str, marked: &'a str) -> Option<(&'a str, &'a str)> {
+    // What follows the longest of `introductions` the transcript opens with,
+    // marked as that introduction.
+    let typed_after = |introductions: &'static [&'static str]| {
+        opening_with(text, introductions)
+            .and_then(|opening| Some((opening, strip_opening(text, opening)?)))
+            .filter(|(_, rest)| !rest.trim().is_empty())
+    };
+    let rest = strip_opening(text, marked)?;
+    // The model marked one word too late: "tell it to put" for "tell it to
+    // put END after the report", which `gpt-5-mini` did about one time in ten
+    // on `main` (issue #1496, found by the phrase fixtures), dropping the verb
+    // of what the user asked for. After "tell it to" or "ask it to" what
+    // follows is that request, which the row says belongs to the text, so the
+    // boundary is the introduction, and what is typed is a longer slice.
+    if opening_with(text, &INFINITIVE_INTRODUCTIONS)
+        .and_then(|opening| strip_opening(marked, opening))
+        .is_some_and(|past| !past.trim().is_empty())
+    {
+        return typed_after(&INFINITIVE_INTRODUCTIONS);
+    }
+    if !rest.trim().is_empty() {
+        return Some((marked, rest));
+    }
+    // The model marked the WHOLE utterance as the introduction, which its row
+    // says never to do and `gpt-5-mini` was measured doing for "tell it to put
+    // END after the report" four times in five on `main` (issue #1495, found
+    // by the phrase fixtures). When the transcript itself opens with one of
+    // the introductions the row names, that is the boundary.
+    typed_after(&MARKED_WHOLE_INTRODUCTIONS)
+}
+
+/// How a `dictate_to_agent` pick is held to the meaning check, decided from
+/// the transcript where [`dictation_boundary`] puts the introduction, before
+/// either vote is read (issue #2787).
+///
+/// A misread dictation types words the user did not mean for the agent, and
+/// the surface sends them after its five-second countdown unless the user
+/// speaks. Measured on `gpt-6-luna`, "capture my speech as text from now on;
+/// the meeting begins at noon" was picked as a dictation in 24 of 30 runs, and
+/// one vote listing the write typed its second clause into the agent in 11:
+/// the other vote, when it came, read typing mode. Both shapes the command
+/// model marked are a text with a second clause in it, so that is what this
+/// reads. A dictation of one clause ("tell it to run the tests") is held to
+/// one vote as before: holding every dictation to both took the median wait
+/// for one the model answered from 1.42 s to 2.03 s and the slowest tenth from
+/// 1.95 s to 5.46 s, for a shape these two holds already cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DictationReading {
+    /// The introduction ends a clause and more words follow it
+    /// ([`introduction_ends_a_clause`]): a complete sentence, not a lead-in
+    /// to what is to be written. Refused as not asked for, whatever either
+    /// model answered.
+    IntroductionEndsAClause,
+    /// What would be typed holds more than one clause
+    /// ([`holds_more_than_one_clause`]): its first may still be the end of a
+    /// request ("from now on; the meeting begins at noon", marked after "as
+    /// text"), so the write needs both votes.
+    SeveralClauses,
+    /// Anything else, a boundary nobody said included (refused later, when
+    /// the param resolves): the write needs one vote.
+    OneClause,
+}
+
+impl DictationReading {
+    fn of(text: &str, answer: &IntentAnswer) -> Self {
+        let Some((introduction, rest)) = answer
+            .params
+            .get("prefix")
+            .and_then(|marked| dictation_boundary(text, marked))
+        else {
+            return Self::OneClause;
+        };
+        if introduction_ends_a_clause(text, introduction) {
+            Self::IntroductionEndsAClause
+        } else if holds_more_than_one_clause(rest) {
+            Self::SeveralClauses
+        } else {
+            Self::OneClause
+        }
+    }
+}
 
 /// The other row a bare "go up" means, when the model picked `row` and `row`
 /// cannot run here: the New agent dialog's `go_to_parent` and the dashboard's
@@ -21802,8 +21881,9 @@ mod tests {
 
     /// Scenario: a pick that needs two votes — a whole-sentence send, reading
     /// mode on, discarding the New agent form, closing the dialog over it, closing an
-    /// orchestration, and the form's Start reached as the reading of a
-    /// refused stop — runs only when both votes list it. Yes then no, no then
+    /// orchestration, the form's Start reached as the reading of a
+    /// refused stop, and a dictation whose text holds a second clause (issue
+    /// #2787) — runs only when both votes list it. Yes then no, no then
     /// yes, yes beside a failed vote in either order, and yes beside a vote
     /// that never answers (refused at the bound) all dispatch nothing; yes
     /// and yes dispatches. A readable `no` is refused as not asked for, and a
@@ -21870,6 +21950,15 @@ mod tests {
                 &[START_ROW],
                 START_ROW,
             ),
+            (
+                "tell it to run the tests. Then report back",
+                Screen::Agent,
+                fleet(),
+                false,
+                IntentAnswer::new(DICTATE_ROW).with_param("prefix", "tell it to"),
+                &[DICTATE_ROW],
+                DICTATE_ROW,
+            ),
         ];
         for (said, screen, agents, form, answer, listed, acts) in cases {
             for votes in [
@@ -21916,6 +22005,78 @@ mod tests {
                 "{said}: {outcome:?}"
             );
         }
+    }
+
+    /// Scenario: issue #2787. "capture my speech as text from now on; the
+    /// meeting begins at noon" forced as a dictation whose introduction is
+    /// its first clause, with or without the semicolon in the model's mark,
+    /// types nothing even when both votes list the write: what follows a
+    /// clause's end is not what the user asked to have written. An
+    /// introduction the app moves back to "tell it to" is judged where the
+    /// app puts it, so a later sentence in what is typed still types (on both
+    /// votes), and so does a whole-utterance mark that ends in a full stop; a
+    /// dictation of one clause types on the first vote's `yes` alone.
+    #[tokio::test(start_paused = true)]
+    async fn voice_outcome_a_dictation_whose_introduction_ends_a_clause_types_nothing() {
+        use Vote::Lists;
+        let mixed = "capture my speech as text from now on; the meeting begins at noon";
+        for marked in [
+            "capture my speech as text from now on",
+            "capture my speech as text from now on;",
+        ] {
+            let (outcome, _) = voted(
+                mixed,
+                Screen::Agent,
+                &fleet(),
+                false,
+                IntentAnswer::new(DICTATE_ROW).with_param("prefix", marked),
+                [Lists(&[DICTATE_ROW]), Lists(&[DICTATE_ROW])],
+            )
+            .await;
+            assert!(
+                matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == DICTATE_ROW),
+                "{marked}: {outcome:?}"
+            );
+        }
+        for (said, marked, expected) in [
+            (
+                "tell it to run the tests. Then lint",
+                "tell it to run the tests",
+                "run the tests. Then lint",
+            ),
+            (
+                "tell it to run the tests.",
+                "tell it to run the tests.",
+                "run the tests.",
+            ),
+            ("tell it to run the tests", "tell it to", "run the tests"),
+        ] {
+            let (outcome, _) = voted(
+                said,
+                Screen::Agent,
+                &fleet(),
+                false,
+                IntentAnswer::new(DICTATE_ROW).with_param("prefix", marked),
+                [Lists(&[DICTATE_ROW]), Lists(&[DICTATE_ROW])],
+            )
+            .await;
+            assert_eq!(typed(&outcome), expected, "{said}: {outcome:?}");
+        }
+        let (outcome, waited) = voted(
+            "tell it to run the tests",
+            Screen::Agent,
+            &fleet(),
+            false,
+            IntentAnswer::new(DICTATE_ROW).with_param("prefix", "tell it to"),
+            [Lists(&[DICTATE_ROW]), Vote::Hangs],
+        )
+        .await;
+        assert_eq!(typed(&outcome), "run the tests", "{outcome:?}");
+        assert_eq!(
+            waited,
+            std::time::Duration::ZERO,
+            "one clause waits for one vote"
+        );
     }
 
     /// Scenario: a pick refused on its own terms — a stop forced for "close

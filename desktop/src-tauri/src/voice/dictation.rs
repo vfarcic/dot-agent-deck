@@ -472,6 +472,57 @@ pub fn strip_opening<'a>(text: &'a str, opening: &str) -> Option<&'a str> {
     Some(rest.trim_start())
 }
 
+/// Whether the words marked as a dictation's introduction end a clause in
+/// `text`: the transcript, right after the last marked word, carries `;`, `.`,
+/// `!`, `?` or `…` (issue #2787).
+///
+/// An introduction leads UP TO what is to be written — "tell it to", "let's
+/// write a prompt", "write this down:" — so the words after it are its object,
+/// joined to it by nothing, a colon, a comma or a dash ([`strip_opening`]
+/// drops one of those). Words followed by a clause's end are a complete
+/// sentence of their own, and what follows them is something else the user
+/// said, not what they asked to have written: "capture my speech as text from
+/// now on; the meeting begins at noon" is a request for typing mode and a
+/// remark, and `gpt-6-luna` marked its first clause as the introduction in 11
+/// of 30 runs, each of which typed "; the meeting begins at noon" into the
+/// agent. This holds whatever any model answers, because it reads only the
+/// transcript. Only when words follow that end: a mark of the whole utterance
+/// leaves at most its closing punctuation, which is the case the row's own
+/// fallback reads ("tell it to run the tests." marked whole still types "run
+/// the tests."). A mark that is not the front of the transcript is `false`
+/// here and refused by [`strip_opening`]'s own `None`.
+pub fn introduction_ends_a_clause(text: &str, introduction: &str) -> bool {
+    strip_opening(text, introduction).is_some_and(|rest| {
+        rest.strip_prefix([';', '.', '!', '?', '\u{2026}'])
+            .is_some_and(|after| after.chars().any(char::is_alphanumeric))
+    })
+}
+
+/// Whether `text` holds more than one clause: `;`, `.`, `!`, `?` or `…`,
+/// then whitespace, then a word (issue #2787). What a dictation would type,
+/// read for the shape a mixed-content utterance has: "from now on; the meeting
+/// begins at noon" is the end of a request and a remark, where the request's
+/// last words were left out of the model's mark. A point inside a word or a
+/// number ("v1.2", "e.g.") is not followed by whitespace and a word, so it
+/// is not a clause's end here.
+pub fn holds_more_than_one_clause(text: &str) -> bool {
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if !matches!(character, ';' | '.' | '!' | '?' | '\u{2026}') {
+            continue;
+        }
+        let mut spaced = false;
+        while characters.peek().is_some_and(|next| next.is_whitespace()) {
+            spaced = true;
+            characters.next();
+        }
+        if spaced && characters.peek().is_some_and(|next| next.is_alphanumeric()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// One word of a transcript: where it is, and what it normalises to.
 struct Token {
     at: Range<usize>,
@@ -554,6 +605,78 @@ mod tests {
         let rest = strip_opening(heard, "type").expect("a genuine prefix");
         assert_eq!(rest, "Run the login tests, then report \"DONE\"");
         assert_eq!(rest, &heard[heard.len() - rest.len()..]);
+    }
+
+    /// Scenario: issue #2787. Marked words followed by a clause's end are a
+    /// sentence of their own, whether or not the model's mark carries the
+    /// punctuation; an introduction joined to its words by nothing, a colon,
+    /// a comma or a dash leads up to them; a mark that is not the front of the
+    /// transcript is not judged here.
+    #[test]
+    fn voice_dictation_an_introduction_that_ends_a_clause_is_found() {
+        let mixed = "capture my speech as text from now on; the meeting begins at noon";
+        assert!(introduction_ends_a_clause(
+            mixed,
+            "capture my speech as text from now on"
+        ));
+        assert!(introduction_ends_a_clause(
+            mixed,
+            "capture my speech as text from now on;"
+        ));
+        for ending in [".", "!", "?", "\u{2026}"] {
+            let said = format!("start typing{ending} the meeting begins at noon");
+            assert!(introduction_ends_a_clause(&said, "start typing"), "{said}");
+        }
+        for said in [
+            "tell it to run the tests",
+            "write this down: the build is green",
+            "tell it, the build is green",
+            "let's write a prompt - run the login tests",
+            "tell it to run the tests; then lint",
+        ] {
+            let introduction = if said.starts_with("tell it to") {
+                "tell it to"
+            } else if said.starts_with("tell it") {
+                "tell it"
+            } else if said.starts_with("write") {
+                "write this down"
+            } else {
+                "let's write a prompt"
+            };
+            assert!(!introduction_ends_a_clause(said, introduction), "{said}");
+        }
+        // The mark is not the front of the transcript, and a mark of the whole
+        // utterance leaves only its closing punctuation: neither is this
+        // guard's to refuse.
+        assert!(!introduction_ends_a_clause(mixed, "the meeting"));
+        assert!(!introduction_ends_a_clause(
+            "tell it to run the tests.",
+            "tell it to run the tests"
+        ));
+    }
+
+    /// Scenario: issue #2787. Text with a clause's end followed by more words
+    /// holds more than one clause; a point inside a version, an abbreviation
+    /// or a closing full stop does not make a second one.
+    #[test]
+    fn voice_dictation_text_with_a_second_clause_is_found() {
+        for text in [
+            "from now on; the meeting begins at noon",
+            "run the tests. Then lint",
+            "is it green? Tell me",
+            "wait\u{2026} run it again",
+        ] {
+            assert!(holds_more_than_one_clause(text), "{text}");
+        }
+        for text in [
+            "run the tests",
+            "run the tests.",
+            "bump it to v1.2 and tag it",
+            "fix the e.g.config parsing",
+            "run the tests;",
+        ] {
+            assert!(!holds_more_than_one_clause(text), "{text}");
+        }
     }
 
     #[test]
