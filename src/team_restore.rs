@@ -769,6 +769,7 @@ fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
 }
 
 /// The agent number of `attempt`.
+#[cfg(unix)]
 fn agent_of(attempt: &AttemptId) -> Option<&str> {
     attempt.as_str().rsplit_once('/').map(|(_, agent)| agent)
 }
@@ -1184,7 +1185,7 @@ mod relinking {
             // closes it.
             if registry.dispatched_units().get(unit_id).is_some() {
                 if let Some(dispatcher) = dispatcher {
-                    adopt_dispatcher(daemon, unit_id, work, &dispatcher);
+                    adopt_dispatcher(daemon, unit_id, work, &dispatcher).await;
                 }
                 continue;
             }
@@ -1298,6 +1299,10 @@ mod relinking {
             match dispatcher {
                 Some(dispatcher) => {
                     tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit dispatched before the restart reports to its restored dispatcher");
+                    // Issue #2835: the carried-over unit names it.
+                    registry
+                        .recover_dispatcher_kind_off_runtime(&dispatcher.pane, &dispatcher.agent)
+                        .await;
                 }
                 None => {
                     registry.orphan_caller_routes("", "");
@@ -1310,7 +1315,12 @@ mod relinking {
     /// Unit `unit_id` (dispatched as `work`), carried over by an earlier
     /// relink while its dispatcher was not back, reports to `dispatcher`,
     /// that dispatcher's successor, back now.
-    fn adopt_dispatcher(daemon: &Daemon<'_>, unit_id: &str, work: &WorkId, dispatcher: &Live) {
+    async fn adopt_dispatcher(
+        daemon: &Daemon<'_>,
+        unit_id: &str,
+        work: &WorkId,
+        dispatcher: &Live,
+    ) {
         let registry = daemon.registry;
         let adopted = registry.dispatched_units().adopt_dispatcher(
             unit_id,
@@ -1338,6 +1348,10 @@ mod relinking {
         registry
             .work()
             .unit_carried_over(unit_id, work, Some(&dispatcher.agent), None);
+        // Issue #2835: the adopted unit names it.
+        registry
+            .recover_dispatcher_kind_off_runtime(&dispatcher.pane, &dispatcher.agent)
+            .await;
         tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit restored before its dispatcher reports to it, back now");
     }
 }

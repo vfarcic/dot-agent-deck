@@ -11,6 +11,7 @@ Open the agent's [pane](dashboard.md#the-agent-pane) and start by asking to type
 - **Countdown.** A five-second countdown then sends the prompt. Speaking stops it; another "type …" adds to the prompt and restarts it.
 - **Send** by saying "send", "send it", "submit", "enter", "press enter", "go ahead", "end", "finished" or "the prompt is finished" on its own, or press `Enter`. Inside a longer sentence ("go ahead and close it"), none of them sends.
 - **A waiting question blocks typing**: nothing is typed or sent until it is [answered](#answering-an-agents-question).
+- **Say the text straight after the request.** When the words asking to type are a complete sentence followed by another one, as in "capture my speech as text from now on; the meeting begins at noon", nothing is typed. Say "tell it to run the tests" or "type the meeting begins at noon" instead, or say "type on" for [typing mode](#typing-mode).
 
 Nothing is typed, and the app says why, if a confirmation is open, the pane shows another tab, or the pane changed while the app worked out what you said. If you leave the pane, switch daemons, or a confirmation opens before the send, the words stay in the prompt, unsent.
 

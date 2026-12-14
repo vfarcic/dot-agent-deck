@@ -836,6 +836,10 @@ mod tests {
                 if !unreadable(&second) {
                     continue;
                 }
+                // Off Unix no mode makes a file unreadable to its owner, so
+                // only the missing case runs there.
+                #[cfg(not(unix))]
+                continue;
             }
             let run = exported(&usage.finish("run5", EndReason::Exited, None));
             assert_eq!(
@@ -888,6 +892,10 @@ mod tests {
                 if !unreadable(&second) {
                     continue;
                 }
+                // Off Unix no mode makes a file unreadable to its owner, so
+                // only the missing case runs there.
+                #[cfg(not(unix))]
+                continue;
             }
             let run = exported(&usage.finish("run7", EndReason::Exited, None));
             assert_eq!(

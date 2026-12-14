@@ -2828,7 +2828,8 @@ mod tests {
         let pane = "probe-046-postpone";
         let agent = registry
             .spawn_agent(SpawnOptions {
-                command: Some("/bin/sh"),
+                // Any shell that waits for input: the pane only has to exist.
+                command: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }),
                 env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
                 ..SpawnOptions::default()
             })
@@ -3328,7 +3329,8 @@ mod tests {
         let pane = "probe-046-repeat";
         let agent = registry
             .spawn_agent(SpawnOptions {
-                command: Some("/bin/sh"),
+                // Any shell that waits for input: the pane only has to exist.
+                command: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }),
                 env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
                 ..SpawnOptions::default()
             })

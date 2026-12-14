@@ -944,6 +944,10 @@ mod tests {
         }
     }
 
+    // Unix only: the service is a systemd unit or a launchd agent, which exist
+    // on Linux and macOS alone (`for_this_platform` refuses on Windows), and
+    // its paths are Unix paths, which Windows does not read as absolute.
+    #[cfg(unix)]
     #[test]
     fn launchd_plist_restarts_only_on_failure_and_escapes_xml() {
         let plist = render_launchd_plist(
@@ -992,6 +996,10 @@ mod tests {
         );
     }
 
+    // Unix only: the service is a systemd unit or a launchd agent, which exist
+    // on Linux and macOS alone (`for_this_platform` refuses on Windows), and
+    // its paths are Unix paths, which Windows does not read as absolute.
+    #[cfg(unix)]
     #[test]
     fn carried_env_keeps_the_endpoint_overrides_and_nothing_else() {
         let lookup = |name: &str| match name {

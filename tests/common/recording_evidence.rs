@@ -92,6 +92,11 @@ fn archive_recording(dir: &Path, now: u64, nanos: u32) -> std::io::Result<()> {
     }
     let suffix = pending.path().file_name().unwrap().to_string_lossy();
     let archived = runs.join(format!("run-{now:020}-{nanos:09}-{suffix}"));
+    // Windows refuses to rename a directory holding a file that is still open,
+    // so the writer's lock is let go first. A reaper takes only a pending
+    // directory an hour old (`reap_pending`), and this one was written just now.
+    #[cfg(windows)]
+    drop(writer);
     // Publish the archive only after its copies are complete. On error the
     // original flat files survive, and TempDir removes the partial copy.
     std::fs::rename(pending.path(), archived)?;

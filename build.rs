@@ -34,6 +34,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DAD_BUILD_ID");
 
     embed_published_docs();
+    reserve_main_thread_stack();
 
     let injected_version = build_env("DAD_VERSION");
     let injected_build_id = build_env("DAD_BUILD_ID");
@@ -228,6 +229,24 @@ fn emit_rerun_if_changed_path(path: &Path) {
         escape_for_cargo_warning(&path)
     );
     println!("cargo:rerun-if-changed={path}");
+}
+
+/// Issue #2827: give the binaries' main thread the 8 MiB stack Linux gives it,
+/// on Windows, where the linker's default is 1 MiB. The debug binary
+/// overflowed 1 MiB on the `windows-latest` runner: `dot-agent-deck
+/// --version` and `inbox wait --help` both died with "thread 'main' has
+/// overflowed its stack". Only the binaries are linked with it; tests run on
+/// threads the test harness sizes.
+fn reserve_main_thread_stack() {
+    const STACK_BYTES: u32 = 8 * 1024 * 1024;
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:{STACK_BYTES}"),
+        Ok("gnu") => println!("cargo:rustc-link-arg-bins=-Wl,--stack,{STACK_BYTES}"),
+        _ => {}
+    }
 }
 
 /// Emit `cargo:rustc-env=<name>=<value>` after a final line-protocol check.

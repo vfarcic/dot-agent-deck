@@ -220,6 +220,7 @@ pub fn state_from_hello(resp: &AttachResponse) -> EndpointTestState {
 /// both protocol numbers, the declared breaks that differ, and both build
 /// stamps. Every byte the daemon sent is scrubbed of control and bidi
 /// characters.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn hello_detail(resp: &AttachResponse) -> String {
     let scrub = |text: &str| strip_control_and_bidi(text, false);
     let mut parts = Vec::new();
