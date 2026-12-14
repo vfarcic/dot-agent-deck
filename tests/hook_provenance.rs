@@ -30,6 +30,15 @@ use std::os::unix::net::UnixListener;
 /// The stub accepts, reads a line and closes without replying — which for
 /// `work-done` is the ordinary case (the verb reads nothing back) and for
 /// `delegate` is `SocketReply::NoReply`, a documented success.
+///
+/// The daemon it models is an older one: its hook socket closes a delegate
+/// without answering it, and it serves no attach socket this CLI can reach
+/// (`DOT_AGENT_DECK_ATTACH_SOCKET` names a path nothing listens on), so the
+/// `Hello` capability probe learns nothing. Pinned rather than inherited, so
+/// a run inside a deck pane cannot probe the developer's real daemon. A
+/// current daemon answers every delegate, so its delegate path is
+/// `tests/delegate_reply_wait.rs`'s; what this file is about is the token on
+/// the wire.
 fn capture_one_line(args: &[&str], token: Option<&str>) -> String {
     capture_one_line_with_input(args, token, None)
 }
@@ -62,6 +71,10 @@ fn capture_one_line_with_input(args: &[&str], token: Option<&str>, input: Option
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"));
     cmd.args(args)
         .env("DOT_AGENT_DECK_SOCKET", &socket_path)
+        .env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            dir.path().join("attach.sock"),
+        )
         .env("DOT_AGENT_DECK_PANE_ID", "cli-pane");
     match token {
         Some(t) => {
@@ -217,9 +230,16 @@ fn cli_against_stub_reply(args: &[&str], reply: Option<&str>) -> std::process::O
         }
     });
 
+    // No attach socket listens at this path, as for `capture_one_line`: the
+    // stub is the hook socket alone, and the developer's real daemon stays
+    // out of reach of a run inside a deck pane.
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
         .args(args)
         .env("DOT_AGENT_DECK_SOCKET", &socket_path)
+        .env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            dir.path().join("attach.sock"),
+        )
         .env("DOT_AGENT_DECK_PANE_ID", "cli-pane")
         .env_remove("DOT_AGENT_DECK_PANE_CAPABILITY")
         .output()

@@ -214,3 +214,107 @@ fn a_delegate_whose_capability_probe_times_out_still_waits_for_a_late_answer() {
         "the answer came after {LATE:?}, so the CLI cannot have read it sooner: {elapsed:?}"
     );
 }
+
+/// Scenario: an orchestrator runs the real `delegate --to reviewer-1` CLI while the daemon's attach socket is missing, as during an attach rebind, and its hook socket answers the delegate seven seconds later, saying reviewer-1 reached no worker. A missing attach socket does not show the daemon is an older one, so the CLI keeps waiting past the ordinary five seconds and exits non-zero naming reviewer-1 instead of exiting 0 on silence.
+#[test]
+fn a_delegate_with_no_attach_socket_still_waits_for_a_late_answer() {
+    let dir = common::harness_tempdir().expect("temp dir for the stub sockets");
+    let hook_path = dir.path().join("hook.sock");
+    let attach_path = dir.path().join("attach.sock");
+    let hook = UnixListener::bind(&hook_path).expect("bind stub hook socket");
+    assert!(!attach_path.exists(), "the attach socket must be missing");
+
+    let reply = serde_json::to_string(&DelegateResponse {
+        unresolved_roles: vec!["reviewer-1".to_string()],
+        ..Default::default()
+    })
+    .expect("serialize delegate reply");
+    let hook_stub = std::thread::spawn(move || recording_hook_stub(hook, reply));
+
+    let started = Instant::now();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["delegate", "--to", "reviewer-1", "--task", "review it"])
+        .env("DOT_AGENT_DECK_SOCKET", &hook_path)
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach_path)
+        .env("DOT_AGENT_DECK_PANE_ID", "cli-pane")
+        .env_remove("DOT_AGENT_DECK_PANE_CAPABILITY")
+        .output()
+        .expect("run the real CLI");
+    let elapsed = started.elapsed();
+    let lines = hook_stub.join().expect("hook stub");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        lines.len(),
+        1,
+        "the delegate must be the only request the CLI sends to the hook socket: {lines:#?}"
+    );
+    assert!(
+        !output.status.success() && stderr.contains("reviewer-1"),
+        "a missing attach socket must not select the legacy silent success: the CLI must \
+         wait for the late answer and report its unresolved role; exited {:?} after \
+         {elapsed:?}, stderr: {stderr}",
+        output.status.code()
+    );
+    assert!(
+        elapsed >= LATE,
+        "the answer came after {LATE:?}, so the CLI cannot have read it sooner: {elapsed:?}"
+    );
+}
+
+/// Scenario: an orchestrator runs the real `delegate --to reviewer-1` CLI against a daemon that advertises on-demand orchestrations and whose hook socket reads the delegate and closes the connection at once without answering. The CLI exits non-zero within seconds saying the daemon closed the connection without answering and that delivery is unconfirmed, not that it waited 60 seconds.
+#[test]
+fn a_delegate_an_advertising_daemon_closes_unanswered_says_it_closed() {
+    let dir = common::harness_tempdir().expect("temp dir for the stub sockets");
+    let hook_path = dir.path().join("hook.sock");
+    let attach_path = dir.path().join("attach.sock");
+    let hook = UnixListener::bind(&hook_path).expect("bind stub hook socket");
+    let attach = UnixListener::bind(&attach_path).expect("bind stub attach socket");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let attach_stub = {
+        let stop = stop.clone();
+        std::thread::spawn(move || advertising_attach_stub(attach, stop))
+    };
+    let hook_stub = std::thread::spawn(move || {
+        let (stream, _) = hook.accept().expect("accept the delegate");
+        let mut reader = std::io::BufReader::new(stream);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line
+    });
+
+    let started = Instant::now();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["delegate", "--to", "reviewer-1", "--task", "review it"])
+        .env("DOT_AGENT_DECK_SOCKET", &hook_path)
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach_path)
+        .env("DOT_AGENT_DECK_PANE_ID", "cli-pane")
+        .env_remove("DOT_AGENT_DECK_PANE_CAPABILITY")
+        .output()
+        .expect("run the real CLI");
+    let elapsed = started.elapsed();
+    stop.store(true, Ordering::SeqCst);
+    let line = hook_stub.join().expect("hook stub");
+    attach_stub.join().expect("attach stub");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        line.contains("\"delegate\""),
+        "the hook socket got the delegate: {line}"
+    );
+    assert!(
+        !output.status.success()
+            && stderr
+                .contains("closed the connection without answering the delegate to reviewer-1")
+            && stderr.contains("unconfirmed")
+            && !stderr.contains("seconds"),
+        "an immediate close is reported as what happened, not as a timeout; exited {:?} after \
+         {elapsed:?}, stderr: {stderr}",
+        output.status.code()
+    );
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "the daemon closed at once, so the CLI must not wait out its budget: {elapsed:?}"
+    );
+}

@@ -3418,9 +3418,38 @@ pub fn send_and_await_reply(json: &str) -> SocketReply {
 pub const ON_DEMAND_DELEGATE_REPLY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(60);
 
-/// [`send_and_await_reply`], bounded by [`ON_DEMAND_DELEGATE_REPLY_TIMEOUT`].
-pub fn send_and_await_on_demand_delegate_reply(json: &str) -> SocketReply {
-    request_from_socket_inner(json, Some(ON_DEMAND_DELEGATE_REPLY_TIMEOUT))
+/// [`send_and_await_reply`], bounded by [`ON_DEMAND_DELEGATE_REPLY_TIMEOUT`],
+/// with the [`NoReplyKind`] behind a [`SocketReply::NoReply`] when there is
+/// one.
+///
+/// Review (PR #2778, CI on `0eedb6b9`): the caller reports an unanswered
+/// delegate in words that must match what happened. A daemon that closed the
+/// connection at once without writing a byte did not "fail to answer within
+/// 60 seconds", and against a daemon whose capability probe learned nothing
+/// that close is the older daemon's shape, which keeps the legacy silent
+/// success.
+pub fn send_and_await_on_demand_delegate_reply(json: &str) -> (SocketReply, Option<NoReplyKind>) {
+    let (reply, cause) = request_from_socket_at_detailed(
+        &client_socket_path(),
+        json,
+        Some(ON_DEMAND_DELEGATE_REPLY_TIMEOUT),
+    );
+    (reply, cause.map(|cause| cause.kind()))
+}
+
+/// Why a request got [`SocketReply::NoReply`], cut along what a caller may
+/// say about it. Every kind is still "may have been delivered": none of them
+/// licenses a resend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoReplyKind {
+    /// The request went out in full and the daemon closed the connection
+    /// without writing a single byte.
+    ClosedWithoutReply,
+    /// The reply budget ran out before a reply line completed.
+    TimedOut,
+    /// The exchange broke: the request write broke partway, a read failed, or
+    /// the reply was not UTF-8.
+    Broken,
 }
 
 /// Issue #868: `pane restart`'s own CLI round-trip budget —
@@ -4520,6 +4549,17 @@ enum NoReplyCause {
     PartialWrite { written: usize, total: usize },
     /// The request went out in full and no reply line came back.
     Read(ReplyReadError),
+}
+
+impl NoReplyCause {
+    fn kind(&self) -> NoReplyKind {
+        match self {
+            Self::Read(ReplyReadError::ClosedWithoutReply) => NoReplyKind::ClosedWithoutReply,
+            Self::Read(ReplyReadError::DeadlineExpired) => NoReplyKind::TimedOut,
+            Self::Read(ReplyReadError::Io(_) | ReplyReadError::InvalidUtf8)
+            | Self::PartialWrite { .. } => NoReplyKind::Broken,
+        }
+    }
 }
 
 impl std::fmt::Display for NoReplyCause {

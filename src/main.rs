@@ -1450,12 +1450,12 @@ enum OnDemandSupport {
     /// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`].
     Supported,
     /// The daemon positively did not advertise it: it answered `Hello`
-    /// without it, refused or garbled the handshake (a daemon of another
-    /// protocol), or nothing listens on the attach socket at all. Only this
-    /// keeps the legacy 5 s wait and silent success.
+    /// without it. Only this keeps the legacy 5 s wait and silent success.
     Unsupported,
-    /// The probe learned nothing: it ran out of time, or the connection broke
-    /// before an answer was read. A current daemon that is busy starting
+    /// The probe learned nothing: it ran out of time, the attach socket was
+    /// missing or refused the connection, the connection broke before an
+    /// answer was read, or the answer was a refusal or a frame this build
+    /// cannot read. A current daemon that is busy starting
     /// instances looks exactly like this, so the delegate is treated as one
     /// that may start them: the long wait, and silence reported as
     /// unconfirmed.
@@ -1480,7 +1480,6 @@ fn classify_on_demand_probe(
         >,
     >,
 ) -> OnDemandSupport {
-    use dot_agent_deck::daemon_client::ClientError;
     match outcome {
         None => OnDemandSupport::Unknown,
         Some(Ok(capabilities)) => {
@@ -1490,30 +1489,15 @@ fn classify_on_demand_probe(
                 OnDemandSupport::Unsupported
             }
         }
-        // The daemon answered, and its answer was a refusal or a frame this
-        // build cannot read: a daemon of another protocol, which is not one
-        // that starts instances for this CLI's delegate.
-        Some(Err(
-            ClientError::Server(_)
-            | ClientError::Malformed(_)
-            | ClientError::ProtocolMismatch { .. }
-            | ClientError::NotAdmitted(_),
-        )) => OnDemandSupport::Unsupported,
-        // Nothing listens on the attach socket: every daemon that advertises
-        // the capability serves one, so there is no such daemon to wait for.
-        // The hook socket then decides, and reports `Unreachable` when no
-        // daemon is there either.
-        Some(Err(ClientError::SocketMissing(_))) => OnDemandSupport::Unsupported,
-        Some(Err(ClientError::Io(e)))
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            OnDemandSupport::Unsupported
-        }
-        // A timeout, a connection that broke mid-exchange, an answer that
-        // never came: the probe learned nothing.
+        // Review (PR #2778, r4915182543): no failure proves an older daemon.
+        // A missing or refused attach socket is also what a current daemon
+        // shows while its attach endpoint rebinds, and its hook socket keeps
+        // accepting delegates meanwhile; a refused, garbled or other-protocol
+        // `Hello`, or one this handle did not admit, can come from a newer
+        // daemon as well as an older one. Only a `Hello` answered without the
+        // capability is a daemon that does not start instances. A hook socket
+        // with no daemon behind it still reports `Unreachable`: both waits
+        // connect the same way.
         Some(Err(_)) => OnDemandSupport::Unknown,
     }
 }
@@ -1532,14 +1516,15 @@ async fn daemon_starts_on_demand_instances() -> OnDemandSupport {
 }
 
 /// Issue #929 (review F7): what a delegate to `roles` that got no answer
-/// prints, or `None` to stay silent and succeed. Against a daemon that does
-/// not advertise on-demand orchestrations (`capable` false) silence is an
-/// older daemon that may not answer this verb, and must stay a success (see
-/// the `NoReply` arm). Against one that does, the daemon is known to answer
-/// every delegate, so silence is reported as unconfirmed: the delegate may
-/// have reached a worker or started instances and posted the task already,
-/// so the message says not to send it again — a resend would deliver it
-/// twice, or start more instances — and how to see where it went.
+/// prints, or `None` to stay silent and succeed. `support` is what the
+/// capability probe learned, and `silence` why no reply line came back (`None`
+/// when the transport did not say). Against a daemon that does not advertise
+/// on-demand orchestrations silence is an older daemon that may not answer
+/// this verb, and must stay a success (see the `NoReply` arm). Against one
+/// that may start instances, silence is reported as unconfirmed: the delegate
+/// may have reached a worker or started instances and posted the task
+/// already, so the message says not to send it again — a resend would deliver
+/// it twice, or start more instances — and how to see where it went.
 ///
 /// Review (PR #2778, Qodo "Slow worker starts can look confirmed" and "Every
 /// delegate now waits on an extra daemon query"): which of the two applies
@@ -1547,19 +1532,43 @@ async fn daemon_starts_on_demand_instances() -> OnDemandSupport {
 /// whether this delegate will start instances. Only the daemon's planner
 /// knows that (a declared role named like an open instance starts a worker),
 /// and asking it first cost every delegate a round trip.
-fn unanswered_delegate_message(capable: bool, roles: &[String]) -> Option<String> {
-    if !capable {
-        return None;
-    }
+///
+/// Review (PR #2778, CI on `0eedb6b9`): the message says what happened. A
+/// daemon that closed the connection without writing a byte did not "fail to
+/// answer within 60 seconds". Every daemon that answers delegates writes a
+/// reply line to each one, so when the probe learned nothing (`Unknown`) such
+/// a close is an older daemon's, and keeps the legacy silent success; a daemon
+/// that advertised the capability and then closed is reported as unconfirmed,
+/// in those words.
+fn unanswered_delegate_message(
+    support: OnDemandSupport,
+    silence: Option<dot_agent_deck::hook::NoReplyKind>,
+    roles: &[String],
+) -> Option<String> {
+    use dot_agent_deck::hook::NoReplyKind;
+    let what_happened = match (support, silence) {
+        (OnDemandSupport::Unsupported, _) => return None,
+        (OnDemandSupport::Unknown, Some(NoReplyKind::ClosedWithoutReply)) => return None,
+        (OnDemandSupport::Supported, Some(NoReplyKind::ClosedWithoutReply)) => format!(
+            "the daemon closed the connection without answering the delegate to {}",
+            roles.join(", ")
+        ),
+        (_, Some(NoReplyKind::Broken)) => format!(
+            "the connection to the daemon broke before it answered the delegate to {}",
+            roles.join(", ")
+        ),
+        (_, Some(NoReplyKind::TimedOut) | None) => format!(
+            "the daemon did not answer the delegate to {} within {} seconds",
+            roles.join(", "),
+            dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT.as_secs()
+        ),
+    };
     let bin = dot_agent_deck::platform::paths::binary_name();
     Some(format!(
-        "Error: the daemon did not answer the delegate to {} within {} seconds, so whether it \
-         was delivered is unconfirmed. It may have reached the worker, or started instances, \
-         and posted the task already: do NOT send it again. Check the worker's card, or in an \
-         on-demand orchestration run `{bin} instance list` to see which instances are open and \
-         busy.",
-        roles.join(", "),
-        dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT.as_secs()
+        "Error: {what_happened}, so whether it was delivered is unconfirmed. It may have \
+         reached the worker, or started instances, and posted the task already: do NOT send it \
+         again. Check the worker's card, or in an on-demand orchestration run `{bin} instance \
+         list` to see which instances are open and busy."
     ))
 }
 
@@ -2751,11 +2760,11 @@ fn main() -> ExitCode {
             // treated like a daemon that advertises, since a current daemon
             // busy starting instances looks exactly like that; only a daemon
             // that positively did not advertise keeps the legacy contract.
-            let capable = daemon_starts_on_demand_instances().may_start_instances();
-            let reply = if capable {
+            let support = daemon_starts_on_demand_instances();
+            let (reply, silence) = if support.may_start_instances() {
                 dot_agent_deck::hook::send_and_await_on_demand_delegate_reply(&json)
             } else {
-                dot_agent_deck::hook::send_and_await_reply(&json)
+                (dot_agent_deck::hook::send_and_await_reply(&json), None)
             };
             let line = match reply {
                 SocketReply::Unreachable => {
@@ -2784,7 +2793,7 @@ fn main() -> ExitCode {
                 // "do not resend" signal; the record of the broken write is
                 // the `warn!` `request_from_socket_at_detailed` logs.
                 SocketReply::NoReply => {
-                    return match unanswered_delegate_message(capable, &signal_roles) {
+                    return match unanswered_delegate_message(support, silence, &signal_roles) {
                         Some(message) => {
                             eprintln!("{message}");
                             ExitCode::FAILURE
@@ -5930,21 +5939,36 @@ mod tests {
             ),
             (
                 Some(Err(ClientError::Server("unknown op".into()))),
-                OnDemandSupport::Unsupported,
+                OnDemandSupport::Unknown,
             ),
             (
                 Some(Err(ClientError::Malformed("garbled".into()))),
-                OnDemandSupport::Unsupported,
+                OnDemandSupport::Unknown,
             ),
             (
                 Some(Err(io(std::io::ErrorKind::NotFound))),
-                OnDemandSupport::Unsupported,
+                OnDemandSupport::Unknown,
             ),
             (
                 Some(Err(io(std::io::ErrorKind::ConnectionRefused))),
-                OnDemandSupport::Unsupported,
+                OnDemandSupport::Unknown,
             ),
             (None, OnDemandSupport::Unknown),
+            (
+                Some(Err(ClientError::SocketMissing("/gone/attach.sock".into()))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::ProtocolMismatch {
+                    daemon: Some(1),
+                    local: 2,
+                })),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::NotAdmitted("not admitted".into()))),
+                OnDemandSupport::Unknown,
+            ),
             (
                 Some(Err(io(std::io::ErrorKind::UnexpectedEof))),
                 OnDemandSupport::Unknown,
@@ -5978,22 +6002,81 @@ mod tests {
 
     #[test]
     fn an_unanswered_delegate_is_unconfirmed_whenever_the_daemon_starts_instances() {
+        use dot_agent_deck::hook::NoReplyKind;
         for targets in [&["reviewer"][..], &["reviewer-1"], &["coder", "reviewer-2"]] {
             let roles: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
-            assert_eq!(unanswered_delegate_message(false, &roles), None);
-            let message = unanswered_delegate_message(true, &roles).expect("reported");
-            assert!(
-                message.contains("unconfirmed")
-                    && message.contains("do NOT send it again")
-                    && message.contains("instance list")
-                    && message.contains(&roles.join(", ")),
-                "{message}"
-            );
+            for silence in [
+                None,
+                Some(NoReplyKind::TimedOut),
+                Some(NoReplyKind::ClosedWithoutReply),
+                Some(NoReplyKind::Broken),
+            ] {
+                assert_eq!(
+                    unanswered_delegate_message(OnDemandSupport::Unsupported, silence, &roles),
+                    None
+                );
+            }
+            for support in [OnDemandSupport::Supported, OnDemandSupport::Unknown] {
+                let message =
+                    unanswered_delegate_message(support, Some(NoReplyKind::TimedOut), &roles)
+                        .expect("reported");
+                assert!(
+                    message.contains("unconfirmed")
+                        && message.contains("do NOT send it again")
+                        && message.contains("instance list")
+                        && message.contains("within 60 seconds")
+                        && message.contains(&roles.join(", ")),
+                    "{message}"
+                );
+            }
         }
         assert!(
             dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT
                 > dot_agent_deck::hook::DELEGATE_REPLY_TIMEOUT
         );
+    }
+
+    /// Review (PR #2778, CI on `0eedb6b9`): a delegate whose connection
+    /// closed at once with no reply is not reported as a 60 s timeout. With
+    /// a probe that learned nothing, that close is an older daemon's (every
+    /// daemon that answers delegates writes a reply), so it stays the legacy
+    /// silent success; a daemon that advertised the capability and closed is
+    /// unconfirmed, in words that say it closed. A broken exchange says so.
+    #[test]
+    fn an_unanswered_delegate_says_how_it_went_unanswered() {
+        use dot_agent_deck::hook::NoReplyKind;
+        let roles = vec!["worker".to_string()];
+        assert_eq!(
+            unanswered_delegate_message(
+                OnDemandSupport::Unknown,
+                Some(NoReplyKind::ClosedWithoutReply),
+                &roles
+            ),
+            None
+        );
+        let closed = unanswered_delegate_message(
+            OnDemandSupport::Supported,
+            Some(NoReplyKind::ClosedWithoutReply),
+            &roles,
+        )
+        .expect("reported");
+        assert!(
+            closed.contains("closed the connection without answering the delegate to worker")
+                && closed.contains("unconfirmed")
+                && closed.contains("do NOT send it again")
+                && !closed.contains("seconds"),
+            "{closed}"
+        );
+        for support in [OnDemandSupport::Supported, OnDemandSupport::Unknown] {
+            let broken = unanswered_delegate_message(support, Some(NoReplyKind::Broken), &roles)
+                .expect("reported");
+            assert!(
+                broken.contains("broke before it answered the delegate to worker")
+                    && broken.contains("unconfirmed")
+                    && !broken.contains("seconds"),
+                "{broken}"
+            );
+        }
     }
 
     /// Review (PR #2778, Qodo "`--single` pays for the on-demand
