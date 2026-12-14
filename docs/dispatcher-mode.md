@@ -51,7 +51,7 @@ The unit's card shows that agent in both clients. A chosen agent or command alwa
 - **The task must stand on its own.** The unit cannot see the dispatcher's conversation. State the goal and the expected outcome.
 - **Refer to files in the repository instead of pasting them**, such as *"execute the release checklist in docs/release.md"*.
 - **Use paths relative to the repository root.** An absolute path into your checkout points the unit back at your working tree.
-- **Commit first.** The unit's copy is made from the **last commit on the branch you are on**; uncommitted, untracked and ignored files are not in it. To start where uncommitted work already is, [continue in that directory](#continue-work-in-an-existing-directory).
+- **Commit first.** The unit's copy is made from the **last commit on the branch you are on**; uncommitted, untracked and ignored files are not in it. That includes `.dot-agent-deck.toml`: a team runs from the unit's copy of it, so when your uncommitted edits change the orchestration being dispatched (its `on_demand` setting or its roles), `dispatch` starts nothing, removes the worktree it made and says the two configs do not match; commit the change and dispatch again. To start where uncommitted work already is, [continue in that directory](#continue-work-in-an-existing-directory).
 
 ## Continue work in an existing directory
 

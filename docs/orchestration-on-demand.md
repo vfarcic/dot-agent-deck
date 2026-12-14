@@ -43,7 +43,7 @@ The deck tells the orchestrator how the mode works, so you give it requests as y
 
 Each worker's report names its instance and says that it stays open until closed, with the commands to send it a follow-up or close it. An idle instance costs memory, not provider requests.
 
-A delegate that starts instances waits up to 60 seconds for the deck's answer. If none comes, it fails with a message that the delivery is unconfirmed and not to send the delegate again, since a resend starts more instances. `instance list` then shows what was started. When one of several roles in a delegate fails to start, the other targets still receive the task, and the reply names the role that did not start and why.
+On a deck that supports on-demand workers, a delegate waits up to 60 seconds for the deck's answer, since starting instances takes a moment; a delegate that starts nothing is answered as quickly as before. If no answer comes, it fails with a message that the delivery is unconfirmed and not to send the delegate again, since a resend would deliver the task twice or start more instances. `instance list` then shows what was started. When one of several roles in a delegate fails to start, the other targets still receive the task, and the reply names the role that did not start and why.
 
 Within the orchestration, only the orchestrator closes instances: its workers cannot, the deck never closes one on its own, and `instance list` and `instance close` are refused from any pane but the orchestrator's. You can close one yourself ([Seeing and closing instances yourself](#seeing-and-closing-instances-yourself)). `instance` commands in an orchestration without `on_demand = true` are refused too, because its workers are addressed by role name.
 

@@ -1472,13 +1472,44 @@ pub async fn handle_dispatch_at(
         .await
         .ok()
         .flatten();
-        bind_orchestration_name_to_unit(
+        let bound = bind_orchestration_name_to_unit(
             resolved_target,
             &config_dir,
             caller_config.as_ref(),
             &unit_dir,
             unit_config.as_ref(),
-        )
+        );
+        // Review (PR #2778, Qodo "Dispatched teams open without workers"):
+        // the unit's own config is the one the daemon reads for the life of
+        // the unit, so a launch from a caller's config that disagrees with it
+        // is refused here, before anything starts, rather than started from
+        // one file and routed from the other.
+        if let Some(why) =
+            unit_config_disagreement(&bound, &config_dir, &unit_dir, unit_config.as_ref())
+        {
+            if existing_dir.is_some() {
+                return refuse(format!(
+                    "{why} (no worktree or branch was created, and {} was not removed)",
+                    unit_dir.display()
+                ));
+            }
+            let outcome = rollback_dispatched_worktree(
+                &ctx.registry,
+                &ctx.worktrees,
+                &paths.worktree_dir,
+                &clone_dir,
+                &paths.branch,
+            )
+            .await;
+            let cleanup_note = rollback_note(&outcome, &paths.worktree_dir, &paths.branch);
+            return DispatchResult {
+                worktree_dir: paths.worktree_dir,
+                success: false,
+                message: format!("dispatch: {why}{cleanup_note}"),
+                unit_id: None,
+            };
+        }
+        bound
     } else {
         resolved_target
     };
@@ -2059,6 +2090,69 @@ fn bind_orchestration_name_to_unit(
         roles,
         config,
     }
+}
+
+/// Review (PR #2778, Qodo "Dispatched teams open without workers"): why the
+/// orchestration `target` launches from a config that disagrees with the one
+/// the unit's directory holds, or `None` when they agree.
+///
+/// The target was resolved from the caller's checkout (`config_dir`), which
+/// can hold uncommitted edits, while the unit's worktree is cut from a commit.
+/// The daemon reads the unit's config (`unit_config`, from `unit_dir`) for
+/// the life of the unit: to decide whether a delegate starts an on-demand
+/// instance, which roles and commands it starts, and what it restores. So
+/// that file is authoritative, and a launch is allowed only when it would do
+/// what that file says:
+/// - the unit's block under the name the team runs as must equal the launched
+///   one, apart from its name and `default` flag, which only select a block;
+/// - a unit with no such block is a disagreement only for an on-demand launch,
+///   whose workers the daemon could then never start. An eager team's
+///   workers start at launch and are routed by what was registered then, as
+///   before.
+fn unit_config_disagreement(
+    target: &crate::spawn::SpawnTarget,
+    config_dir: &std::path::Path,
+    unit_dir: &std::path::Path,
+    unit_config: Option<&crate::project_config::ProjectConfig>,
+) -> Option<String> {
+    let crate::spawn::SpawnTarget::Orchestration { name, config, .. } = target else {
+        return None;
+    };
+    let unit_block = unit_config.and_then(|c| c.orchestrations.iter().find(|o| &o.name == name));
+    let detail = match unit_block {
+        Some(unit) => {
+            let mut launched = (**config).clone();
+            launched.name = unit.name.clone();
+            launched.default = unit.default;
+            if launched == *unit {
+                return None;
+            }
+            let mode = |on_demand: bool| if on_demand { "on-demand" } else { "eager" };
+            if launched.on_demand != unit.on_demand {
+                format!(
+                    "the caller's config opens it {} while the unit's opens it {}",
+                    mode(launched.on_demand),
+                    mode(unit.on_demand)
+                )
+            } else {
+                "its roles differ between the two configs".to_string()
+            }
+        }
+        None if config.on_demand => {
+            "the caller's config opens it on-demand, but the unit's config has no such \
+             orchestration, so no worker could be started"
+                .to_string()
+        }
+        None => return None,
+    };
+    Some(crate::untrusted_text::escape_control_and_bidi(&format!(
+        "orchestration '{name}' was not started: the config in {} does not match the one \
+         the unit reads in {} ({detail}). The unit runs from its own worktree's config, \
+         which is cut from a commit: commit the change to .dot-agent-deck.toml and \
+         dispatch again",
+        config_dir.display(),
+        unit_dir.display()
+    )))
 }
 
 #[cfg(test)]
@@ -5175,6 +5269,140 @@ mod tests {
             "the path is bounded: {} chars",
             logged.chars().count()
         );
+    }
+
+    /// Review (PR #2778, Qodo "Dispatched teams open without workers"): the
+    /// caller's working copy turns `on_demand = true` on for an unnamed block
+    /// whose committed copy, the one the unit's worktree holds, is eager. The
+    /// dispatch is refused before any agent starts, saying the two configs
+    /// disagree, and its worktree and branch are rolled back, rather than the
+    /// team being opened on-demand from one file and routed as eager from the
+    /// other. With the configs in agreement the check stays quiet.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dispatch_whose_uncommitted_mode_disagrees_with_the_units_is_refused() {
+        const EAGER: &str = "[[orchestrations]]\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"cat\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_repo_in(tmp.path(), &repo);
+        std::fs::write(repo.join(".dot-agent-deck.toml"), EAGER).unwrap();
+        git_in(tmp.path(), &repo, &["add", "-A"]);
+        git_in(tmp.path(), &repo, &["commit", "-qm", "add orchestration"]);
+        // Uncommitted: only the caller's working copy opens it on-demand.
+        std::fs::write(
+            repo.join(".dot-agent-deck.toml"),
+            EAGER.replacen(
+                "[[orchestrations]]\n",
+                "[[orchestrations]]\non_demand = true\n",
+                1,
+            ),
+        )
+        .unwrap();
+        // Approved as the caller reads it, so the approval gate lets it past.
+        crate::project_trust::approve_all_for_test(&repo);
+
+        let (event_tx, _rx) = tokio::sync::broadcast::channel(64);
+        let ctx = DispatchContext {
+            caller_work: None,
+            working_dir: repo.clone(),
+            registry: Arc::new(AgentPtyRegistry::new()),
+            event_tx,
+            worktrees: new_worktree_registry(),
+            default_command: None,
+            state: None,
+            caller: None,
+        };
+        let result = handle_dispatch(
+            &ctx,
+            "mode-unit",
+            "task",
+            Some(&crate::event::DispatchShape::Orchestration { name: None }),
+            LaunchChoice::default(),
+        )
+        .await;
+        struct Guard(std::path::PathBuf, Arc<AgentPtyRegistry>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.1.shutdown_all();
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(result.worktree_dir.clone(), ctx.registry.clone());
+
+        assert!(
+            !result.success,
+            "a launch the unit's config disagrees with must be refused: {}",
+            result.message
+        );
+        assert!(
+            result.message.contains("does not match")
+                && result.message.contains("on-demand")
+                && result.message.contains("eager"),
+            "the refusal names the two modes: {}",
+            result.message
+        );
+        assert!(
+            ctx.registry.agent_records().is_empty(),
+            "nothing may be started from the caller's config"
+        );
+        assert!(
+            !result.worktree_dir.exists(),
+            "the refused dispatch's worktree is rolled back"
+        );
+        assert!(
+            !branch_exists(tmp.path(), &repo, "agent/dispatch-mode-unit"),
+            "…and its branch deleted"
+        );
+    }
+
+    /// Control for the test above: configs that agree, an eager block both
+    /// committed and in the working copy, or a unit with no block at all for
+    /// an eager launch, are not a disagreement.
+    #[test]
+    fn agreeing_configs_are_not_a_unit_config_disagreement() {
+        const EAGER: &str = "[[orchestrations]]\n\n\
+            [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"sh\"\nstart = true\n\n\
+            [[orchestrations.roles]]\nname = \"reviewer\"\ncommand = \"sh\"\n";
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (caller, unit) = (tmp.path().join("repo"), tmp.path().join("repo-dispatch-a"));
+        for dir in [&caller, &unit] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(crate::project_config::CONFIG_FILE_NAME), EAGER).unwrap();
+        }
+        let load = |dir: &std::path::Path| {
+            crate::project_config::load_project_config(dir)
+                .unwrap()
+                .unwrap()
+        };
+        let (caller_config, unit_config) = (load(&caller), load(&unit));
+        let target =
+            crate::spawn::decide_target_with_override(Some(&caller_config), &caller, None, None)
+                .unwrap();
+        let bound = bind_orchestration_name_to_unit(
+            target,
+            &caller,
+            Some(&caller_config),
+            &unit,
+            Some(&unit_config),
+        );
+        assert_eq!(
+            unit_config_disagreement(&bound, &caller, &unit, Some(&unit_config)),
+            None
+        );
+        assert_eq!(unit_config_disagreement(&bound, &caller, &unit, None), None);
+
+        // A role that differs is a disagreement too, whatever the mode.
+        std::fs::write(
+            unit.join(crate::project_config::CONFIG_FILE_NAME),
+            EAGER.replace("name = \"reviewer\"", "name = \"tester\""),
+        )
+        .unwrap();
+        let unit_config = load(&unit);
+        let why = unit_config_disagreement(&bound, &caller, &unit, Some(&unit_config))
+            .expect("different roles disagree");
+        assert!(why.contains("roles differ"), "{why}");
     }
 
     /// A shape the repo cannot satisfy must be refused BEFORE any git work, so a

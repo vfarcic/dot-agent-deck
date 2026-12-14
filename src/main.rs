@@ -1457,26 +1457,32 @@ async fn daemon_starts_on_demand_instances() -> bool {
 }
 
 /// Issue #929 (review F7): what a delegate to `roles` that got no answer
-/// prints, or `None` to stay silent and succeed. When the delegate cannot
-/// start instances (`starts_instances` false: the daemon does not start any,
-/// or the caller's orchestration is not on-demand, or every target is an open
-/// instance — [`dot_agent_deck::instance_cli::delegate_may_start_instances`])
-/// silence keeps its old meaning, an older daemon that does not answer this
-/// verb, and must stay a success (see the `NoReply` arm). Otherwise the
-/// delegate is unconfirmed: it may
-/// have started instances and posted the task, so the message says not to send
-/// it again — a resend would start more instances — and how to see what was
-/// started.
-fn unanswered_delegate_message(starts_instances: bool, roles: &[String]) -> Option<String> {
-    if !starts_instances {
+/// prints, or `None` to stay silent and succeed. Against a daemon that does
+/// not advertise on-demand orchestrations (`capable` false) silence is an
+/// older daemon that may not answer this verb, and must stay a success (see
+/// the `NoReply` arm). Against one that does, the daemon is known to answer
+/// every delegate, so silence is reported as unconfirmed: the delegate may
+/// have reached a worker or started instances and posted the task already,
+/// so the message says not to send it again — a resend would deliver it
+/// twice, or start more instances — and how to see where it went.
+///
+/// Review (PR #2778, Qodo "Slow worker starts can look confirmed" and "Every
+/// delegate now waits on an extra daemon query"): which of the two applies
+/// is decided from the daemon's capability alone, never from a guess at
+/// whether this delegate will start instances. Only the daemon's planner
+/// knows that (a declared role named like an open instance starts a worker),
+/// and asking it first cost every delegate a round trip.
+fn unanswered_delegate_message(capable: bool, roles: &[String]) -> Option<String> {
+    if !capable {
         return None;
     }
     let bin = dot_agent_deck::platform::paths::binary_name();
     Some(format!(
         "Error: the daemon did not answer the delegate to {} within {} seconds, so whether it \
-         was delivered is unconfirmed. It may have started instances and posted the task \
-         already: do NOT send it again. Run `{bin} instance list` to see which instances are \
-         open and busy.",
+         was delivered is unconfirmed. It may have reached the worker, or started instances, \
+         and posted the task already: do NOT send it again. Check the worker's card, or in an \
+         on-demand orchestration run `{bin} instance list` to see which instances are open and \
+         busy.",
         roles.join(", "),
         dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT.as_secs()
     ))
@@ -2655,16 +2661,17 @@ fn main() -> ExitCode {
             // real failure, the second has to stay a success or every delegate
             // against an older daemon reports a phantom error.
             use dot_agent_deck::hook::SocketReply;
-            // Issue #929 (review F7): a delegate that may start on-demand
-            // instances before the daemon answers gets the longer wait, and
-            // its silence is reported; any other keeps the 5 s wait and the
-            // silent success below. Review (PR #2778, Qodo): "may start" is
-            // the caller's orchestration's answer, not the daemon's
-            // capability alone, so a delegate in an eager team, or to open
-            // instances only, keeps the old behaviour.
-            let starts_instances = daemon_starts_on_demand_instances()
-                && dot_agent_deck::instance_cli::delegate_may_start_instances(&signal_roles);
-            let reply = if starts_instances {
+            // Issue #929 (review F7): a daemon that advertises on-demand
+            // orchestrations may start instances before it answers, so every
+            // delegate to it gets the longer wait, and its silence is
+            // reported; any other daemon keeps the 5 s wait and the silent
+            // success below. Review (PR #2778, Qodo): decided from the
+            // capability alone, with no `instance list` asked first and no
+            // guess from target names; the daemon answers a delegate that
+            // starts nothing as promptly as before, so the longer budget only
+            // bounds a daemon that is starting instances or not answering.
+            let capable = daemon_starts_on_demand_instances();
+            let reply = if capable {
                 dot_agent_deck::hook::send_and_await_on_demand_delegate_reply(&json)
             } else {
                 dot_agent_deck::hook::send_and_await_reply(&json)
@@ -2696,7 +2703,7 @@ fn main() -> ExitCode {
                 // "do not resend" signal; the record of the broken write is
                 // the `warn!` `request_from_socket_at_detailed` logs.
                 SocketReply::NoReply => {
-                    return match unanswered_delegate_message(starts_instances, &signal_roles) {
+                    return match unanswered_delegate_message(capable, &signal_roles) {
                         Some(message) => {
                             eprintln!("{message}");
                             ExitCode::FAILURE
@@ -5807,33 +5814,33 @@ mod tests {
     use clap::Parser;
     use dot_agent_deck::bounded_read::MAX_TASK_BYTES;
 
-    /// Review (PR #2778, F7): an unanswered delegate stays a silent success
-    /// against a daemon that does not start on-demand instances, and is
+    /// Review (PR #2778, F7, and Qodo "Slow worker starts can look
+    /// confirmed"): an unanswered delegate stays a silent success against a
+    /// daemon that does not advertise on-demand orchestrations, and is
     /// reported as unconfirmed, with "do not send it again", against one that
-    /// does.
+    /// does, whatever the targets are: a role name, an open instance's name
+    /// (which a later config edit can make a declared role that starts a
+    /// worker), or a role of an eager team.
     #[test]
-    fn an_unanswered_delegate_is_unconfirmed_only_where_instances_start() {
-        let roles = vec!["reviewer".to_string()];
-        assert_eq!(unanswered_delegate_message(false, &roles), None);
-        let message = unanswered_delegate_message(true, &roles).expect("reported");
-        assert!(
-            message.contains("unconfirmed")
-                && message.contains("do NOT send it again")
-                && message.contains("instance list")
-                && message.contains("reviewer"),
-            "{message}"
-        );
+    fn an_unanswered_delegate_is_unconfirmed_whenever_the_daemon_starts_instances() {
+        for targets in [&["reviewer"][..], &["reviewer-1"], &["coder", "reviewer-2"]] {
+            let roles: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
+            assert_eq!(unanswered_delegate_message(false, &roles), None);
+            let message = unanswered_delegate_message(true, &roles).expect("reported");
+            assert!(
+                message.contains("unconfirmed")
+                    && message.contains("do NOT send it again")
+                    && message.contains("instance list")
+                    && message.contains(&roles.join(", ")),
+                "{message}"
+            );
+        }
         assert!(
             dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT
                 > dot_agent_deck::hook::DELEGATE_REPLY_TIMEOUT
         );
     }
 
-    /// Review (PR #2778, F6): against a daemon without on-demand support, a
-    /// dispatch with no `--dir` is checked against the directory the daemon
-    /// resolves it from — the caller agent's registered `cwd` — not this
-    /// process's directory; a caller the daemon does not list gives `None`,
-    /// for the process's directory to stand in.
     /// Review (PR #2778, Qodo "`--single` pays for the on-demand
     /// pre-flight"): an explicit `--single` dispatch opens no orchestration,
     /// so the pre-flight asks the daemon nothing, with or without `--dir`.
@@ -5857,6 +5864,11 @@ mod tests {
         assert_eq!(refusal, None);
     }
 
+    /// Review (PR #2778, F6): against a daemon without on-demand support, a
+    /// dispatch with no `--dir` is checked against the directory the daemon
+    /// resolves it from — the caller agent's registered `cwd` — not this
+    /// process's directory; a caller the daemon does not list gives `None`,
+    /// for the process's directory to stand in.
     #[test]
     fn the_dispatch_preflight_reads_the_callers_registered_directory() {
         let records: Vec<dot_agent_deck::agent_pty::AgentRecord> =

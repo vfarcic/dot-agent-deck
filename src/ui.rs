@@ -6474,15 +6474,26 @@ fn surface_one_orchestration(
         )
         .is_some()
     });
-    if !instances.is_empty() && !declared.is_empty() {
+    //
+    // Review on PR #2778 ("Workers vanish after their lead exits"): when the
+    // instances are all that is left (the orchestrator exited during the
+    // gap), there are no other roles to build from. The tab is then built
+    // with every declared slot dead, so no worker takes the orchestrator's
+    // seat, and the instances are placed into it after.
+    let mut pending_instances = None;
+    if !instances.is_empty() {
         let pending = OrchestrationSurface {
             roles: instances,
             ..surface.clone()
         };
-        surface.roles = declared;
-        surface_one_orchestration(state, embedded, tab_manager, surface, learned_from, ui);
-        surface_one_orchestration(state, embedded, tab_manager, pending, learned_from, ui);
-        return;
+        if !declared.is_empty() {
+            surface.roles = declared;
+            surface_one_orchestration(state, embedded, tab_manager, surface, learned_from, ui);
+            surface_one_orchestration(state, embedded, tab_manager, pending, learned_from, ui);
+            return;
+        }
+        surface.roles = Vec::new();
+        pending_instances = Some(pending);
     }
 
     // Attach each role's live daemon PTY (by its DOT_AGENT_DECK_PANE_ID) and
@@ -6519,7 +6530,7 @@ fn surface_one_orchestration(
             );
         }
     }
-    if role_pane_ids.iter().all(Option::is_none) {
+    if role_pane_ids.iter().all(Option::is_none) && pending_instances.is_none() {
         tracing::warn!(
             cwd = %surface.cwd,
             orchestration = %surface.name,
@@ -6616,6 +6627,9 @@ fn surface_one_orchestration(
                 role_count = orch_config.roles.len(),
                 "live orchestration surface: built tab for daemon-spawned orchestration"
             );
+            if let Some(pending) = pending_instances {
+                surface_one_orchestration(state, embedded, tab_manager, pending, learned_from, ui);
+            }
         }
         Err(e) => {
             tracing::error!(
@@ -56883,6 +56897,99 @@ mod tests {
         assert!(
             names.contains(&"reviewer-1") && names.contains(&"reviewer-2"),
             "each instance has a slot under its own name: {names:?}"
+        );
+        assert_eq!(tabs.tab_count(), 2, "one tab beside the dashboard");
+    }
+
+    /// Issue #929 (review, PR #2778, Qodo "Workers vanish after their lead
+    /// exits"): as above, but the orchestrator exited during the gap, so the
+    /// resync's snapshot lists only the two instances. The tab is still
+    /// built, with the orchestrator's slot dead rather than a worker in it,
+    /// and each instance gets a slot of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_resync_with_only_instances_left_gives_each_its_own_slot() {
+        use crate::daemon_client::Incarnation;
+        use crate::daemon_client::restart_fixture::RestartingDaemon;
+        use crate::embedded_pane::EmbeddedPaneController;
+        use tokio::sync::RwLock;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let daemon = runtime.block_on(async { RestartingDaemon::spawn("a") });
+        daemon.list_also(vec![
+            serde_json::json!({ "id": "2", "pane_id_env": "pane-2", "rows": 24, "cols": 80 }),
+            serde_json::json!({ "id": "3", "pane_id_env": "pane-3", "rows": 24, "cols": 80 }),
+        ]);
+        let controller = Arc::new(
+            EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+                .with_protocol_gate(),
+        );
+        let pc: Arc<dyn PaneController> = controller.clone();
+        let mut tabs = TabManager::new(pc.clone());
+        // No `.dot-agent-deck.toml` here: the config cannot be read.
+        let cwd = tempfile::tempdir().unwrap();
+        let cwd = cwd.path().to_string_lossy().into_owned();
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(Incarnation::from(Some("a".to_string())));
+            let member = |role_index: usize, role_name: &str| {
+                serde_json::json!({
+                    "kind": "orchestration", "name": "team", "role_index": role_index,
+                    "role_name": role_name, "is_start_role": false,
+                    "orchestration_cwd": cwd, "orchestration_id": "unit" })
+            };
+            let records: Vec<crate::agent_pty::AgentRecord> =
+                serde_json::from_value(serde_json::json!([
+                    { "id": "2", "pane_id_env": "pane-2",
+                      "tab_membership": member(1, "reviewer-1") },
+                    { "id": "3", "pane_id_env": "pane-3",
+                      "tab_membership": member(1, "reviewer-2") },
+                ]))
+                .unwrap();
+            st.card_unseen_agents_with_instances(&records, &["2".to_string(), "3".to_string()]);
+        }
+        let mut ui = default_ui();
+        process_pending_orchestration_surfaces(&state, &pc, &mut tabs, &mut ui);
+        let tab = tabs.tab_index_for_pane("pane-2");
+        assert!(tab.is_some(), "the orchestration got no tab");
+        assert_eq!(
+            tabs.tab_index_for_pane("pane-3"),
+            tab,
+            "pane-3: an instance was not given a slot in its orchestration's tab"
+        );
+        let Some(Tab::Orchestration {
+            config,
+            role_pane_ids,
+            start_role_index,
+            ..
+        }) = tab.and_then(|i| tabs.tabs().get(i))
+        else {
+            panic!("the tab is an orchestration tab");
+        };
+        let names: Vec<&str> = config.roles.iter().map(|r| r.name.as_str()).collect();
+        assert!(
+            names.contains(&"reviewer-1") && names.contains(&"reviewer-2"),
+            "each instance has a slot under its own name: {names:?}"
+        );
+        let seat = role_pane_ids[*start_role_index].as_str();
+        assert!(
+            seat != "pane-2" && seat != "pane-3",
+            "a worker was promoted to the orchestrator's seat: {seat:?} in {role_pane_ids:?}"
+        );
+        assert!(
+            !state
+                .blocking_read()
+                .orchestrator_pane_ids
+                .contains("pane-2")
+                && !state
+                    .blocking_read()
+                    .orchestrator_pane_ids
+                    .contains("pane-3"),
+            "an instance was registered as the orchestrator"
         );
         assert_eq!(tabs.tab_count(), 2, "one tab beside the dashboard");
     }
