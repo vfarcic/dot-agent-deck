@@ -21,7 +21,7 @@
 
 ## Install
 
-**The desktop app** (alpha, macOS on Apple Silicon and Linux amd64): download the `.dmg` or the `.deb` from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest); [Installation → Desktop app](https://deck.devopstoolkit.ai/docs/installation.md) says how to install it.
+**The desktop app** (macOS on Apple Silicon and Linux amd64): download the `.dmg` or the `.deb` from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest); [Installation → Desktop app](https://deck.devopstoolkit.ai/docs/installation.md) says how to install it.
 
 **The terminal UI and the CLI** (macOS and Linux; Windows through WSL):
 
@@ -48,7 +48,7 @@ A row (desktop app) or a card (terminal UI) appears for the agent with its live 
 
 ## When you need more
 
-- **The desktop app** (alpha, macOS on Apple Silicon and Linux amd64). A client of the same background daemon as the terminal UI: an agent you start in one client shows up in the other. It also puts several daemons on one dashboard and takes voice commands. [Desktop app](https://deck.devopstoolkit.ai/docs/desktop/index.md)
+- **The desktop app** (macOS on Apple Silicon and Linux amd64). A client of the same background daemon as the terminal UI: an agent you start in one client shows up in the other. It also puts several daemons on one dashboard and takes voice commands. [Desktop app](https://deck.devopstoolkit.ai/docs/desktop/index.md)
 - **Orchestration.** Define roles in `.dot-agent-deck.toml` — orchestrator, coder, reviewer, release — and start them together. One agent hands each piece of work to the right worker, and you watch the hand-offs land. [Orchestration](https://deck.devopstoolkit.ai/docs/orchestration.md)
 - **Dispatch.** Ask a dispatcher agent for something and it makes a separate copy of your repository (a git worktree), puts one agent or a whole orchestration to work in it, and reports back when it is done. Your own working tree is not touched. [Dispatcher mode](https://deck.devopstoolkit.ai/docs/dispatcher-mode.md)
 - **Your agent client, as it is.** Claude Code, Codex, OpenCode, Pi, Devin and Antigravity CLI run with your own configs, skills and choice of LLM; any other command runs in a pane without status tracking. [Session management](https://deck.devopstoolkit.ai/docs/session-management.md)

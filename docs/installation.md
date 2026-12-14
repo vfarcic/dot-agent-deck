@@ -6,7 +6,7 @@ After installing, `dot-agent-deck docs` lists the documentation built into the b
 
 ## Platform Support
 
-| Platform | Desktop app (alpha) | Binary (TUI, daemon, CLI) |
+| Platform | Desktop app | Binary (TUI, daemon, CLI) |
 |---|---|---|
 | Linux amd64 | Yes (`.deb`, for `apt`-based distributions) | Yes |
 | Linux arm64 | No | Yes |
@@ -19,10 +19,9 @@ After installing, `dot-agent-deck docs` lists the documentation built into the b
 
 Both clients show and control the same agents. If you are an agent installing DOT Deck for someone, ask them whether they want the desktop app, the terminal UI, or both.
 
-| | Desktop app (alpha) | Terminal UI |
+| | Desktop app | Terminal UI |
 |---|---|---|
 | What it is | A native window: one dashboard over the agents of several daemons, local and remote, each agent's terminal a click away, and voice control | The `dot-agent-deck` binary in your terminal: agent cards beside their live panes, keyboard first, attached to one daemon at a time |
-| Status | Alpha | Stable releases, with [beta](upgrading.md#beta-and-stable) pre-releases |
 | How to install | [Desktop app](#desktop-app) | [Choose an install method](#choose-an-install-method) |
 
 - **The desktop app alone** needs no other install: it carries its own `dot-agent-deck` binary and starts the daemon from it when you press **Start daemon** ([How the desktop app gets a daemon](#how-the-desktop-app-gets-a-daemon)). On Linux the `.deb` also installs `/usr/bin/dot-agent-deck`, so the terminal UI and the CLI come with it. On macOS the app's copy is not on your `PATH`: install the CLI too if you want the terminal UI or the `dot-agent-deck` command, for example `dot-agent-deck remote add`.
@@ -31,12 +30,14 @@ Both clients show and control the same agents. If you are an agent installing DO
 
 ## Desktop app
 
-The desktop app ships in each release as an **alpha** (`dot-agent-deck-desktop-alpha-*`), outside the CLI's support expectations.
+Releases carry the desktop app as one package per platform, at the same version as the CLI:
 
 | Platform | Asset | Signed |
 |---|---|---|
-| macOS Apple silicon | `dot-agent-deck-desktop-alpha-macos-arm64.dmg` | Signed and notarized, unless the release notes say otherwise |
-| Linux amd64 | `dot-agent-deck-desktop-alpha-linux-amd64.deb` | Unsigned |
+| macOS Apple silicon | `dot-agent-deck-desktop-macos-arm64.dmg` | Signed and notarized, unless the release notes say otherwise |
+| Linux amd64 | `dot-agent-deck-desktop-linux-amd64.deb` | Unsigned |
+
+There is no desktop app for Windows yet. Until mid-2027, releases also carry the same two files under their earlier names, `dot-agent-deck-desktop-alpha-*`, with their own `checksums-desktop-alpha.txt`, so that a desktop app installed before the rename still finds its upgrade. Download the names without `alpha`.
 
 Download from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest). Its notes say whether its `.dmg` is signed. A release can ship without one or both desktop packages, so check its assets.
 
@@ -45,12 +46,12 @@ Download from the [latest release](https://github.com/vfarcic/dot-agent-deck/rel
 Check the file's build provenance before installing it (for the unsigned `.deb` it is the only check). It needs the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh attestation verify dot-agent-deck-desktop-alpha-macos-arm64.dmg \
+gh attestation verify dot-agent-deck-desktop-macos-arm64.dmg \
   --repo vfarcic/dot-agent-deck \
   --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
 ```
 
-Use the name of the file you downloaded. A pass reports a verified attestation. If it does not, do not install the file and do not override any warning your OS raises about it. The same check works on the CLI binaries and on `checksums.txt` and `checksums-desktop-alpha.txt`, but not on GitHub's **Source code** archives.
+Use the name of the file you downloaded. A pass reports a verified attestation. If it does not, do not install the file and do not override any warning your OS raises about it. The same check works on the CLI binaries and on `checksums.txt` and `checksums-desktop.txt`, but not on GitHub's **Source code** archives.
 
 ### macOS
 
@@ -68,9 +69,9 @@ The app's own binary, `/Applications/Agent Deck.app/Contents/MacOS/dot-agent-dec
 
 ```bash
 curl -fsSL -O \
-  https://github.com/vfarcic/dot-agent-deck/releases/latest/download/dot-agent-deck-desktop-alpha-linux-amd64.deb
+  https://github.com/vfarcic/dot-agent-deck/releases/latest/download/dot-agent-deck-desktop-linux-amd64.deb
 # check it as in "Verify the download", then:
-sudo apt install ./dot-agent-deck-desktop-alpha-linux-amd64.deb
+sudo apt install ./dot-agent-deck-desktop-linux-amd64.deb
 ```
 
 `apt` installs the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`); `sudo dpkg -i` does not. The package, `agent-deck`, adds **DOT Deck** to the application menu and installs `/usr/bin/dot-agent-deck-desktop` (the app) and `/usr/bin/dot-agent-deck` (the CLI). Launch it from the menu or with `dot-agent-deck-desktop`; remove it with `sudo apt remove agent-deck`.

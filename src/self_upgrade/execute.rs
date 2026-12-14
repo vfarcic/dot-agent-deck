@@ -19,8 +19,8 @@ use super::detect::Installation;
 use super::plan::{self, PlanAction, PlanLine, Releases, UpgradePlan};
 use super::verify::{self, Provenance, ProvenanceCheck};
 use super::{
-    CLI_BINARY, CLI_MANIFEST, DESKTOP_APP_BUNDLE, DESKTOP_MANIFEST, Host, INSTALL_TIMEOUT,
-    UpgradeError, VERIFY_TIMEOUT, run_checked,
+    CLI_BINARY, DESKTOP_APP_BUNDLE, Host, INSTALL_TIMEOUT, UpgradeError, VERIFY_TIMEOUT,
+    run_checked,
 };
 use crate::version::ReleaseChannel;
 
@@ -216,11 +216,7 @@ pub async fn download_verified(
     provenance: &ProvenanceCheck,
     staging_dir: &Path,
 ) -> Result<Downloaded, UpgradeError> {
-    let manifest_name = if asset.starts_with("dot-agent-deck-desktop-") {
-        DESKTOP_MANIFEST
-    } else {
-        CLI_MANIFEST
-    };
+    let manifest_name = super::manifest_for(asset);
     let manifest = fetch(&source.asset_url(version, manifest_name)).await?;
     let manifest_path = staging_dir.join(manifest_name);
     write_new_file(&manifest_path, &manifest, 0o600)?;
@@ -1451,9 +1447,9 @@ fn swap_from_mount(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::self_upgrade::CommandOutput;
     use crate::self_upgrade::detect::InstallMethod;
     use crate::self_upgrade::test_host::{FakeHost, fail, ok};
+    use crate::self_upgrade::{CLI_MANIFEST, CommandOutput};
 
     #[test]
     fn execute_001_atomic_replace_swaps_content_and_leaves_no_temp() {
