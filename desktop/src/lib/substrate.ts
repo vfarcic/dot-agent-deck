@@ -111,12 +111,22 @@ export interface SubstrateApi {
   set(deckId: string, key: string, value: string): Promise<SubstrateSetReply>;
   test(deckId: string): Promise<SubstrateReply<SubstrateReport>>;
   /**
-   * PRD #2662 M5c — the contexts of the kubeconfig at `kubeconfig` on the
-   * deck's machine (absent: the saved setting, else the daemon's lookup).
-   * `unsupported` from a daemon that cannot look them up: the guide then asks
-   * for a typed context. Optional: a runtime without it proposes nothing.
+   * PRD #2662 M5c — the contexts of the kubeconfig the guide's Cluster step
+   * leaves in effect on the deck's machine: `kubeconfig` is the field as
+   * typed, an empty one the setting cleared, so the daemon's own lookup (fix
+   * round 6); absent, the saved setting, else that lookup. `unsupported` from
+   * a daemon that cannot look them up: the guide then asks for a typed
+   * context. Optional: a runtime without it proposes nothing.
    */
   kubeContexts?(deckId: string, kubeconfig?: string): Promise<SubstrateReply<SubstrateKubeContexts>>;
+  /**
+   * PRD #2662 M5c fix round 6 — save the Cluster step's kubeconfig (absent:
+   * keep the saved one) and context as one choice. The deck refuses a context
+   * the kubeconfig does not offer when it can read the kubeconfig, and saves
+   * neither then. Optional: without
+   * it the guide saves the two one at a time.
+   */
+  setCluster?(deckId: string, kubeconfig: string | undefined, context: string): Promise<SubstrateSetReply>;
   /** PRD #2662 M5c — the cluster's control API and router addresses, as proposals; `unsupported` as `kubeContexts`. */
   discover?(deckId: string): Promise<SubstrateReply<SubstrateDiscovery>>;
 }
@@ -259,6 +269,9 @@ export function tauriSubstrateApi(invoke: () => Promise<Invoke>): SubstrateApi {
     async set(deckId, key, value) {
       return normalizeSetReply(await (await invoke())<unknown>("substrate_set", { deckId, key, value }));
     },
+    async setCluster(deckId, kubeconfig, context) {
+      return normalizeSetReply(await (await invoke())<unknown>("substrate_set_cluster", { deckId, kubeconfig: kubeconfig ?? null, context }));
+    },
     async test(deckId) {
       return normalizeReply(await (await invoke())<unknown>("substrate_test", { deckId }), normalizeReport);
     },
@@ -340,6 +353,8 @@ const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle", "check
 /** The settings the daemon judges as given (`IDENTIFIER_KEYS` in `src/substrate/settings.rs`). */
 const FIXTURE_IDENTIFIER_KEYS = new Set(["kubeconfig", "context", "control_api", "router"]);
 const FIXTURE_SPACES = "it has spaces at either end, which would make it name another value";
+/** A control or direction character, which the daemon refuses in any value. */
+const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
 function fixtureRefusal(key: string, value: string): string | undefined {
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
@@ -613,6 +628,8 @@ export function fixtureSubstrateApi(
       if (older(deckId)) return { state: "unsupported", message: OLDER };
       if (options.heldSaves?.has(key)) return new Promise<never>(() => {});
       if (options.unsentSaves?.has(key)) throw new Error(FIXTURE_NOT_SENT);
+      // As the daemon does: a control or direction character refuses any value, before it is trimmed.
+      if (FIXTURE_HIDDEN.test(value)) throw new Error("it contains a control character or a line break");
       const trimmed = value.trim();
       // As the daemon does (PRD #2662 M5c fix round 5): a kubeconfig, context
       // or address is judged as given, and refused with spaces at either end.
@@ -631,9 +648,38 @@ export function fixtureSubstrateApi(
       }
       return { state: "answered", answer: view(deckId) };
     },
-    async kubeContexts(deckId) {
+    async setCluster(deckId, kubeconfig, context) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };
-      return { state: "answered", answer: structuredClone(FIXTURE_KUBE_CONTEXTS) };
+      // As the daemon does (fix round 6): the pair is judged before either is
+      // saved, each value as a save of it alone would be, and then a context
+      // the kubeconfig the pair leaves in effect does not offer is refused,
+      // unless that kubeconfig could not be read at all.
+      for (const [key, value] of [["kubeconfig", kubeconfig], ["context", context]] as const) {
+        if (value !== undefined && value.trim() !== "" && value.trim() !== value) throw new Error(FIXTURE_SPACES);
+        if (value !== undefined && FIXTURE_HIDDEN.test(value)) throw new Error(`${key}: it contains a control character or a line break`);
+      }
+      if (context.trim() !== "" && this.kubeContexts) {
+        const listed = await this.kubeContexts(deckId, kubeconfig);
+        // A kubeconfig none of whose files could be read lists nothing to judge against.
+        const unread = listed.state === "answered" && listed.answer.contexts.length === 0 && listed.answer.problems.length > 0;
+        if (listed.state === "answered" && !unread && !listed.answer.contexts.includes(context)) {
+          throw new Error(`the context ${context} is not one ${listed.answer.files.join(", ")} offers (it offers ${listed.answer.contexts.join(", ")}). Choose one of its contexts, or leave the context empty for its current-context.`);
+        }
+      }
+      if (kubeconfig !== undefined) {
+        const reply = await this.set(deckId, "kubeconfig", kubeconfig);
+        if (reply.state !== "answered") return reply;
+      }
+      return this.set(deckId, "context", context);
+    },
+    async kubeContexts(deckId, kubeconfig) {
+      if (older(deckId)) return { state: "unsupported", message: OLDER };
+      // The kubeconfig the step leaves in effect, as the daemon reads it (fix
+      // round 6): the fixture's own file lists its contexts; any other path
+      // is a file the fixture machine does not have.
+      const path = kubeconfig ?? of(deckId).get("kubeconfig") ?? "";
+      if (path.trim() === "" || path === FIXTURE_KUBE_CONTEXTS.files[0]) return { state: "answered", answer: structuredClone(FIXTURE_KUBE_CONTEXTS) };
+      return { state: "answered", answer: { files: [path], contexts: [], problems: [`${path} could not be read: No such file or directory (os error 2)`] } };
     },
     async discover(deckId) {
       if (older(deckId)) return { state: "unsupported", message: OLDER };

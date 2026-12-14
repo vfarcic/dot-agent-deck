@@ -34,7 +34,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Cloud, PlugZap } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
-import type { SubstrateApi, SubstrateEntry, SubstrateReport, SubstrateSettingsView, SubstrateSetupStepInfo } from "../lib/substrate";
+import type { SubstrateApi, SubstrateEntry, SubstrateReport, SubstrateSetReply, SubstrateSettingsView, SubstrateSetupStepInfo } from "../lib/substrate";
+import { escapeControlAndBidi } from "../lib/displayText";
 import { PLACEMENT_CHOICES, registerGuidePlacement, registerGuideTest, type Placement } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 
@@ -81,6 +82,20 @@ const CHECK_ALREADY_RUNNING = "The connection check is already running in the Se
 /** A daemon too old to number the guide's steps cannot be guided through. */
 const NO_STEPS = "This deck's daemon does not describe the guide's steps: it is older than this app. Edit the settings in Settings → Substrate, or restart the daemon on this version (dot-agent-deck daemon restart).";
 
+/**
+ * Whether a field's text is empty or only spaces, which saving clears
+ * (fix round 6, R6-4): a tab or a line break is not blank, and the deck
+ * refuses it rather than this guide dropping it.
+ */
+const blank = (value: string) => /^ *$/.test(value);
+
+/** Whether pasted text holds a line break, a control or a direction character, which the deck neither offers nor saves. */
+const HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+
+/** Why a paste into the kubeconfig or context field was not put in it (fix round 6, A6-3), in the words the deck uses for such a value. */
+const pasteRefused = (key: string, text: string) =>
+  `The pasted ${key}, ${escapeControlAndBidi(text)}, is not used: it holds control or direction characters, or a line break. Choose or type another value.`;
+
 /** The value a field starts with: what is in effect, else empty. */
 const initialValue = (entry: SubstrateEntry) => entry.value ?? "";
 
@@ -95,8 +110,6 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const [index, setIndex] = useState(0);
   /** Each field's text, by key. */
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  /** The values the fields started with, so Next saves only what changed. */
-  const initial = useRef<Record<string, string>>({});
   /**
    * The fields the person typed into or picked a value for since the deck
    * last saved them (fix round 5, R5-2, A5-4). Next saves such a field
@@ -106,13 +119,33 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
    * cannot tell whether the choice changed anything.
    */
   const chosen = useRef<Set<string>>(new Set());
+  /** The values the fields started with, so Next can tell which changed. */
+  const initial = useRef<Record<string, string>>({});
   const edit = useCallback((key: string, value: string) => {
     chosen.current.add(key);
-    setDrafts((current) => ({ ...current, [key]: value }));
+    setDrafts((current) => {
+      const next = { ...current, [key]: value };
+      // The kubeconfig and the context are one choice (fix round 6): the
+      // saved context named one of the saved kubeconfig's contexts, so with
+      // another kubeconfig the field starts empty, for that one's
+      // current-context, unless the person chose a context themselves; the
+      // TUI and the CLI clear it the same way when they save another
+      // kubeconfig. Back to the saved kubeconfig, it shows the saved context.
+      if (key === "kubeconfig" && !chosen.current.has("context")) {
+        next.context = value === (initial.current.kubeconfig ?? "") ? initial.current.context ?? "" : "";
+      }
+      return next;
+    });
   }, []);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
-  const [contexts, setContexts] = useState<{ contexts: string[]; problems: string[] } | undefined>(undefined);
+  /**
+   * The contexts a lookup offered, with the kubeconfig field's text it was
+   * asked for (`undefined`: the saved kubeconfig, the field untouched). They
+   * are shown, and can be chosen, only while the field still holds that text
+   * (fix round 6, A6-1).
+   */
+  const [contexts, setContexts] = useState<{ asked: string | undefined; contexts: string[]; problems: string[] } | undefined>(undefined);
   /** Why the deck could not list the kubeconfig's contexts, shown on Cluster. */
   const [contextsError, setContextsError] = useState<string | undefined>(undefined);
   const [notes, setNotes] = useState<string[]>([]);
@@ -142,19 +175,19 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const leave = useCallback(() => onClose("left"), [onClose]);
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, leave);
 
-  /** Show `view`; `saved` names the key a save just stored, whose field takes the stored value. */
-  const show = useCallback((view: SubstrateSettingsView, saved?: string) => {
+  /** Show `view`; `saved` names the keys a save just stored, whose fields take the stored values. */
+  const show = useCallback((view: SubstrateSettingsView, saved: readonly string[] = []) => {
     setLoaded({ state: "ready", view });
     const values: Record<string, string> = {};
     for (const entry of view.entries) values[entry.key] = initialValue(entry);
     const before = initial.current;
     initial.current = values;
-    if (saved !== undefined) chosen.current.delete(saved);
+    for (const key of saved) chosen.current.delete(key);
     setDrafts((current) => {
       const next = { ...values };
       // A field the person typed into and the deck has not saved keeps the
       // typing, whether or not the deck held a value for it (fix round 2, R2-2).
-      for (const [key, value] of Object.entries(current)) if (key !== saved && value !== (before[key] ?? "")) next[key] = value;
+      for (const [key, value] of Object.entries(current)) if (!saved.includes(key) && value !== (before[key] ?? "")) next[key] = value;
       return next;
     });
   }, []);
@@ -200,10 +233,11 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     });
   }, []);
 
-  // Cluster lists the contexts of the kubeconfig in its field: once when the
-  // step shows, and again, a moment after the typing stops, when the person
-  // changes that field (the deck reads the saved one, else its own lookup,
-  // for an empty field).
+  // Cluster lists the contexts of the kubeconfig the step leaves in effect:
+  // once when the step shows, and again, a moment after the typing stops,
+  // when the person changes the kubeconfig field (fix round 6, R6-2, A6-2:
+  // an emptied field is the saved setting cleared, so the deck's own lookup,
+  // never the kubeconfig still saved).
   const stepOrder = step?.order;
   const onCluster = loaded.state === "ready" && stepOrder !== undefined && entriesOf(loaded.view, stepOrder).some((entry) => entry.key === "context");
   const kubeconfigDraft = drafts.kubeconfig ?? "";
@@ -217,22 +251,23 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     const before = contextsAsked.current;
     const first = before === undefined;
     const list = api.kubeContexts.bind(api);
-    // What the last kubeconfig proposed is taken back now, not when this one
-    // answers (fix round 5, R5-1, A5-1): Next while the lookup waits or runs
-    // must not save it with another kubeconfig.
+    // What the last kubeconfig offered is taken back now, not when this one
+    // answers (fix round 5, R5-1, A5-1; fix round 6, A6-1): Next, or a click
+    // on a listed context, while the lookup waits or runs must not pair it
+    // with another kubeconfig.
     propose("context", undefined);
+    setContexts(undefined);
+    setContextsError(undefined);
     // The field as the person typed it (fix round 5, A5-3); one they have not
     // touched is the saved value as shown, so the deck reads the kubeconfig it
     // resolves itself (R5-3).
-    const explicit = chosen.current.has("kubeconfig") && kubeconfigDraft.trim() !== "" ? kubeconfigDraft : undefined;
+    const explicit = chosen.current.has("kubeconfig") ? kubeconfigDraft : undefined;
     let cancelled = false;
     let asked = false;
     let answered = false;
     const ask = () => {
       asked = true;
       contextsAsked.current = kubeconfigDraft;
-      setContexts(undefined);
-      setContextsError(undefined);
       list(deckId, explicit).then(
         (reply) => {
           answered = true;
@@ -241,7 +276,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
             propose("context", undefined);
             return;
           }
-          setContexts({ contexts: reply.answer.contexts, problems: reply.answer.problems });
+          setContexts({ asked: explicit, contexts: reply.answer.contexts, problems: reply.answer.problems });
           propose("context", reply.answer.current);
         },
         (error: unknown) => {
@@ -296,8 +331,8 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, deckId, stepOrder, loaded.state, propose]);
 
-  /** Save `key` as `value` on the deck; answers the deck's refusal, or `undefined` once saved. */
-  const save = useCallback(async (key: string, value: string): Promise<string | undefined> => {
+  /** Send a save of `keys` on the deck; answers the deck's refusal, or `undefined` once saved. */
+  const saveWith = useCallback(async (keys: readonly string[], send: () => Promise<SubstrateSetReply>): Promise<string | undefined> => {
     // A check ran against the settings before this save: its report, and a
     // check still running, no longer say whether these connect.
     const stale = () => {
@@ -308,9 +343,9 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     };
     stale();
     try {
-      const reply = await api.set(deckId, key, value);
+      const reply = await send();
       if (reply.state === "answered") {
-        if (mounted.current) show(reply.answer, key);
+        if (mounted.current) show(reply.answer, keys);
         return undefined;
       }
       return reply.message;
@@ -321,14 +356,51 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       // settings before it (fix round 2, V1).
       if (mounted.current) stale();
     }
-  }, [api, deckId, show]);
+  }, [show]);
+  /** Save `key` as `value` on the deck. */
+  const save = useCallback((key: string, value: string) => saveWith([key], () => api.set(deckId, key, value)), [api, deckId, saveWith]);
+  /**
+   * Save the Cluster step's kubeconfig (`undefined`: keep the saved one) and
+   * context as one choice (fix round 6): the deck refuses a context that
+   * kubeconfig, read, does not offer, and saves neither. A deck that cannot save the
+   * pair is sent the two one at a time.
+   */
+  const saveCluster = useCallback(async (kubeconfig: string | undefined, context: string): Promise<string | undefined> => {
+    if (api.setCluster) {
+      const setCluster = api.setCluster.bind(api);
+      return saveWith(kubeconfig === undefined ? ["context"] : ["kubeconfig", "context"], () => setCluster(deckId, kubeconfig, context));
+    }
+    if (kubeconfig !== undefined) {
+      const refused = await save("kubeconfig", kubeconfig);
+      if (refused !== undefined) return refused;
+    }
+    return save("context", context);
+  }, [api, deckId, save, saveWith]);
 
   const next = async () => {
     if (loaded.state !== "ready" || !step || busy.current) return;
     setRefusal(undefined);
     setBusy(true);
-    for (const entry of entriesOf(loaded.view, step.order)) {
-      if (entry.key === PLACEMENT_KEY) continue;
+    const entries = entriesOf(loaded.view, step.order);
+    // The kubeconfig and the context are one choice (fix round 6): saved
+    // together, before the step's other fields, whenever either changed.
+    const context = entries.find((entry) => entry.key === "context");
+    if (context) {
+      const kubeconfig = chosen.current.has("kubeconfig") ? drafts.kubeconfig ?? "" : undefined;
+      const value = drafts.context ?? "";
+      const changed = chosen.current.has("context") || value !== (initial.current.context ?? "");
+      if (kubeconfig !== undefined || (changed && !(blank(value) && context.source !== "set"))) {
+        const refused = await saveCluster(kubeconfig, value);
+        if (!mounted.current) return;
+        if (refused !== undefined) {
+          setBusy(false);
+          setRefusal(`${kubeconfig === undefined ? "context" : "kubeconfig and context"}: ${refused}`);
+          return;
+        }
+      }
+    }
+    for (const entry of entries) {
+      if (entry.key === PLACEMENT_KEY || (context && (entry.key === "kubeconfig" || entry.key === "context"))) continue;
       // As typed (fix round 5, A5-3): the deck judges the value, and refuses
       // one with spaces at either end rather than saving it without them.
       const value = drafts[entry.key] ?? "";
@@ -336,7 +408,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       // whatever its text (R5-2, A5-4); another only when it changed.
       if (!chosen.current.has(entry.key) && value === (initial.current[entry.key] ?? "")) continue;
       // An emptied field clears a saved value; one that held no saved value saves nothing.
-      if (value.trim() === "" && entry.source !== "set") continue;
+      if (blank(value) && entry.source !== "set") continue;
       const refused = await save(entry.key, value);
       if (!mounted.current) return;
       if (refused !== undefined) {
@@ -492,11 +564,24 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                     autoCapitalize="off"
                     autoCorrect="off"
                     onChange={(event) => edit(entry.key, event.target.value)}
+                    /* A single-line field turns a pasted line break into a
+                       space, or drops it, before onChange sees the text, so
+                       the deck would judge another name than the one pasted
+                       (fix round 6, A6-3). The kubeconfig and context fields
+                       read the clipboard's own text and refuse such a paste.
+                       A keystroke into a field, as onChange is; outside rule
+                       14's handler list, which does not name onPaste. */
+                    onPaste={entry.key === "kubeconfig" || entry.key === "context" ? (event) => {
+                      const text = event.clipboardData.getData("text");
+                      if (!HIDDEN.test(text)) return;
+                      event.preventDefault();
+                      setRefusal(pasteRefused(entry.key, text));
+                    } : undefined}
                   />
                   <span className="substrate-setup-help">{entry.description}</span>
                 </label>
               ))}
-              {fields.some((entry) => entry.key === "context") && contexts && (
+              {fields.some((entry) => entry.key === "context") && contexts && contexts.asked === (chosen.current.has("kubeconfig") ? kubeconfigDraft : undefined) && (
                 <div className="add-deck-picker" data-testid="substrate-setup-contexts">
                   {contexts.contexts.length > 0 && <p>The kubeconfig's contexts:</p>}
                   <div className="add-deck-choices" role="group" aria-label="Contexts">

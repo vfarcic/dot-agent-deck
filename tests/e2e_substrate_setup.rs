@@ -627,6 +627,109 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
     assert_ne!(context["source"], "set", "nothing was chosen: {context}");
 }
 
+/// Scenario: Give a sandboxed daemon two synthetic kubeconfigs, A offering a1 and B offering b1, and its own kubeconfig in its HOME offering f1, with A and a1 saved. Ask it to save b1 with A, and a1 with B: it refuses both and saves nothing. Saved as a pair, B and b1 land together; an emptied kubeconfig field lists the daemon's own kubeconfig, not the one still saved. Then the CLI guide is given A at its first prompt while B and b1 are saved: it says the saved context was cleared with the new kubeconfig, lists A's a1, and Enter leaves the context following A's current-context, a1. A kubeconfig the daemon cannot read lists no contexts, so a context saved with it is not refused.
+#[spec("substrate/setup/024")]
+#[test]
+fn setup_024_the_daemon_saves_a_kubeconfig_and_its_context_as_one_choice() {
+    use dot_agent_deck::substrate::{SaveFailure, save_cluster_within};
+    let fixture = common::harness_tempdir().unwrap();
+    let kubeconfig = |name: &str| {
+        format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: {name}\ncontexts:\n- name: {name}\n  context: {{cluster: c, user: u}}\nclusters:\n- name: c\n  cluster: {{server: 'https://127.0.0.1:1'}}\nusers:\n- name: u\n  user: {{token: t}}\n",
+        )
+    };
+    let a = fixture.path().join("a.yaml");
+    std::fs::write(&a, kubeconfig("a1")).unwrap();
+    let b = fixture.path().join("b.yaml");
+    std::fs::write(&b, kubeconfig("b1")).unwrap();
+    let (a, b) = (
+        a.to_string_lossy().into_owned(),
+        b.to_string_lossy().into_owned(),
+    );
+    let daemon = common::spawn_daemon_serve(None, "0");
+    std::fs::create_dir_all(daemon.home.join(".kube")).unwrap();
+    std::fs::write(daemon.home.join(".kube/config"), kubeconfig("f1")).unwrap();
+    for (key, value) in [("kubeconfig", a.as_str()), ("context", "a1")] {
+        let set = daemon.run_deck_cli(&daemon.home, &["substrate", "set", key, value]);
+        assert!(set.status.success(), "set {key}: {set:?}");
+    }
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone());
+    let limit = std::time::Duration::from_secs(15);
+    let saved = |key: &str| {
+        let GatedQuery::Answered(view) = rt.block_on(client.substrate_settings()).unwrap() else {
+            panic!("the current daemon answers its settings")
+        };
+        view.entry(key).and_then(|entry| entry.value.clone())
+    };
+    for (kubeconfig, context) in [(None, "b1"), (Some(b.as_str()), "a1")] {
+        match rt.block_on(save_cluster_within(&client, kubeconfig, context, limit)) {
+            Err(SaveFailure::Refused(why)) => assert!(why.contains("is not one"), "{why}"),
+            other => panic!("{kubeconfig:?} with {context} must be refused: {other:?}"),
+        }
+        assert_eq!(saved("kubeconfig").as_deref(), Some(a.as_str()));
+        assert_eq!(saved("context").as_deref(), Some("a1"));
+    }
+    let GatedQuery::Answered(view) = rt
+        .block_on(save_cluster_within(&client, Some(&b), "b1", limit))
+        .unwrap()
+    else {
+        panic!("the current daemon saves the pair")
+    };
+    assert_eq!(
+        view.entry("kubeconfig").and_then(|e| e.value.as_deref()),
+        Some(b.as_str())
+    );
+    assert_eq!(
+        view.entry("context").and_then(|e| e.value.as_deref()),
+        Some("b1")
+    );
+    // An emptied field: the daemon's own kubeconfig, not the one still saved.
+    let GatedQuery::Answered(own) = rt.block_on(client.list_kube_contexts(Some(""))).unwrap()
+    else {
+        panic!("the current daemon lists contexts")
+    };
+    assert_eq!(own.contexts, ["f1"], "{own:?}");
+    let GatedQuery::Answered(kept) = rt.block_on(client.list_kube_contexts(None)).unwrap() else {
+        panic!("the current daemon lists contexts")
+    };
+    assert_eq!(kept.contexts, ["b1"], "{kept:?}");
+
+    // The CLI guide: another kubeconfig clears the saved context with it.
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = rt.block_on(dot_agent_deck::substrate::cli::run_setup(
+        &client,
+        &mut std::io::Cursor::new(format!("{a}\n\n").into_bytes()),
+        &mut out,
+        &mut err,
+    ));
+    let (out, err) = (String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        out.contains(dot_agent_deck::substrate::CONTEXT_CLEARED),
+        "{out}"
+    );
+    // Cleared, the context follows A's current-context, a1: Enter keeps that.
+    assert!(out.contains("a.yaml: a1 (current: a1)"), "{out}");
+    assert!(out.contains("context [decided when connecting]"), "{out}");
+    assert_eq!(saved("kubeconfig").as_deref(), Some(a.as_str()));
+    assert_eq!(saved("context"), None);
+    // A kubeconfig the daemon cannot read lists no contexts to judge one
+    // against: the pair is saved, and the connection check names the file.
+    let missing = fixture.path().join("missing.yaml");
+    let missing = missing.to_string_lossy();
+    let GatedQuery::Answered(view) = rt
+        .block_on(save_cluster_within(&client, Some(&missing), "m1", limit))
+        .unwrap()
+    else {
+        panic!("the current daemon saves the pair")
+    };
+    assert_eq!(
+        view.entry("context").and_then(|e| e.value.as_deref()),
+        Some("m1")
+    );
+}
+
 /// Scenario: Point a sandboxed daemon's kubeconfig at a user whose exec credential plugin sleeps for a few seconds, then ask the daemon for Substrate's addresses three times at once. The daemon looks up at most two at a time and refuses the third at once, saying a lookup is already running, instead of starting another plugin and another set of blocking reads.
 #[spec("substrate/setup/020")]
 #[test]

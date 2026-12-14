@@ -94,6 +94,114 @@ pub async fn save_within(
     .await
 }
 
+/// PRD #2662 M5c fix round 6: [`save_within`] for the Cluster step's
+/// `kubeconfig` (`None` keeps the saved one) and `context`, saved as one
+/// choice: the daemon refuses a context the kubeconfig it leaves in effect
+/// does not offer, when it can read that kubeconfig. [`crate::daemon_client::GatedQuery::Unsupported`] from a
+/// daemon without [`crate::daemon_protocol::CAP_SUBSTRATE_SETUP`]; the guides
+/// then save the two one at a time ([`save_cluster_one_by_one`]).
+pub async fn save_cluster_within(
+    client: &crate::daemon_client::DaemonClient,
+    kubeconfig: Option<&str>,
+    context: &str,
+    timeout: std::time::Duration,
+) -> Result<crate::daemon_client::GatedQuery<settings::SubstrateSettingsView>, SaveFailure> {
+    if let Some(error) =
+        crate::daemon_client::DaemonClient::substrate_cluster_unsendable(kubeconfig, context)
+    {
+        return Err(SaveFailure::NotSent(error));
+    }
+    save_staged(
+        timeout,
+        client.substrate_cluster_connection(),
+        |connection| connection.send_cluster(kubeconfig, context),
+    )
+    .await
+}
+
+/// PRD #2662 M5c fix round 6: how a guide saves `key` = `value` when `key`
+/// is half of the Cluster step's choice, as the kubeconfig and context pair
+/// [`save_cluster`] sends, given the settings `view` shows: a context with
+/// the saved kubeconfig, which the daemon judges it against; a kubeconfig
+/// with the saved context when it is the saved kubeconfig, and otherwise
+/// with the context cleared, since the saved one named a context of another
+/// kubeconfig ([`CONTEXT_CLEARED`]). `None` for any other key.
+pub fn cluster_pair_for(
+    view: &settings::SubstrateSettingsView,
+    key: &str,
+    value: &str,
+) -> Option<(Option<String>, String)> {
+    let saved = |key: &str| {
+        view.entry(key)
+            .filter(|entry| entry.source == settings::SettingSource::Set)
+            .and_then(|entry| entry.value.clone())
+    };
+    match key {
+        "context" => Some((None, value.to_string())),
+        "kubeconfig" => {
+            let context = if saved("kubeconfig").as_deref() == Some(value) {
+                saved("context").unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Some((Some(value.to_string()), context))
+        }
+        _ => None,
+    }
+}
+
+/// What the guides say when saving another kubeconfig cleared the saved
+/// context ([`cluster_pair_for`]).
+pub const CONTEXT_CLEARED: &str = "The saved context was cleared with it: it named a context of the kubeconfig before. The new kubeconfig's current-context is used unless you choose another.";
+
+/// Whether the save of `key` that turned the settings `before` into `after`
+/// cleared the context with a new kubeconfig ([`CONTEXT_CLEARED`]).
+pub fn context_cleared_by(
+    key: &str,
+    before: Option<&settings::SubstrateSettingsView>,
+    after: &settings::SubstrateSettingsView,
+) -> bool {
+    let set = |view: &settings::SubstrateSettingsView| {
+        view.entry("context")
+            .is_some_and(|entry| entry.source == settings::SettingSource::Set)
+    };
+    key == "kubeconfig" && before.is_some_and(set) && !set(after)
+}
+
+/// [`save_cluster_within`] where the daemon cannot save the pair: the
+/// kubeconfig (when given), then the context, each by [`save_within`]; the
+/// first failure stops it.
+pub async fn save_cluster_one_by_one(
+    client: &crate::daemon_client::DaemonClient,
+    kubeconfig: Option<&str>,
+    context: &str,
+    timeout: std::time::Duration,
+) -> Result<crate::daemon_client::GatedQuery<settings::SubstrateSettingsView>, SaveFailure> {
+    if let Some(kubeconfig) = kubeconfig
+        && let crate::daemon_client::GatedQuery::Unsupported =
+            save_within(client, "kubeconfig", kubeconfig, timeout).await?
+    {
+        return Ok(crate::daemon_client::GatedQuery::Unsupported);
+    }
+    save_within(client, "context", context, timeout).await
+}
+
+/// [`save_cluster_within`], falling back to [`save_cluster_one_by_one`] on a
+/// daemon that cannot save the pair.
+pub async fn save_cluster(
+    client: &crate::daemon_client::DaemonClient,
+    kubeconfig: Option<&str>,
+    context: &str,
+    timeout: std::time::Duration,
+) -> Result<crate::daemon_client::GatedQuery<settings::SubstrateSettingsView>, SaveFailure> {
+    match save_cluster_within(client, kubeconfig, context, timeout).await? {
+        crate::daemon_client::GatedQuery::Unsupported => {
+            save_cluster_one_by_one(client, kubeconfig, context, timeout).await
+        }
+        answered => Ok(answered),
+    }
+}
+
 /// [`save_within`]'s two stages under one deadline: `connect` (nothing
 /// sent; `None` is a daemon that does not advertise the settings), then
 /// `send` on the connection it answered.
@@ -180,6 +288,45 @@ pub fn piece_mark(state: check::PieceState) -> &'static str {
 mod tests {
     use super::*;
     use crate::daemon_client::ClientError;
+
+    /// PRD #2662 M5c fix round 6: the guides save a kubeconfig or a context
+    /// with the other half of the Cluster step's choice. Another kubeconfig
+    /// goes with the context cleared, since the saved one named a context of
+    /// the kubeconfig before; the same kubeconfig keeps it; a context goes
+    /// with the saved kubeconfig, which the deck judges it against.
+    #[test]
+    fn a_kubeconfig_and_its_context_are_saved_as_one_choice() {
+        let shown = |text: &str| {
+            settings::view(
+                &settings::parse(text).unwrap(),
+                std::path::Path::new("/cfg/substrate.toml"),
+                "deck",
+                Vec::new(),
+            )
+        };
+        let both = shown("kubeconfig = \"/k/A\"\ncontext = \"a1\"\n");
+        assert_eq!(
+            cluster_pair_for(&both, "kubeconfig", "/k/B"),
+            Some((Some("/k/B".into()), String::new()))
+        );
+        assert_eq!(
+            cluster_pair_for(&both, "kubeconfig", "/k/A"),
+            Some((Some("/k/A".into()), "a1".into()))
+        );
+        assert_eq!(
+            cluster_pair_for(&both, "kubeconfig", ""),
+            Some((Some(String::new()), String::new()))
+        );
+        assert_eq!(
+            cluster_pair_for(&both, "context", "a2"),
+            Some((None, "a2".into()))
+        );
+        assert_eq!(cluster_pair_for(&both, "image", "x"), None);
+        let after = shown("kubeconfig = \"/k/B\"\n");
+        assert!(context_cleared_by("kubeconfig", Some(&both), &after));
+        assert!(!context_cleared_by("context", Some(&both), &after));
+        assert!(!context_cleared_by("kubeconfig", Some(&after), &after));
+    }
 
     /// The desktop fixture's sentences for a save that was not sent and a
     /// reading closed without an answer (`FIXTURE_NOT_SENT` and

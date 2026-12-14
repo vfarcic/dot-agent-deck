@@ -210,6 +210,38 @@ pub(crate) async fn set(
     )
 }
 
+/// PRD #2662 M5c fix round 6: [`set`] for the guide's kubeconfig (`None`
+/// keeps the saved one) and context, saved as one choice
+/// ([`dot_agent_deck::substrate::save_cluster`]).
+pub(crate) async fn set_cluster(
+    client: &DaemonClient,
+    kubeconfig: Option<&str>,
+    context: &str,
+) -> Result<SubstrateReply<SubstrateSettingsView>, String> {
+    set_outcome(
+        if kubeconfig.is_some() {
+            "kubeconfig and context"
+        } else {
+            "context"
+        },
+        dot_agent_deck::substrate::save_cluster(client, kubeconfig, context, SETTINGS_TIMEOUT)
+            .await,
+    )
+}
+
+/// PRD #2662 M5c fix round 6 (R6-1): why the guide's kubeconfig field, as
+/// typed, is not read, by the rule a save applies
+/// ([`dot_agent_deck::substrate::discovery::typed_kubeconfig`]); nothing is
+/// trimmed, and an empty field or one of only spaces is the setting cleared.
+pub(crate) fn typed_kubeconfig_refused(kubeconfig: Option<&str>) -> Result<(), String> {
+    match kubeconfig {
+        Some(typed) => dot_agent_deck::substrate::discovery::typed_kubeconfig(typed)
+            .map(|_| ())
+            .map_err(escaped_message),
+        None => Ok(()),
+    }
+}
+
 /// [`set`]'s reply to how the save of `key` ended.
 fn set_outcome(
     key: &str,
@@ -428,6 +460,25 @@ pub(crate) async fn test(
 
 #[cfg(test)]
 mod tests {
+    /// PRD #2662 M5c fix round 6 (R6-1, R6-4): the guide's kubeconfig field
+    /// is judged as typed before the deck is asked about it, never trimmed
+    /// into another path, and a tab or a line break is refused rather than
+    /// read as an empty field.
+    #[test]
+    fn the_typed_kubeconfig_is_refused_as_typed_not_trimmed() {
+        for refused in [" /tmp/k ", "\t", "\n", "/tmp/k\t"] {
+            let why = super::typed_kubeconfig_refused(Some(refused)).unwrap_err();
+            assert!(why.starts_with("the kubeconfig "), "{refused:?}: {why}");
+        }
+        for accepted in [None, Some(""), Some("  "), Some("/tmp/k"), Some("~/k")] {
+            assert_eq!(
+                super::typed_kubeconfig_refused(accepted),
+                Ok(()),
+                "{accepted:?}"
+            );
+        }
+    }
+
     use super::*;
 
     /// PRD #2662 M5c: a remote deck's kubeconfig and cluster are the source

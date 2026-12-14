@@ -65,9 +65,11 @@ pub struct SubstrateDiscovery {
 /// written, before anything trims or rewrites it. A value holding a control
 /// or direction character is not offered: shown escaped it is not the value,
 /// and stripped it can name another context. Nor is one with spaces at
-/// either end, which saving trims into another name.
+/// either end, which the deck refuses to save (fix round 5), so it would
+/// stand for a value the person cannot choose; nor an empty one, which names
+/// nothing (fix round 6, A6-4).
 pub fn offerable(value: &str) -> bool {
-    !holds_hidden_characters(value) && value.trim() == value
+    !value.is_empty() && !holds_hidden_characters(value) && value.trim() == value
 }
 
 /// Whether `value` holds a control or direction character, which the deck
@@ -188,36 +190,98 @@ impl SubstrateDiscovery {
     }
 }
 
-/// The kubeconfig files to read: `explicit` (a path the person typed, `~/`
-/// expanded against `home`), else the settings' `kubeconfig` as
-/// [`super::settings::resolve`] has it, else the daemon's lookup. These are
-/// the files the connection reads (PRD #2662 M5c fix round 5, R5-3, A5-2):
-/// a saved kubeconfig the deck does not use is not read here either. A
-/// typed path is judged as typed, by the rule a save applies, and refused
-/// with its reason; empty or only spaces, it is no path.
+/// PRD #2662 M5c fix round 6 (R6-1, R6-2, R6-4, A6-2): the kubeconfig
+/// setting `typed` would leave in effect once saved, judged as typed by the
+/// rule a save applies ([`super::settings::SubstrateSettings::apply`]): a
+/// control or direction character refuses it first, then an empty value or
+/// one of only spaces clears the setting (`None`: the daemon's own lookup,
+/// `KUBECONFIG` or `~/.kube/config`), and anything else is the path, refused
+/// with spaces at either end. Nothing here trims it.
+pub fn typed_kubeconfig(typed: &str) -> Result<Option<&str>, String> {
+    let refused = |why: String| {
+        format!(
+            "the kubeconfig {} is not read: {why}",
+            crate::untrusted_text::escape_control_and_bidi(typed)
+        )
+    };
+    super::settings::hidden_characters_refused(typed).map_err(refused)?;
+    if typed.trim().is_empty() {
+        return Ok(None);
+    }
+    super::settings::validate_value("kubeconfig", typed).map_err(refused)?;
+    Ok(Some(typed))
+}
+
+/// The kubeconfig a guide's Cluster step leaves in effect: `explicit`, the
+/// field as the person typed it, as [`typed_kubeconfig`] judges it (`~/`
+/// expanded against `home`); with no `explicit`, the settings' `kubeconfig`
+/// as [`super::settings::resolve`] has it (PRD #2662 M5c fix round 5, R5-3,
+/// A5-2). `None` is the daemon's own lookup.
+pub fn kubeconfig_in_effect(
+    explicit: Option<&str>,
+    settings: &SubstrateSettings,
+    home: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    Ok(match explicit {
+        Some(typed) => {
+            typed_kubeconfig(typed)?.map(|path| super::settings::expand_home(path, home))
+        }
+        None => super::settings::resolve(settings, "", home).kubeconfig,
+    })
+}
+
+/// The kubeconfig files to read for [`kubeconfig_in_effect`]: that path,
+/// else the daemon's lookup. These are the files the connection reads once
+/// the step is saved (fix rounds 5 and 6): a saved kubeconfig the deck does
+/// not use is not read, and neither is one an emptied field is about to
+/// clear (R6-2, A6-2).
 pub fn kubeconfig_files(
     explicit: Option<&str>,
     settings: &SubstrateSettings,
     kubeconfig_env: Option<&str>,
     home: Option<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
-    let chosen = match explicit.filter(|v| !v.trim().is_empty()) {
-        Some(typed) => {
-            super::settings::validate_value("kubeconfig", typed).map_err(|why| {
-                format!(
-                    "the kubeconfig {} is not read: {why}",
-                    crate::untrusted_text::escape_control_and_bidi(typed)
-                )
-            })?;
-            Some(super::settings::expand_home(typed, home))
-        }
-        None => super::settings::resolve(settings, "", home).kubeconfig,
-    };
+    let chosen = kubeconfig_in_effect(explicit, settings, home)?;
     Ok(kube::kubeconfig_paths(
         chosen.as_deref(),
         kubeconfig_env,
         home,
     ))
+}
+
+/// PRD #2662 M5c fix round 6: why `context` may not be saved with the
+/// kubeconfig whose contexts are `found`, or `Ok` when that kubeconfig
+/// offers it ([`KubeContexts::offer`]): a guide's kubeconfig and context are
+/// one choice, and the deck refuses a context the kubeconfig being saved
+/// does not offer. An empty `context` is `Ok`: it follows the kubeconfig's
+/// current-context. So is any context of a kubeconfig none of whose files
+/// could be read, which lists no contexts to judge it against: the
+/// connection check names that kubeconfig's problem.
+pub fn context_offered_by(context: &str, found: &KubeContexts) -> Result<(), String> {
+    if context.trim().is_empty() || (found.contexts.is_empty() && !found.problems.is_empty()) {
+        return Ok(());
+    }
+    let offer = found.offer();
+    if offer.contexts.iter().any(|name| name == context) {
+        return Ok(());
+    }
+    let escape = crate::untrusted_text::escape_control_and_bidi;
+    let files = if offer.files.is_empty() {
+        "the kubeconfig".to_string()
+    } else {
+        offer.files.join(", ")
+    };
+    let mut why = format!("the context {} is not one {files} offers", escape(context));
+    if !offer.contexts.is_empty() {
+        why.push_str(&format!(" (it offers {})", offer.contexts.join(", ")));
+    }
+    for problem in &offer.problems {
+        why.push_str(&format!("; {problem}"));
+    }
+    why.push_str(
+        ". Choose one of its contexts, or leave the context empty for its current-context.",
+    );
+    Err(why)
 }
 
 /// The contexts the kubeconfig `files` name. Blocking: it reads them.
@@ -268,7 +332,10 @@ pub fn contexts_in(text: &str) -> Result<(Vec<String>, Option<String>), String> 
         .as_vec()
         .map(|list| {
             list.iter()
-                .filter_map(|c| c["name"].as_str().map(str::to_string))
+                .filter_map(|c| c["name"].as_str())
+                // An unnamed context is no choice (fix round 6, A6-4).
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default();
@@ -391,6 +458,37 @@ pub async fn list_contexts(
             home.as_deref(),
         )
         .map(|files| kube_contexts(&files))
+    })
+    .await
+    .map_err(|stalled| stalled.reason("the kubeconfig"))?
+}
+
+/// PRD #2662 M5c fix round 6: the first half of
+/// [`crate::daemon_protocol::AttachRequest::SetSubstrateCluster`], in the
+/// connection check's bounded file slots and before anything is locked: the
+/// kubeconfig the pair `kubeconfig` (absent: the saved one) and `context`
+/// leaves in effect, once `context` is judged by a save's rule and by
+/// [`context_offered_by`] against the contexts that kubeconfig offers. `None` is the daemon's own lookup.
+pub async fn cluster_pair_in_effect(
+    kubeconfig: Option<String>,
+    context: String,
+    settings_path: PathBuf,
+    env: &super::check::CheckEnv,
+) -> Result<Option<PathBuf>, String> {
+    super::settings::SubstrateSettings::default().apply("context", &context)?;
+    let (kubeconfig_env, home) = (env.kubeconfig_env.clone(), env.home.clone());
+    super::check::off_runtime(move || {
+        let saved = super::settings::load_from(&settings_path)?;
+        let in_effect = kubeconfig_in_effect(kubeconfig.as_deref(), &saved, home.as_deref())?;
+        if !context.trim().is_empty() {
+            let files = kube::kubeconfig_paths(
+                in_effect.as_deref(),
+                kubeconfig_env.as_deref(),
+                home.as_deref(),
+            );
+            context_offered_by(&context, &kube_contexts(&files))?;
+        }
+        Ok(in_effect)
     })
     .await
     .map_err(|stalled| stalled.reason("the kubeconfig"))?
@@ -609,6 +707,144 @@ mod tests {
             kubeconfig_files(Some("  "), &none, None, Some(home)).unwrap(),
             [PathBuf::from("/home/me/.kube/config")]
         );
+    }
+
+    /// PRD #2662 M5c fix round 6 (R6-1, R6-2, R6-4, A6-2): the field as
+    /// typed is judged as a save judges it. An emptied field is the setting
+    /// cleared, so the daemon's own lookup, never the kubeconfig still saved;
+    /// a tab or a line break is refused, never read as an empty field.
+    #[test]
+    fn a_typed_kubeconfig_is_what_saving_it_would_leave_in_effect() {
+        let home = Path::new("/home/me");
+        let saved = super::super::settings::parse("kubeconfig = \"/saved/A\"\n").unwrap();
+        for cleared in ["", "  "] {
+            assert_eq!(typed_kubeconfig(cleared), Ok(None), "{cleared:?}");
+            assert_eq!(
+                kubeconfig_files(Some(cleared), &saved, None, Some(home)).unwrap(),
+                [PathBuf::from("/home/me/.kube/config")],
+                "{cleared:?}"
+            );
+        }
+        assert_eq!(
+            kubeconfig_files(None, &saved, None, Some(home)).unwrap(),
+            [PathBuf::from("/saved/A")]
+        );
+        for refused in [" /tmp/k ", "\t", "\n", "/tmp/k\n"] {
+            let why = typed_kubeconfig(refused).unwrap_err();
+            assert!(why.starts_with("the kubeconfig "), "{why}");
+            assert!(
+                kubeconfig_files(Some(refused), &saved, None, Some(home)).is_err(),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(typed_kubeconfig("/tmp/k"), Ok(Some("/tmp/k")));
+    }
+
+    /// PRD #2662 M5c fix round 6 (A6-4): an unnamed context in a kubeconfig
+    /// is no choice: it is neither listed nor offered.
+    #[test]
+    fn an_unnamed_context_is_not_listed() {
+        let (contexts, current) = contexts_in(
+            "contexts:\n- name: ''\n  context: {cluster: a}\n- name: dev\n  context: {cluster: a}\ncurrent-context: dev\n",
+        )
+        .unwrap();
+        assert_eq!(contexts, ["dev"]);
+        assert_eq!(current.as_deref(), Some("dev"));
+        assert!(!offerable(""));
+    }
+
+    /// PRD #2662 M5c fix round 6: a context is saved with a kubeconfig that
+    /// was read only when that kubeconfig offers it; an empty one follows its
+    /// current-context, and a kubeconfig that could not be read has nothing
+    /// to judge against.
+    #[test]
+    fn a_context_is_judged_against_the_kubeconfig_saved_with_it() {
+        let found = KubeContexts {
+            files: vec!["/k/B".into()],
+            contexts: vec!["b1".into(), "b\u{202e}2".into()],
+            current: Some("b1".into()),
+            problems: vec![],
+        };
+        assert_eq!(context_offered_by("b1", &found), Ok(()));
+        assert_eq!(context_offered_by("", &found), Ok(()));
+        let refused = context_offered_by("a1", &found).unwrap_err();
+        assert!(
+            refused.starts_with("the context a1 is not one /k/B offers (it offers b1)"),
+            "{refused}"
+        );
+        let hidden = context_offered_by("b\u{202e}2", &found).unwrap_err();
+        assert!(!hidden.contains('\u{202e}'), "{hidden}");
+        // A kubeconfig that was read and names no context offers none.
+        let empty = KubeContexts {
+            files: vec!["/k/E".into()],
+            ..KubeContexts::default()
+        };
+        assert!(context_offered_by("e1", &empty).is_err());
+        // One that could not be read lists nothing to judge against.
+        let unread = KubeContexts {
+            files: vec!["/k/missing".into()],
+            problems: vec!["/k/missing could not be read: No such file or directory".into()],
+            ..KubeContexts::default()
+        };
+        assert_eq!(context_offered_by("m1", &unread), Ok(()));
+    }
+
+    /// PRD #2662 M5c fix round 6: the daemon's first half of a pair save
+    /// reads the kubeconfig the pair leaves in effect: the one given, the
+    /// saved one when none is, and the daemon's own lookup for an emptied
+    /// field; it refuses a context that kubeconfig, read, does not offer.
+    #[tokio::test]
+    async fn a_pair_is_judged_against_the_kubeconfig_it_leaves_in_effect() {
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = |name: &str, contexts: &[&str]| {
+            let path = dir.path().join(name);
+            let list: String = contexts
+                .iter()
+                .map(|c| format!("- name: {c}\n  context: {{cluster: c}}\n"))
+                .collect();
+            std::fs::write(
+                &path,
+                format!("contexts:\n{list}current-context: {}\n", contexts[0]),
+            )
+            .unwrap();
+            path
+        };
+        let a = kubeconfig("a", &["a1"]);
+        let b = kubeconfig("b", &["b1"]);
+        let fallback = kubeconfig("fallback", &["f1"]);
+        let settings = dir.path().join("substrate.toml");
+        std::fs::write(
+            &settings,
+            format!("kubeconfig = {:?}\n", a.display().to_string()),
+        )
+        .unwrap();
+        let env = super::super::check::CheckEnv {
+            home: Some(dir.path().to_path_buf()),
+            kubeconfig_env: Some(fallback.display().to_string()),
+        };
+        let pair = |kubeconfig: Option<&str>, context: &str| {
+            cluster_pair_in_effect(
+                kubeconfig.map(str::to_string),
+                context.to_string(),
+                settings.clone(),
+                &env,
+            )
+        };
+        assert_eq!(pair(None, "a1").await, Ok(Some(a.clone())));
+        assert!(pair(None, "b1").await.unwrap_err().contains("is not one"));
+        let b_text = b.display().to_string();
+        assert_eq!(pair(Some(&b_text), "b1").await, Ok(Some(b.clone())));
+        assert!(pair(Some(&b_text), "a1").await.is_err());
+        assert_eq!(pair(Some(""), "f1").await, Ok(None));
+        assert!(pair(Some(""), "a1").await.is_err());
+        assert_eq!(pair(Some(&b_text), "").await, Ok(Some(b)));
+        assert!(
+            pair(None, " a1 ")
+                .await
+                .unwrap_err()
+                .contains("spaces at either end")
+        );
+        assert!(pair(Some("\t"), "").await.is_err());
     }
 
     #[test]

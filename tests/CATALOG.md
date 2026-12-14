@@ -22242,6 +22242,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a stalled filesystem (the bounded file-worker slots are covered by unit tests in `src/substrate/discovery.rs`), or a real cluster.
 - **Platform coverage:** mac+linux.
 
+##### substrate/setup/024 — The daemon saves a kubeconfig and its context as one choice.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`): `SetSubstrateCluster` and `ListKubeContexts` over a sandboxed daemon's real socket, and `substrate::cli::run_setup` with answers on its input.
+- **Agent:** none; synthetic kubeconfigs.
+- **Asserts:** the daemon refuses a context the kubeconfig the pair leaves in effect was read and does not offer, and saves neither half then; a pair it accepts is written together; an emptied kubeconfig field lists the daemon's own kubeconfig rather than the one still saved; the CLI guide, given another kubeconfig, says the saved context was cleared with it, lists the new kubeconfig's contexts, and leaves the context to its current-context; a context saved with a kubeconfig the daemon cannot read is not refused (PRD #2662 M5c fix round 6).
+- **Does not assert:** the TUI's or the desktop's Cluster step (unit tests in `src/ui_substrate.rs`, `substrate/setup/002`), or a real cluster.
+- **Platform coverage:** mac+linux.
+
 ##### substrate/setup/023 — A value the guide does not offer is neither proposed, saved nor used.
 - **Layer:** integration, fast tier (`tests/substrate_setup.rs`).
 - **Agent:** none; fabricated kubeconfigs on the reserved `.invalid` domain, nothing contacted.

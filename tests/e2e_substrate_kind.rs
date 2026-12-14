@@ -538,7 +538,18 @@ fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
             actor,
             "clear must reuse the actor"
         );
-        team::badge(&deck, "worker", true, &format!("TEAM-READY:{current}"));
+        // The fetched task scrolled the worker's start-up line out of its
+        // pane; a line it prints now names it where the placement is checked.
+        // The format and the id are apart in the typed text, so only the
+        // shell's output matches.
+        let shown = format!("KIND-WORKER-SHOWN:{current}");
+        team::type_line(
+            &deck,
+            &current,
+            "printf 'KIND-WORKER-SHOWN:%s\\n' \"$DOT_AGENT_DECK_AGENT_ID\"",
+        );
+        team::wait_output(&deck, &current, &shown, remaining(team::LIMIT));
+        team::badge(&deck, "worker", true, &shown);
     }
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(DaemonClient::new(deck.attach_socket_path().into()).stop_agent(&current))

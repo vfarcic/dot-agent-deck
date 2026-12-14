@@ -385,6 +385,7 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         // PRD #2662 M5c: the guide's proposals read the person's kubeconfig
         // and, for discovery, run its exec credential plugin.
         | AttachRequest::ListKubeContexts { .. }
+        | AttachRequest::SetSubstrateCluster { .. }
         | AttachRequest::DiscoverSubstrate => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,

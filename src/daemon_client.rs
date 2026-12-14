@@ -1522,20 +1522,40 @@ impl SubstrateSetConnection {
     /// on, is [`ClientError::Unanswered`]: the change may have been written
     /// whatever became of the reply.
     pub async fn send(
-        mut self,
+        self,
         key: &str,
         value: &str,
     ) -> Result<crate::substrate::settings::SubstrateSettingsView, ClientError> {
-        let resp = issue_command(
-            &mut self.rd,
-            &mut self.wr,
-            &AttachRequest::SetSubstrateSetting {
-                key: key.to_string(),
-                value: value.to_string(),
-            },
-        )
+        self.send_request(&AttachRequest::SetSubstrateSetting {
+            key: key.to_string(),
+            value: value.to_string(),
+        })
         .await
-        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+    }
+
+    /// PRD #2662 M5c fix round 6: [`Self::send`] for the Cluster step's
+    /// kubeconfig (`None` keeps the saved one) and context, saved as one
+    /// choice ([`AttachRequest::SetSubstrateCluster`]), on a connection from
+    /// [`DaemonClient::substrate_cluster_connection`].
+    pub async fn send_cluster(
+        self,
+        kubeconfig: Option<&str>,
+        context: &str,
+    ) -> Result<crate::substrate::settings::SubstrateSettingsView, ClientError> {
+        self.send_request(&AttachRequest::SetSubstrateCluster {
+            kubeconfig: kubeconfig.map(str::to_string),
+            context: context.to_string(),
+        })
+        .await
+    }
+
+    async fn send_request(
+        mut self,
+        request: &AttachRequest,
+    ) -> Result<crate::substrate::settings::SubstrateSettingsView, ClientError> {
+        let resp = issue_command(&mut self.rd, &mut self.wr, request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
         if !resp.ok {
             return Err(ClientError::Server(
                 resp.error
@@ -6101,6 +6121,32 @@ impl DaemonClient {
             .map(|(rd, wr, _)| SubstrateSetConnection { rd, wr }))
     }
 
+    /// PRD #2662 M5c fix round 6: [`Self::substrate_set_connection`] for
+    /// [`SubstrateSetConnection::send_cluster`]: a connection whose `Hello`
+    /// advertised [`crate::daemon_protocol::CAP_SUBSTRATE_SETUP`], or `None`
+    /// when the daemon does not advertise it and the guide saves the two
+    /// settings one at a time.
+    pub async fn substrate_cluster_connection(
+        &self,
+    ) -> Result<Option<SubstrateSetConnection>, ClientError> {
+        Ok(self
+            .follow_on_connection(crate::daemon_protocol::CAP_SUBSTRATE_SETUP)
+            .await?
+            .map(|(rd, wr, _)| SubstrateSetConnection { rd, wr }))
+    }
+
+    /// PRD #2662 M5c fix round 6: [`Self::substrate_set_unsendable`] for
+    /// [`SubstrateSetConnection::send_cluster`].
+    pub fn substrate_cluster_unsendable(
+        kubeconfig: Option<&str>,
+        context: &str,
+    ) -> Option<ClientError> {
+        Self::unsendable(&AttachRequest::SetSubstrateCluster {
+            kubeconfig: kubeconfig.map(str::to_string),
+            context: context.to_string(),
+        })
+    }
+
     /// PRD #2662 M5a: allow `host` through agent `id`'s network (`scope`
     /// agent) or every agent's on the deck (`scope` deck). Answers the
     /// settings after a deck-wide allow. **Withheld unless the daemon
@@ -6213,9 +6259,11 @@ impl DaemonClient {
         }
     }
 
-    /// PRD #2662 M5c: the contexts of the kubeconfig at `kubeconfig` on the
-    /// daemon's machine (`None`: the saved setting, else the daemon's
-    /// lookup), for the **Set up Substrate…** guide. **Withheld unless the
+    /// PRD #2662 M5c: the contexts of the kubeconfig the guide's Cluster step
+    /// leaves in effect on the daemon's machine: `kubeconfig` is the field as
+    /// typed (empty or only spaces: the setting cleared, so the daemon's
+    /// lookup), `None` the saved setting, else that lookup
+    /// ([`AttachRequest::ListKubeContexts`]), for the **Set up Substrate…** guide. **Withheld unless the
     /// daemon advertises [`crate::daemon_protocol::CAP_SUBSTRATE_SETUP`]**:
     /// [`GatedQuery::Unsupported`] then, and the guide asks for a typed
     /// context.

@@ -19,7 +19,7 @@ A deck's settings belong to its daemon and are stored on the deck's machine, in 
 
 On a deck whose Substrate settings are missing or incomplete, **New agent**'s **Run in** row offers **Local** and **Set up Substrate…**. Choosing **Set up Substrate…** opens a guide for that deck instead of starting an agent. The Substrate settings form opens the same guide (**Set up Substrate…** in the desktop app, `s` in the TUI), and `dot-agent-deck substrate setup` runs it on the terminal. It asks, one step at a time:
 
-1. **Cluster**: `kubeconfig`, `context` and an optional `token_file`. The guide lists the contexts in the kubeconfig on the deck's machine.
+1. **Cluster**: `kubeconfig`, `context` and an optional `token_file`. The guide lists the contexts of the kubeconfig the step will use; another kubeconfig clears the saved context, and the deck refuses a context a kubeconfig it can read does not list.
 2. **Addresses**: `control_api` and `router`. The guide proposes the addresses it finds in the cluster, or says why it found none.
 3. **Atespace**.
 4. **Image**.
