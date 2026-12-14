@@ -8,8 +8,9 @@
 //! Without that cluster — `DAD_SUBSTRATE_KIND_KUBECONFIG` unset, as in CI —
 //! or without the image in its env file, the test prints `SKIP:` and
 //! returns, so lane 1 stays green without KinD; with
-//! `DOT_AGENT_DECK_REQUIRE_REAL_E2E` set, it fails instead. No agent CLI and no agent
-//! credential is involved: the agent is a shell.
+//! `DOT_AGENT_DECK_REQUIRE_REAL_E2E` set, it fails instead. The credential
+//! probes use shell stand-ins and the image's Claude Code CLI against a stub
+//! with fabricated credential values.
 
 dot_agent_deck_test_harness::link!();
 
@@ -1038,7 +1039,7 @@ fn kind_005_start(
     }
 }
 
-/// Scenario: with a Secret of dummy values (a dummy `claude-token` among them) and the stub upstream in the KinD cluster, set the deck to sign Claude Code in with a subscription and start a Claude Code agent in a real actor. Its environment holds a placeholder `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, and a real `claude -p` reaches the stub with `authorization: Bearer` and the dummy token in place of the placeholder, Claude Code's OAuth beta and no `x-api-key`. An OpenCode stand-in started after it in the same deck still gets the Anthropic API key as `x-api-key`. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
+/// Scenario: with dummy credentials and a stub upstream in KinD, choose subscription sign-in and check a Claude Code shell's placeholder-only environment and `claude -p` request, then check an OpenCode stand-in retains the API key. Start interactive Claude Code with the actor's seeded HOME and deck hooks, post an inbox task, and require its pane to show the stub's authentication error and its prompt hook to reach the deck. Both Claude modes must send the injected dummy Bearer token and OAuth beta without an API key; prints SKIP without the cluster, image, dummy Secret or stub.
 #[spec("substrate/kind/005")]
 #[test]
 fn kind_005_claude_code_signs_in_with_a_subscription_token() {
@@ -1218,4 +1219,100 @@ while IFS= read -r line; do sh -c "$line"; done
             .any(|l| l.to_string().contains("dad-placeholder")),
         "no placeholder reached the stub: {lines:?}"
     );
+
+    // Keep the actor's seeded HOME: this is the pane's interactive agent,
+    // including its seeded inbox and status hooks, rather than a nested -p
+    // probe with a separate home. The stub refuses its turn without a model.
+    let events = daemon.subscribe_events();
+    let pane = "kind-005-interactive";
+    let script = format!(
+        "export ANTHROPIC_BASE_URL='http://api-anthropic-com.{stub}/{nonce}/interactive'\nexec claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read Write"
+    );
+    let interactive = kind_005_start(
+        &rt,
+        &client,
+        &daemon.attach_socket,
+        &cwd,
+        pane,
+        dot_agent_deck::event::AgentType::ClaudeCode,
+        &script,
+        "Claude Code",
+        remaining(FIRST_START),
+    );
+    assert!(
+        common::wait_until_panes_settled(
+            &daemon.attach_socket,
+            std::slice::from_ref(&interactive.id),
+            Duration::from_millis(1500),
+            Duration::from_secs(8),
+            remaining(Duration::from_secs(30)),
+        ),
+        "interactive Claude must settle at its prompt:\n{}",
+        common::strip_ansi(&common::pane_snapshot_on(
+            &daemon.attach_socket,
+            &interactive.id
+        ))
+    );
+    common::post_message_on(
+        &daemon.attach_socket,
+        pane,
+        &interactive.id,
+        "Reply KIND_SUBSCRIPTION_INTERACTIVE_OK and end your turn. Do not use tools.",
+    )
+    .expect("post a task to the interactive actor's inbox");
+    assert!(
+        common::wait_for_pane_text_on(
+            &daemon.attach_socket,
+            &interactive.id,
+            "dot-agent-deck stub: not a provider",
+            remaining(Duration::from_secs(60)),
+        ),
+        "the interactive pane must show the stub's authentication error:\n{}",
+        common::strip_ansi(&common::pane_snapshot_on(
+            &daemon.attach_socket,
+            &interactive.id
+        ))
+    );
+    let prompt = events.wait_for(
+        |event| {
+            event.pane_id.as_deref() == Some(pane)
+                && event.event_type == dot_agent_deck::event::EventType::Thinking
+        },
+        remaining(Duration::from_secs(30)),
+    );
+    assert!(
+        !prompt.is_unproven(),
+        "the interactive actor's prompt hook must retain its pane capability"
+    );
+    rt.block_on(client.stop_agent(&interactive.id))
+        .expect("stop");
+    wait_deleted(&cluster, &interactive.actor, remaining(DELETED));
+
+    let lines = stub_log(&cluster, &nonce);
+    let requests: Vec<_> = lines
+        .iter()
+        .filter(|line| {
+            line["url"]
+                .as_str()
+                .is_some_and(|url| url.contains("/interactive/v1/messages"))
+        })
+        .collect();
+    assert!(
+        !requests.is_empty(),
+        "interactive Claude must make a model request to the stub: {lines:?}"
+    );
+    for request in requests {
+        assert_eq!(
+            request["authorization"].as_str(),
+            Some("Bearer DUMMY-CLAUDE-TOKEN-INJECTED"),
+            "interactive Claude's subscription token: {request:?}"
+        );
+        assert!(request["x-api-key"].is_null(), "{request:?}");
+        assert!(
+            request["anthropic-beta"]
+                .as_str()
+                .is_some_and(|beta| beta.contains("oauth-2025-04-20")),
+            "interactive Claude's OAuth beta: {request:?}"
+        );
+    }
 }
