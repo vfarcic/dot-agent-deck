@@ -4,7 +4,6 @@ expression: checked
 ---
                                                                                                                         
                                                                                                                         
-                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
@@ -17,6 +16,8 @@ expression: checked
     │   atespace                dot-agent-deck-snapshot                                           default          │    
     │   image                   registry.example.test/agent:1@sha256:0123456789abcdef0123456789…  set              │    
     │   anthropic_key_secret    —                                                                 unset            │    
+    │   claude_sign_in          api_key                                                           default          │    
+    │   claude_token_secret     —                                                                 unset            │    
     │   openai_key_secret       —                                                                 unset            │    
     │   git_token_secret        —                                                                 unset            │    
     │   git_hosts               github.com                                                        default          │    
