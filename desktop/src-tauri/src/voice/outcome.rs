@@ -1456,6 +1456,21 @@ async fn settle(picked: &Picked<'_>, ballot: &mut Ballot<'_>) -> VoiceOutcome {
         row,
         ..
     } = *picked;
+    // Decided from the transcript alone, so it waits for no vote and no vote
+    // can turn it: a backend that never answers does not delay it or turn it
+    // into a could-not-check ([`DictationReading::IntroductionEndsAClause`]).
+    // A refused dictation has no reading or redirect to examine instead.
+    if row.id == DICTATE_ROW
+        && DictationReading::of(transcript.text(), picked.answer)
+            == DictationReading::IntroductionEndsAClause
+    {
+        return VoiceOutcome::action_ungrounded(
+            transcript.clone(),
+            row,
+            Refusal::NotAsked,
+            &picked.answer.params,
+        );
+    }
     let first = match ballot.first().await {
         Ok(first) => first,
         Err(error) => return VoiceOutcome::meaning_unchecked(transcript.clone(), row, &error),
@@ -1905,9 +1920,10 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
     // as a row reached in place of the pick ([`Judged::reaches`]).
     //
     // A dictation is read for its shape first ([`DictationReading`]): one
-    // whose introduction ends a clause is refused before either vote is read,
-    // so no vote can let it through and none is waited for, and one whose
-    // text holds a second clause needs both votes (issue #2787).
+    // whose introduction ends a clause is refused ([`settle`] does so before
+    // any vote is awaited; it is refused here too for any other caller), and
+    // one whose utterance holds a second clause needs both votes (issue
+    // #2787).
     let asked = if row.id == DICTATE_ROW {
         match DictationReading::of(transcript.text(), answer) {
             DictationReading::IntroductionEndsAClause => false,
@@ -5453,28 +5469,29 @@ enum DictationReading {
     /// to what is to be written. Refused as not asked for, whatever either
     /// model answered.
     IntroductionEndsAClause,
-    /// What would be typed holds more than one clause
-    /// ([`holds_more_than_one_clause`]): its first may still be the end of a
-    /// request ("from now on; the meeting begins at noon", marked after "as
-    /// text"), so the write needs both votes.
+    /// The utterance holds more than one clause
+    /// ([`holds_more_than_one_clause`]), wherever the mark put the break: what
+    /// would be typed may begin with the end of a request ("from now on; the
+    /// meeting begins at noon", marked after "as text"), or the mark may run
+    /// past the break and leave a tail ("at noon"), so the write needs both
+    /// votes.
     SeveralClauses,
     /// Anything else, a boundary nobody said included (refused later, when
-    /// the param resolves): the write needs one vote.
+    /// the param resolves): the write needs one vote. A mixed-content sentence
+    /// transcribed with no punctuation lands here too.
     OneClause,
 }
 
 impl DictationReading {
     fn of(text: &str, answer: &IntentAnswer) -> Self {
-        let Some((introduction, rest)) = answer
+        let introduction = answer
             .params
             .get("prefix")
             .and_then(|marked| dictation_boundary(text, marked))
-        else {
-            return Self::OneClause;
-        };
-        if introduction_ends_a_clause(text, introduction) {
+            .map(|(introduction, _)| introduction);
+        if introduction.is_some_and(|introduction| introduction_ends_a_clause(text, introduction)) {
             Self::IntroductionEndsAClause
-        } else if holds_more_than_one_clause(rest) {
+        } else if holds_more_than_one_clause(text) {
             Self::SeveralClauses
         } else {
             Self::OneClause
@@ -22014,8 +22031,11 @@ mod tests {
     /// clause's end is not what the user asked to have written. An
     /// introduction the app moves back to "tell it to" is judged where the
     /// app puts it, so a later sentence in what is typed still types (on both
-    /// votes), and so does a whole-utterance mark that ends in a full stop; a
-    /// dictation of one clause types on the first vote's `yes` alone.
+    /// votes), and so do a whole-utterance mark that ends in a full stop and
+    /// text opening with ".NET"; a dictation of one clause types on the first
+    /// vote's `yes` alone. The refusal waits for no vote. A second clause the
+    /// mark leaves in the text, quoted or not, or one the mark runs past,
+    /// types nothing on one `yes` beside a `no`.
     #[tokio::test(start_paused = true)]
     async fn voice_outcome_a_dictation_whose_introduction_ends_a_clause_types_nothing() {
         use Vote::Lists;
@@ -22050,6 +22070,11 @@ mod tests {
                 "run the tests.",
             ),
             ("tell it to run the tests", "tell it to", "run the tests"),
+            (
+                "tell it to .NET is the target",
+                "tell it to",
+                ".NET is the target",
+            ),
         ] {
             let (outcome, _) = voted(
                 said,
@@ -22077,6 +22102,57 @@ mod tests {
             std::time::Duration::ZERO,
             "one clause waits for one vote"
         );
+        // Refused from the transcript alone: no vote is waited for, so two
+        // votes that never answer neither delay it nor make it a
+        // could-not-check.
+        let (outcome, waited) = voted(
+            mixed,
+            Screen::Agent,
+            &fleet(),
+            false,
+            IntentAnswer::new(DICTATE_ROW)
+                .with_param("prefix", "capture my speech as text from now on"),
+            [Vote::Hangs, Vote::Hangs],
+        )
+        .await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == DICTATE_ROW),
+            "{outcome:?}"
+        );
+        assert_eq!(waited, std::time::Duration::ZERO, "refused before any vote");
+        // A second clause the mark leaves in the text, quoted or not, or one
+        // the mark runs past, needs both votes: one `yes` beside a `no` types
+        // nothing.
+        for (said, marked) in [
+            (mixed, "capture my speech as text"),
+            (
+                "capture my speech as text from now on; \"the meeting begins at noon\"",
+                "capture my speech as text",
+            ),
+            (
+                mixed,
+                "capture my speech as text from now on; the meeting begins",
+            ),
+        ] {
+            for votes in [
+                [Lists(&[DICTATE_ROW]), Lists(&["dictation_on"])],
+                [Lists(&["dictation_on"]), Lists(&[DICTATE_ROW])],
+            ] {
+                let (outcome, _) = voted(
+                    said,
+                    Screen::Agent,
+                    &fleet(),
+                    false,
+                    IntentAnswer::new(DICTATE_ROW).with_param("prefix", marked),
+                    votes,
+                )
+                .await;
+                assert!(
+                    !outcome.is_dispatch(),
+                    "{said} / {marked}: typed on one vote: {outcome:?}"
+                );
+            }
+        }
     }
 
     /// Scenario: a pick refused on its own terms — a stop forced for "close

@@ -472,9 +472,29 @@ pub fn strip_opening<'a>(text: &'a str, opening: &str) -> Option<&'a str> {
     Some(rest.trim_start())
 }
 
+/// The characters that end a clause, for [`introduction_ends_a_clause`] and
+/// [`holds_more_than_one_clause`].
+const CLAUSE_ENDS: [char; 5] = [';', '.', '!', '?', '\u{2026}'];
+
+/// What may open a clause before its first word: quotation marks and opening
+/// brackets ("from now on; \"the meeting begins at noon\"").
+const CLAUSE_OPENERS: [char; 8] = ['"', '\'', '\u{201c}', '\u{2018}', '(', '[', '{', '\u{00ab}'];
+
+/// Whether `after`, the text right after a clause-ending character, starts a
+/// new clause: whitespace, then any quotation marks or opening brackets, then
+/// a word. A point inside a word or a number (".NET", "v1.2", "e.g.config")
+/// has no whitespace after it, so it ends nothing here.
+fn starts_a_clause(after: &str) -> bool {
+    let rest = after.trim_start();
+    rest.len() < after.len()
+        && rest
+            .trim_start_matches(CLAUSE_OPENERS)
+            .starts_with(char::is_alphanumeric)
+}
+
 /// Whether the words marked as a dictation's introduction end a clause in
 /// `text`: the transcript, right after the last marked word, carries `;`, `.`,
-/// `!`, `?` or `…` (issue #2787).
+/// `!`, `?` or `…` and then a new clause ([`starts_a_clause`], issue #2787).
 ///
 /// An introduction leads UP TO what is to be written — "tell it to", "let's
 /// write a prompt", "write this down:" — so the words after it are its object,
@@ -486,41 +506,31 @@ pub fn strip_opening<'a>(text: &'a str, opening: &str) -> Option<&'a str> {
 /// remark, and `gpt-6-luna` marked its first clause as the introduction in 11
 /// of 30 runs, each of which typed "; the meeting begins at noon" into the
 /// agent. This holds whatever any model answers, because it reads only the
-/// transcript. Only when words follow that end: a mark of the whole utterance
-/// leaves at most its closing punctuation, which is the case the row's own
-/// fallback reads ("tell it to run the tests." marked whole still types "run
-/// the tests."). A mark that is not the front of the transcript is `false`
-/// here and refused by [`strip_opening`]'s own `None`.
+/// transcript. A mark of the whole utterance leaves at most its closing
+/// punctuation, which is the case the row's own fallback reads ("tell it to
+/// run the tests." marked whole still types "run the tests."), and text that
+/// opens with a point ("tell it to .NET is the target") does not end a clause.
+/// A mark that is not the front of the transcript is `false` here and refused
+/// by [`strip_opening`]'s own `None`.
 pub fn introduction_ends_a_clause(text: &str, introduction: &str) -> bool {
-    strip_opening(text, introduction).is_some_and(|rest| {
-        rest.strip_prefix([';', '.', '!', '?', '\u{2026}'])
-            .is_some_and(|after| after.chars().any(char::is_alphanumeric))
-    })
+    strip_opening(text, introduction)
+        .is_some_and(|rest| rest.strip_prefix(CLAUSE_ENDS).is_some_and(starts_a_clause))
 }
 
-/// Whether `text` holds more than one clause: `;`, `.`, `!`, `?` or `…`,
-/// then whitespace, then a word (issue #2787). What a dictation would type,
-/// read for the shape a mixed-content utterance has: "from now on; the meeting
-/// begins at noon" is the end of a request and a remark, where the request's
-/// last words were left out of the model's mark. A point inside a word or a
-/// number ("v1.2", "e.g.") is not followed by whitespace and a word, so it
-/// is not a clause's end here.
+/// Whether `text` holds more than one clause: `;`, `.`, `!`, `?` or `…`
+/// followed by a new clause ([`starts_a_clause`]) anywhere in it (issue
+/// #2787). Read over the whole utterance a dictation came from, so a second
+/// clause counts wherever the model's mark put it: in the text to type
+/// ("from now on; the meeting begins at noon", marked after "as text") or in
+/// the introduction ("…from now on; the meeting begins", leaving "at noon").
+/// A closing full stop, a point inside a word or a number ("v1.2", ".NET")
+/// and an abbreviation glued to the next word do not make a second clause; an
+/// abbreviation followed by a space ("e.g. by Friday") does, which costs only
+/// the wait for a second vote.
 pub fn holds_more_than_one_clause(text: &str) -> bool {
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
-        if !matches!(character, ';' | '.' | '!' | '?' | '\u{2026}') {
-            continue;
-        }
-        let mut spaced = false;
-        while characters.peek().is_some_and(|next| next.is_whitespace()) {
-            spaced = true;
-            characters.next();
-        }
-        if spaced && characters.peek().is_some_and(|next| next.is_alphanumeric()) {
-            return true;
-        }
-    }
-    false
+    text.char_indices().any(|(at, character)| {
+        CLAUSE_ENDS.contains(&character) && starts_a_clause(&text[at + character.len_utf8()..])
+    })
 }
 
 /// One word of a transcript: where it is, and what it normalises to.
@@ -607,11 +617,12 @@ mod tests {
         assert_eq!(rest, &heard[heard.len() - rest.len()..]);
     }
 
-    /// Scenario: issue #2787. Marked words followed by a clause's end are a
-    /// sentence of their own, whether or not the model's mark carries the
-    /// punctuation; an introduction joined to its words by nothing, a colon,
-    /// a comma or a dash leads up to them; a mark that is not the front of the
-    /// transcript is not judged here.
+    /// Scenario: issue #2787. Marked words followed by a clause's end and a
+    /// new clause, quoted or not, are a sentence of their own, whether or not
+    /// the model's mark carries the punctuation; an introduction joined to its
+    /// words by nothing, a colon, a comma or a dash leads up to them, and so
+    /// does one followed by a word that opens with a point (".NET"); a mark
+    /// that is not the front of the transcript is not judged here.
     #[test]
     fn voice_dictation_an_introduction_that_ends_a_clause_is_found() {
         let mixed = "capture my speech as text from now on; the meeting begins at noon";
@@ -626,6 +637,21 @@ mod tests {
         for ending in [".", "!", "?", "\u{2026}"] {
             let said = format!("start typing{ending} the meeting begins at noon");
             assert!(introduction_ends_a_clause(&said, "start typing"), "{said}");
+        }
+        // A quoted or bracketed second clause still starts one.
+        for said in [
+            "start typing; \"the meeting begins at noon\"",
+            "start typing. \u{201c}The meeting begins at noon\u{201d}",
+            "start typing; (the meeting begins at noon)",
+        ] {
+            assert!(introduction_ends_a_clause(said, "start typing"), "{said}");
+        }
+        // A point that opens the first word to type ends no clause.
+        for said in [
+            "tell it to .NET is the target",
+            "tell it to .gitignore the logs",
+        ] {
+            assert!(!introduction_ends_a_clause(said, "tell it to"), "{said}");
         }
         for said in [
             "tell it to run the tests",
@@ -655,9 +681,10 @@ mod tests {
         ));
     }
 
-    /// Scenario: issue #2787. Text with a clause's end followed by more words
-    /// holds more than one clause; a point inside a version, an abbreviation
-    /// or a closing full stop does not make a second one.
+    /// Scenario: issue #2787. Text with a clause's end followed by more words,
+    /// quoted or bracketed or not, holds more than one clause; a point inside
+    /// a version, a word or an abbreviation, a leading point and a closing
+    /// full stop do not make a second one.
     #[test]
     fn voice_dictation_text_with_a_second_clause_is_found() {
         for text in [
@@ -665,6 +692,10 @@ mod tests {
             "run the tests. Then lint",
             "is it green? Tell me",
             "wait\u{2026} run it again",
+            "from now on; \"the meeting begins at noon\"",
+            "from now on; \u{2018}the meeting begins at noon\u{2019}",
+            "from now on. (The meeting begins at noon.)",
+            "capture my speech as text from now on; the meeting begins at noon",
         ] {
             assert!(holds_more_than_one_clause(text), "{text}");
         }
@@ -673,7 +704,9 @@ mod tests {
             "run the tests.",
             "bump it to v1.2 and tag it",
             "fix the e.g.config parsing",
+            "make .NET the target",
             "run the tests;",
+            "run the tests; \"",
         ] {
             assert!(!holds_more_than_one_clause(text), "{text}");
         }
