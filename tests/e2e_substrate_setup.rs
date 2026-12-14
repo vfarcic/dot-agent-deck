@@ -839,12 +839,13 @@ fn setup_013_the_guide_proposes_the_kind_clusters_addresses_and_its_check_passes
     // Enter keeps the saved kubeconfig and context, takes both proposed
     // addresses; the atespace is the cluster's; the check pulls no image, so
     // a digest-pinned stand-in serves when the cluster has none recorded.
+    // Enter keeps Claude Code's sign-in (PRD #2662 MD1) and each credential.
     let image = cluster
         .image
         .clone()
         .unwrap_or_else(|| SETUP_IMAGE.to_string());
     let answers = format!(
-        "\n\n\n\n\n{}\n{image}\n\n\n\n\nlocal\ny\n",
+        "\n\n\n\n\n{}\n{image}\n\n\n\n\n\nlocal\ny\n",
         cluster.atespace
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -911,15 +912,16 @@ fn setup_022_the_tui_guide_signs_claude_code_in_with_a_subscription() {
     deck.send_keys(b"\t\t\t\t");
     deck.wait_for_string("Step 5 of 7");
     deck.wait_for_string("Claude Code signs in with:");
+    // A row: the key padded into its column (the sign-in's help names it in prose).
     assert!(
-        !deck.snapshot_grid().contains("claude_token_secret"),
+        !deck.snapshot_grid().contains("claude_token_secret  "),
         "no token row while Claude Code signs in with an API key:\n{}",
         deck.snapshot_grid()
     );
 
     deck.send_keys(b"\x1b[C");
     wait_saved(&deck, "claude_sign_in", "subscription");
-    deck.wait_for_string("claude_token_secret");
+    deck.wait_for_string("claude_token_secret  ");
     deck.wait_for_string("anthropic_key_secret serves OpenCode only");
     // anthropic_key_secret is the step's first row, the token's the second.
     deck.send_keys(b"\x1b[B\r");

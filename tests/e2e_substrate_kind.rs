@@ -1143,7 +1143,7 @@ while IFS= read -r line; do sh -c "$line"; done
             && bearer
                 .iter()
                 .all(|v| v.as_deref() == Some("Bearer DUMMY-CLAUDE-TOKEN-INJECTED")),
-        "claude's token: {lines:?}"
+        "claude's token: {lines:?}\nwhat the actor printed: {seen:?}"
     );
     assert!(
         header("/v1/messages", "x-api-key")

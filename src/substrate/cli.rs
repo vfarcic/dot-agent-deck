@@ -507,10 +507,13 @@ pub async fn run_setup(
             .map(|e| e.key.clone())
             .collect();
         // PRD #2662 MD1: how Claude Code signs in is asked first on its step,
-        // so the token Secret is asked only when it is used.
-        if let Some(at) = keys.iter().position(|k| k == SIGN_IN_KEY) {
-            let sign_in = keys.remove(at);
-            keys.insert(0, sign_in);
+        // then, on a subscription, the token Secret it signs in with, so the
+        // token is asked right after the choice that uses it.
+        for (to, wanted) in [SIGN_IN_KEY, TOKEN_KEY].into_iter().enumerate() {
+            if let Some(at) = keys.iter().position(|k| k == wanted) {
+                let key = keys.remove(at);
+                keys.insert(to.min(keys.len()), key);
+            }
         }
         if keys.is_empty() {
             // The connection check, the guide's last step.

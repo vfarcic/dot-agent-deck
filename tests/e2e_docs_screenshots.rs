@@ -6059,7 +6059,8 @@ fn docs_screenshot_substrate_setup_credentials() {
     capture(&deck, "substrate-setup-credentials", |grid| {
         grid.contains("Step 5 of 7 · Credentials")
             && grid.contains("Claude Code signs in with:")
-            && !grid.contains("claude_token_secret")
+            // A row: the key padded into its column (the sign-in's help names it in prose).
+            && !grid.contains("claude_token_secret  ")
     });
 }
 
@@ -6071,7 +6072,7 @@ fn docs_screenshot_substrate_setup_credentials_subscription() {
     let (deck, _scratch) = substrate_setup_guide_at_credentials();
     deck.send_keys(b"\x1b[C");
     deck.wait_for_string("Saved claude_sign_in.");
-    deck.wait_for_string("claude_token_secret");
+    deck.wait_for_string("claude_token_secret  ");
     deck.send_keys(DOWN);
     deck.send_keys(b"\r");
     deck.wait_for_string("Enter save");
