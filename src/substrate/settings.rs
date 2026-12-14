@@ -299,8 +299,12 @@ impl SubstrateSettings {
     }
 
     /// Set `key` to `value` after [`validate_value`], or clear it when
-    /// `value` is empty (after trimming). Answers why it was refused.
+    /// `value` is empty (after trimming). Answers why it was refused. A
+    /// control or direction character is refused in the value as given,
+    /// before trimming (PRD #2662 M5c fix round 4, A4-1): trimmed, a
+    /// context `prod\n` would be saved as another context, `prod`.
     pub fn apply(&mut self, key: &str, value: &str) -> Result<(), String> {
+        hidden_characters_refused(value)?;
         let value = value.trim();
         let normalized = if value.is_empty() {
             None
@@ -356,6 +360,11 @@ impl SubstrateSettings {
         KEYS.iter()
             .filter_map(|key| {
                 let value = self.get(key)?;
+                // The value itself, escaped, when it is the hidden characters
+                // that refuse it (fix round 4, A4-2): it is not used.
+                if super::discovery::holds_hidden_characters(value) {
+                    return Some(super::discovery::saved_not_offered(key, value));
+                }
                 validate_value(key, value)
                     .err()
                     .map(|why| format!("{key}: {why}"))
@@ -403,13 +412,25 @@ pub fn default_atespace(deck_id: &str) -> String {
     format!("{ATESPACE_PREFIX}{deck_id}")
 }
 
-/// `value` as `key` stores it, or why it is refused. Values are trimmed by
-/// the caller; this refuses anything with a control character, which also
-/// keeps a pasted kubeconfig (its newlines) out of the `kubeconfig` key.
-pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
+/// Why `value` is refused for holding a character the deck does not save
+/// ([`super::discovery::holds_hidden_characters`]).
+fn hidden_characters_refused(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err("it contains a control character or a line break".into());
     }
+    if super::discovery::holds_hidden_characters(value) {
+        return Err("it contains a character that changes the direction of text".into());
+    }
+    Ok(())
+}
+
+/// `value` as `key` stores it, or why it is refused. Values are trimmed by
+/// the caller; this refuses anything with a control or direction character
+/// (PRD #2662 M5c fix round 4, A4-2), which also keeps a pasted kubeconfig
+/// (its newlines) out of the `kubeconfig` key. A stored value it refuses is
+/// treated as unset by [`resolve`].
+pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
+    hidden_characters_refused(value)?;
     match key {
         "control_api" | "router" => validate_address(value).map(|()| value.to_string()),
         "kubeconfig" | "token_file" => validate_path(value).map(|()| value.to_string()),

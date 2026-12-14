@@ -24,7 +24,7 @@ use dot_agent_deck::substrate::check::{PieceState, SubstrateTestReport};
 use dot_agent_deck::substrate::settings::SubstrateSettingsView;
 use serde::Serialize;
 
-use crate::dto::{safe_display_text, safe_message};
+use crate::dto::safe_message;
 
 /// The bound on reading or writing the settings: the CLI's and the TUI's.
 pub(crate) const SETTINGS_TIMEOUT: Duration = dot_agent_deck::substrate::SETTINGS_TIMEOUT;
@@ -91,13 +91,13 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
                     PieceState::Info => "info",
                 }
                 .to_string(),
-                message: safe_message(&piece.message),
-                remedy: piece.remedy.as_deref().map(safe_message),
+                message: escaped_message(&piece.message),
+                remedy: piece.remedy.as_deref().map(escaped_message),
             })
             .collect();
         Self {
             ok: report.ok,
-            atespace: safe_message(&report.atespace),
+            atespace: escaped_message(&report.atespace),
             pieces,
             verdict: if report.ok {
                 dot_agent_deck::substrate::VERDICT_OK
@@ -109,9 +109,12 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
     }
 }
 
-/// Text a kubeconfig or a cluster may have written, for the guide's
-/// diagnostics: escaped as the CLI and the TUI escape it, direction
-/// characters included, then bounded (PRD #2662 M5c fix round 3, A3-2).
+/// Text a kubeconfig, a cluster, the settings file or the daemon may have
+/// written: escaped as the CLI and the TUI escape it, direction characters
+/// included, then bounded (PRD #2662 M5c fix rounds 3 and 4, A3-2, R4-3,
+/// A4-4). The text this module passes on from a kubeconfig, a cluster, the
+/// settings file or the daemon goes through it; its own sentences, such as
+/// the older-daemon notices, are written here and are not.
 fn escaped_message(text: impl AsRef<str>) -> String {
     safe_message(dot_agent_deck::untrusted_text::escape_control_and_bidi(
         text.as_ref(),
@@ -149,28 +152,27 @@ async fn reply<T, U>(
     }
 }
 
-/// `view` with the text a daemon sent scrubbed before the webview shows it:
-/// a value, the settings file's path and a description are one line, with
-/// control and bidi characters removed ([`safe_display_text`]); a problem
-/// keeps its line breaks and loses other control characters
-/// ([`safe_message`]). A hand-edited `substrate.toml` on a remote deck is the
-/// source this guards against.
+/// `view` with the text a daemon sent escaped before the webview shows it
+/// ([`escaped_message`]). A hand-edited `substrate.toml` on a remote deck is
+/// the source this guards against. Escaped, never stripped (PRD #2662 M5c
+/// fix round 4, A4-2): a value stripped of a hidden character reads as
+/// another, and the guide would compare the person's choice with that and
+/// save nothing, leaving the hidden value in place.
 fn scrubbed(mut view: SubstrateSettingsView) -> SubstrateSettingsView {
-    view.file = safe_display_text(&view.file);
+    view.file = escaped_message(&view.file);
     for entry in &mut view.entries {
-        entry.key = safe_display_text(&entry.key);
-        entry.value = entry.value.as_deref().map(safe_display_text);
-        entry.description = safe_display_text(&entry.description);
+        entry.key = escaped_message(&entry.key);
+        entry.value = entry.value.as_deref().map(escaped_message);
+        entry.description = escaped_message(&entry.description);
         if let Some(step) = entry.step.as_mut() {
-            step.title = safe_display_text(&step.title);
+            step.title = escaped_message(&step.title);
         }
     }
-    // PRD #2662 M5c: the guide's step words, shown as they are.
     for step in &mut view.steps {
-        step.title = safe_display_text(&step.title);
-        step.intro = safe_display_text(&step.intro);
+        step.title = escaped_message(&step.title);
+        step.intro = escaped_message(&step.intro);
     }
-    view.problems = view.problems.iter().map(safe_message).collect();
+    view.problems = view.problems.iter().map(escaped_message).collect();
     view
 }
 
@@ -223,15 +225,12 @@ fn set_outcome(
         Ok(GatedQuery::Unsupported) => Ok(SubstrateReply::Unsupported {
             message: dot_agent_deck::substrate::OLDER_DAEMON.to_string(),
         }),
-        Err(SaveFailure::Refused(reason)) => Err(safe_message(reason)),
-        Err(SaveFailure::NotSent(error)) => Err(safe_message(save_not_sent_reason(
+        Err(SaveFailure::Refused(reason)) => Err(escaped_message(reason)),
+        Err(SaveFailure::NotSent(error)) => Err(escaped_message(save_not_sent_reason(
             &save_failure_why(&error),
         ))),
         Err(SaveFailure::Unconfirmed(error)) => Ok(SubstrateReply::Unconfirmed {
-            message: safe_message(save_unconfirmed_sentence(
-                &safe_display_text(key),
-                &save_failure_why(&error),
-            )),
+            message: escaped_message(save_unconfirmed_sentence(key, &save_failure_why(&error))),
         }),
     }
 }
@@ -291,7 +290,7 @@ pub(crate) async fn fetch_work(
     match tokio::time::timeout(WORK_TIMEOUT, client.fetch_agent_work(agent, true)).await {
         Ok(Ok(GatedQuery::Answered(work))) => match work.error {
             None => Ok(SubstrateReply::Answered { answer: true }),
-            Some(why) => Err(safe_message(format!("the work was not saved: {why}"))),
+            Some(why) => Err(escaped_message(format!("the work was not saved: {why}"))),
         },
         Ok(Ok(GatedQuery::Unsupported)) => Ok(SubstrateReply::Unsupported {
             message: WORK_OLDER_DAEMON.to_string(),
@@ -342,45 +341,46 @@ async fn setup_reply<T, U>(
     }
 }
 
-/// `contexts` as the webview gets them. A context name is a value the guide
-/// saves, so it is never rewritten: one holding a control or direction
-/// character is not offered at all, and a problem line says why, as the CLI
-/// and the TUI say it (PRD #2662 M5c fix round 3, A3-1). The webview shows
-/// `files` and the problems as text, escaped (A3-2).
+/// `contexts` as the webview gets them: the guide's offer
+/// ([`KubeContexts::offer`], the one rule every client reads), in the reply's
+/// shape. A context name is a value the guide saves, so it is never
+/// rewritten: one it does not offer is left out, and a problem line says why,
+/// as the CLI and the TUI say it (PRD #2662 M5c fix rounds 3 and 4).
+///
+/// [`KubeContexts::offer`]: dot_agent_deck::substrate::discovery::KubeContexts::offer
 fn scrubbed_contexts(
-    mut contexts: dot_agent_deck::substrate::discovery::KubeContexts,
+    contexts: dot_agent_deck::substrate::discovery::KubeContexts,
 ) -> dot_agent_deck::substrate::discovery::KubeContexts {
-    use dot_agent_deck::substrate::discovery::{context_not_offered, offerable};
-    let not_offered: Vec<String> = contexts
-        .not_offered()
-        .map(|name| safe_message(context_not_offered(name)))
-        .collect();
-    contexts.files = contexts.files.iter().map(escaped_message).collect();
-    contexts.contexts.retain(|name| offerable(name));
-    contexts.current = contexts.current.filter(|name| offerable(name));
-    contexts.problems = contexts.problems.iter().map(escaped_message).collect();
-    contexts.problems.extend(not_offered);
-    contexts
+    let offer = contexts.offer();
+    dot_agent_deck::substrate::discovery::KubeContexts {
+        files: offer.files.iter().map(escaped_message).collect(),
+        contexts: offer.contexts,
+        current: offer.current,
+        problems: offer
+            .problems
+            .iter()
+            .chain(&offer.not_offered)
+            .map(escaped_message)
+            .collect(),
+    }
 }
 
 /// `found` as the webview gets it, as [`scrubbed_contexts`]: an address the
-/// guide does not offer is dropped with a note saying why.
+/// guide does not offer is left out, with a note saying why.
 fn scrubbed_discovery(
-    mut found: dot_agent_deck::substrate::discovery::SubstrateDiscovery,
+    found: dot_agent_deck::substrate::discovery::SubstrateDiscovery,
 ) -> dot_agent_deck::substrate::discovery::SubstrateDiscovery {
-    use dot_agent_deck::substrate::discovery::{address_not_offered, offerable};
-    found.notes = found.notes.iter().map(escaped_message).collect();
-    for (key, address) in [
-        ("control_api", &mut found.control_api),
-        ("router", &mut found.router),
-    ] {
-        if let Some(refused) = address.take_if(|a| !offerable(a)) {
-            found
-                .notes
-                .push(safe_message(address_not_offered(key, &refused)));
-        }
+    let offer = found.offer();
+    dot_agent_deck::substrate::discovery::SubstrateDiscovery {
+        control_api: offer.control_api,
+        router: offer.router,
+        notes: offer
+            .notes
+            .iter()
+            .chain(&offer.not_offered)
+            .map(escaped_message)
+            .collect(),
     }
-    found
 }
 
 /// PRD #2662 M5c: the contexts of the kubeconfig at `kubeconfig` on the
@@ -448,7 +448,7 @@ mod tests {
             contexts.problems,
             [
                 "bad\\u{1b} file\\nsecond line",
-                "The context kind-\\u{1b}[31mdev is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
+                "The context kind-\\u{1b}[31mdev is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
             ]
         );
         let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
@@ -483,8 +483,8 @@ mod tests {
         assert_eq!(
             contexts.problems,
             [
-                "The context pr\\u{7}od is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
-                "The context dev\\u{202e} is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
+                "The context pr\\u{7}od is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
+                "The context dev\\u{202e} is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
             ]
         );
         let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
@@ -498,9 +498,39 @@ mod tests {
             found.notes,
             [
                 "picked\\u{202e} the NodePort",
-                "The control_api address the cluster gave, api.\\u{202e}test:443, is not offered: it holds control or direction characters. Type the address.",
+                "The control_api address the cluster gave, api.\\u{202e}test:443, is not offered: it holds control or direction characters, or spaces at either end. Type the address.",
             ]
         );
+    }
+
+    /// PRD #2662 M5c fix round 4 (R4-2): a current context that no listed
+    /// context names, and that the guide does not offer, is said too.
+    #[test]
+    fn a_current_context_not_listed_and_not_offered_is_said() {
+        let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
+            files: vec![],
+            contexts: vec!["prod".into()],
+            current: Some("pr\u{202e}od".into()),
+            problems: vec![],
+        });
+        assert_eq!(contexts.contexts, ["prod"]);
+        assert_eq!(contexts.current, None);
+        assert_eq!(contexts.problems.len(), 1, "{:?}", contexts.problems);
+        assert!(contexts.problems[0].starts_with("The context pr\\u{202e}od is not offered"));
+    }
+
+    /// PRD #2662 M5c fix round 4 (R4-3, A4-4): a refused, unsent or
+    /// unconfirmed save is escaped as every other diagnostic is.
+    #[test]
+    fn a_save_s_failure_is_escaped() {
+        let refused = set_outcome(
+            "image",
+            Err(SaveFailure::Refused(
+                "\"repo/img\u{202e}gnp\u{1b}[2J\" is not pinned".into(),
+            )),
+        )
+        .unwrap_err();
+        assert_eq!(refused, "\"repo/img\\u{202e}gnp\\u{1b}[2J\" is not pinned");
     }
 
     /// Fix round 3 (A3-2, R3-3): the daemon's refusal is escaped as the CLI
@@ -627,14 +657,22 @@ mod tests {
             }],
         };
         let shown = scrubbed(view);
-        assert_eq!(shown.file, "/cfg/substrate.toml");
-        assert_eq!(shown.entries[0].value.as_deref(), Some("img[31m:1"));
-        assert_eq!(shown.entries[0].description, "The image.");
-        assert_eq!(shown.problems, ["size.cpu: bad\nsecond line"]);
-        // PRD #2662 M5c: the guide's step words are scrubbed too.
-        assert_eq!(shown.entries[0].step.as_ref().unwrap().title, "Image");
-        assert_eq!(shown.steps[0].title, "Image");
-        assert_eq!(shown.steps[0].intro, "Pick one.");
+        // PRD #2662 M5c fix round 4 (A4-2, A4-4): escaped, never stripped. A
+        // stripped value can read, and be compared, as another one.
+        assert_eq!(shown.file, "/cfg/sub\\u{202e}strate.toml");
+        assert_eq!(
+            shown.entries[0].value.as_deref(),
+            Some("img\\u{1b}[31m:1\\u{202e}")
+        );
+        assert_eq!(shown.entries[0].description, "The\\u{7} image.");
+        assert_eq!(shown.problems, ["size.cpu: \\u{1b}bad\\nsecond line"]);
+        // PRD #2662 M5c: the guide's step words are escaped too.
+        assert_eq!(
+            shown.entries[0].step.as_ref().unwrap().title,
+            "Im\\u{202e}age"
+        );
+        assert_eq!(shown.steps[0].title, "Im\\u{1b}age");
+        assert_eq!(shown.steps[0].intro, "Pick\\u{7} one.");
     }
 
     #[test]

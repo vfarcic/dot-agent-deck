@@ -163,21 +163,24 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const last = steps.length > 0 && index === steps.length - 1;
   const ready = loaded.state === "ready" && steps.length > 0;
 
-  /** Fill a field the deck proposed a value for, unless the person already typed one. */
+  /** What the guide last proposed for each field, which a later reply's proposal replaces; a typed value it does not. */
+  const proposed = useRef<Record<string, string | undefined>>({});
+  /**
+   * Propose `value` for `key` from the deck's latest reply (the kubeconfig's
+   * current context, or an address the cluster gave), or nothing when that
+   * reply offers none. A proposal is derived from the latest reply, never
+   * kept from an earlier one (fix round 4, R4-1, A4-3): a field still holding
+   * the last proposal goes back to what the deck holds, while a value the
+   * person typed stays.
+   */
   const propose = useCallback((key: string, value: string | undefined) => {
-    if (!value) return;
-    setDrafts((current) => ((current[key] ?? "") === "" ? { ...current, [key]: value } : current));
-  }, []);
-
-  /** The context the guide last proposed, which a later kubeconfig's proposal may replace; a typed one it does not. */
-  const proposedContext = useRef<string | undefined>(undefined);
-  const proposeContext = useCallback((value: string | undefined) => {
-    if (!value) return;
-    const previous = proposedContext.current;
-    proposedContext.current = value;
+    const previous = proposed.current[key];
+    proposed.current[key] = value || undefined;
     setDrafts((current) => {
-      const shown = current.context ?? "";
-      return shown === "" || shown === previous ? { ...current, context: value } : current;
+      const shown = current[key] ?? "";
+      const stillProposed = previous !== undefined && shown === previous;
+      if (value) return shown === "" || stillProposed ? { ...current, [key]: value } : current;
+      return stillProposed ? { ...current, [key]: initial.current[key] ?? "" } : current;
     });
   }, []);
 
@@ -211,7 +214,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
           answered = true;
           if (cancelled || reply.state !== "answered") return;
           setContexts({ contexts: reply.answer.contexts, problems: reply.answer.problems });
-          proposeContext(reply.answer.current);
+          propose("context", reply.answer.current);
         },
         (error: unknown) => {
           answered = true;
@@ -227,7 +230,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       // A lookup dropped unanswered does not count as asked, so the next one is not delayed for it.
       if (asked && !answered) contextsAsked.current = before;
     };
-  }, [api, deckId, onCluster, kubeconfigDraft, proposeContext]);
+  }, [api, deckId, onCluster, kubeconfigDraft, propose]);
 
   // Addresses asks the cluster for its addresses, once per visit to the step.
   useEffect(() => {
@@ -431,6 +434,8 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
           {loaded.state === "ready" && step && (
             <>
               <p className="add-daemon-lead">{step.intro}</p>
+              {/* What is wrong with the saved settings, a value the deck does not use included (fix round 4, A4-2), as the TUI and the CLI show it. */}
+              {loaded.view.problems.map((problem) => <p key={problem} className="settings-hint" data-testid="substrate-setup-problem">{problem}</p>)}
               {fields.map((entry) => (
                 <label key={entry.key} className="add-deck-command substrate-setup-field">
                   <span><code>{entry.key}</code>{entry.required ? " (required)" : ""}</span>

@@ -368,14 +368,17 @@ impl SubstrateForm {
         let Some(guide) = &self.guide else {
             return Vec::new();
         };
-        let found: Vec<String> = match key {
+        // Only what the offer holds (fix rounds 3 and 4, A3-1, R4-4): a
+        // value it does not offer is never put into the edit.
+        match key {
             // The kubeconfig's current context first, as kubectl would use it.
             "context" => guide
                 .contexts
                 .as_ref()
                 .map(|c| {
-                    let mut found = c.contexts.clone();
-                    if let Some(at) = c
+                    let offer = c.offer();
+                    let mut found = offer.contexts;
+                    if let Some(at) = offer
                         .current
                         .as_ref()
                         .and_then(|current| found.iter().position(|name| name == current))
@@ -389,24 +392,17 @@ impl SubstrateForm {
             "control_api" => guide
                 .discovery
                 .as_ref()
-                .and_then(|d| d.control_api.clone())
+                .and_then(|d| d.offer().control_api)
                 .into_iter()
                 .collect(),
             "router" => guide
                 .discovery
                 .as_ref()
-                .and_then(|d| d.router.clone())
+                .and_then(|d| d.offer().router)
                 .into_iter()
                 .collect(),
             _ => Vec::new(),
-        };
-        // A value with control or direction characters (a hostile
-        // kubeconfig's context name, say) is shown escaped and not offered,
-        // never put into the edit (fix round 3, A3-1).
-        found
-            .into_iter()
-            .filter(|value| crate::substrate::discovery::offerable(value))
-            .collect()
+        }
     }
 
     /// Scroll so the selected row is in view, as the last frame laid the
@@ -446,10 +442,13 @@ type BoxedAsk = std::pin::Pin<Box<dyn std::future::Future<Output = Answer> + Sen
 /// the desktop app's bridge words it (a reading that was sent and went
 /// unanswered did reach the daemon, so no "could not reach" is added).
 fn reason(error: ClientError) -> String {
-    match error {
+    let why = match error {
         ClientError::Server(reason) => reason,
         other => other.to_string(),
-    }
+    };
+    // Escaped where it comes in, and again where it is drawn (fix round 4,
+    // R4-3): escaping twice changes nothing.
+    escape_control_and_bidi(&why)
 }
 
 /// `future`'s answer within `timeout`, with a failure as a sentence.
@@ -906,13 +905,16 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                 && !form.on_placement_step()
             {
                 // Start from the stored value; a default is not stored, so
-                // saving an untouched edit does not pin it.
+                // saving an untouched edit does not pin it. A stored value
+                // the deck does not use (fix round 4, A4-2) is not either:
+                // shown escaped in the edit, it would read as another.
                 let stored = form
                     .settings
                     .as_ref()
                     .and_then(|view| view.entries.get(form.selected))
                     .filter(|entry| entry.source == SettingSource::Set)
                     .and_then(|entry| entry.value.clone())
+                    .filter(|value| crate::substrate::discovery::offerable(value))
                     .unwrap_or_default();
                 form.editing = Some(stored);
                 form.refusal = None;
@@ -1121,14 +1123,17 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             // not be read back after it (PR #2732 review): an unconfirmed
             // save may have been written all the same.
             if let Some(refusal) = &form.refusal {
-                for line in wrapped("  ", "  ", refusal, width) {
+                for line in wrapped("  ", "  ", &escape_control_and_bidi(refusal), width) {
                     lines.push(Line::styled(line, Style::default().fg(Color::Red)));
                 }
             }
             for line in wrapped(
                 "  ",
                 "  ",
-                &format!("The settings could not be read: {why}"),
+                &format!(
+                    "The settings could not be read: {}",
+                    escape_control_and_bidi(why)
+                ),
                 width,
             ) {
                 lines.push(Line::styled(line, Style::default().fg(Color::Red)));
@@ -1145,13 +1150,13 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     if let Some(guide) = &form.guide {
         // PRD #2662 M5c: the step, in the daemon's words, and what it asks.
         let info = view.steps.iter().find(|info| info.order == guide.step);
-        let title = info.map_or("", |info| info.title.as_str());
+        let title = escape_control_and_bidi(info.map_or("", |info| info.title.as_str()));
         lines.push(Line::styled(
             format!("  Step {} of {} · {title}", guide.step, view.steps.len()),
             text_primary().add_modifier(Modifier::BOLD),
         ));
         if let Some(info) = info {
-            for line in wrapped("  ", "  ", &info.intro, width) {
+            for line in wrapped("  ", "  ", &escape_control_and_bidi(&info.intro), width) {
                 lines.push(Line::styled(line, text_dim()));
             }
         }
@@ -1159,12 +1164,13 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     } else {
         // The path on the label's line when both fit, otherwise on a line of
         // its own, so a long home directory is shown whole rather than cut off.
-        let file_line = format!("  Settings file: {}", view.file);
+        let file = escape_control_and_bidi(&view.file);
+        let file_line = format!("  Settings file: {file}");
         if file_line.chars().count() <= width {
             lines.push(Line::styled(file_line, text_dim()));
         } else {
             lines.push(Line::styled("  Settings file:", text_dim()));
-            lines.push(Line::styled(format!("  {}", view.file), text_dim()));
+            lines.push(Line::styled(format!("  {file}"), text_dim()));
         }
         lines.push(Line::from(""));
     }
@@ -1249,7 +1255,10 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             let selected = i == form.selected;
             let editing = selected.then_some(form.editing.as_ref()).flatten();
             let marker = if selected { " › " } else { "   " };
-            let key = format!("{marker}{:key_width$}  ", entry.key);
+            let key = format!(
+                "{marker}{:key_width$}  ",
+                escape_control_and_bidi(&entry.key)
+            );
             let source = source_words(entry.source, entry.required);
             let mut spans = vec![Span::styled(
                 key,
@@ -1283,8 +1292,10 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
                 }
                 None => {
                     let (value, style) = match (&entry.value, entry.source) {
-                        (Some(value), SettingSource::Set) => (value.clone(), text_primary()),
-                        (Some(value), _) => (value.clone(), text_dim()),
+                        (Some(value), SettingSource::Set) => {
+                            (escape_control_and_bidi(value), text_primary())
+                        }
+                        (Some(value), _) => (escape_control_and_bidi(value), text_dim()),
                         (None, SettingSource::Default) => {
                             ("decided when connecting".to_string(), text_dim())
                         }
@@ -1311,7 +1322,12 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             .get(form.selected)
             .filter(|_| shown.contains(&form.selected))
         {
-            for line in wrapped("  ", "  ", &entry.description, width) {
+            for line in wrapped(
+                "  ",
+                "  ",
+                &escape_control_and_bidi(&entry.description),
+                width,
+            ) {
                 lines.push(Line::styled(line, text_dim()));
             }
         }
@@ -1320,12 +1336,17 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         guide_proposals(&mut lines, form, guide, width);
     }
     for problem in &view.problems {
-        for line in wrapped("  Problem: ", "           ", problem, width) {
+        for line in wrapped(
+            "  Problem: ",
+            "           ",
+            &escape_control_and_bidi(problem),
+            width,
+        ) {
             lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
         }
     }
     if let Some(refusal) = &form.refusal {
-        for line in wrapped("  ", "  ", refusal, width) {
+        for line in wrapped("  ", "  ", &escape_control_and_bidi(refusal), width) {
             lines.push(Line::styled(line, Style::default().fg(Color::Red)));
         }
     } else if form.saving {
@@ -1454,37 +1475,30 @@ fn guide_proposals(
             if let Some(why) = &guide.contexts_failed {
                 say(failed(why), Style::default().fg(Color::Yellow));
             }
-            if let Some(contexts) = &guide.contexts {
-                if contexts.contexts.is_empty() {
-                    say(
-                        "The deck found no contexts in its kubeconfig; type one.".into(),
-                        text_dim(),
-                    );
-                } else {
-                    let current = contexts
+            // Every line from the offer (fix round 4, R4-4): a context it
+            // does not offer is named only in its own sentence.
+            if let Some(offer) = guide.contexts.as_ref().map(KubeContexts::offer) {
+                if !offer.contexts.is_empty() {
+                    let current = offer
                         .current
                         .as_deref()
-                        .map(|c| format!(" (current: {})", escape_control_and_bidi(c)))
+                        .map(|c| format!(" (current: {c})"))
                         .unwrap_or_default();
                     say(
                         format!(
                             "Contexts on the deck's machine: {}{current}",
-                            escape_control_and_bidi(&contexts.contexts.join(", "))
+                            offer.contexts.join(", ")
                         ),
                         found,
                     );
-                }
-                for problem in &contexts.problems {
+                } else if offer.not_offered.is_empty() {
                     say(
-                        escape_control_and_bidi(problem),
-                        Style::default().fg(Color::Yellow),
+                        "The deck found no contexts in its kubeconfig; type one.".into(),
+                        text_dim(),
                     );
                 }
-                for name in contexts.not_offered() {
-                    say(
-                        crate::substrate::discovery::context_not_offered(name),
-                        Style::default().fg(Color::Yellow),
-                    );
+                for line in offer.problems.into_iter().chain(offer.not_offered) {
+                    say(line, Style::default().fg(Color::Yellow));
                 }
             }
         }
@@ -1497,33 +1511,22 @@ fn guide_proposals(
                     "Looking in the cluster for Substrate's addresses…".into(),
                     text_dim(),
                 );
-            } else if let Some(discovery) = &guide.discovery {
+            } else if let Some(offer) = guide.discovery.as_ref().map(SubstrateDiscovery::offer) {
                 let mut parts = Vec::new();
-                if let Some(api) = &discovery.control_api {
-                    parts.push(format!("control_api {}", escape_control_and_bidi(api)));
+                if let Some(api) = &offer.control_api {
+                    parts.push(format!("control_api {api}"));
                 }
-                if let Some(router) = &discovery.router {
-                    parts.push(format!("router {}", escape_control_and_bidi(router)));
+                if let Some(router) = &offer.router {
+                    parts.push(format!("router {router}"));
                 }
                 if !parts.is_empty() {
                     say(format!("Found in the cluster: {}", parts.join(", ")), found);
                 }
-                for note in &discovery.notes {
-                    say(escape_control_and_bidi(note), text_dim());
+                for note in offer.notes {
+                    say(note, text_dim());
                 }
-                for (key, address) in [
-                    ("control_api", &discovery.control_api),
-                    ("router", &discovery.router),
-                ] {
-                    if let Some(address) = address
-                        .as_deref()
-                        .filter(|a| !crate::substrate::discovery::offerable(a))
-                    {
-                        say(
-                            crate::substrate::discovery::address_not_offered(key, address),
-                            Style::default().fg(Color::Yellow),
-                        );
-                    }
+                for line in offer.not_offered {
+                    say(line, Style::default().fg(Color::Yellow));
                 }
             }
         }
@@ -2540,6 +2543,121 @@ mod tests {
             text.contains("The context x\\u{7}y is not offered"),
             "{text}"
         );
+    }
+
+    /// The line of `text` that holds `needle`, without the frame's border.
+    fn line_with<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
+        text.lines()
+            .find(|l| l.contains(needle))
+            .map(|l| l.trim().trim_matches('│').trim())
+    }
+
+    /// PRD #2662 M5c fix round 4 (R4-4, R4-2): a context or an address the
+    /// guide does not offer appears only in its not-offered sentence, never
+    /// on the green "found" line; a current context no listed context names
+    /// is said too; and when nothing is offered the guide does not claim it
+    /// found nothing.
+    #[test]
+    fn a_value_not_offered_is_said_once_and_never_listed_as_found() {
+        let mut form = guide_at(1);
+        form.guide.as_mut().unwrap().contexts = Some(KubeContexts {
+            files: vec!["/home/dev/.kube/config".into()],
+            contexts: vec!["prod".into(), "pr\u{202e}od".into()],
+            current: Some("pr\u{202e}od".into()),
+            problems: vec![],
+        });
+        let text = guide_text(&form);
+        assert_eq!(
+            line_with(&text, "Contexts on the deck's machine"),
+            Some("Contexts on the deck's machine: prod"),
+            "{text}"
+        );
+        assert_eq!(text.matches("pr\\u{202e}od").count(), 1, "{text}");
+
+        form.guide.as_mut().unwrap().contexts = Some(KubeContexts {
+            files: vec!["/home/dev/.kube/config".into()],
+            contexts: vec!["pr\u{202e}od".into()],
+            current: Some("x\u{202e}y".into()),
+            problems: vec![],
+        });
+        let text = guide_text(&form);
+        assert_eq!(
+            line_with(&text, "Contexts on the deck's machine"),
+            None,
+            "{text}"
+        );
+        assert_eq!(line_with(&text, "found no contexts"), None, "{text}");
+        assert!(
+            text.contains("The context pr\\u{202e}od is not offered"),
+            "{text}"
+        );
+        assert!(
+            text.contains("The context x\\u{202e}y is not offered"),
+            "{text}"
+        );
+
+        let mut form = guide_at(ADDRESSES_STEP);
+        form.guide.as_mut().unwrap().discovery = Some(SubstrateDiscovery {
+            control_api: Some("api.\u{202e}test:443".into()),
+            router: Some("router.test:443".into()),
+            notes: vec![],
+        });
+        let text = guide_text(&form);
+        assert_eq!(
+            line_with(&text, "Found in the cluster"),
+            Some("Found in the cluster: router router.test:443"),
+            "{text}"
+        );
+        assert_eq!(text.matches("api.\\u{202e}test").count(), 1, "{text}");
+    }
+
+    /// PRD #2662 M5c fix round 4 (R4-3, A4-2, A4-4): every line the form
+    /// draws from the deck (a stored value, a problem, a refusal, why the
+    /// settings could not be read) is escaped, and a stored value holding a
+    /// hidden character is not put into an edit, where saving it untouched
+    /// would keep it.
+    #[test]
+    fn the_form_escapes_the_deck_s_words_and_edits_no_hidden_value() {
+        let stored = settings::parse("context = \"pr\\u202eod\"\n").unwrap();
+        let view = settings::view(
+            &stored,
+            std::path::Path::new("/cfg/sub\u{202e}strate.toml"),
+            "unit",
+            vec!["kubeconfig /k/x\u{1b}[2J: failed".into()],
+        );
+        let mut ui = UiState {
+            substrate: SubstrateForm::seeded(Some(&view), None, None, true),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        ui.substrate.refusal = Some("image was not saved: \"img\u{202e}gnp\" is not pinned".into());
+        let text = guide_text(&ui.substrate);
+        for hidden in ['\u{202e}', '\u{1b}'] {
+            assert!(!text.contains(hidden), "{hidden:?} in {text}");
+        }
+        assert!(text.contains("img\\u{202e}gnp"), "{text}");
+        assert!(text.contains("x\\u{1b}[2J"), "{text}");
+        ui.substrate.selected = view
+            .entries
+            .iter()
+            .position(|e| e.key == "context")
+            .unwrap();
+        ui.substrate.refusal = None;
+        press(&mut ui, Press::Edit);
+        assert_eq!(
+            ui.substrate.editing.as_deref(),
+            Some(""),
+            "a hidden value is not edited"
+        );
+
+        ui.substrate.editing = None;
+        ui.substrate.status = Status::Failed("no context \u{202e}x\u{1b}[2J".into());
+        let text = guide_text(&ui.substrate);
+        assert!(
+            !text.contains('\u{202e}') && !text.contains('\u{1b}'),
+            "{text}"
+        );
+        assert!(text.contains("\\u{202e}x\\u{1b}[2J"), "{text}");
     }
 
     /// Scenario: Draw the Set up Substrate guide on an empty deck at its Cluster step, its placement step and its connection check after a passing check. Cluster shows only its three settings and the deck's contexts, the current one named; the placement step shows the two choices and no table; the check step names the settings still unset, shows the passing check, and offers Finish and Save without testing.
