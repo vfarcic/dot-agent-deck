@@ -18,6 +18,11 @@
 //! shorter than the shim's mark was replaced or truncated since, and is not
 //! read.
 
+// Its only reader is a restore's confirmation (`crate::agent_restore`), which
+// runs on Unix alone: off Unix a restore refuses `unsupported` before it gets
+// that far. The module stays compiled there so its own tests still run.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;

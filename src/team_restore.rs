@@ -769,6 +769,7 @@ fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
 }
 
 /// The agent number of `attempt`.
+#[cfg(unix)]
 fn agent_of(attempt: &AttemptId) -> Option<&str> {
     attempt.as_str().rsplit_once('/').map(|(_, agent)| agent)
 }

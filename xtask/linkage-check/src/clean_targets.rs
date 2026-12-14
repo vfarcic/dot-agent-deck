@@ -696,13 +696,34 @@ mod tests {
         now() - Duration::from_secs(mins * 60)
     }
 
+    /// `dir`, opened so its times can be set.
+    #[cfg(not(windows))]
+    fn open_dir_for_times(dir: &Path) -> fs::File {
+        fs::File::open(dir).unwrap()
+    }
+
+    /// `dir`, opened so its times can be set: Windows opens a directory only
+    /// with `FILE_FLAG_BACKUP_SEMANTICS`, and sets its times only through a
+    /// handle granted `FILE_WRITE_ATTRIBUTES`.
+    #[cfg(windows)]
+    fn open_dir_for_times(dir: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .unwrap()
+    }
+
     /// Set the mtime of `p` and every entry under it to `t`.
     fn touch_all(p: &Path, t: SystemTime) {
         if fs::symlink_metadata(p).unwrap().is_dir() {
             for e in fs::read_dir(p).unwrap() {
                 touch_all(&e.unwrap().path(), t);
             }
-            fs::File::open(p).unwrap().set_modified(t).unwrap();
+            open_dir_for_times(p).set_modified(t).unwrap();
         } else {
             fs::OpenOptions::new()
                 .write(true)

@@ -478,7 +478,11 @@ fn recording_provenance_selects_newest_sessions_and_reports_the_file_cap() {
         let path = project.join(format!("session-{n:03}.jsonl"));
         std::fs::write(&path, format!("{{\"sessionId\":\"session-{n}\"}}\n")).unwrap();
         let modified = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(n);
-        std::fs::File::open(path)
+        // Opened for writing: Windows sets a file's times only through a
+        // handle that may write its attributes.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();

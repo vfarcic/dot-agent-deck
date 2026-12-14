@@ -295,7 +295,9 @@ fn handle_antigravity_hook() -> ExitCode {
         && let Some(mut event) = antigravity_hook_event(&input)
     {
         let mut announce = None;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut answered = false;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut turn_goes_on = false;
         if !crate::inbox_oneshot::stands_in_for_pre_inbox_hooks() {
             match antigravity_inbox_hooks(&input, &mut event, &mut announce) {
@@ -403,7 +405,9 @@ fn antigravity_turn_reply_in(
 /// PRD #211 (second review, finding 7; audit B2, S2): where `agy` keeps a
 /// conversation's full transcript, under the user's home, as measured on
 /// 1.5.9: `.gemini/antigravity-cli/brain/<conversationId>/` then these.
+#[cfg(unix)]
 const ANTIGRAVITY_TRANSCRIPT_LAYOUT: [&str; 4] = [".gemini", "antigravity-cli", "brain", ""];
+#[cfg(unix)]
 const ANTIGRAVITY_TRANSCRIPT_TAIL: [&str; 3] =
     [".system_generated", "logs", "transcript_full.jsonl"];
 
@@ -651,6 +655,7 @@ fn antigravity_inbox_hooks(
 /// `agy` 1.5.9: it fires `Stop` with `executionNum` 0 through 10 and acts on a
 /// continue from the first ten, but ignores the one the eleventh returns and
 /// ends the turn.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const ANTIGRAVITY_STOP_CONTINUE_CAP: u64 = 10;
 
 /// PRD #211: whether a `Stop` may hand over the mail waiting for its pane as
@@ -659,6 +664,7 @@ pub(crate) const ANTIGRAVITY_STOP_CONTINUE_CAP: u64 = 10;
 /// mail would be acknowledged and then discarded, so it stays queued and the
 /// turn ends Idle, where the doorbell delivers it in a fresh turn. A `Stop`
 /// with no `executionNum` is the first of its turn.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn antigravity_stop_may_continue(payload: &Value) -> bool {
     payload.get("terminationReason").and_then(Value::as_str) == Some("NO_TOOL_CALL")
         && payload
@@ -4795,6 +4801,10 @@ mod tests {
     /// and after a `Stop` continue the turn went on with. A turn whose
     /// transcript does not end in the model's reply, an `ERROR` turn, and a
     /// transcript that is not one, claim no reply.
+    // Unix only: the transcript is opened one directory at a time with
+    // `openat` and `O_NOFOLLOW` (`antigravity_transcript_of`), which Windows
+    // does not have, so there the hook claims no reply by design.
+    #[cfg(unix)]
     #[test]
     fn antigravity_turn_reply_is_the_transcripts_last_model_response() {
         let home = tempfile::tempdir().unwrap();

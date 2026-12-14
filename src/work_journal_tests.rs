@@ -27,6 +27,12 @@ fn home() -> PathBuf {
     PathBuf::from("/home/someone")
 }
 
+/// `path` as a workspace outside home is written: with the platform's own
+/// separator, which is `\\` on Windows.
+fn native(path: &str) -> String {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
 fn options() -> JournalOptions {
     JournalOptions {
         home: home(),
@@ -48,14 +54,7 @@ fn journal_dir(state: &Path) -> PathBuf {
 
 /// Make the journal directory as the daemon would, owner-only.
 fn make_dir(state: &Path) -> PathBuf {
-    let dir = journal_dir(state);
-    fs::create_dir_all(&dir).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    dir
+    super::make_dir_for_test(state)
 }
 
 fn line(run: &str, seq: u64, ts_ms: u64, event: Event) -> Line {
@@ -467,14 +466,14 @@ fn workspace_writes_the_home_prefix_as_tilde() {
     assert_eq!(ws("/home/someone/code/x"), "~/code/x");
     assert_eq!(ws("/home/someone"), "~");
     // Component-wise: a sibling whose name merely starts with it is not home.
-    assert_eq!(ws("/home/someone-else/x"), "/home/someone-else/x");
-    assert_eq!(ws("/opt/work"), "/opt/work");
+    assert_eq!(ws("/home/someone-else/x"), native("/home/someone-else/x"));
+    assert_eq!(ws("/opt/work"), native("/opt/work"));
     // `/` as home (HOME unset) redacts nothing.
     assert_eq!(
         Workspace::from_path_with_home(Path::new("/opt/work"), Path::new("/"))
             .unwrap()
             .as_str(),
-        "/opt/work"
+        native("/opt/work")
     );
 
     let journal_line = line("r1", 1, 1, opened(work(1), None));
@@ -2151,7 +2150,7 @@ fn a_workspace_with_dot_components_is_redacted_as_resolved() {
     assert_eq!(ws("/opt/../home/someone"), "~");
     assert_eq!(ws("/../../home/someone/x"), "~/x");
     // A path that leaves home is written as resolved.
-    assert_eq!(ws("/home/someone/../other/x"), "/home/other/x");
+    assert_eq!(ws("/home/someone/../other/x"), native("/home/other/x"));
     // A home spelled with dot components redacts the same.
     assert_eq!(
         Workspace::from_path_with_home(

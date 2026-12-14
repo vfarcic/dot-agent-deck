@@ -9,6 +9,9 @@
 //! The frames are real Codex 0.164.0 output (`tests/fixtures/codex-inbox/
 //! release-0.164.0/session-cwd/`, recorded by `tests/support/
 //! codex_editor_measure.py`'s `cwd` and `worktree` modes); the rest is pure.
+// Off Unix the two tests that read the fixtures' recorded paths and Codex's
+// settings files do not compile, which leaves their helpers unused.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 
@@ -45,6 +48,11 @@ fn root(recording: &str) -> PathBuf {
 }
 
 /// Scenario: Read Codex 0.164.0's real screens: started in a folder outside its home, after `/cd` into another folder, into a folder under its home, into a long path an 80-column pane cuts short, back to where it started, and after `/worktree`. The deck reads the status line under the input box on each, finds the folder Codex started in on the first and the last `/cd` back, another folder after each move, and holds when the line is cut short.
+// Unix only: the frames are Codex recorded on Linux, whose status line names
+// a Unix path, and the deck reads that line for one (`codex_session_cwd`
+// takes only an item starting with `/` or `~`). Codex on Windows shows a
+// Windows path, which no fixture holds.
+#[cfg(unix)]
 #[spec("inbox/probe/103")]
 #[test]
 fn probe_103_the_status_line_on_codexs_measured_screens() {
@@ -316,6 +324,10 @@ fn probe_103_folders_named_like_the_start_folder_and_more_are_found() {
 }
 
 /// Scenario: Follow one Codex generation's checks as the deck makes them. Its status line naming its own folder passes; a line the deck can't read holds that check alone; a line naming another folder holds, and from then on every check of the generation holds as changed, its own folder shown again and its settings files unchanged included. A generation the deck has no folder for holds every check, and a new generation on its own folder passes.
+// Unix only: the check reads Codex's settings files by their file identity,
+// which only Unix has; elsewhere every read is `Unreadable(Platform)`
+// (`read_source`), so every check holds there before the session is looked at.
+#[cfg(unix)]
 #[spec("inbox/probe/103")]
 #[test]
 fn probe_103_a_moved_codex_session_holds_for_the_rest_of_the_generation() {

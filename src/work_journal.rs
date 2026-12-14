@@ -1006,7 +1006,22 @@ fn looks_like_path(text: &str, homes: &HomeSpellings) -> bool {
         || text.starts_with('\\')
         || text.starts_with('~')
         || drive
-        || homes.texts().any(|home| text.contains(home))
+        || homes.texts().any(|home| contains_home(text, home))
+}
+
+/// `text` carries `home` somewhere in it.
+#[cfg(not(windows))]
+fn contains_home(text: &str, home: &str) -> bool {
+    text.contains(home)
+}
+
+/// `text` carries `home` somewhere in it. Windows takes `/` and `\` alike as
+/// a separator and compares names without regard to case, so `C:/users/me`
+/// names the home `C:\Users\me` and has to be refused just the same.
+#[cfg(windows)]
+fn contains_home(text: &str, home: &str) -> bool {
+    let fold = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+    fold(text).contains(&fold(home))
 }
 
 fn check_plain(field: &'static str, text: &str, homes: &HomeSpellings) -> Result<(), Refusal> {
@@ -4055,6 +4070,29 @@ impl<'a> ChunkWriter<'a> {
         }
         let _ = self.dir.sync();
     }
+}
+
+/// Make `<state>/work-journal` as the daemon would, owner-only, for a test
+/// that plants files in it before opening the journal. The journal refuses a
+/// directory another user could reach (on Windows, one whose DACL is
+/// inherited), so a plain `create_dir_all` would be refused there.
+#[cfg(test)]
+pub(crate) fn make_dir_for_test(state: &Path) -> PathBuf {
+    let dir = state.join(DIR_NAME);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Created with its protected owner-only DACL in the same call, as the
+    // journal itself does. `Ok(false)` is a directory an earlier call made.
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(state).unwrap();
+        crate::platform::fsperm::create_dir_owner_only(&dir).unwrap();
+    }
+    dir
 }
 
 #[cfg(test)]

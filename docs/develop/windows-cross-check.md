@@ -1,6 +1,6 @@
 # Checking a Windows compile locally, before CI
 
-**`build-windows` is switched off until Windows ships.** No release so far has carried a Windows build (all 108 up to v0.46.0, checked on 2026-10-18), so the job is skipped with `if: false` in `ci.yml` (its comment has why that rather than deleting it, and the condition to restore). Until it is re-enabled, the `windows-cross-check` job below is the only Windows check in CI, and it is a type-check and advisory, not required: no Windows test runs anywhere, and a Windows-only compile break it reports does not block a merge. The rest of this page describes `build-windows` as it behaves when enabled.
+**`build-windows` is on again since issue #2827 (2026-12-14).** #1739 switched it off with `if: false` on 2026-10-18 because no release had carried a Windows build, and in the two months it was off `main` gained 66 Windows-only lint errors and 99 Windows-only test failures that only this job would have shown. It runs on pull requests and pushes to `main`; a manual run of `ci.yml` leaves it out with `-f build_windows=false` ([`ci-on-demand.md`](ci-on-demand.md)). Whether it is a required check is the branch ruleset's business, not `ci.yml`'s. The `windows-cross-check` job below stays: it answers in minutes on Linux what `build-windows` answers far later.
 
 ## The gap this closes
 
