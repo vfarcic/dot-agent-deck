@@ -4471,6 +4471,26 @@ fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
 
     // The recovered kind is in the launch record, so the next restart
     // restores it the issue #2781 way, before the pane dispatches again.
+    // Agent ids restart in each daemon, so the restored generation's record
+    // is the newest one under the pane's name, not one found by agent id.
+    let kept = launch_record_paths(&decks.state)
+        .into_iter()
+        .map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap())
+        .filter(|record| record["name"] == "dispatcher-289")
+        .max_by_key(|record| record["ts_ms"].as_u64())
+        .expect("the restored dispatcher's launch record");
+    assert_ne!(
+        kept["attempt"],
+        json!(attempt),
+        "the restored generation's record"
+    );
+    assert_eq!(kept["authoring_kind"], "dispatcher", "{kept}");
+    // Its unit is closed first: a unit the restart carried over would name
+    // it as a dispatcher again, and hide a kind the launch record lost.
+    exit(
+        &decks.actor(&restored, &["close", "fleet-289", "--force"]),
+        0,
+    );
     decks.restart_auto(&[]);
     decks.auto_status("settled");
     // Both earlier panes share the conversation, so the third is the one
@@ -7275,16 +7295,28 @@ const LAUNCH_WARNING: &str =
     "Won't come back after a restart: it was started outside the deck's launcher.";
 
 fn card_has_launch_warning(grid: &str, name: &str) -> bool {
-    let Some(edge) = common::role_pane_left_edge(grid, name) else {
-        return false;
-    };
+    card_launch_warning(grid, name) == Some(true)
+}
+
+/// The card is drawn in `grid` and carries no launch warning. Not the
+/// negation of [`card_has_launch_warning`]: a frame the card cannot be found
+/// in (one caught mid-redraw) says nothing about the warning, so it must not
+/// count as the warning having cleared (journal/restore/138 under load).
+fn card_lacks_launch_warning(grid: &str, name: &str) -> bool {
+    card_launch_warning(grid, name) == Some(false)
+}
+
+/// Whether the card named `name` shows the launch warning, or `None` when
+/// the card's edge cannot be found in `grid`.
+fn card_launch_warning(grid: &str, name: &str) -> Option<bool> {
+    let edge = common::role_pane_left_edge(grid, name)?;
     // The narrow sidebar wraps the sentence. Exclude the adjacent terminal
     // before joining rows so its output cannot interrupt or supply the words.
     let sidebar: String = grid
         .lines()
         .flat_map(|line| line.chars().take(edge))
         .collect();
-    common::search_key(&sidebar).contains(&common::search_key(LAUNCH_WARNING))
+    Some(common::search_key(&sidebar).contains(&common::search_key(LAUNCH_WARNING)))
 }
 
 fn launch_warning_card(command: impl FnOnce(&Decks) -> String, warned: bool) {
@@ -7548,7 +7580,7 @@ fn assert_launch_warning_surfaces(
         // Journal ingestion can precede the attached client's redraw. Let a
         // previous launch's warning clear before checking that it stays gone.
         attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
-            !card_has_launch_warning(grid, name)
+            card_lacks_launch_warning(grid, name)
         }) && !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
             card_has_launch_warning(grid, name)
         })

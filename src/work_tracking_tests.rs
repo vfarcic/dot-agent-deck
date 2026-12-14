@@ -1859,8 +1859,9 @@ fn record_unit(
 /// pane's live agent that a restore marked as brought back without a
 /// recorded kind, and only once the deck records it dispatching: never for
 /// an agent the restore did not mark (a fresh pane, a start over, a unit's
-/// agent, a role), one with a kind, one named with another pane, or one that
-/// has exited. A unit already recorded when the mark is set settles it then.
+/// agent, a role), one with a kind, one no live unit names with that pane,
+/// or one that has exited. A unit already recorded when the mark is set
+/// settles it then.
 #[tokio::test]
 async fn recover_dispatcher_kind_needs_a_restored_agent_with_no_recorded_kind() {
     use crate::authoring_seeds::AuthoringKind;
@@ -1923,8 +1924,10 @@ async fn recover_dispatcher_kind_needs_a_restored_agent_with_no_recorded_kind() 
 }
 
 /// Issue #2835 (journal/restore/289): a recovered kind is written onto the
-/// agent's launch record, so the next restart restores it; nothing else on
-/// the record changes, and a record that already names a kind is left alone.
+/// agent's launch record, so the next restart restores it; a write that
+/// failed is tried again by the next recovery call, nothing else on the
+/// record changes, and a record that already names a kind is left alone.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_authoring_kind_recovered_is_written_to_the_launch_record_once() {
     use crate::authoring_seeds::AuthoringKind;
@@ -1949,7 +1952,25 @@ async fn an_authoring_kind_recovered_is_written_to_the_launch_record_once() {
     assert_eq!(spawned.authoring_kind, None, "no kind at spawn");
     registry.note_authoring_kind_unrecorded(&agent);
     record_unit(&registry, "rk-unit", "rk-pane", &agent);
+    // A store the write fails on: the agent is a dispatcher at once, and
+    // the write is tried again by the next call.
+    let store = state.path().join(crate::launch_records::DIR_NAME);
+    let mode = |m: u32| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o500);
     assert!(registry.recover_dispatcher_kind("rk-pane", &agent));
+    mode(0o700);
+    assert_eq!(read().authoring_kind, None, "the write failed");
+    assert_eq!(
+        registry.agent_record_any(&agent).unwrap().authoring_kind,
+        Some(AuthoringKind::Dispatcher)
+    );
+    assert!(
+        !registry.recover_dispatcher_kind("rk-pane", &agent),
+        "already a dispatcher; only the write is tried again"
+    );
     let recovered = read();
     assert_eq!(recovered.authoring_kind, Some(AuthoringKind::Dispatcher));
     assert_eq!(

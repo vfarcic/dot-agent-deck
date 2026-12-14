@@ -1176,16 +1176,18 @@ impl WorkTracker {
     /// record that recorded no authoring kind, is now known to be `kind`.
     /// Rewrites its launch record with it, so the next restart restores it
     /// as `kind` ([`crate::launch_records::LaunchRecord::authoring_kind`]).
-    /// A record that already names a kind is left alone. File I/O: call it
-    /// with no lock held. A failure is logged; the running agent keeps the
-    /// kind on its record either way.
+    /// A record that already names a kind is left alone. Answers `false`
+    /// only when the record could not be read or written, so the caller can
+    /// try again; with no journal, or no record for the generation, there is
+    /// nothing to write. File I/O: call it with no lock held. A failure is
+    /// logged; the running agent keeps the kind on its record either way.
     pub fn authoring_kind_recovered(
         &self,
         agent_id: &str,
         kind: crate::authoring_seeds::AuthoringKind,
-    ) {
+    ) -> bool {
         let Some(journal) = self.journal().filter(|j| j.is_enabled()) else {
-            return;
+            return true;
         };
         let (Some(state_dir), Some(attempt)) = (
             journal.state_dir(),
@@ -1194,7 +1196,7 @@ impl WorkTracker {
                 .ok()
                 .and_then(|agent| journal.attempt_id(agent)),
         ) else {
-            return;
+            return true;
         };
         // The lock `launch_decided` and `launch_recorded` hold across their
         // writes of the same record, so neither undoes the other's field.
@@ -1217,7 +1219,9 @@ impl WorkTracker {
                 agent_id,
                 "launch records: could not record the authoring kind an agent was recovered as"
             );
+            return false;
         }
+        true
     }
 
     /// PRD #1790 PR C: the launch decision held for each live agent of

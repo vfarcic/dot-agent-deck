@@ -2905,7 +2905,10 @@ async fn start(
         && fresh_item.kind == crate::interrupted_work::ItemKind::Agent
         && tab_membership.is_none()
     {
-        daemon.registry.note_authoring_kind_unrecorded(&agent_id);
+        daemon
+            .registry
+            .note_authoring_kind_unrecorded_off_runtime(&agent_id)
+            .await;
     }
     // Audit F4, F4a, round-4 F5: the new agent's session leader, named by
     // the pid and start time the registry read as it spawned it, before

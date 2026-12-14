@@ -629,12 +629,15 @@ pub async fn spawn_dispatched_unit(
         Some((unit, return_to)),
     )
     .await;
-    // Issue #2835: the deck now records the caller as this unit's
-    // dispatcher, which settles the kind of a restored caller whose launch
-    // record kept none.
-    if spawned.is_ok() {
-        registry.recover_dispatcher_kind(&dispatcher.pane_id, &dispatcher.agent_id);
-    }
+    // Issue #2835: once the deck records the caller as this unit's
+    // dispatcher, that settles the kind of a restored caller whose launch
+    // record kept none. Asked whatever the spawn answered: a spawn that
+    // failed after the unit was recorded (its first prompt cut short by a
+    // shutdown) leaves the unit kept for the restart, and the recovery
+    // checks the unit records itself, so one never recorded recovers nothing.
+    registry
+        .recover_dispatcher_kind_off_runtime(&dispatcher.pane_id, &dispatcher.agent_id)
+        .await;
     spawned
 }
 

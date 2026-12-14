@@ -22084,8 +22084,9 @@ impl AgentPtyRegistry {
     /// ([`RunningAgent::authoring_kind_unrecorded`]). A unit the deck
     /// already records it as having dispatched (one the restore carried
     /// over) makes it a dispatcher now; a later one does when it is
-    /// recorded. File I/O when it recovers the kind: call it with no lock
-    /// held.
+    /// recorded. File I/O when it recovers the kind: call it off the async
+    /// runtime ([`Self::note_authoring_kind_unrecorded_off_runtime`]) with
+    /// no lock held.
     pub fn note_authoring_kind_unrecorded(&self, id: &str) {
         let pane_id = {
             let mut inner = self.inner.lock();
@@ -22098,53 +22099,91 @@ impl AgentPtyRegistry {
             agent.authoring_kind_unrecorded = true;
             agent.pane_id_env.clone()
         };
-        let Some(pane_id) = pane_id else {
-            return;
-        };
-        let dispatched = self
-            .dispatched_units()
-            .live()
-            .any(|unit| unit.dispatcher.pane_id == pane_id && unit.dispatcher.agent_id == id);
-        if dispatched {
+        if let Some(pane_id) = pane_id {
             self.recover_dispatcher_kind(&pane_id, id);
         }
     }
 
-    /// Issue #2835: the deck records agent `agent_id`, in `pane_id`, as the
-    /// dispatcher of a unit. When it is the pane's live agent and its kind
-    /// is not known because the restore that brought its conversation back
-    /// read none ([`Self::note_authoring_kind_unrecorded`]), it is a
-    /// dispatcher: it is recorded as one on its record, which both clients
-    /// and the Fleet view read, and in its launch record, so the next
-    /// restart restores it as one (issue #2781). Answers whether it did.
-    /// A pane that was never restored, a start over and a pane with a kind
-    /// are left as they are: their kind is known. File I/O when it recovers
-    /// the kind: call it with no lock held.
+    /// [`Self::note_authoring_kind_unrecorded`] on the blocking pool.
+    pub async fn note_authoring_kind_unrecorded_off_runtime(self: &Arc<Self>, id: &str) {
+        let registry = Arc::clone(self);
+        let id = id.to_string();
+        let _ =
+            tokio::task::spawn_blocking(move || registry.note_authoring_kind_unrecorded(&id)).await;
+    }
+
+    /// Issue #2835: when the deck's dispatched-unit records name agent
+    /// `agent_id`, in `pane_id`, as the dispatcher of a live unit, and it is
+    /// that pane's live agent whose kind is not known because the restore
+    /// that brought its conversation back read none
+    /// ([`Self::note_authoring_kind_unrecorded`]), it is a dispatcher: it is
+    /// recorded as one on its record, which both clients and the Fleet view
+    /// read, and in its launch record, so the next restart restores it as
+    /// one (issue #2781). Answers whether this call made it one. A pane that
+    /// was never restored, a start over and a pane with a kind are left as
+    /// they are: their kind is known. The mark stays until the launch record
+    /// holds the kind, so a write that failed is tried again by the next
+    /// call. File I/O: call it off the async runtime
+    /// ([`Self::recover_dispatcher_kind_off_runtime`]) with no lock held.
     pub fn recover_dispatcher_kind(&self, pane_id: &str, agent_id: &str) -> bool {
         use crate::authoring_seeds::AuthoringKind;
-        {
+        let named = self
+            .dispatched_units()
+            .live()
+            .any(|unit| unit.dispatcher.pane_id == pane_id && unit.dispatcher.agent_id == agent_id);
+        if !named {
+            return false;
+        }
+        let recovered = {
             let mut inner = self.inner.lock();
             let Some(agent) = inner.agents.get_mut(agent_id) else {
                 return false;
             };
             if !agent.authoring_kind_unrecorded
-                || agent.authoring_kind.is_some()
                 || agent.pane_id_env.as_deref() != Some(pane_id)
                 || agent.exited.load(Ordering::SeqCst)
             {
                 return false;
             }
-            agent.authoring_kind = Some(AuthoringKind::Dispatcher);
+            match agent.authoring_kind {
+                None => {
+                    agent.authoring_kind = Some(AuthoringKind::Dispatcher);
+                    true
+                }
+                // Recovered by an earlier call whose launch-record write
+                // failed: only the write is tried again.
+                Some(AuthoringKind::Dispatcher) => false,
+                Some(_) => return false,
+            }
+        };
+        if recovered {
+            tracing::info!(
+                agent_id,
+                pane_id,
+                "restore: an agent the deck records as a unit's dispatcher is a dispatcher again"
+            );
+        }
+        if self
+            .work
+            .authoring_kind_recovered(agent_id, AuthoringKind::Dispatcher)
+            && let Some(agent) = self.inner.lock().agents.get_mut(agent_id)
+        {
             agent.authoring_kind_unrecorded = false;
         }
-        tracing::info!(
-            agent_id,
-            pane_id,
-            "restore: an agent the deck records as a unit's dispatcher is a dispatcher again"
-        );
-        self.work
-            .authoring_kind_recovered(agent_id, AuthoringKind::Dispatcher);
-        true
+        recovered
+    }
+
+    /// [`Self::recover_dispatcher_kind`] on the blocking pool.
+    pub async fn recover_dispatcher_kind_off_runtime(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> bool {
+        let registry = Arc::clone(self);
+        let (pane_id, agent_id) = (pane_id.to_string(), agent_id.to_string());
+        tokio::task::spawn_blocking(move || registry.recover_dispatcher_kind(&pane_id, &agent_id))
+            .await
+            .unwrap_or(false)
     }
 
     /// PRD #1790 PR C: take what a hook line of the agent `id` — attested to
