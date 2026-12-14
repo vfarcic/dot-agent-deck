@@ -125,7 +125,9 @@ pub async fn save_cluster_within(
 /// the saved kubeconfig, which the daemon judges it against; a kubeconfig
 /// with the saved context when it is the saved kubeconfig, and otherwise
 /// with the context cleared, since the saved one named a context of another
-/// kubeconfig ([`CONTEXT_CLEARED`]). `None` for any other key.
+/// kubeconfig ([`CONTEXT_CLEARED`]). An empty kubeconfig, or one of only
+/// spaces, is the saved one when none is saved (fix round 7, R7-1): both
+/// leave the daemon's own lookup in effect. `None` for any other key.
 pub fn cluster_pair_for(
     view: &settings::SubstrateSettingsView,
     key: &str,
@@ -139,7 +141,11 @@ pub fn cluster_pair_for(
     match key {
         "context" => Some((None, value.to_string())),
         "kubeconfig" => {
-            let context = if saved("kubeconfig").as_deref() == Some(value) {
+            let unchanged = match saved("kubeconfig") {
+                Some(saved) => saved == value,
+                None => value.chars().all(|c| c == ' '),
+            };
+            let context = if unchanged {
                 saved("context").unwrap_or_default()
             } else {
                 String::new()
@@ -147,6 +153,14 @@ pub fn cluster_pair_for(
             Some((Some(value.to_string()), context))
         }
         _ => None,
+    }
+}
+
+/// [`cluster_pair_for`]'s answer for a kubeconfig, which is always a pair.
+fn kubeconfig_pair(view: &settings::SubstrateSettingsView, kubeconfig: &str) -> (String, String) {
+    match cluster_pair_for(view, "kubeconfig", kubeconfig) {
+        Some((Some(kubeconfig), context)) => (kubeconfig, context),
+        _ => (kubeconfig.to_string(), String::new()),
     }
 }
 
@@ -184,6 +198,32 @@ pub async fn save_cluster_one_by_one(
         return Ok(crate::daemon_client::GatedQuery::Unsupported);
     }
     save_within(client, "context", context, timeout).await
+}
+
+/// PRD #2662 M5c fix round 7 (A7-1): save `kubeconfig` with the context
+/// [`cluster_pair_for`] pairs it with, judged against the settings the
+/// daemon holds now, as stored: the saved context when `kubeconfig` is the
+/// saved kubeconfig, else none. For a client that shows the settings
+/// escaped or shortened, whose own copy cannot tell two kubeconfigs apart
+/// (the desktop app). A settings read that fails or runs out of time sends
+/// nothing ([`SaveFailure::NotSent`]); a daemon without the settings is
+/// `Unsupported`.
+pub async fn save_kubeconfig_keeping_context(
+    client: &crate::daemon_client::DaemonClient,
+    kubeconfig: &str,
+    timeout: std::time::Duration,
+) -> Result<crate::daemon_client::GatedQuery<settings::SubstrateSettingsView>, SaveFailure> {
+    use crate::daemon_client::{ClientError, GatedQuery};
+    let deadline = tokio::time::Instant::now() + timeout;
+    let view = match tokio::time::timeout_at(deadline, client.substrate_settings()).await {
+        Err(_) => return Err(SaveFailure::NotSent(ClientError::TimedOut(timeout))),
+        Ok(Err(error)) => return Err(SaveFailure::NotSent(error)),
+        Ok(Ok(GatedQuery::Unsupported)) => return Ok(GatedQuery::Unsupported),
+        Ok(Ok(GatedQuery::Answered(view))) => view,
+    };
+    let (kubeconfig, context) = kubeconfig_pair(&view, kubeconfig);
+    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+    save_cluster(client, Some(&kubeconfig), &context, left).await
 }
 
 /// [`save_cluster_within`], falling back to [`save_cluster_one_by_one`] on a
@@ -326,6 +366,30 @@ mod tests {
         assert!(context_cleared_by("kubeconfig", Some(&both), &after));
         assert!(!context_cleared_by("context", Some(&both), &after));
         assert!(!context_cleared_by("kubeconfig", Some(&after), &after));
+    }
+
+    /// PRD #2662 M5c fix round 7 (R7-1): with no kubeconfig saved, an empty
+    /// one, or one of only spaces, is no change: the saved context stays,
+    /// as the desktop keeps it. A saved kubeconfig emptied is a change.
+    #[test]
+    fn an_unset_kubeconfig_saved_empty_keeps_the_context() {
+        let view = settings::view(
+            &settings::parse("context = \"prod\"\n").unwrap(),
+            std::path::Path::new("/cfg/substrate.toml"),
+            "deck",
+            Vec::new(),
+        );
+        for typed in ["", "  "] {
+            assert_eq!(
+                cluster_pair_for(&view, "kubeconfig", typed),
+                Some((Some(typed.into()), "prod".into())),
+                "{typed:?}"
+            );
+        }
+        assert_eq!(
+            cluster_pair_for(&view, "kubeconfig", "/k/A"),
+            Some((Some("/k/A".into()), String::new()))
+        );
     }
 
     /// The desktop fixture's sentences for a save that was not sent and a

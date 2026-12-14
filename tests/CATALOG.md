@@ -22245,8 +22245,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/setup/024 — The daemon saves a kubeconfig and its context as one choice.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`): `SetSubstrateCluster` and `ListKubeContexts` over a sandboxed daemon's real socket, and `substrate::cli::run_setup` with answers on its input.
 - **Agent:** none; synthetic kubeconfigs.
-- **Asserts:** the daemon refuses a context the kubeconfig the pair leaves in effect was read and does not offer, and saves neither half then; a pair it accepts is written together; an emptied kubeconfig field lists the daemon's own kubeconfig rather than the one still saved; the CLI guide, given another kubeconfig, says the saved context was cleared with it, lists the new kubeconfig's contexts, and leaves the context to its current-context; a context saved with a kubeconfig the daemon cannot read is not refused (PRD #2662 M5c fix round 6).
+- **Asserts:** the daemon refuses a context the kubeconfig the pair leaves in effect was read and does not offer, and saves neither half then; a pair it accepts is written together; an emptied kubeconfig field lists the daemon's own kubeconfig rather than the one still saved; the CLI guide, given another kubeconfig, says the saved context was cleared with it, lists the new kubeconfig's contexts, and leaves the context to its current-context; a context saved with a kubeconfig the daemon cannot read is not refused (PRD #2662 M5c fix round 6). A kubeconfig saved with no context (`save_kubeconfig_keeping_context`) keeps the saved context only when it is the saved kubeconfig as stored: a longer saved path's first 2,048 characters, which the desktop shows alike, clear it (fix round 7, A7-1).
 - **Does not assert:** the TUI's or the desktop's Cluster step (unit tests in `src/ui_substrate.rs`, `substrate/setup/002`), or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/025 — The kubeconfig and context pair is sent only to a daemon that advertises the guide.
+- **Layer:** fast async unit (`src/substrate/cli.rs`), over a fake daemon socket that answers the hello and records the request after it.
+- **Agent:** none.
+- **Asserts:** with `substrate-setup` advertised, `save_cluster` sends `set-substrate-cluster` with both values; with only `substrate-settings`, it never sends that request and sends the kubeconfig as `set-substrate-setting` instead; either way one request is sent and its unanswered save is reported unconfirmed.
+- **Does not assert:** the real daemon's handling of either request (`substrate/setup/024`, `substrate/setup/006`).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/setup/023 — A value the guide does not offer is neither proposed, saved nor used.

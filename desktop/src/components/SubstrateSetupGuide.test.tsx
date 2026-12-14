@@ -715,6 +715,71 @@ describe("Set up Substrate guide: the kubeconfig and its context are one choice 
   });
 });
 
+describe("Set up Substrate guide: whether the saved context goes with a kubeconfig (PRD #2662 M5c fix round 7)", () => {
+  afterEach(cleanup);
+  const field = (name: string) => screen.getByRole("textbox", { name });
+  const answered = (answer: { files: string[]; contexts: string[]; current?: string; problems: string[] }) => Promise.resolve({ state: "answered" as const, answer });
+  const unread = () => answered({ files: ["/unread"], contexts: [], problems: ["/unread could not be read"] });
+
+  /// Scenario: The deck holds kubeconfig /saved/A with context a1. Type another kubeconfig, then /saved/A again: the context field empties, then shows a1 again. Next sends /saved/A with no context, so the deck, which holds the kubeconfig as stored rather than as the guide shows it, decides that a1 goes with it, and a1 stays saved (A7-1).
+  it("substrate/setup/002: the deck decides whether the saved context goes with a typed kubeconfig", async () => {
+    const api = fixtureSubstrateApi();
+    await api.set(DECK, "kubeconfig", "/saved/A");
+    await api.set(DECK, "context", "a1");
+    api.kubeContexts = vi.fn(unread);
+    const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await waitFor(() => expect(field("context")).toHaveValue("a1"));
+    fireEvent.change(field("kubeconfig"), { target: { value: "/saved/B" } });
+    expect(field("context")).toHaveValue("");
+    fireEvent.change(field("kubeconfig"), { target: { value: "/saved/A" } });
+    expect(field("context")).toHaveValue("a1");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Addresses", { exact: true });
+    expect(setCluster.mock.calls).toEqual([[DECK, "/saved/A", undefined]]);
+    expect((await saved(api, "context"))?.value).toBe("a1");
+  });
+
+  /// Scenario: The deck holds no kubeconfig and context prod. Type only spaces into the kubeconfig field, which leaves the deck's own kubeconfig in effect as before: the context field keeps prod, and Next leaves prod saved, as the TUI does (R7-1).
+  it("substrate/setup/002: spaces in an unset kubeconfig keep the saved context", async () => {
+    const api = fixtureSubstrateApi();
+    await api.set(DECK, "context", "prod");
+    api.kubeContexts = vi.fn(unread);
+    const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await waitFor(() => expect(field("context")).toHaveValue("prod"));
+    fireEvent.change(field("kubeconfig"), { target: { value: "  " } });
+    expect(field("context")).toHaveValue("prod");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Addresses", { exact: true });
+    expect(setCluster.mock.calls).toEqual([[DECK, "  ", undefined]]);
+    expect((await saved(api, "context"))?.value).toBe("prod");
+  });
+
+  /// Scenario: The deck holds kubeconfig /saved/A with context a1. Type /k/B, whose current context b1 the guide proposes; say "choose Substrate", which leaves Cluster unsaved, and press Back to Cluster. The guide takes b1 back to ask again, which leaves the field empty rather than A's a1, so B's b1 is proposed again and Next sends /k/B with b1 (R7-L1).
+  it("substrate/setup/002: a proposal taken back leaves no context of another kubeconfig", async () => {
+    const api = fixtureSubstrateApi();
+    await api.set(DECK, "kubeconfig", "/saved/A");
+    await api.set(DECK, "context", "a1");
+    api.kubeContexts = vi.fn((_deckId: string, kubeconfig?: string) =>
+      kubeconfig === "/k/B" ? answered({ files: ["/k/B"], contexts: ["b1"], current: "b1", problems: [] }) : unread());
+    const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await waitFor(() => expect(field("context")).toHaveValue("a1"));
+    fireEvent.change(field("kubeconfig"), { target: { value: "/k/B" } });
+    await waitFor(() => expect(field("context")).toHaveValue("b1"));
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement }, { commandText: "Substrate" }); });
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
+    for (let at = 0; at < 7 && stepTitle() !== "Cluster"; at += 1) fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(stepTitle()).toBe("Cluster"));
+    expect(field("context")).not.toHaveValue("a1");
+    await waitFor(() => expect(field("context")).toHaveValue("b1"));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Addresses", { exact: true });
+    expect(setCluster.mock.calls).toEqual([[DECK, "/k/B", "b1"]]);
+  });
+});
+
 describe("placementOf (PRD #2662 M5c)", () => {
   /** Scenario: the words a person says for where agents run are read as this machine or Substrate, and words naming neither or both are not read as either. */
   it("reads this machine or Substrate from the user's words", () => {

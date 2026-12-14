@@ -5,7 +5,7 @@ DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://g
 ## What you bring
 
 - **A Kubernetes cluster with Substrate installed.** DOT Deck does not install or operate Substrate; install it with [Substrate's own installer](https://github.com/agent-substrate/substrate). DOT Deck is tested against Substrate 1.0.1.
-- **A kubeconfig on the deck's machine** that can reach the cluster. The deck uses it to read the cluster's certificate authority, to get a token for Substrate's control API, and to obtain the router identity described in [What the router identity reaches](#what-the-router-identity-reaches). The deck reads tokens, client certificates and `exec` credential plugins (the form cloud providers use). It refuses a kubeconfig that turns off certificate checks (`insecure-skip-tls-verify`), uses impersonation (`as`, `as-groups`), an `auth-provider`, or a username and password, and says which.
+- **A kubeconfig on the deck's machine** that can reach the cluster. The deck reads tokens, client certificates and `exec` credential plugins (the form cloud providers use). It refuses a kubeconfig that turns off certificate checks (`insecure-skip-tls-verify`), uses impersonation (`as`, `as-groups`), an `auth-provider`, or a username and password, and says which.
 - **The two Substrate addresses the deck's machine can reach**: the control API and the router, each as `host:port`.
 - **A container image** for the deck's agents to run in, pinned by digest (`registry.example.com/agent@sha256:…`), because Substrate runs an image only by its digest. To find an image's digest, run `docker buildx imagetools inspect <image>` or `crane digest <image>`. The image holds DOT Deck's own `dot-agent-deck` at `/usr/local/bin/dot-agent-deck`, at the same version as the deck, and the agent's CLI. Build it from `images/agent/Dockerfile` in a checkout of the deck's release tag, from the repository's root: `docker build -f images/agent/Dockerfile --build-arg DAD_VERSION=<the deck's version> -t <registry>/<name>:<tag> .`, then push it and use its digest. Without `DAD_VERSION`, the deck warns that Claude Code's hooks run another version.
 
@@ -67,6 +67,8 @@ dot-agent-deck substrate set router 10.0.0.5:30844
 dot-agent-deck substrate set size.memory ""       # an empty value clears it
 dot-agent-deck substrate test                     # the connection check
 ```
+
+`substrate set` and the settings form save one key at a time: a new `kubeconfig` keeps the saved `context`, unchecked. The guide saves the pair; `substrate test` checks it.
 
 Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
 

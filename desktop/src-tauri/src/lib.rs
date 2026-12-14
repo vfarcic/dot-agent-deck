@@ -2384,7 +2384,9 @@ async fn substrate_set(
 /// PRD #2662 M5c fix round 6: save the **Set up Substrate…** guide's
 /// kubeconfig (`None` keeps the saved one) and context of deck `deck_id` as
 /// one choice; the deck refuses a context a kubeconfig it can read does not
-/// offer. On
+/// offer. With no `context`, the saved context goes with the kubeconfig
+/// only when that is the saved kubeconfig, judged by the deck's stored
+/// values (fix round 7, A7-1). On
 /// a daemon that cannot save the pair, the two are saved one at a time.
 #[tauri::command]
 async fn substrate_set_cluster(
@@ -2392,7 +2394,7 @@ async fn substrate_set_cluster(
     state: State<'_, DesktopState>,
     deck_id: String,
     kubeconfig: Option<String>,
-    context: String,
+    context: Option<String>,
 ) -> Result<
     crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
     String,
@@ -2401,7 +2403,7 @@ async fn substrate_set_cluster(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    crate::substrate::set_cluster(&daemon.client, kubeconfig.as_deref(), &context).await
+    crate::substrate::set_cluster(&daemon.client, kubeconfig.as_deref(), context.as_deref()).await
 }
 
 /// PRD #2662 M5a: allow `host` through the network of agent `agent_id` of

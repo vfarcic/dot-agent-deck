@@ -89,6 +89,17 @@ const NO_STEPS = "This deck's daemon does not describe the guide's steps: it is 
  */
 const blank = (value: string) => /^ *$/.test(value);
 
+/**
+ * Whether the kubeconfig field's text reads as the saved kubeconfig's: equal,
+ * or both empty or only spaces, which each leave the deck's own lookup in
+ * effect (fix round 7, R7-1). It decides what the context field shows, and
+ * what a runtime that cannot save the pair saves; with a runtime that can,
+ * whether the saved context goes with a typed kubeconfig is the deck's to
+ * decide from what it stores (A7-1), since the text here is escaped and
+ * shortened, so two kubeconfigs can read the same.
+ */
+const sameKubeconfig = (typed: string, saved: string) => typed === saved || (blank(typed) && blank(saved));
+
 /** Whether pasted text holds a line break, a control or a direction character, which the deck neither offers nor saves. */
 const HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
@@ -121,6 +132,12 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const chosen = useRef<Set<string>>(new Set());
   /** The values the fields started with, so Next can tell which changed. */
   const initial = useRef<Record<string, string>>({});
+  /** What the context field shows for kubeconfig field text `kubeconfig` when the person has not chosen a context. */
+  const inheritedContext = useCallback(
+    (kubeconfig: string | undefined) =>
+      kubeconfig === undefined || !chosen.current.has("kubeconfig") || sameKubeconfig(kubeconfig, initial.current.kubeconfig ?? "") ? initial.current.context ?? "" : "",
+    [],
+  );
   const edit = useCallback((key: string, value: string) => {
     chosen.current.add(key);
     setDrafts((current) => {
@@ -130,13 +147,12 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       // another kubeconfig the field starts empty, for that one's
       // current-context, unless the person chose a context themselves; the
       // TUI and the CLI clear it the same way when they save another
-      // kubeconfig. Back to the saved kubeconfig, it shows the saved context.
-      if (key === "kubeconfig" && !chosen.current.has("context")) {
-        next.context = value === (initial.current.kubeconfig ?? "") ? initial.current.context ?? "" : "";
-      }
+      // kubeconfig. Back to what reads as the saved kubeconfig, it shows the
+      // saved context, which Next leaves to the deck ([`sameKubeconfig`]).
+      if (key === "kubeconfig" && !chosen.current.has("context")) next.context = inheritedContext(value);
       return next;
     });
-  }, []);
+  }, [inheritedContext]);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   /**
@@ -229,9 +245,12 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       const shown = current[key] ?? "";
       const stillProposed = previous !== undefined && shown === previous;
       if (value) return shown === "" || stillProposed ? { ...current, [key]: value } : current;
-      return stillProposed ? { ...current, [key]: initial.current[key] ?? "" } : current;
+      // Taken back, the context goes to what the kubeconfig field leaves it,
+      // not to the saved one of another kubeconfig (fix round 7, R7-L1).
+      const back = key === "context" ? inheritedContext(current.kubeconfig) : initial.current[key] ?? "";
+      return stillProposed ? { ...current, [key]: back } : current;
     });
-  }, []);
+  }, [inheritedContext]);
 
   // Cluster lists the contexts of the kubeconfig the step leaves in effect:
   // once when the step shows, and again, a moment after the typing stops,
@@ -365,7 +384,8 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
    * kubeconfig, read, does not offer, and saves neither. A deck that cannot save the
    * pair is sent the two one at a time.
    */
-  const saveCluster = useCallback(async (kubeconfig: string | undefined, context: string): Promise<string | undefined> => {
+  /** Save the pair; no `context` leaves whether the saved one goes with the kubeconfig to the deck (fix round 7, A7-1). */
+  const saveCluster = useCallback(async (kubeconfig: string | undefined, context: string | undefined): Promise<string | undefined> => {
     if (api.setCluster) {
       const setCluster = api.setCluster.bind(api);
       return saveWith(kubeconfig === undefined ? ["context"] : ["kubeconfig", "context"], () => setCluster(deckId, kubeconfig, context));
@@ -374,8 +394,10 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       const refused = await save("kubeconfig", kubeconfig);
       if (refused !== undefined) return refused;
     }
-    return save("context", context);
-  }, [api, deckId, save, saveWith]);
+    // Saved one at a time, by a runtime that cannot save the pair: the
+    // context the field shows.
+    return save("context", context ?? inheritedContext(kubeconfig));
+  }, [api, deckId, inheritedContext, save, saveWith]);
 
   const next = async () => {
     if (loaded.state !== "ready" || !step || busy.current) return;
@@ -389,8 +411,12 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       const kubeconfig = chosen.current.has("kubeconfig") ? drafts.kubeconfig ?? "" : undefined;
       const value = drafts.context ?? "";
       const changed = chosen.current.has("context") || value !== (initial.current.context ?? "");
+      // The saved context, still showing beside a typed kubeconfig, is the
+      // deck's to keep or clear (fix round 7, A7-1): the field cannot tell
+      // that kubeconfig from the saved one, the deck can.
+      const inherited = kubeconfig !== undefined && !chosen.current.has("context") && !blank(value) && value === (initial.current.context ?? "");
       if (kubeconfig !== undefined || (changed && !(blank(value) && context.source !== "set"))) {
-        const refused = await saveCluster(kubeconfig, value);
+        const refused = await saveCluster(kubeconfig, inherited ? undefined : value);
         if (!mounted.current) return;
         if (refused !== undefined) {
           setBusy(false);

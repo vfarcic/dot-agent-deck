@@ -213,20 +213,38 @@ pub(crate) async fn set(
 /// PRD #2662 M5c fix round 6: [`set`] for the guide's kubeconfig (`None`
 /// keeps the saved one) and context, saved as one choice
 /// ([`dot_agent_deck::substrate::save_cluster`]).
+///
+/// With no `context` (fix round 7, A7-1), the deck's settings as stored
+/// decide it: the saved context goes with `kubeconfig` when that is the
+/// saved kubeconfig, else none. The webview cannot: it holds the values
+/// escaped and shortened ([`scrubbed`]), where two kubeconfigs can read the
+/// same.
 pub(crate) async fn set_cluster(
     client: &DaemonClient,
     kubeconfig: Option<&str>,
-    context: &str,
+    context: Option<&str>,
 ) -> Result<SubstrateReply<SubstrateSettingsView>, String> {
-    set_outcome(
-        if kubeconfig.is_some() {
-            "kubeconfig and context"
-        } else {
-            "context"
-        },
-        dot_agent_deck::substrate::save_cluster(client, kubeconfig, context, SETTINGS_TIMEOUT)
-            .await,
-    )
+    let what = if kubeconfig.is_some() {
+        "kubeconfig and context"
+    } else {
+        "context"
+    };
+    let saved = match (kubeconfig, context) {
+        (_, Some(context)) => {
+            dot_agent_deck::substrate::save_cluster(client, kubeconfig, context, SETTINGS_TIMEOUT)
+                .await
+        }
+        (Some(kubeconfig), None) => {
+            dot_agent_deck::substrate::save_kubeconfig_keeping_context(
+                client,
+                kubeconfig,
+                SETTINGS_TIMEOUT,
+            )
+            .await
+        }
+        (None, None) => return Err("there is no kubeconfig or context to save".to_string()),
+    };
+    set_outcome(what, saved)
 }
 
 /// PRD #2662 M5c fix round 6 (R6-1): why the guide's kubeconfig field, as

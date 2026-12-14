@@ -1108,4 +1108,75 @@ mod tests {
             }
         }
     }
+    /// Scenario: a guide saves a kubeconfig and its context as one choice. A daemon that advertises `substrate-setup` is sent the pair as one request; one that advertises only the settings is never sent it, and is sent the kubeconfig as a single setting instead, which the client then waits on.
+    #[spec("substrate/setup/025")]
+    #[tokio::test]
+    async fn setup_025_the_pair_is_withheld_from_a_daemon_without_substrate_setup() {
+        use crate::daemon_protocol::{
+            AttachResponse, CAP_HELLO_FOLLOW_ON, CAP_SUBSTRATE_SETTINGS, CAP_SUBSTRATE_SETUP,
+            PROTOCOL_VERSION, read_frame, write_resp,
+        };
+        for advertised in [false, true] {
+            let dir = crate::test_temp::tempdir().unwrap();
+            let socket = dir.path().join("attach.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                let mut held = Vec::new();
+                while let Ok((mut conn, _)) = listener.accept().await {
+                    let Ok(Some(_hello)) = read_frame(&mut conn).await else {
+                        continue;
+                    };
+                    let mut capabilities = vec![
+                        CAP_SUBSTRATE_SETTINGS.to_string(),
+                        CAP_HELLO_FOLLOW_ON.to_string(),
+                    ];
+                    if advertised {
+                        capabilities.push(CAP_SUBSTRATE_SETUP.to_string());
+                    }
+                    let hello = AttachResponse {
+                        capabilities: Some(capabilities),
+                        ..AttachResponse::hello(PROTOCOL_VERSION)
+                    };
+                    if write_resp(&mut conn, &hello).await.is_err() {
+                        continue;
+                    }
+                    // A request that follows the hello is recorded and never
+                    // answered, so the client stops after the first one.
+                    if let Ok(Some((_, request))) = read_frame(&mut conn).await {
+                        let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
+                        let _ = seen_tx.send(request);
+                    }
+                    held.push(conn);
+                }
+            });
+            let client = DaemonClient::new(socket);
+            let saved = crate::substrate::save_cluster(
+                &client,
+                Some("/k/A"),
+                "a1",
+                Duration::from_millis(500),
+            )
+            .await;
+            assert!(
+                matches!(saved, Err(crate::substrate::SaveFailure::Unconfirmed(_))),
+                "sent and left unanswered: {saved:?}"
+            );
+            let sent = seen_rx
+                .recv()
+                .await
+                .expect("one request reached the daemon");
+            if advertised {
+                assert_eq!(sent["op"], "set-substrate-cluster", "{sent}");
+                assert_eq!(sent["kubeconfig"], "/k/A", "{sent}");
+                assert_eq!(sent["context"], "a1", "{sent}");
+            } else {
+                assert_eq!(sent["op"], "set-substrate-setting", "{sent}");
+                assert_eq!(sent["key"], "kubeconfig", "{sent}");
+                assert_eq!(sent["value"], "/k/A", "{sent}");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(seen_rx.try_recv().is_err(), "one request only");
+        }
+    }
 }
