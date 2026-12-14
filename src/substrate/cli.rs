@@ -572,7 +572,22 @@ pub async fn run_setup(
                 let Some(value) = setup_save(&answer, &entry, proposal) else {
                     break;
                 };
-                match super::save_within(client, &key, &value, super::SETTINGS_TIMEOUT).await {
+                // A kubeconfig or a context is saved with the other half of
+                // the Cluster step's choice, which the deck judges as one
+                // (fix round 6).
+                let saved = match super::cluster_pair_for(&view, &key, &value) {
+                    Some((kubeconfig, context)) => {
+                        super::save_cluster(
+                            client,
+                            kubeconfig.as_deref(),
+                            &context,
+                            super::SETTINGS_TIMEOUT,
+                        )
+                        .await
+                    }
+                    None => super::save_within(client, &key, &value, super::SETTINGS_TIMEOUT).await,
+                };
+                match saved {
                     Ok(GatedQuery::Answered(next)) => {
                         let shown = escape_control_and_bidi(&key);
                         let _ = writeln!(
@@ -584,6 +599,9 @@ pub async fn run_setup(
                                 format!("Saved {shown}.")
                             }
                         );
+                        if super::context_cleared_by(&key, Some(&view), &next) {
+                            let _ = writeln!(output, "  {}", super::CONTEXT_CLEARED);
+                        }
                         view = next;
                         // A new kubeconfig has other contexts: read them
                         // again for the context prompt that follows.

@@ -703,11 +703,16 @@ pub(super) fn drain(ui: &mut UiState) {
                     .is_none_or(|entry| entry.source != SettingSource::Set);
                 // The daemon's key, escaped (fix round 5, R5-4).
                 let shown = escape_control_and_bidi(&key);
-                form.saved = Some(if cleared {
+                let mut said = if cleared {
                     format!("Cleared {shown}.")
                 } else {
                     format!("Saved {shown}.")
-                });
+                };
+                // Saved with the kubeconfig, as one choice (fix round 6).
+                if crate::substrate::context_cleared_by(&key, form.settings.as_ref(), &view) {
+                    said = format!("{said} {}", crate::substrate::CONTEXT_CLEARED);
+                }
+                form.saved = Some(said);
                 form.settings = Some(view);
                 form.status = Status::Ready;
                 form.view_round = round;
@@ -720,22 +725,7 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.test_failed = None;
                 form.check_round += 1;
                 form.testing = false;
-                // PRD #2662 M5c: a new kubeconfig has other contexts. A new
-                // kubeconfig or context reaches another cluster, so what a
-                // lookup found for the old one, or will find while it still
-                // runs, is not offered (fix round 5, A5-1); the Addresses
-                // step asks again.
-                if form.guide.is_some() && (key == "kubeconfig" || key == "context") {
-                    form.discovery_round += 1;
-                    if let Some(guide) = form.guide.as_mut() {
-                        guide.discovery = None;
-                        guide.discovery_failed = None;
-                        guide.discovering = false;
-                    }
-                }
-                if form.guide.is_some() && key == "kubeconfig" {
-                    ask_contexts(form);
-                }
+                cluster_changed(form, &key);
                 // PRD #2662 MD1: a sign-in change can hide the selected row.
                 form.select_in_step();
             }
@@ -780,6 +770,9 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.check_round += 1;
                 form.testing = false;
                 reload(form);
+                // It may be saved (fix round 6, R6-3): what was offered for
+                // the kubeconfig or context before it is offered no more.
+                cluster_changed(form, &key);
             }
             Answer::Tested { round, .. } if round != form.check_round => {}
             Answer::Tested {
@@ -1141,12 +1134,35 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     }
 }
 
+/// PRD #2662 M5c: after a save of `key` that went out, answered or not. A
+/// new kubeconfig has other contexts, and a new kubeconfig or context
+/// reaches another cluster, so what a lookup found for the old one, or will
+/// find while it still runs, is not offered (fix round 5, A5-1; fix round 6,
+/// R6-3, for a save whose answer did not come back); the Addresses step asks
+/// again, and the contexts are asked for again.
+fn cluster_changed(form: &mut SubstrateForm, key: &str) {
+    if form.guide.is_none() || !(key == "kubeconfig" || key == "context") {
+        return;
+    }
+    form.discovery_round += 1;
+    if let Some(guide) = form.guide.as_mut() {
+        guide.discovery = None;
+        guide.discovery_failed = None;
+        guide.discovering = false;
+    }
+    if key == "kubeconfig" {
+        ask_contexts(form);
+    }
+}
+
 /// The guide's Addresses step, as [`crate::substrate::settings::SETUP_STEPS`]
 /// numbers it.
 const ADDRESSES_STEP: u32 = 2;
 
 /// Send `value` for `key` through `SetSubstrateSetting`, unless a save is
-/// already on its way.
+/// already on its way. In the guide, a kubeconfig or a context is saved with
+/// the other half of the Cluster step's choice, which the deck judges as one
+/// (fix round 6, [`crate::substrate::cluster_pair_for`]).
 fn save(form: &mut SubstrateForm, key: String, value: String) {
     if form.saving {
         return;
@@ -1155,10 +1171,27 @@ fn save(form: &mut SubstrateForm, key: String, value: String) {
     form.refusal = None;
     form.save_round += 1;
     let round = form.save_round;
+    let pair = form
+        .guide
+        .as_ref()
+        .and(form.settings.as_ref())
+        .and_then(|view| crate::substrate::cluster_pair_for(view, &key, &value));
     form.send(move |client| {
         Box::pin(async move {
-            let result =
-                crate::substrate::save_within(&client, &key, &value, SETTINGS_TIMEOUT).await;
+            let result = match pair {
+                Some((kubeconfig, context)) => {
+                    crate::substrate::save_cluster(
+                        &client,
+                        kubeconfig.as_deref(),
+                        &context,
+                        SETTINGS_TIMEOUT,
+                    )
+                    .await
+                }
+                None => {
+                    crate::substrate::save_within(&client, &key, &value, SETTINGS_TIMEOUT).await
+                }
+            };
             Answer::Saved { round, key, result }
         })
     });
@@ -3202,6 +3235,58 @@ mod tests {
         ));
         press(&mut ui, Press::SignIn(ClaudeSignIn::Subscription));
         assert!(!ui.substrate.saving);
+    }
+
+    /// PRD #2662 M5c fix round 6 (R6-3): a kubeconfig or context save whose
+    /// answer did not come back may have been written, so what was offered
+    /// for the kubeconfig or cluster before it is dropped, as after an
+    /// answered save: no context of the old kubeconfig and no address of
+    /// the old cluster is proposed, a discovery still running for it is not
+    /// taken, and the contexts are asked for again.
+    #[test]
+    fn an_unconfirmed_kubeconfig_save_drops_what_the_old_one_offered() {
+        for key in ["kubeconfig", "context"] {
+            let mut ui = UiState {
+                substrate: guide_at(1),
+                ..UiState::default()
+            };
+            ui.mode = UiMode::SubstrateConnection;
+            let generation = ui.substrate.generation;
+            ui.substrate.guide.as_mut().unwrap().discovery = Some(SubstrateDiscovery {
+                control_api: Some("10.0.0.1:443".into()),
+                router: Some("10.0.0.2:4443".into()),
+                notes: vec![],
+            });
+            ui.substrate.guide.as_mut().unwrap().discovering = true;
+            let (discovery_round, contexts_round) =
+                (ui.substrate.discovery_round, ui.substrate.contexts_round);
+            assert_eq!(ui.substrate.proposals("context"), ["prod", "kind-dev"]);
+            ui.substrate.saving = true;
+            let round = ui.substrate.save_round;
+            ui.substrate
+                .tx
+                .send((
+                    generation,
+                    Answer::Saved {
+                        round,
+                        key: key.into(),
+                        result: Err(SaveFailure::Unconfirmed(ClientError::TimedOut(
+                            Duration::from_secs(15),
+                        ))),
+                    },
+                ))
+                .unwrap();
+            drain(&mut ui);
+            let guide = ui.substrate.guide.as_ref().unwrap();
+            assert!(guide.discovery.is_none(), "{key}");
+            assert!(!guide.discovering, "{key}");
+            assert!(ui.substrate.discovery_round > discovery_round, "{key}");
+            assert!(ui.substrate.proposals("control_api").is_empty(), "{key}");
+            if key == "kubeconfig" {
+                assert!(ui.substrate.proposals("context").is_empty(), "{key}");
+                assert!(ui.substrate.contexts_round > contexts_round, "{key}");
+            }
+        }
     }
 
     /// PRD #2662 M5c fix round 5 (A5-1): what ◀/▶ offers comes from the

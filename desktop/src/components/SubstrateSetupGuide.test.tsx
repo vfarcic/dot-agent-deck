@@ -412,7 +412,7 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("other-a"));
   });
 
-  /// Scenario: The deck's own kubeconfig proposes prod. Type another kubeconfig whose current context is not offered (its name holds a direction character) and which has a prod of its own, then press Next. The guide takes back the prod it proposed for the first kubeconfig, so Next saves the kubeconfig and no context (PRD #2662 M5c fix round 4, R4-1 and A4-3).
+  /// Scenario: The deck's own kubeconfig proposes prod. Type another kubeconfig whose current context is not offered (its name holds a direction character) and which has a prod of its own, then press Next. The guide takes back the prod it proposed for the first kubeconfig, so Next saves the kubeconfig with the context cleared, as one choice, and never that prod (PRD #2662 M5c fix rounds 4 and 6, R4-1 and A4-3).
   it("substrate/setup/002: a kubeconfig that offers no current context takes back the last one's proposal", async () => {
     const api = fixtureSubstrateApi();
     api.kubeContexts = vi.fn(async (_deckId: string, kubeconfig?: string) => ({
@@ -421,7 +421,7 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
         ? { files: ["/synthetic/B"], contexts: ["prod"], problems: ["The context dev\\u{202e} is not offered: its name holds control or direction characters."] }
         : { files: ["/synthetic/A"], contexts: ["prod"], current: "prod", problems: [] },
     }));
-    const set = vi.spyOn(api, "set");
+    const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("prod"));
     fireEvent.change(screen.getByRole("textbox", { name: "kubeconfig" }), { target: { value: "/synthetic/B" } });
@@ -429,8 +429,8 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue(""));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Addresses", { exact: true });
-    expect(set).toHaveBeenCalledWith(DECK, "kubeconfig", "/synthetic/B");
-    expect(set.mock.calls.filter(([, key]) => key === "context")).toHaveLength(0);
+    // Fix round 6: the kubeconfig is saved with the context cleared, as one choice, never with A's prod.
+    expect(setCluster.mock.calls).toEqual([[DECK, "/synthetic/B", ""]]);
   });
 
   /// Scenario: At Addresses the cluster proposes a control API address. Go back to Cluster and return: this time the cluster offers none. The guide takes back the address it proposed before, so Next saves no control_api (PRD #2662 M5c fix round 4: proposals are derived from the latest reply).
@@ -457,13 +457,14 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     expect(set.mock.calls.filter(([, key]) => key === "control_api" || key === "router")).toHaveLength(0);
   });
 
-  /// Scenario: The person typed a context of their own, then types a kubeconfig that proposes none. Their context stays, and Next saves it (PRD #2662 M5c fix round 4, R4-1).
+  /// Scenario: The person typed a context of their own, then types a kubeconfig that proposes none. Their context stays in the field, and Next sends it with that kubeconfig as one choice; the deck refuses it because the kubeconfig does not offer it, the guide shows why and stays on Cluster (PRD #2662 M5c fix rounds 4 and 6, R4-1).
   it("substrate/setup/002: a typed context stays when a kubeconfig proposes none", async () => {
     const api = fixtureSubstrateApi();
     api.kubeContexts = vi.fn(async (_deckId: string, kubeconfig?: string) => ({
       state: "answered" as const,
       answer: kubeconfig === "/synthetic/B" ? { files: ["/synthetic/B"], contexts: [], problems: [] } : { files: ["/synthetic/A"], contexts: ["prod"], current: "prod", problems: [] },
     }));
+    const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
     const set = vi.spyOn(api, "set");
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("prod"));
@@ -472,8 +473,12 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     await waitFor(() => expect(api.kubeContexts).toHaveBeenCalledWith(DECK, "/synthetic/B"));
     expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("mine");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await screen.findByText("Addresses", { exact: true });
-    expect(set).toHaveBeenCalledWith(DECK, "context", "mine");
+    // Fix round 6: sent with the kubeconfig, as one choice, and refused: /synthetic/B offers no mine.
+    expect(await screen.findByText(/kubeconfig and context: the context mine is not one \/synthetic\/B offers/)).toBeVisible();
+    expect(setCluster).toHaveBeenCalledWith(DECK, "/synthetic/B", "mine");
+    expect(set).not.toHaveBeenCalled();
+    expect(stepTitle()).toBe("Cluster");
+    expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("mine");
   });
 
   /// Scenario: The deck holds a context whose name has a direction character; the app shows it escaped, with the deck's sentence saying it is not used. Pick the kubeconfig's prod and press Next: the guide saves prod, so the check that follows uses the context the person chose (PRD #2662 M5c fix round 4, A4-2).
@@ -490,7 +495,7 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     };
     vi.spyOn(api, "settings").mockImplementation(async (deck) => asBridged(await read(deck)));
     api.kubeContexts = vi.fn(async () => ({ state: "answered" as const, answer: { files: ["/synthetic/A"], contexts: ["prod"], problems: [] } }));
-    const set = vi.spyOn(api, "set");
+    const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await screen.findByRole("button", { name: "prod" });
     expect(screen.getByRole("textbox", { name: "context" })).toHaveValue(shownEscaped);
@@ -498,14 +503,16 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     fireEvent.click(screen.getByRole("button", { name: "prod" }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Addresses", { exact: true });
-    expect(set).toHaveBeenCalledWith(DECK, "context", "prod");
+    // Fix round 6: with the saved kubeconfig, as one choice.
+    expect(setCluster).toHaveBeenCalledWith(DECK, undefined, "prod");
   });
 });
 
 describe("Set up Substrate guide: what Next saves (PRD #2662 M5c fix round 5)", () => {
   afterEach(cleanup);
   const field = (name: string) => screen.getByRole("textbox", { name });
-  const contextSaves = (set: { mock: { calls: unknown[][] } }) => set.mock.calls.filter(([, key]) => key === "context");
+  /** The guide's saves of the Cluster step's pair (fix round 6). */
+  const clusterSaves = (api: SubstrateApi) => vi.spyOn(api as Required<SubstrateApi>, "setCluster");
   const answered = (answer: { files: string[]; contexts: string[]; current?: string; problems: string[] }) => Promise.resolve({ state: "answered" as const, answer });
 
   /** `api` showing `key` saved as `shown` (the bridge's escaped text), with the deck's `problems`, until the guide saves `key`. */
@@ -518,28 +525,28 @@ describe("Set up Substrate guide: what Next saves (PRD #2662 M5c fix round 5)", 
     });
   }
 
-  /// Scenario: The deck's kubeconfig proposes prod. Type another kubeconfig and press Next before its contexts are listed. The prod field empties as soon as the kubeconfig changes, and Next saves the kubeconfig and no context (R5-1, A5-1).
+  /// Scenario: The deck's kubeconfig proposes prod. Type another kubeconfig and press Next before its contexts are listed. The prod field empties as soon as the kubeconfig changes, and Next saves the kubeconfig with the context cleared, as one choice, never prod (R5-1, A5-1; fix round 6).
   it("substrate/setup/002: Next while the next kubeconfig's contexts are read saves none of the last one's", async () => {
     const api = fixtureSubstrateApi();
     api.kubeContexts = vi.fn((_deckId: string, kubeconfig?: string) =>
       kubeconfig === "/synthetic/B" ? new Promise<never>(() => {}) : answered({ files: ["/synthetic/A"], contexts: ["prod"], current: "prod", problems: [] }));
-    const set = vi.spyOn(api, "set");
+    const setCluster = clusterSaves(api);
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await waitFor(() => expect(field("context")).toHaveValue("prod"));
     fireEvent.change(field("kubeconfig"), { target: { value: "/synthetic/B" } });
     expect(field("context")).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Addresses", { exact: true });
-    expect(set).toHaveBeenCalledWith(DECK, "kubeconfig", "/synthetic/B");
-    expect(contextSaves(set)).toHaveLength(0);
+    // Fix round 6: the kubeconfig with its context cleared, never with A's prod.
+    expect(setCluster.mock.calls).toEqual([[DECK, "/synthetic/B", ""]]);
   });
 
-  /// Scenario: The deck's kubeconfig proposes prod. Type another kubeconfig whose contexts cannot be listed: the guide says why, the context stays empty, and Next saves no context (R5-1, A5-1).
+  /// Scenario: The deck's kubeconfig proposes prod. Type another kubeconfig whose contexts cannot be listed: the guide says why, the context stays empty, and Next saves the kubeconfig with the context cleared, never prod (R5-1, A5-1; fix round 6).
   it("substrate/setup/002: a kubeconfig whose contexts cannot be listed keeps none of the last one's", async () => {
     const api = fixtureSubstrateApi();
     api.kubeContexts = vi.fn((_deckId: string, kubeconfig?: string) =>
       kubeconfig === "/synthetic/B" ? Promise.reject(new Error("the kubeconfig could not be read")) : answered({ files: ["/synthetic/A"], contexts: ["prod"], current: "prod", problems: [] }));
-    const set = vi.spyOn(api, "set");
+    const setCluster = clusterSaves(api);
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await waitFor(() => expect(field("context")).toHaveValue("prod"));
     fireEvent.change(field("kubeconfig"), { target: { value: "/synthetic/B" } });
@@ -547,7 +554,8 @@ describe("Set up Substrate guide: what Next saves (PRD #2662 M5c fix round 5)", 
     expect(field("context")).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Addresses", { exact: true });
-    expect(contextSaves(set)).toHaveLength(0);
+    // Fix round 6: the kubeconfig with its context cleared, never with A's prod.
+    expect(setCluster.mock.calls).toEqual([[DECK, "/synthetic/B", ""]]);
   });
 
   /// Scenario: At Addresses the cluster proposes both addresses. Go back to Cluster and return: this time the lookup fails. The guide says so, both fields are empty, and Next saves no address (R5-1, A5-1).
@@ -578,14 +586,14 @@ describe("Set up Substrate guide: what Next saves (PRD #2662 M5c fix round 5)", 
     const api = fixtureSubstrateApi();
     shownAsSaved(api, "context", " prod ", ["The saved context,  prod , is not used: it holds control or direction characters, or spaces at either end. Choose or type another value."]);
     api.kubeContexts = vi.fn(() => answered({ files: ["/synthetic/A"], contexts: ["prod"], problems: [] }));
-    const set = vi.spyOn(api, "set");
+    const setCluster = clusterSaves(api);
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await screen.findByRole("button", { name: "prod" });
     expect(field("context")).toHaveValue(" prod ");
     fireEvent.click(screen.getByRole("button", { name: "prod" }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Addresses", { exact: true });
-    expect(set).toHaveBeenCalledWith(DECK, "context", "prod");
+    expect(setCluster).toHaveBeenCalledWith(DECK, undefined, "prod");
   });
 
   /// Scenario: The deck holds a context with a direction character, shown escaped. The kubeconfig has another context whose name is that escaped text, written out, and a third, current one. Pick the written-out one and press Next: the guide saves it, though it reads the same as the saved value (A5-4).
@@ -594,27 +602,27 @@ describe("Set up Substrate guide: what Next saves (PRD #2662 M5c fix round 5)", 
     const written = "a\\u{202e}b";
     shownAsSaved(api, "context", written);
     api.kubeContexts = vi.fn(() => answered({ files: ["/synthetic/A"], contexts: [written, "other"], current: "other", problems: [] }));
-    const set = vi.spyOn(api, "set");
+    const setCluster = clusterSaves(api);
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await screen.findByRole("button", { name: written });
     expect(field("context")).toHaveValue(written);
     fireEvent.click(screen.getByRole("button", { name: written }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Addresses", { exact: true });
-    expect(set).toHaveBeenCalledWith(DECK, "context", written);
+    expect(setCluster).toHaveBeenCalledWith(DECK, undefined, written);
   });
 
   /// Scenario: Type a context with spaces at either end and press Next. The guide sends it as typed, for the deck to judge, rather than saving the name without the spaces (A5-3).
   it("substrate/setup/002: a typed context is sent as typed", async () => {
     const api = fixtureSubstrateApi();
     api.kubeContexts = vi.fn(() => answered({ files: ["/synthetic/A"], contexts: ["prod"], problems: [] }));
-    const set = vi.spyOn(api, "set");
+    const setCluster = clusterSaves(api);
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await screen.findByRole("button", { name: "prod" });
     fireEvent.change(field("context"), { target: { value: " prod " } });
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await waitFor(() => expect(contextSaves(set)).toHaveLength(1));
-    expect(set).toHaveBeenCalledWith(DECK, "context", " prod ");
+    await waitFor(() => expect(setCluster).toHaveBeenCalledTimes(1));
+    expect(setCluster).toHaveBeenCalledWith(DECK, undefined, " prod ");
     // The deck refuses it, with its reason, and the step stays.
     expect(await screen.findByText(/context: it has spaces at either end/)).toBeVisible();
     expect(stepTitle()).toBe("Cluster");
@@ -630,6 +638,80 @@ describe("Set up Substrate guide: what Next saves (PRD #2662 M5c fix round 5)", 
     expect(field("kubeconfig")).toHaveValue("/k/con\\u{202e}fig");
     expect(api.kubeContexts).toHaveBeenCalledWith(DECK, undefined);
     expect(api.kubeContexts).not.toHaveBeenCalledWith(DECK, "/k/con\\u{202e}fig");
+  });
+});
+
+describe("Set up Substrate guide: the kubeconfig and its context are one choice (PRD #2662 M5c fix round 6)", () => {
+  afterEach(cleanup);
+  const field = (name: string) => screen.getByRole("textbox", { name });
+  const answered = (answer: { files: string[]; contexts: string[]; current?: string; problems: string[] }) => Promise.resolve({ state: "answered" as const, answer });
+
+  /// Scenario: Kubeconfig A lists dev-a and prod. Type kubeconfig B, whose lookup has not answered: A's context buttons are gone at once, before the guide asks about B, so none of A's contexts can be picked for B (A6-1).
+  it("substrate/setup/002: the listed contexts go as soon as the kubeconfig changes", async () => {
+    const api = fixtureSubstrateApi();
+    api.kubeContexts = vi.fn((_deckId: string, kubeconfig?: string) =>
+      kubeconfig === undefined ? answered({ files: ["/synthetic/A"], contexts: ["dev-a", "prod"], current: "dev-a", problems: [] }) : new Promise<never>(() => {}));
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByRole("button", { name: "prod" });
+    fireEvent.change(field("kubeconfig"), { target: { value: "/synthetic/B" } });
+    expect(screen.queryByRole("button", { name: "prod" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Contexts" })).toBeNull();
+    expect(api.kubeContexts).not.toHaveBeenCalledWith(DECK, "/synthetic/B");
+  });
+
+  /// Scenario: The deck holds kubeconfig A, whose current context is prod; without it the deck would read its own kubeconfig, whose current context is dev-b. Empty the kubeconfig field: the guide lists the contexts of the deck's own kubeconfig, proposes dev-b, and Next saves the kubeconfig cleared with dev-b, never A's prod (R6-2, A6-2).
+  it("substrate/setup/002: emptying a saved kubeconfig proposes a context of the kubeconfig that will be used", async () => {
+    const api = fixtureSubstrateApi();
+    await api.set(DECK, "kubeconfig", "/saved/A");
+    api.kubeContexts = vi.fn((_deckId: string, kubeconfig?: string) =>
+      kubeconfig === undefined
+        ? answered({ files: ["/saved/A"], contexts: ["prod"], current: "prod", problems: [] })
+        : answered({ files: ["/home/dev/.kube/config"], contexts: ["dev-b", "prod"], current: "dev-b", problems: [] }));
+    const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await waitFor(() => expect(field("context")).toHaveValue("prod"));
+    fireEvent.change(field("kubeconfig"), { target: { value: "" } });
+    await waitFor(() => expect(api.kubeContexts).toHaveBeenCalledWith(DECK, ""));
+    await waitFor(() => expect(field("context")).toHaveValue("dev-b"));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Addresses", { exact: true });
+    expect(setCluster.mock.calls).toEqual([[DECK, "", "dev-b"]]);
+  });
+
+  /// Scenario: Paste a context name holding a line break into the context field. The guide does not put it in the field, where the line break would become a space and name another context, and says why (A6-3).
+  it("substrate/setup/002: a pasted context with a line break is refused, not rewritten", async () => {
+    const api = fixtureSubstrateApi();
+    api.kubeContexts = vi.fn(() => answered({ files: ["/synthetic/A"], contexts: ["prod", "prod x"], problems: [] }));
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByRole("button", { name: "prod" });
+    const pasted = fireEvent.paste(field("context"), { clipboardData: { getData: () => "prod\nx" } });
+    expect(pasted).toBe(false);
+    expect(await screen.findByText(/The pasted context, prod\\nx, is not used/)).toBeVisible();
+    expect(field("context")).toHaveValue("");
+  });
+
+  /// Scenario: Type a tab into the empty token_file field and press Next. A tab is not blank: the guide sends it, and the deck refuses it, as it would a tab typed at the command line, rather than the guide dropping it (R6-4).
+  it("substrate/setup/002: a tab in an unset field is sent for the deck to refuse", async () => {
+    const api = fixtureSubstrateApi();
+    api.kubeContexts = vi.fn(() => answered({ files: ["/synthetic/A"], contexts: [], problems: [] }));
+    const set = vi.spyOn(api, "set");
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    fireEvent.change(field("token_file"), { target: { value: "\t" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText(/token_file: it contains a control character/)).toBeVisible();
+    expect(set).toHaveBeenCalledWith(DECK, "token_file", "\t");
+    expect(stepTitle()).toBe("Cluster");
+  });
+
+  /// Scenario: Type a tab into the kubeconfig field. The guide asks the deck about the field as typed, so the deck refuses it, rather than reading the saved kubeconfig as if the field were empty (R6-4).
+  it("substrate/setup/002: a tab in the kubeconfig field is asked about as typed", async () => {
+    const api = fixtureSubstrateApi();
+    api.kubeContexts = vi.fn(() => answered({ files: ["/synthetic/A"], contexts: ["prod"], problems: [] }));
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByRole("button", { name: "prod" });
+    fireEvent.change(field("kubeconfig"), { target: { value: "\t" } });
+    await waitFor(() => expect(api.kubeContexts).toHaveBeenCalledWith(DECK, "\t"));
   });
 });
 

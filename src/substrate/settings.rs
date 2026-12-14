@@ -485,7 +485,7 @@ pub const IDENTIFIER_KEYS: [&str; 4] = ["kubeconfig", "context", "control_api", 
 
 /// Why `value` is refused for holding a character the deck does not save
 /// ([`super::discovery::holds_hidden_characters`]).
-fn hidden_characters_refused(value: &str) -> Result<(), String> {
+pub(crate) fn hidden_characters_refused(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_control) {
         return Err("it contains a control character or a line break".into());
     }
@@ -1125,8 +1125,23 @@ pub fn settings_path() -> PathBuf {
 
 /// Parse a settings file's text. Keys this build does not know are ignored
 /// here (and kept by [`edit_at`]).
+///
+/// A kubeconfig, context or address written empty in the file is unset here
+/// (PRD #2662 M5c fix round 6, A6-4), as clearing it through a setter
+/// leaves it: an empty `context` is never a context's name, and every reader
+/// ([`resolve`], [`SubstrateSettings::problems`], the guides' view) takes
+/// the settings from here.
 pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
-    toml::from_str(text).map_err(|e| format!("it is not a valid settings file: {}", e.message()))
+    let mut settings: SubstrateSettings = toml::from_str(text)
+        .map_err(|e| format!("it is not a valid settings file: {}", e.message()))?;
+    for key in IDENTIFIER_KEYS {
+        if let Some(slot) = settings.slot(key)
+            && slot.as_deref() == Some("")
+        {
+            *slot = None;
+        }
+    }
+    Ok(settings)
 }
 
 /// Read the settings at `path`. A missing file is the empty settings.
@@ -1261,6 +1276,26 @@ fn edit_at_with(
     make: impl FnOnce(&str) -> Result<SubstrateSettingEdit, String>,
     check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
 ) -> Result<SubstrateSettings, String> {
+    edit_many_at_with(path, |text| make(text).map(|edit| vec![edit]), check)
+}
+
+/// PRD #2662 M5c fix round 6: [`edit_at_checked`] for several `edits`,
+/// applied in order and written in one go, or none of them: the guides save
+/// a kubeconfig and its context as one choice.
+pub fn edit_many_at_checked(
+    path: &Path,
+    edits: &[SubstrateSettingEdit],
+    check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
+) -> Result<SubstrateSettings, String> {
+    edit_many_at_with(path, |_| Ok(edits.to_vec()), check)
+}
+
+/// [`edit_at_with`] for the edits `make` answers, applied in order.
+fn edit_many_at_with(
+    path: &Path,
+    make: impl FnOnce(&str) -> Result<Vec<SubstrateSettingEdit>, String>,
+    check: impl FnOnce(&SubstrateSettings, &SubstrateSettings) -> Result<(), String>,
+) -> Result<SubstrateSettings, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("{} could not be created: {e}", parent.display()))?;
@@ -1278,14 +1313,16 @@ fn edit_at_with(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let edit = make(&text)?;
-    let updated = apply_edit(&text, &edit).map_err(|refusal| match refusal {
-        EditRefusal::Value(why) => why,
-        EditRefusal::File(why) => format!(
-            "{} was not saved: {why}; fix it by hand first",
-            path.display()
-        ),
-    })?;
+    let mut updated = text.clone();
+    for edit in make(&text)? {
+        updated = apply_edit(&updated, &edit).map_err(|refusal| match refusal {
+            EditRefusal::Value(why) => why,
+            EditRefusal::File(why) => format!(
+                "{} was not saved: {why}; fix it by hand first",
+                path.display()
+            ),
+        })?;
+    }
     let settings = parse(&updated)?;
     check(&parse(&text).unwrap_or_default(), &settings)?;
     crate::config::write_config_atomically(path, updated.as_bytes())
@@ -1702,5 +1739,80 @@ mod identifier_tests {
             )),
             "{problems:?}"
         );
+    }
+
+    /// PRD #2662 M5c fix round 6 (A6-4): a kubeconfig or context written
+    /// empty in the file is unset, as clearing it through a setter leaves
+    /// it: the connection uses the kubeconfig's current-context, never a
+    /// context named "".
+    #[test]
+    fn an_empty_identifier_in_the_file_is_unset() {
+        let settings = parse("context = \"\"\nkubeconfig = \"\"\nimage = \"\"\n").unwrap();
+        assert_eq!(settings.get("context"), None);
+        assert_eq!(settings.get("kubeconfig"), None);
+        let resolved = resolve(&settings, "", None);
+        assert_eq!(resolved.context, None);
+        assert_eq!(resolved.kubeconfig, None);
+        assert!(
+            settings
+                .problems()
+                .iter()
+                .all(|p| !p.starts_with("The saved context")),
+            "{:?}",
+            settings.problems()
+        );
+    }
+
+    /// PRD #2662 M5c fix round 6: two edits are written together, or neither
+    /// is when the check refuses them.
+    #[test]
+    fn edits_saved_together_are_written_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("substrate.toml");
+        std::fs::write(&path, "context = \"old\"\n").unwrap();
+        let pair = [
+            SubstrateSettingEdit {
+                key: "kubeconfig".into(),
+                value: "/k/B".into(),
+            },
+            SubstrateSettingEdit {
+                key: "context".into(),
+                value: "b1".into(),
+            },
+        ];
+        let refused = edit_many_at_checked(&path, &pair, |_, _| Err("no".into()));
+        assert_eq!(refused.unwrap_err(), "no");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "context = \"old\"\n"
+        );
+        let saved = edit_many_at_checked(&path, &pair, |before, after| {
+            assert_eq!(before.get("context"), Some("old"));
+            assert_eq!(
+                (after.get("kubeconfig"), after.get("context")),
+                (Some("/k/B"), Some("b1"))
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(saved.get("context"), Some("b1"));
+        let read = load_from(&path).unwrap();
+        assert_eq!(
+            (read.get("kubeconfig"), read.get("context")),
+            (Some("/k/B"), Some("b1"))
+        );
+        // A refused value refuses the pair: nothing of it is written.
+        let bad = [
+            SubstrateSettingEdit {
+                key: "kubeconfig".into(),
+                value: "/k/C".into(),
+            },
+            SubstrateSettingEdit {
+                key: "context".into(),
+                value: " c1 ".into(),
+            },
+        ];
+        assert!(edit_many_at_checked(&path, &bad, |_, _| Ok(())).is_err());
+        assert_eq!(load_from(&path).unwrap().get("kubeconfig"), Some("/k/B"));
     }
 }

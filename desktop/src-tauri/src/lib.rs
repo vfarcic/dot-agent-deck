@@ -2381,6 +2381,29 @@ async fn substrate_set(
     crate::substrate::set(&daemon.client, &key, &value).await
 }
 
+/// PRD #2662 M5c fix round 6: save the **Set up Substrate…** guide's
+/// kubeconfig (`None` keeps the saved one) and context of deck `deck_id` as
+/// one choice; the deck refuses a context a kubeconfig it can read does not
+/// offer. On
+/// a daemon that cannot save the pair, the two are saved one at a time.
+#[tauri::command]
+async fn substrate_set_cluster(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    kubeconfig: Option<String>,
+    context: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::set_cluster(&daemon.client, kubeconfig.as_deref(), &context).await
+}
+
 /// PRD #2662 M5a: allow `host` through the network of agent `agent_id` of
 /// deck `deck_id` (bound to the daemon process `incarnation` that listed
 /// it), or of every agent on that deck when `agent_id` is absent. The host
@@ -2465,16 +2488,10 @@ async fn substrate_kube_contexts(
     String,
 > {
     ensure_main_webview(&webview)?;
-    // The value the guide would save for `kubeconfig`, held to the same rule
-    // before the deck is asked to read it.
-    let kubeconfig = kubeconfig
-        .map(|path| path.trim().to_string())
-        .filter(|path| !path.is_empty())
-        .map(|path| {
-            dot_agent_deck::substrate::settings::validate_value("kubeconfig", &path)
-                .map_err(safe_message)
-        })
-        .transpose()?;
+    // The field as the person typed it, judged by the rule a save applies
+    // before the deck is asked to read it, and sent unaltered (fix round 6,
+    // R6-1): the deck reads the kubeconfig that value would leave in effect.
+    crate::substrate::typed_kubeconfig_refused(kubeconfig.as_deref())?;
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
@@ -9178,6 +9195,7 @@ pub fn run() {
             substrate_fetch_work,
             substrate_project_note,
             substrate_kube_contexts,
+            substrate_set_cluster,
             substrate_discover,
             substrate_test,
             interrupted_work_show,
