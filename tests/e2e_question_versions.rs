@@ -9,9 +9,7 @@ use std::os::unix::{fs::PermissionsExt as _, net::UnixListener};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use dot_agent_deck::question::{
-    AnswerChannel, PendingQuestion, QuestionKind, QuestionReply, ReleaseReason,
-};
+use dot_agent_deck::question::{AnswerChannel, PendingQuestion, QuestionReply, ReleaseReason};
 use serde_json::Value;
 use spec::spec;
 
@@ -262,10 +260,9 @@ fn question_detect_021_hook_probes_versions_before_offering_typed_answers() {
         let q = hook_question(root.path(), "claude-code", fixture);
         assert_eq!(q.channel, AnswerChannel::Held);
         assert!(!q.questions[0].options[0].keyboard_only);
-        assert_eq!(
-            q.questions[0].options.last().unwrap().keyboard_only,
-            q.kind == QuestionKind::Choice,
-            "the form's Chat about this option stays keyboard-only"
+        assert!(
+            q.questions[0].options.last().unwrap().answerable(),
+            "{fixture}: the last option, No or the form's Type something else, stays answerable"
         );
         assert!(q.has_answerable_option());
         assert!(

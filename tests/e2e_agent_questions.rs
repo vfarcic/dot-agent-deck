@@ -119,7 +119,6 @@ fn question_live_001_claude_permission_allow_once_continues() {
 /// all three chosen labels and the pending form clears.
 #[spec("question/live/002")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2805"]
 fn question_live_002_claude_whole_multiselect_form() {
     skip_unless!(common::check_claude_available());
     let deck = claude();
@@ -130,17 +129,26 @@ fn question_live_002_claude_whole_multiselect_form() {
     submit_claude(&deck, &id, &prompt, "question_form_248bf106");
     let q = pending(&deck, &id, QuestionKind::Choice);
     assert_eq!(q.channel, AnswerChannel::Held);
-    assert_form(&q, true, "Type something.");
+    assert_form(&q, true, "Type something else");
     for question in &q.questions {
-        assert!(
-            question
-                .options
-                .iter()
-                .any(|o| o.label == "Chat about this" && o.keyboard_only)
+        let appended: Vec<_> = question.options[3..]
+            .iter()
+            .map(|o| (o.label.as_str(), o.role, o.keyboard_only))
+            .collect();
+        assert_eq!(
+            appended,
+            [("Type something else", OptionRole::FreeText, false)],
+            "Claude Code appends only its free-text option (issue #2805)"
         );
     }
-    visible(&deck, "Type something.");
-    visible(&deck, "Chat about this");
+    visible(&deck, "Type something else");
+    let screen = deck.snapshot_grid();
+    for gone in ["Type something.", "Chat about this"] {
+        assert!(
+            !screen.contains(gone),
+            "neither Claude nor the deck draws {gone:?} any more:\n{screen}"
+        );
+    }
     assert_eq!(
         answer(
             &deck,

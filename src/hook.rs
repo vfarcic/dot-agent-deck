@@ -8059,8 +8059,10 @@ mod question_tests {
 
     /// Scenario: A two-question `AskUserQuestion` form, the second
     /// multi-select, becomes a held Choice question with both questions, each
-    /// followed by Claude Code's own "Type something." (free text) and "Chat
-    /// about this" (keyboard-only).
+    /// followed by the newest Claude Code's own "Type something else" (free
+    /// text) whatever release is installed; the builder given 2.1.337 follows
+    /// each instead with "Type something." (free text) and "Chat about this"
+    /// (keyboard-only).
     #[spec("question/detect/003")]
     #[test]
     fn question_detect_003_claude_ask_user_question_form() {
@@ -8077,27 +8079,55 @@ mod question_tests {
         assert!(q.questions[1].multi_select);
         assert_eq!(
             labels(&q, 0),
-            vec!["Red", "Green", "Blue", "Type something.", "Chat about this"]
+            vec!["Red", "Green", "Blue", "Type something else"]
         );
         let appended = &q.questions[1].options[3..];
+        assert_eq!(appended.len(), 1);
         assert_eq!(appended[0].role, OptionRole::FreeText);
         assert!(!appended[0].keyboard_only);
-        assert!(appended[1].keyboard_only);
         assert_eq!(q.tool.as_ref().unwrap().name, "AskUserQuestion");
-        let newer = question_for_version(
-            AgentType::ClaudeCode,
-            &fixture("claude-ask-user-question-form.json"),
-            Some((2, 2, 0)),
+        // The hook builds a held form without the version (PR #2228), so
+        // even a release that draws the old options gets the newest ones.
+        for version in [(2, 1, 337), (2, 1, 339), (2, 1, 346), (2, 2, 0)] {
+            let newer = question_for_version(
+                AgentType::ClaudeCode,
+                &fixture("claude-ask-user-question-form.json"),
+                Some(version),
+            );
+            assert_eq!(newer.channel, AnswerChannel::Held);
+            assert!(
+                newer.questions.iter().all(|q| {
+                    let last = q.options.last().unwrap();
+                    last.label == "Type something else"
+                        && last.role == OptionRole::FreeText
+                        && last.answerable()
+                }),
+                "{version:?}: {newer:?}"
+            );
+        }
+        // The builder itself, given 2.1.337, lists the options that release
+        // draws.
+        let payload = fixture("claude-ask-user-question-form.json");
+        let older = crate::question::claude_permission_request(
+            "q-older".into(),
+            "AskUserQuestion",
+            payload.get("tool_input"),
+            None,
+            None,
+            None,
+            1,
+            Some((2, 1, 337)),
+        )
+        .question;
+        assert_eq!(older.channel, AnswerChannel::Held);
+        assert_eq!(
+            labels(&older, 0),
+            vec!["Red", "Green", "Blue", "Type something.", "Chat about this"]
         );
-        assert_eq!(newer.channel, AnswerChannel::Held);
-        assert!(newer.questions.iter().all(|q| {
-            let free_text = q
-                .options
-                .iter()
-                .find(|o| o.role == OptionRole::FreeText)
-                .unwrap();
-            free_text.answerable() && q.options.last().unwrap().keyboard_only
-        }));
+        let appended = &older.questions[1].options[3..];
+        assert_eq!(appended[0].role, OptionRole::FreeText);
+        assert!(appended[0].answerable());
+        assert!(appended[1].keyboard_only);
     }
 
     /// Scenario: Claude Code's plan approval is answered by keys and not held, with its third option keyboard-only.
