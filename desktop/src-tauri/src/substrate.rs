@@ -109,11 +109,21 @@ impl From<&SubstrateTestReport> for SubstrateReportDto {
     }
 }
 
-/// The daemon's refusal in its own words, or why it could not be asked.
+/// Text a kubeconfig or a cluster may have written, for the guide's
+/// diagnostics: escaped as the CLI and the TUI escape it, direction
+/// characters included, then bounded (PRD #2662 M5c fix round 3, A3-2).
+fn escaped_message(text: impl AsRef<str>) -> String {
+    safe_message(dot_agent_deck::untrusted_text::escape_control_and_bidi(
+        text.as_ref(),
+    ))
+}
+
+/// The daemon's refusal in its own words, or why it could not be asked,
+/// escaped: either can quote a kubeconfig or a cluster (fix round 3, R3-3).
 fn reason(error: ClientError) -> String {
     match error {
-        ClientError::Server(reason) => safe_message(reason),
-        other => safe_message(other.to_string()),
+        ClientError::Server(reason) => escaped_message(reason),
+        other => escaped_message(other.to_string()),
     }
 }
 
@@ -332,25 +342,44 @@ async fn setup_reply<T, U>(
     }
 }
 
-/// `contexts` with the text a daemon sent scrubbed before the webview shows
-/// it, as [`scrubbed`] scrubs the settings.
+/// `contexts` as the webview gets them. A context name is a value the guide
+/// saves, so it is never rewritten: one holding a control or direction
+/// character is not offered at all, and a problem line says why, as the CLI
+/// and the TUI say it (PRD #2662 M5c fix round 3, A3-1). The webview shows
+/// `files` and the problems as text, escaped (A3-2).
 fn scrubbed_contexts(
     mut contexts: dot_agent_deck::substrate::discovery::KubeContexts,
 ) -> dot_agent_deck::substrate::discovery::KubeContexts {
-    contexts.files = contexts.files.iter().map(safe_display_text).collect();
-    contexts.contexts = contexts.contexts.iter().map(safe_display_text).collect();
-    contexts.current = contexts.current.as_deref().map(safe_display_text);
-    contexts.problems = contexts.problems.iter().map(safe_message).collect();
+    use dot_agent_deck::substrate::discovery::{context_not_offered, offerable};
+    let not_offered: Vec<String> = contexts
+        .not_offered()
+        .map(|name| safe_message(context_not_offered(name)))
+        .collect();
+    contexts.files = contexts.files.iter().map(escaped_message).collect();
+    contexts.contexts.retain(|name| offerable(name));
+    contexts.current = contexts.current.filter(|name| offerable(name));
+    contexts.problems = contexts.problems.iter().map(escaped_message).collect();
+    contexts.problems.extend(not_offered);
     contexts
 }
 
-/// `found` scrubbed, as [`scrubbed_contexts`].
+/// `found` as the webview gets it, as [`scrubbed_contexts`]: an address the
+/// guide does not offer is dropped with a note saying why.
 fn scrubbed_discovery(
     mut found: dot_agent_deck::substrate::discovery::SubstrateDiscovery,
 ) -> dot_agent_deck::substrate::discovery::SubstrateDiscovery {
-    found.control_api = found.control_api.as_deref().map(safe_display_text);
-    found.router = found.router.as_deref().map(safe_display_text);
-    found.notes = found.notes.iter().map(safe_message).collect();
+    use dot_agent_deck::substrate::discovery::{address_not_offered, offerable};
+    found.notes = found.notes.iter().map(escaped_message).collect();
+    for (key, address) in [
+        ("control_api", &mut found.control_api),
+        ("router", &mut found.router),
+    ] {
+        if let Some(refused) = address.take_if(|a| !offerable(a)) {
+            found
+                .notes
+                .push(safe_message(address_not_offered(key, &refused)));
+        }
+    }
     found
 }
 
@@ -408,23 +437,84 @@ mod tests {
     fn the_guide_s_proposals_are_scrubbed() {
         let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
             files: vec!["/home/dev/.kube/con\u{202e}fig".into()],
-            contexts: vec!["kind-\u{1b}[31mdev".into()],
-            current: Some("kind\u{7}-dev".into()),
+            contexts: vec!["kind-dev".into(), "kind-\u{1b}[31mdev".into()],
+            current: Some("kind-dev".into()),
             problems: vec!["bad\u{1b} file\nsecond line".into()],
         });
-        assert_eq!(contexts.files, ["/home/dev/.kube/config"]);
-        assert_eq!(contexts.contexts, ["kind-[31mdev"]);
+        assert_eq!(contexts.files, ["/home/dev/.kube/con\\u{202e}fig"]);
+        assert_eq!(contexts.contexts, ["kind-dev"]);
         assert_eq!(contexts.current.as_deref(), Some("kind-dev"));
-        assert_eq!(contexts.problems, ["bad file\nsecond line"]);
+        assert_eq!(
+            contexts.problems,
+            [
+                "bad\\u{1b} file\\nsecond line",
+                "The context kind-\\u{1b}[31mdev is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
+            ]
+        );
         let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
-            control_api: Some("api.\u{202e}test:443".into()),
+            control_api: Some("api.test:443".into()),
             router: Some("router.test:\u{7}443".into()),
             notes: vec!["picked\u{1b} the NodePort".into()],
         });
         assert_eq!(found.control_api.as_deref(), Some("api.test:443"));
-        assert_eq!(found.router.as_deref(), Some("router.test:443"));
-        assert_eq!(found.notes, ["picked the NodePort"]);
+        assert_eq!(found.router, None);
+        assert_eq!(found.notes[0], "picked\\u{1b} the NodePort");
+        assert!(found.notes[1].starts_with(
+            "The router address the cluster gave, router.test:\\u{7}443, is not offered"
+        ));
     }
+    /// PRD #2662 M5c fix round 3 (A3-1): two contexts whose names differ by
+    /// a control character, the odd one current. Stripping it would make it
+    /// read, and be saved, as the other; the guide offers only the plain one
+    /// and says why the other is not offered.
+    #[test]
+    fn a_context_that_differs_by_a_control_character_is_not_offered_as_another() {
+        let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
+            files: vec![],
+            contexts: vec!["prod".into(), "pr\u{7}od".into(), "dev\u{202e}".into()],
+            current: Some("pr\u{7}od".into()),
+            problems: vec![],
+        });
+        assert_eq!(contexts.contexts, ["prod"]);
+        assert_eq!(
+            contexts.current, None,
+            "the current context is not proposed"
+        );
+        assert_eq!(
+            contexts.problems,
+            [
+                "The context pr\\u{7}od is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
+                "The context dev\\u{202e} is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
+            ]
+        );
+        let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
+            control_api: Some("api.\u{202e}test:443".into()),
+            router: Some("router.test:443".into()),
+            notes: vec!["picked\u{202e} the NodePort".into()],
+        });
+        assert_eq!(found.control_api, None);
+        assert_eq!(found.router.as_deref(), Some("router.test:443"));
+        assert_eq!(
+            found.notes,
+            [
+                "picked\\u{202e} the NodePort",
+                "The control_api address the cluster gave, api.\\u{202e}test:443, is not offered: it holds control or direction characters. Type the address.",
+            ]
+        );
+    }
+
+    /// Fix round 3 (A3-2, R3-3): the daemon's refusal is escaped as the CLI
+    /// and the TUI escape it, direction characters included.
+    #[test]
+    fn a_refusal_quoting_a_kubeconfig_is_escaped() {
+        assert_eq!(
+            reason(ClientError::Server(
+                "no context pr\u{202e}od\u{1b}[2J".into()
+            )),
+            "no context pr\\u{202e}od\\u{1b}[2J"
+        );
+    }
+
     use dot_agent_deck::substrate::check::{CheckPiece, PieceId};
 
     fn piece(id: PieceId, state: PieceState, remedy: Option<&str>) -> CheckPiece {
@@ -587,7 +677,8 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(refused, "no way");
+        // Escaped, as the CLI and the TUI show it (fix round 3, A3-2, R3-3).
+        assert_eq!(refused, "no\\u{1b} way");
         let silent = reply(
             "SetSubstrateSetting",
             Duration::from_millis(10),

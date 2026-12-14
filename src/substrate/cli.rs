@@ -37,7 +37,9 @@ const UNSUPPORTED: &str = "The running daemon does not support Substrate setting
 /// been written by then.
 fn client_error(error: ClientError, was_set: bool) -> CliOutput {
     match error {
-        ClientError::Server(reason) => err(reason, 1),
+        // Fix round 3 (A3-2, R3-3): the daemon's words can quote a
+        // kubeconfig or a cluster, so they are escaped as the report is.
+        ClientError::Server(reason) => err(safe(&reason), 1),
         ClientError::SocketMissing(_) | ClientError::Io(_) => err(
             format!(
                 "Could not reach the deck's daemon: {error}. Start DOT Deck (`dot-agent-deck`), then try again."
@@ -55,7 +57,10 @@ fn client_error(error: ClientError, was_set: bool) -> CliOutput {
             ),
             1,
         ),
-        other => err(format!("The deck's daemon answered badly: {other}"), 1),
+        other => err(
+            safe(&format!("The deck's daemon answered badly: {other}")),
+            1,
+        ),
     }
 }
 
@@ -633,10 +638,14 @@ async fn setup_proposals(
                 for problem in &found.problems {
                     let _ = writeln!(output, "  {}", safe(problem));
                 }
+                for name in found.not_offered() {
+                    let _ = writeln!(output, "  {}", super::discovery::context_not_offered(name));
+                }
                 // The kubeconfig's current context is the proposal, as
-                // kubectl would use it, unless it holds control characters:
-                // then it is shown escaped and must be typed.
-                if let Some(current) = found.current.filter(|c| !c.chars().any(char::is_control)) {
+                // kubectl would use it, unless the guide does not offer it
+                // (fix round 3, A3-1): then it is shown escaped and not
+                // proposed.
+                if let Some(current) = found.current.filter(|c| super::discovery::offerable(c)) {
                     proposals.push(("context".to_string(), current));
                 }
             }
@@ -662,12 +671,18 @@ async fn setup_proposals(
                 for note in &found.notes {
                     let _ = writeln!(output, "  {}", safe(note));
                 }
-                let usable = |a: &String| !a.chars().any(char::is_control);
-                if let Some(address) = found.control_api.filter(usable) {
-                    proposals.push(("control_api".to_string(), address));
-                }
-                if let Some(address) = found.router.filter(usable) {
-                    proposals.push(("router".to_string(), address));
+                for (key, address) in [("control_api", found.control_api), ("router", found.router)]
+                {
+                    let Some(address) = address else { continue };
+                    if super::discovery::offerable(&address) {
+                        proposals.push((key.to_string(), address));
+                    } else {
+                        let _ = writeln!(
+                            output,
+                            "  {}",
+                            super::discovery::address_not_offered(key, &address)
+                        );
+                    }
                 }
             }
             Ok(GatedQuery::Unsupported) => {}

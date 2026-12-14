@@ -434,11 +434,12 @@ impl SubstrateForm {
                 .collect(),
             _ => Vec::new(),
         };
-        // A value with control characters (a hostile kubeconfig's context
-        // name, say) is shown escaped, never put into the edit as it is.
+        // A value with control or direction characters (a hostile
+        // kubeconfig's context name, say) is shown escaped and not offered,
+        // never put into the edit (fix round 3, A3-1).
         found
             .into_iter()
-            .filter(|value| !value.chars().any(char::is_control))
+            .filter(|value| crate::substrate::discovery::offerable(value))
             .collect()
     }
 
@@ -1576,6 +1577,12 @@ fn guide_proposals(
                         Style::default().fg(Color::Yellow),
                     );
                 }
+                for name in contexts.not_offered() {
+                    say(
+                        crate::substrate::discovery::context_not_offered(name),
+                        Style::default().fg(Color::Yellow),
+                    );
+                }
             }
         }
         ADDRESSES_STEP => {
@@ -1600,6 +1607,20 @@ fn guide_proposals(
                 }
                 for note in &discovery.notes {
                     say(escape_control_and_bidi(note), text_dim());
+                }
+                for (key, address) in [
+                    ("control_api", &discovery.control_api),
+                    ("router", &discovery.router),
+                ] {
+                    if let Some(address) = address
+                        .as_deref()
+                        .filter(|a| !crate::substrate::discovery::offerable(a))
+                    {
+                        say(
+                            crate::substrate::discovery::address_not_offered(key, address),
+                            Style::default().fg(Color::Yellow),
+                        );
+                    }
                 }
             }
         }
@@ -2606,6 +2627,32 @@ mod tests {
         form.guide = Some(guide);
         form.select_in_step();
         form
+    }
+
+    /// PRD #2662 M5c fix round 3 (A3-1): two contexts whose names differ by
+    /// a direction character, the odd one current. The guide proposes only
+    /// the plain one and says why the other is not offered, so what it puts
+    /// into the field is a name the person can read.
+    #[test]
+    fn a_context_with_a_direction_character_is_not_offered() {
+        let mut form = guide_at(1);
+        form.guide.as_mut().unwrap().contexts = Some(KubeContexts {
+            files: vec!["/home/dev/.kube/config".into()],
+            contexts: vec!["prod".into(), "pr\u{202e}od".into(), "x\u{7}y".into()],
+            current: Some("pr\u{202e}od".into()),
+            problems: vec![],
+        });
+        assert_eq!(form.proposals("context"), ["prod"]);
+        let text = guide_text(&form);
+        assert!(!text.contains('\u{202e}'), "{text}");
+        assert!(
+            text.contains("The context pr\\u{202e}od is not offered"),
+            "{text}"
+        );
+        assert!(
+            text.contains("The context x\\u{7}y is not offered"),
+            "{text}"
+        );
     }
 
     /// Scenario: Draw the Set up Substrate guide on an empty deck at its Cluster step, its placement step and its connection check after a passing check. Cluster shows only its three settings and the deck's contexts, the current one named; the placement step shows the two choices and no table; the check step names the settings still unset, shows the passing check, and offers Finish and Save without testing.
