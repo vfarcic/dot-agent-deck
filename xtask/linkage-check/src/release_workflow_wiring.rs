@@ -2958,3 +2958,337 @@ fn a_missing_desktop_manifest_fails_only_when_its_claim_was_published() {
         unclaimed.diagnostics()
     );
 }
+
+/// The jobs that run third-party build code Renovate can land on `main`
+/// unattended (issue #2797): every crate's `build.rs` and `cargo install cross`
+/// in `build`, the desktop crate's Rust graph and `pnpm install` in
+/// `desktop-bundle`. Neither writes to the repository -- both hand their output
+/// on as run artifacts -- so neither may hold a writing token.
+const THIRD_PARTY_BUILD_JOBS: [&str; 2] = ["build", "desktop-bundle"];
+
+/// The entries of a job's own `permissions:` mapping, or `None` when the job
+/// declares none and so inherits the workflow-level `contents: write`.
+fn job_permissions(block: &str) -> Option<Vec<String>> {
+    let code = code(block);
+    let mut lines = code.lines();
+    let header = lines.by_ref().find(|l| l.starts_with("    permissions:"))?;
+    let inline = header.trim_start_matches("    permissions:").trim();
+    if !inline.is_empty() {
+        // `read-all`, `write-all` or `{}`: one value, not a mapping.
+        return Some(vec![inline.to_string()]);
+    }
+    Some(
+        lines
+            .take_while(|l| l.trim().is_empty() || l.starts_with("      "))
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Scenario: Reads `build` and `desktop-bundle` from release.yml and checks
+/// each declares its own `permissions:` granting `contents: read` and no write
+/// scope, so a compromised dependency in either cannot write to the repository
+/// or its releases on the next tag.
+#[test]
+fn third_party_build_jobs_hold_a_read_only_token() {
+    let all = jobs(&workflow());
+    for name in THIRD_PARTY_BUILD_JOBS {
+        let perms = job_permissions(job(&all, name)).unwrap_or_else(|| {
+            panic!(
+                "`{name}` declares no job-level `permissions:`, so it inherits the \
+                 workflow-level `contents: write` while running third-party build code \
+                 (issue #2797). Give it `permissions: contents: read`."
+            )
+        });
+        assert!(
+            perms.iter().any(|p| p == "contents: read"),
+            "`{name}` must declare `contents: read` (it checks out the repository); \
+             got {perms:?}"
+        );
+        for p in &perms {
+            assert!(
+                p.ends_with(": read") || p.ends_with(": none"),
+                "`{name}` grants `{p}`. This job runs build scripts and package installs \
+                 Renovate can update unattended, and writes nothing to the repository: \
+                 its outputs are run artifacts, published by `finalize` or \
+                 `desktop-publish`. Keep write scopes on the publishing jobs (issue #2797)."
+            );
+        }
+    }
+}
+
+/// Scenario: Reads every `actions/checkout` step of `build` and
+/// `desktop-bundle` and checks each sets `persist-credentials: false`, so the
+/// checkout token is not left in `.git/config` for the build code those jobs
+/// run.
+#[test]
+fn third_party_build_jobs_do_not_persist_checkout_credentials() {
+    let all = jobs(&workflow());
+    for name in THIRD_PARTY_BUILD_JOBS {
+        let checkouts: Vec<String> = steps(job(&all, name))
+            .iter()
+            .map(|s| step_code(s))
+            .filter(|s| s.contains("uses: actions/checkout@"))
+            .collect();
+        assert!(
+            !checkouts.is_empty(),
+            "`{name}` has no `actions/checkout` step; this guard would pass vacuously. \
+             If the job no longer checks out, update the guard rather than deleting it."
+        );
+        for step in checkouts {
+            assert!(
+                step.lines()
+                    .any(|l| l.trim() == "persist-credentials: false"),
+                "`{name}`'s checkout must set `persist-credentials: false` (issue #2797): \
+                 otherwise the token sits in `.git/config` for every build script and \
+                 install script the job runs.\n{step}"
+            );
+        }
+    }
+}
+
+/// Scenario: Feeds the two guards above a release.yml with `build`'s
+/// permissions widened, `desktop-bundle`'s permissions removed, and a checkout's
+/// `persist-credentials: false` deleted, and checks each edit is rejected.
+#[test]
+fn third_party_build_job_guards_reject_workflow_mutations() {
+    let original = workflow();
+    let build = job(&jobs(&original), "build").to_string();
+    let bundle = job(&jobs(&original), "desktop-bundle").to_string();
+    let perms_block = "    permissions:\n      contents: read\n";
+
+    let widened = replace_once(
+        &original,
+        &build,
+        &replace_once(
+            &build,
+            perms_block,
+            "    permissions:\n      contents: write\n",
+        ),
+    );
+    let removed = replace_once(&original, &bundle, &replace_once(&bundle, perms_block, ""));
+    let persisted = replace_once(
+        &original,
+        &build,
+        &replace_once(&build, "          persist-credentials: false\n", ""),
+    );
+    let cases: [(&str, String, fn()); 3] = [
+        (
+            "build takes contents: write",
+            widened,
+            third_party_build_jobs_hold_a_read_only_token,
+        ),
+        (
+            "desktop-bundle inherits the workflow permissions",
+            removed,
+            third_party_build_jobs_hold_a_read_only_token,
+        ),
+        (
+            "build persists checkout credentials",
+            persisted,
+            third_party_build_jobs_do_not_persist_checkout_credentials,
+        ),
+    ];
+    for (label, mutated, guard) in cases {
+        WORKFLOW_OVERRIDE.with(|slot| *slot.borrow_mut() = Some(mutated));
+        let rejected = std::panic::catch_unwind(guard).is_err();
+        WORKFLOW_OVERRIDE.with(|slot| *slot.borrow_mut() = None);
+        assert!(rejected, "mutation accepted: {label}");
+    }
+}
+
+/// The shared `cross` build step (issue #2798).
+const CROSS_BUILD_ACTION: &str = ".github/actions/cross-build/action.yml";
+const CROSSBUILD_CHECK: &str = ".github/workflows/aarch64-crossbuild-check.yml";
+const VERIFY_BAKED_VERSION: &str = ".github/scripts/verify-baked-version.sh";
+
+fn read_repo_file(rel: &str) -> String {
+    let path = repo_root().join(rel);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+/// The steps in `block` that run the shared cross-build action.
+fn cross_build_steps(block: &str) -> Vec<String> {
+    steps(block)
+        .iter()
+        .map(|s| step_code(s))
+        .filter(|s| s.contains("uses: ./.github/actions/cross-build"))
+        .collect()
+}
+
+/// The value of `key:` in a step's code, trimmed.
+fn step_value(step: &str, key: &str) -> Option<String> {
+    step.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .map(|v| v.trim().to_string())
+    })
+}
+
+/// Scenario: Reads release.yml's `build` job and the aarch64 cross-build check
+/// and checks both build with `cross` only through `.github/actions/cross-build`,
+/// the release passing the version it publishes and the check a non-empty
+/// sentinel, so the presubmit check runs the release's version injection and
+/// assertion rather than a bare `cross build`.
+#[test]
+fn the_crossbuild_check_and_the_release_share_the_cross_build_step() {
+    let all = jobs(&workflow());
+    let build = job(&all, "build");
+    let check = read_repo_file(CROSSBUILD_CHECK);
+
+    for (what, block) in [
+        ("release.yml's `build` job", build),
+        (CROSSBUILD_CHECK, &check),
+    ] {
+        assert!(
+            !code(block).contains("cross build"),
+            "{what} runs `cross build` itself. Both workflows must build with cross \
+             through `.github/actions/cross-build`, or the check stops running the \
+             release's version injection and the two drift (issue #2798)."
+        );
+    }
+
+    let release_steps = cross_build_steps(build);
+    assert_eq!(
+        release_steps.len(),
+        1,
+        "release.yml's `build` job must run `.github/actions/cross-build` exactly once"
+    );
+    let release_step = &release_steps[0];
+    assert_eq!(
+        step_value(release_step, "if").as_deref(),
+        Some("matrix.use_cross"),
+        "the cross-build step must run on the cross leg"
+    );
+    assert_eq!(
+        step_value(release_step, "version").as_deref(),
+        Some("${{ needs.prepare.outputs.version }}"),
+        "the release's cross build must inject and verify the version `prepare` computed"
+    );
+    assert_eq!(
+        step_value(release_step, "target").as_deref(),
+        Some("${{ matrix.target }}")
+    );
+
+    let check_steps = cross_build_steps(&check);
+    assert_eq!(
+        check_steps.len(),
+        1,
+        "{CROSSBUILD_CHECK} must run `.github/actions/cross-build` exactly once"
+    );
+    let sentinel = step_value(&check_steps[0], "version").unwrap_or_default();
+    assert!(
+        sentinel.starts_with("0.0.0-") && sentinel.contains("${{ github.run_id }}"),
+        "the cross-build check must inject a per-run sentinel version (a SemVer \
+         prerelease, or build.rs ignores it), got `{sentinel}`"
+    );
+    assert_eq!(
+        step_value(&check_steps[0], "target").as_deref(),
+        Some("aarch64-unknown-linux-gnu")
+    );
+
+    // A change to the shared step must run the check that exercises it.
+    for path in [".github/actions/cross-build/**", VERIFY_BAKED_VERSION] {
+        assert!(
+            code(&check).contains(&format!("- \"{path}\"")),
+            "{CROSSBUILD_CHECK}'s `paths:` must list `{path}`, or a change to the \
+             shared build step merges without the check that exercises it"
+        );
+    }
+}
+
+/// Scenario: Reads `.github/actions/cross-build/action.yml` and checks it
+/// injects the version, forwards it into the cross container through both the
+/// passthrough allowlist and `docker run -e`, and then runs the baked-version
+/// check against the binary it built.
+#[test]
+fn the_cross_build_step_forwards_and_verifies_the_version() {
+    let action = code(&read_repo_file(CROSS_BUILD_ACTION));
+    for required in [
+        "DAD_VERSION: ${{ inputs.version }}",
+        "CROSS_BUILD_ENV_PASSTHROUGH: DAD_VERSION",
+        "CROSS_CONTAINER_OPTS: -e DAD_VERSION",
+        "cross build --release --target \"$TARGET\"",
+        "scripts/verify-baked-version.sh\" \"target/$TARGET/release/dot-agent-deck\" \"$DAD_VERSION\"",
+    ] {
+        assert!(
+            action.contains(required),
+            "{CROSS_BUILD_ACTION} lost `{required}`. The release's ARM64 binary and \
+             the presubmit check both depend on it (issues #250 and #2798)."
+        );
+    }
+    let build_at = action.find("cross build").expect("checked above");
+    let verify_at = action
+        .find("verify-baked-version.sh")
+        .expect("checked above");
+    assert!(
+        build_at < verify_at,
+        "the version check must run after the build it checks"
+    );
+}
+
+/// Scenario: Runs `verify-baked-version.sh` against fixture binaries and checks
+/// it passes one that contains the version, and fails one that does not, a
+/// missing binary, and an empty version (which `grep -F` would otherwise match
+/// against anything).
+#[cfg(unix)]
+#[test]
+fn the_baked_version_check_fails_unless_the_binary_carries_the_version() {
+    use std::process::Command;
+    let usable = Command::new("bash")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !usable {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let with = dir.path().join("with");
+    let without = dir.path().join("without");
+    fs::write(
+        &with,
+        b"\x7fELF\x00rodata 0.0.0-crossbuild-check.42 more\x00",
+    )
+    .expect("fixture");
+    fs::write(&without, b"\x7fELF\x00rodata 0.52.2 more\x00").expect("fixture");
+    let script = repo_root().join(VERIFY_BAKED_VERSION);
+    let run = |bin: &Path, version: &str| {
+        Command::new("bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail"])
+            .arg(&script)
+            .arg(bin)
+            .arg(version)
+            .output()
+            .expect("run verify-baked-version.sh")
+    };
+    let version = "0.0.0-crossbuild-check.42";
+
+    let ok = run(&with, version);
+    assert!(
+        ok.status.success(),
+        "a binary carrying the version must pass: {}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+    let absent = dir.path().join("absent");
+    for (label, bin, v) in [
+        ("binary without the version", without.as_path(), version),
+        ("missing binary", absent.as_path(), version),
+        ("empty version", with.as_path(), ""),
+    ] {
+        let out = run(bin, v);
+        assert!(
+            !out.status.success(),
+            "{label} must fail the check:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("::error::"),
+            "{label} must report a workflow error annotation"
+        );
+    }
+}

@@ -11,15 +11,22 @@
 # (`ELF ... ARM aarch64` plus `libaws_lc_0_43_0_crypto.a`) before the tag.
 #
 # It reproduces exactly the aarch64 leg of `release.yml`'s build matrix — same
-# runner, same toolchain action, same version-pinned `cargo install cross`, same
-# `cross build --release` — and nothing else: no tag, no publish, no artifacts.
-# The cross version is part of what is mirrored (issue #323): if it drifts from
-# `release.yml`'s, this job stops predicting the leg it exists to predict.
+# runner, same toolchain action, same version-pinned `cargo install cross`, and
+# the same build step, `.github/actions/cross-build`, which both workflows use —
+# and nothing else: no tag, no publish, no artifacts. The cross version is part
+# of what is mirrored (issue #323): if it drifts from `release.yml`'s, this job
+# stops predicting the leg it exists to predict.
+#
+# The shared build step includes the release's version injection (issue
+# #2798): DAD_VERSION forwarded into the cross container through both of the
+# channels the release uses, then found in the finished binary. Here it is a
+# per-run sentinel rather than a release version, so a `cross` release that
+# stops forwarding that environment fails this check instead of the tag.
 #
 # KEPT DELIBERATELY, not temporary. It runs for PRs that touch the build inputs
 # listed under `paths:` below (the root manifest, the lockfile, the vendored
 # crates, the cargo configuration and its host linker scripts, a toolchain file,
-# this file), so it costs
+# the shared build step and its version check, this file), so it costs
 # nothing on PRs that touch none of them. A change to the dependency graph — the
 # thing that can break a C-library cross-build — normally moves the lockfile;
 # many changes to those paths move no graph at all (a vendored crate's docs,
@@ -47,9 +54,10 @@ on:
   # `vendor/` (they are compiled into the binary), the cargo configuration (its
   # host-target `linker` also links the build scripts the cross build compiles),
   # that linker (`scripts/link-gate.sh`) and the `scripts/build-gate.sh` it runs, a
-  # toolchain file (it would override the toolchain this job installs) or this
-  # file, so it does not add ~10 minutes of cross-compilation to every unrelated
-  # PR.
+  # toolchain file (it would override the toolchain this job installs), the
+  # build step this job shares with `release.yml` (`.github/actions/cross-build`
+  # and the `verify-baked-version.sh` it runs) or this file, so it does not add
+  # ~10 minutes of cross-compilation to every unrelated PR.
   workflow_dispatch:
   pull_request:
     paths:
@@ -62,6 +70,8 @@ on:
       - "scripts/rustc-gate.sh"
       - "rust-toolchain"
       - "rust-toolchain.toml"
+      - ".github/actions/cross-build/**"
+      - ".github/scripts/verify-baked-version.sh"
       - ".github/workflows/aarch64-crossbuild-check.yml"
 
 permissions:
@@ -83,8 +93,17 @@ jobs:
         # Keep this version in lockstep with `release.yml`'s cross install — see
         # the WHY block at the top of this file. Issue #323.
         run: cargo install cross --locked --version 0.2.5
-      - name: Build (this is the step that must not fail at tag time)
-        run: cross build --release --target aarch64-unknown-linux-gnu
+      # The step that must not fail at tag time: `release.yml`'s aarch64 leg
+      # runs this same action with the version it is publishing. The sentinel
+      # carries this run's id, a string nothing the binary is built from
+      # contains, so finding it proves the injection reached the build script
+      # inside the container. A valid SemVer prerelease, because `build.rs` ignores an
+      # injected value that does not parse and falls back to git.
+      - name: Build with the release's version injection
+        uses: ./.github/actions/cross-build
+        with:
+          target: aarch64-unknown-linux-gnu
+          version: 0.0.0-crossbuild-check.${{ github.run_id }}
       - name: Prove aws-lc-sys actually built for aarch64
         run: |
           set -euo pipefail
