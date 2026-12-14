@@ -397,6 +397,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-setup-credentials",
+        description: "The Set up Substrate guide at Credentials, asking how Claude Code signs in, with API key chosen.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-setup-credentials-subscription",
+        description: "The Set up Substrate guide at Credentials with Subscription chosen and the token's Secret named.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "substrate-setup-check",
         description: "The Set up Substrate guide's last step after a passing connection check, with Finish offered.",
         clients: &[Client::Tui, Client::Desktop],

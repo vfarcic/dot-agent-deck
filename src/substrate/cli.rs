@@ -446,12 +446,18 @@ pub async fn run_setup(
             "\nStep {} of {total}: {}\n  {}",
             step.order, step.title, step.intro
         );
-        let keys: Vec<String> = view
+        let mut keys: Vec<String> = view
             .entries
             .iter()
             .filter(|e| e.step.as_ref().is_some_and(|s| s.order == step.order))
             .map(|e| e.key.clone())
             .collect();
+        // PRD #2662 MD1: how Claude Code signs in is asked first on its step,
+        // so the token Secret is asked only when it is used.
+        if let Some(at) = keys.iter().position(|k| k == SIGN_IN_KEY) {
+            let sign_in = keys.remove(at);
+            keys.insert(0, sign_in);
+        }
         if keys.is_empty() {
             // The connection check, the guide's last step.
             let _ = write!(output, "Test the connection now? [Y/n] ");
@@ -477,6 +483,9 @@ pub async fn run_setup(
         for key in keys {
             // Asked again after a refusal, until it is saved or kept.
             while let Some(entry) = view.entry(&key).cloned() {
+                if key == TOKEN_KEY && !signs_in_with_subscription(&view) {
+                    break;
+                }
                 let proposal = proposals
                     .iter()
                     .find(|(k, _)| *k == key)
@@ -489,10 +498,12 @@ pub async fn run_setup(
                     (None, _, _) if entry.required => " (required)".into(),
                     (None, _, _) => String::new(),
                 };
-                let label = if key == "default_runs_in" {
-                    format!("{key} (local or substrate)")
-                } else {
-                    key.clone()
+                let label = match key.as_str() {
+                    "default_runs_in" => format!("{key} (local or substrate)"),
+                    SIGN_IN_KEY => {
+                        format!("Claude Code signs in with, {key} (api_key or subscription)")
+                    }
+                    _ => key.clone(),
                 };
                 let _ = write!(output, "  {label}{shown}: ");
                 let _ = output.flush();
@@ -549,6 +560,19 @@ pub async fn run_setup(
         }
     }
     0
+}
+
+/// PRD #2662 MD1: the setting that says how Claude Code signs in, and the one
+/// naming the token it signs in with on a subscription.
+const SIGN_IN_KEY: &str = "claude_sign_in";
+const TOKEN_KEY: &str = "claude_token_secret";
+
+/// Whether `view` has Claude Code signing in with a subscription.
+fn signs_in_with_subscription(view: &SubstrateSettingsView) -> bool {
+    view.entry(SIGN_IN_KEY)
+        .and_then(|e| e.value.as_deref())
+        .and_then(|v| super::settings::parse_claude_sign_in(v).ok())
+        == Some(super::settings::ClaudeSignIn::Subscription)
 }
 
 /// One line of `input`, without its line break; `None` at end of input or on

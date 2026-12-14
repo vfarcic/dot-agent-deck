@@ -12651,6 +12651,54 @@ mod tests {
         );
     }
 
+    /// Scenario: on the Dashboard the user says "sign Claude Code in with my
+    /// subscription" and "use the API key for Claude Code". Each dispatches
+    /// `set_claude_sign_in` with the method in the user's own words, which the
+    /// webview reads as a subscription or an API key; a method the model
+    /// supplies that the user did not say dispatches nothing. (PRD #2662 MD1.)
+    #[tokio::test]
+    async fn voice_outcome_set_claude_sign_in_takes_the_method_the_user_said() {
+        for (said, model_value, expected) in [
+            (
+                "sign Claude Code in with my subscription",
+                "subscription",
+                "subscription",
+            ),
+            ("use the API key for Claude Code", "API key", "API key"),
+        ] {
+            let resolver = StubResolver::new().answering(
+                said,
+                IntentAnswer::new("set_claude_sign_in").with_param("method", model_value),
+            );
+            let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+            let VoiceOutcome::Dispatch {
+                action,
+                invoke,
+                params,
+                ..
+            } = outcome
+            else {
+                panic!("{said}: a dispatch, got {outcome:?}");
+            };
+            assert_eq!(action, "set_claude_sign_in");
+            assert_eq!(invoke, "setClaudeSignIn");
+            assert_eq!(params.len(), 1, "{params:?}");
+            assert_eq!(params[0].name, "method");
+            assert_eq!(params[0].kind.as_str(), "command_text");
+            assert_eq!(params[0].value, expected, "{said}");
+        }
+        let said = "use the API key for Claude Code";
+        let resolver = StubResolver::new().answering(
+            said,
+            IntentAnswer::new("set_claude_sign_in").with_param("method", "subscription"),
+        );
+        let outcome = run_form(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            !matches!(&outcome, VoiceOutcome::Dispatch { .. }),
+            "{outcome:?}"
+        );
+    }
+
     /// Scenario: the user says "set up Substrate" on the Dashboard; it
     /// dispatches `open_substrate_setup`, which opens the guide, and not
     /// `open_substrate_settings`.

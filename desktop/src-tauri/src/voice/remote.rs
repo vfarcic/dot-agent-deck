@@ -844,6 +844,7 @@ mod tests {
                 "open_substrate_setup",
                 "set_default_placement",
                 "choose_default_placement",
+                "set_claude_sign_in",
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",

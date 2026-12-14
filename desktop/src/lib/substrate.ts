@@ -279,7 +279,9 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["token_file", false, undefined, "A file on the daemon's machine holding a control API token with the editor role on the atespace. Default: a token minted through the kubeconfig for Substrate's ate-client service account."],
   ["atespace", false, FIXTURE_ATESPACE, "The atespace that holds this deck's agents, one per deck. Default: named from the deck's id."],
   ["image", true, undefined, "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."],
-  ["anthropic_key_secret", false, undefined, "The Kubernetes Secret holding the Anthropic API key for Claude Code and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."],
+  ["anthropic_key_secret", false, undefined, "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."],
+  ["claude_sign_in", false, "api_key", "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode always uses anthropic_key_secret. Applies from the next agent start. Default: api_key."],
+  ["claude_token_secret", false, undefined, "The Kubernetes Secret holding a Claude subscription token made with claude setup-token, as namespace/secret/key, for Claude Code agents when claude_sign_in is subscription. Substrate's gateway adds it to the agent's requests to Anthropic; the agent itself never holds it."],
   ["openai_key_secret", false, undefined, "The Kubernetes Secret holding the OpenAI API key for Codex and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to OpenAI; the agent itself never holds it."],
   ["git_token_secret", false, undefined, "The Kubernetes Secret holding a git token for every agent's git and gh, as namespace/secret. It holds two keys: basic, the value git sends (base64 of x-access-token:<token> for GitHub), and token, the token itself for gh. Substrate's gateway adds them to the agent's requests; the agent itself never holds them."],
   ["git_hosts", false, "github.com", "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."],
@@ -294,7 +296,7 @@ const FIXTURE_KEYS: ReadonlyArray<[string, boolean, string | undefined, string]>
   ["default_runs_in", false, "local", "Where this deck's New agent starts an agent unless you choose otherwise: local (this machine) or substrate. Orchestration roles keep their own runs_in. Default: local."],
 ];
 
-const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "default_runs_in"]);
+const DEFAULTED = new Set(["kubeconfig", "context", "token_file", "atespace", "size.cpu", "size.memory", "size.disk", "sleep_after", "git_hosts", "network.defaults", "checkout.max_bundle", "checkout.import_memory", "default_runs_in", "claude_sign_in"]);
 
 /**
  * PRD #2662 M5c — the guide's steps as the daemon serves them
@@ -306,7 +308,7 @@ const FIXTURE_SETUP_STEPS: readonly SubstrateSetupStepInfo[] = [
   { order: 2, title: "Addresses", intro: "Where the deck's daemon reaches Substrate's control API and router; the deck proposes what it finds in the cluster." },
   { order: 3, title: "Atespace", intro: "The atespace that holds this deck's agents; the default is named from the deck." },
   { order: 4, title: "Image", intro: "The container image an agent runs in, pinned by digest (name@sha256:…)." },
-  { order: 5, title: "Credentials", intro: "The Kubernetes Secrets that hold the agents' model and git keys. Each is optional; an agent whose key is not named here cannot reach its provider." },
+  { order: 5, title: "Credentials", intro: "The Kubernetes Secrets that hold the agents' model and git keys, and how Claude Code signs in. Each Secret is optional; an agent whose key is not named here cannot reach its provider." },
   { order: 6, title: "Where agents run", intro: "Where does New agent start this deck's agents by default?" },
   { order: 7, title: "Test connection", intro: "Check the connection from the deck's machine. Finish once the check passes, or save without testing." },
 ];
@@ -318,7 +320,7 @@ function fixtureStepOf(key: string): SubstrateSetupStep | undefined {
     control_api: 2, router: 2,
     atespace: 3,
     image: 4,
-    anthropic_key_secret: 5, openai_key_secret: 5, git_token_secret: 5, git_hosts: 5,
+    anthropic_key_secret: 5, claude_sign_in: 5, claude_token_secret: 5, openai_key_secret: 5, git_token_secret: 5, git_hosts: 5,
     default_runs_in: 6,
   } as Record<string, number | undefined>)[key];
   const step = order === undefined ? undefined : FIXTURE_SETUP_STEPS[order - 1];
@@ -332,6 +334,9 @@ const FIXTURE_DISCOVERY: SubstrateDiscovery = {
   router: "router.example.test:443",
   notes: ["Found both as LoadBalancer Services in ate-system."],
 };
+
+/** The keys that name a Secret as namespace/secret/key. */
+const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
 
 /** The keys that take a size in bytes. */
 const SIZES = new Set(["size.memory", "size.disk", "checkout.max_bundle", "checkout.import_memory"]);
@@ -347,6 +352,8 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);
   if (key === "default_runs_in" && !/^(local|substrate)$/i.test(value)) return `${JSON.stringify(value)} is not local or substrate`;
+  if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return `${JSON.stringify(value)} is not api_key or subscription`;
+  if (SECRET_REFS.has(key) && value.startsWith("sk-")) return "give the Secret that holds the key (namespace/secret/key), never the key itself";
   return undefined;
 }
 
@@ -614,7 +621,7 @@ export function fixtureSubstrateApi(
         const refusal = fixtureRefusal(key, trimmed);
         if (refusal) throw new Error(refusal);
         // The daemon stores a placement in lower case (`runs_in_word`).
-        of(deckId).set(key, key === "default_runs_in" ? trimmed.toLowerCase() : trimmed);
+        of(deckId).set(key, key === "default_runs_in" || key === "claude_sign_in" ? trimmed.toLowerCase() : trimmed);
       } else {
         of(deckId).delete(key);
       }

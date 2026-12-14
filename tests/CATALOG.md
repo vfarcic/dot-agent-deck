@@ -20026,6 +20026,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`, `desktop/src/components/AddDeck.test.tsx`, `desktop/src/components/SubstrateSetupGuide.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`, `desktop/src/components/SubstrateSetupVoice.test.tsx`).
 - **Agent:** none; the existing fixture Substrate API and passing connection report stand in for the cluster.
 - **Asserts:** Set up Substrate opens from New agent, each guide step saves its answers, credentials can be skipped, Finish waits for a successful check and Save without testing is available, returning to New agent selects the deck default; a saved default is preselected and starts in Substrate; emptying a saved value clears it; any save drops a passing check and a check answering after a later save is ignored; a failed context listing is shown and a typed kubeconfig's contexts are listed; the setup actions are voice-enabled, "set up Substrate" opens New agent's or the Substrate section's own guide on its deck when one is open (and New agent comes back with Substrate chosen after Finish), a voice check or placement choice moves the guide to its step first, and Escape over Settings closes only the guide.
+- **Asserts (PRD #2662 MD1):** on Credentials, a deck that lists `claude_sign_in` shows "Claude Code signs in with:" and its API key and Subscription buttons, each saving `claude_sign_in` as pressed; the `claude_token_secret` field and the OpenCode sentence show only with Subscription; a deck that lists no `claude_sign_in` shows no choice; `set_claude_sign_in` by voice chooses in the open guide, moving it to Credentials, and with no guide saves the selected deck's sign-in; `signInOf` reads an API key or a subscription from the user's words.
 - **Does not assert:** a native Tauri window, a real cluster, or speech recognition; the test feeds the resolved voice intent through the real shell and registry.
 - **Platform coverage:** mac+linux+windows (webview logic).
 
@@ -21845,6 +21846,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real provider accepting an injected key, Codex or OpenCode CLIs in an actor (the image carries Claude Code only), a Bedrock API key, a deck-wide allow in a real cluster (`substrate/net/004` drives it on the direct host), or a clone over HTTPS from a real git host.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
+##### substrate/kind/005 — In a real actor, Claude Code on a subscription sends the dummy token as Bearer, and OpenCode keeps the API key.
+- **Layer:** L2 headless daemon with an attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the developer KinD cluster, its image, the dummy Secret (`scripts/substrate-kind.sh secret --dummy`, which holds a dummy `claude-token`) or the stub (`scripts/substrate-kind.sh stub`), and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** a shell started as Claude Code, running curl and a real `claude -p`, then a shell started as OpenCode, each in an actor from the deck's image; no real credential, only the dummy Secret.
+- **Asserts:** with `claude_sign_in = subscription`, the Claude Code actor's environment holds a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN`, no `ANTHROPIC_API_KEY` and no dummy value; the stub sees its curl and `claude -p`'s `/v1/messages` with `authorization: Bearer DUMMY-CLAUDE-TOKEN-INJECTED`, `claude -p`'s with an `anthropic-beta` holding `oauth-2025-04-20` and no `x-api-key`; the OpenCode actor holds the Anthropic placeholder and no OAuth token, and its request reaches the stub with `x-api-key: DUMMY-ANTHROPIC-INJECTED`; no placeholder reaches the stub; each actor is deleted when its agent stops.
+- **Does not assert:** Anthropic accepting a subscription token sent this way (no real token is put in a cluster), interactive Claude Code on a subscription, or Claude Code versions other than the image's.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
 #### substrate/secret
 
 ##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
@@ -21925,7 +21933,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** fast unit (`src/substrate/credentials.rs`, `src/agent_host/home.rs`).
 - **Agent:** none (the agent types as data).
 - **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `CODEX_HOME` set, absolute or relative to the work directory, that file is written there and not in `~/.codex`, and a symlink at that directory is refused; with the Anthropic and OpenAI Secrets named, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Pi, Devin, Antigravity and a shell no model key; with a git Secret every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git host, numbered after the entries its environment already holds, with the count replaced in place; nothing is added for a Secret the settings do not name; each placeholder is fresh and carries its kind's prefix; each credential's hosts, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the Secret's `basic` on each git host, `token` from its `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
-- **Does not assert:** Codex itself reading that file (measured by hand with codex-cli 0.177.1, not with a real key), the gateway replacing a header (`substrate/kind/004`), the subscription token (not offered yet), or the daemon's placement adding them to a real start (`substrate/kind/004`).
+- **Does not assert:** Codex itself reading that file (measured by hand with codex-cli 0.177.1, not with a real key), the gateway replacing a header (`substrate/kind/004`), the subscription token (`substrate/creds/008`), or the daemon's placement adding them to a real start (`substrate/kind/004`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/002 — Moving a role back to this machine strips every placeholder by its prefix and keeps a person's own values.
@@ -21969,6 +21977,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a start carrying a variable its role names, one holding a space and an `=`, and a loader's: the stand-in `setpriv` is asked for the agent's uid, the gid of the same number and that user's groups, and gets none of the variables, nor the deck's own or `HOME`, and the agent gets them all and a `SHELL`; programs named `setpriv` and `env` in the agent's work directory are not run.
 - **Does not assert:** a real drop of rights (it needs root; `substrate/kind/001` and `substrate/kind/004` start an agent through the real `setpriv`).
 - **Platform coverage:** mac+linux.
+
+##### substrate/creds/008 — Claude Code signs in with exactly one credential: the API key or a subscription token.
+- **Layer:** fast unit (`src/substrate/credentials.rs`, `src/substrate/egress.rs`, `src/substrate/actor_env.rs`) and integration (`tests/substrate_check.rs`).
+- **Agent:** none (the agent types as data).
+- **Asserts:** with `claude_sign_in = subscription` and both Secrets named, Claude Code is granted the token and not the key, gets a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, while OpenCode keeps the key and no other agent is given the token; with `api_key` or unset the token is never granted; a subscription with no token Secret grants Claude Code nothing; the token goes in `authorization` with `Bearer ` on `api.anthropic.com`, and that agent's policy rule carries that header only, its KinD stub twin the same; the access a restart compares carries the choice; the placeholder is not an issued token's shape, is stripped by its prefix, and a person's own token stays and is never sent to a sandbox, while `CLAUDE_CODE_OAUTH_TOKEN` is refused in `env_passthrough` and a passed value shaped like a token refuses the start; the check's Credentials line says the token serves Claude Code on a subscription and the key OpenCode, fails naming `claude_token_secret` when a subscription has no token Secret, and notes an unused token Secret.
+- **Does not assert:** a real actor (`substrate/kind/005`), or Anthropic accepting the token.
+- **Platform coverage:** mac+linux+windows.
 
 #### substrate/net
 
@@ -22240,6 +22255,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none; the kubeconfig's exec credential plugin is a script that sleeps and fails.
 - **Asserts:** three `DiscoverSubstrate` requests sent at once get two answers and one immediate refusal saying a lookup is already running.
 - **Does not assert:** a stalled filesystem (the bounded file-worker slots are covered by unit tests in `src/substrate/discovery.rs`), or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/setup/021 — The TUI guide's Credentials step chooses how Claude Code signs in.
+- **Layer:** L1 TestBackend + insta (`src/ui_substrate.rs`).
+- **Agent:** none.
+- **Asserts:** with API key chosen, the step shows "Claude Code signs in with:  [API key] [Subscription]" above the key rows and no `claude_token_secret` or `claude_sign_in` row; ◀/▶ press the choice and save `claude_sign_in`; with Subscription the token row and "With Subscription, anthropic_key_secret serves OpenCode only." show; a selected token row that a change hides moves the selection onto a shown row; a daemon that lists no `claude_sign_in` shows no choice and leaves ◀/▶ alone.
+- **Does not assert:** the real daemon's save (`substrate/setup/022`), or the desktop app (`substrate/setup/002`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/setup/022 — The TUI guide signs Claude Code in with a subscription, through the PTY.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_setup.rs`), over a real sandboxed daemon with no cluster.
+- **Agent:** none.
+- **Asserts:** `,` then `s` opens the guide; on Credentials, Right saves `claude_sign_in = subscription` and brings the `claude_token_secret` row, whose typed Secret name is saved; the real connection check's Credentials line says the token serves Claude Code on a subscription; with `api_key` set again, `substrate test` says the token is not used.
+- **Does not assert:** a real cluster's grant or a real token (`substrate/kind/005` uses a dummy one).
 - **Platform coverage:** mac+linux.
 
 #### substrate/live

@@ -1455,6 +1455,7 @@ mod tests {
                     "chooseDefaultPlacement",
                     vec!["overview"]
                 ),
+                ("set_claude_sign_in", "setClaudeSignIn", vec!["overview"]),
                 ("add_daemon", "addDaemon", vec!["overview"]),
                 ("add_deck_with_agent", "addDeckWithAgent", vec!["overview"]),
                 ("show_host_metrics", "showHostMetrics", vec!["overview"]),
@@ -2763,6 +2764,7 @@ mod tests {
                 "open_substrate_setup",
                 "set_default_placement",
                 "choose_default_placement",
+                "set_claude_sign_in",
                 "add_daemon",
                 "add_deck_with_agent",
                 "show_host_metrics",
@@ -3794,12 +3796,14 @@ mod tests {
         // and never runs; it sets no Command field.
         // PRD #2662 M5c: the two default placement rows take the user's
         // words for a place, which the webview reads as this machine or
-        // Substrate and nothing else.
+        // Substrate and nothing else. PRD #2662 MD1: `set_claude_sign_in`
+        // takes them for a sign-in, read as an API key or a subscription.
         assert_eq!(
             takes_command_text,
             vec![
                 "set_default_placement",
                 "choose_default_placement",
+                "set_claude_sign_in",
                 "add_deck_with_agent",
                 "set_new_agent_command"
             ]

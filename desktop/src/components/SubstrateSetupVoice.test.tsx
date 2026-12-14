@@ -20,6 +20,7 @@ vi.mock("./VoiceControlPanel", () => ({
     <>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "set up Substrate", action: "open_substrate_setup", invoke: "openSubstrateSetup", params: [], sentence: "Setting up Substrate." })}>Speak set up Substrate</button>
       <button onClick={() => onDispatch({ kind: "dispatch", transcript: "run new agents in Substrate by default", action: "set_default_placement", invoke: "setDefaultPlacement", params: [{ name: "placement", kind: "command_text", spoken: "Substrate", label: "Substrate", value: "substrate" }], sentence: "Saving." })}>Speak default placement</button>
+      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "sign Claude Code in with my subscription", action: "set_claude_sign_in", invoke: "setClaudeSignIn", params: [{ name: "method", kind: "command_text", spoken: "my subscription", label: "my subscription", value: "my subscription" }], sentence: "Claude Code in Substrate will sign in with my subscription from the next agent start." })}>Speak Claude subscription</button>
     </>
   ),
 }));
@@ -163,6 +164,43 @@ describe("Set up Substrate by voice over an open surface (PRD #2662 M5c)", () =>
     await waitFor(() => expect(within(guide).getByRole("button", { name: "Substrate" })).toHaveAttribute("aria-pressed", "true"));
     const shown = await api.settings(FIXTURE_REMOTE_DAEMON_ID);
     expect(shown.state === "answered" && shown.answer.entries.find((entry) => entry.key === "default_runs_in")?.value).toBe("substrate");
+  });
+
+  /// Scenario: With no guide open, say "sign Claude Code in with my subscription" on the dashboard. The selected deck's claude_sign_in is saved as subscription; no guide opens.
+  it("substrate/setup/002: set_claude_sign_in with no guide open saves the selected deck's sign-in", async () => {
+    const api = fixtureSubstrateApi();
+    const current = runtime(async () => ({ kind: "deck", agents: AGENTS, authoringKinds: [] }));
+    current.substrate = api;
+    await mount(current);
+
+    fireEvent.click(screen.getByRole("button", { name: "Speak Claude subscription" }));
+
+    await waitFor(async () => {
+      const shown = await api.settings(FIXTURE_REMOTE_DAEMON_ID);
+      expect(shown.state === "answered" && shown.answer.entries.find((entry) => entry.key === "claude_sign_in")?.value).toBe("subscription");
+    });
+    const other = await api.settings(FIXTURE_DAEMON_ID);
+    expect(other.state === "answered" && other.answer.entries.find((entry) => entry.key === "claude_sign_in")?.source).toBe("default");
+    expect(screen.queryByTestId("substrate-setup")).toBeNull();
+  });
+
+  /// Scenario: Say "set up Substrate" on the dashboard, so the guide opens on Cluster, then say "sign Claude Code in with my subscription". The guide moves to Credentials, shows Subscription pressed with the claude_token_secret field, and the selected deck's claude_sign_in is saved.
+  it("substrate/setup/002: set_claude_sign_in with the guide open moves it to Credentials", async () => {
+    const api = fixtureSubstrateApi();
+    const current = runtime(async () => ({ kind: "deck", agents: AGENTS, authoringKinds: [] }));
+    current.substrate = api;
+    await mount(current);
+    fireEvent.click(screen.getByRole("button", { name: "Speak set up Substrate" }));
+    const guide = await screen.findByTestId("substrate-setup");
+    await within(guide).findByText("Cluster", { exact: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "Speak Claude subscription" }));
+
+    await waitFor(() => expect(stepTitle(guide)).toBe("Credentials"));
+    await waitFor(() => expect(within(guide).getByRole("button", { name: "Subscription" })).toHaveAttribute("aria-pressed", "true"));
+    expect(within(guide).getByRole("textbox", { name: "claude_token_secret" })).toBeVisible();
+    const shown = await api.settings(FIXTURE_REMOTE_DAEMON_ID);
+    expect(shown.state === "answered" && shown.answer.entries.find((entry) => entry.key === "claude_sign_in")?.value).toBe("subscription");
   });
 
   /// Scenario: Open Settings → Substrate, press Set up Substrate…, and press Escape in the guide. The guide closes and Settings stays open under it.

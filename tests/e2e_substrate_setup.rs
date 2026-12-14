@@ -420,7 +420,7 @@ fn setup_011_the_tui_guide_saves_each_step_and_finishes_back_in_new_agent() {
     assert!(common::agent_records_on(deck.attach_socket_path()).is_empty());
 }
 
-/// Scenario: Run the CLI's setup guide against a sandboxed daemon with answers typed on its input: a kubeconfig and a context, the two addresses, Enter to keep the atespace's default, an image, Enter past each credential, substrate as the default placement, and Y to test (a synthetic passing check). Every answer is saved, the default is not pinned, and the guide prints the passing check. A second run that ends its input at the first prompt stops and keeps what was saved.
+/// Scenario: Run the CLI's setup guide against a sandboxed daemon with answers typed on its input: a kubeconfig and a context, the two addresses, Enter to keep the atespace's default, an image, subscription for how Claude Code signs in and a token Secret's name, Enter past each other credential, substrate as the default placement, and Y to test (a synthetic passing check). Every answer is saved, the default is not pinned, and the guide prints the passing check. A second run that ends its input at the first prompt stops and keeps what was saved.
 #[spec("substrate/setup/012")]
 #[test]
 fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
@@ -444,9 +444,11 @@ fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
     let rt = runtime();
     let client = DaemonClient::new(daemon.attach_socket.clone());
     // kubeconfig, context, token_file; control_api, router; atespace; image;
-    // four credential keys; default_runs_in; test.
+    // Claude Code's sign-in first (PRD #2662 MD1), then, on a subscription,
+    // its token Secret, then the four other credential keys; default_runs_in;
+    // test.
     let answers = format!(
-        "/home/dev/.kube/setup-012\nsetup-012\n\napi.example.test:443\nrouter.example.test:443\n\n{SETUP_IMAGE}\n\n\n\n\nsubstrate\ny\n"
+        "/home/dev/.kube/setup-012\nsetup-012\n\napi.example.test:443\nrouter.example.test:443\n\n{SETUP_IMAGE}\nsubscription\ndad-secrets/claude/token\n\n\n\n\nsubstrate\ny\n"
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = rt.block_on(dot_agent_deck::substrate::cli::run_setup(
@@ -477,10 +479,16 @@ fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
         ("control_api", "api.example.test:443"),
         ("router", "router.example.test:443"),
         ("image", SETUP_IMAGE),
+        ("claude_sign_in", "subscription"),
+        ("claude_token_secret", "dad-secrets/claude/token"),
         ("default_runs_in", "substrate"),
     ] {
         assert_eq!(saved_value(&shown, key).as_deref(), Some(value), "{shown}");
     }
+    assert!(
+        out.contains("Claude Code signs in with, claude_sign_in (api_key or subscription) [api_key, default]:"),
+        "the sign-in is asked first on Credentials:\n{out}"
+    );
     assert_eq!(saved_value(&shown, "atespace"), None, "{shown}");
 
     // End of input at the first prompt: stopped, nothing lost.
@@ -755,4 +763,59 @@ fn setup_018_new_agent_says_an_old_daemon_is_too_old_for_substrate() {
     deck.wait_for_string("Upgrade it to run agents in Substrate.");
     let grid = deck.snapshot_grid();
     assert!(!grid.contains("Run in:"), "{grid}");
+}
+
+/// Scenario: On a deck with no Substrate settings, open the TUI's Substrate connection form with `,`, open its guide with `s` and go to the Credentials step. It asks how Claude Code signs in, with API key chosen and no token row; pressing Right chooses Subscription, which is saved and brings the `claude_token_secret` row, where a Secret's name is typed and saved. Leaving the guide and pressing `t` runs the real connection check, whose Credentials line says the token serves Claude Code on a subscription; going back to API key and testing again says the token is not used.
+#[spec("substrate/setup/022")]
+#[test]
+fn setup_022_the_tui_guide_signs_claude_code_in_with_a_subscription() {
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 55)
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_for_string("claude_sign_in");
+    deck.send_keys(b"s");
+    deck.wait_for_string("Step 1 of 7");
+    deck.send_keys(b"\t\t\t\t");
+    deck.wait_for_string("Step 5 of 7");
+    deck.wait_for_string("Claude Code signs in with:");
+    assert!(
+        !deck.snapshot_grid().contains("claude_token_secret"),
+        "no token row while Claude Code signs in with an API key:\n{}",
+        deck.snapshot_grid()
+    );
+
+    deck.send_keys(b"\x1b[C");
+    wait_saved(&deck, "claude_sign_in", "subscription");
+    deck.wait_for_string("claude_token_secret");
+    deck.wait_for_string("anthropic_key_secret serves OpenCode only");
+    // anthropic_key_secret is the step's first row, the token's the second.
+    deck.send_keys(b"\x1b[B\r");
+    deck.send_keys(b"dad-secrets/claude/token\r");
+    wait_saved(&deck, "claude_token_secret", "dad-secrets/claude/token");
+
+    // Back in the settings form, the real check: no cluster, but its
+    // Credentials line is built from the settings alone.
+    deck.send_keys(b"\x1b");
+    deck.wait_until_grid("the settings form is back", |grid| {
+        grid.contains("Substrate connection") && !grid.contains("Step 5 of 7")
+    });
+    deck.send_keys(b"t");
+    deck.wait_until_grid("the check's Credentials line", |grid| {
+        grid.contains("serves Claude Code (subscription")
+    });
+
+    let out = deck.run_deck_cli(
+        deck.workdir(),
+        &["substrate", "set", "claude_sign_in", "api_key"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let out = deck.run_deck_cli(deck.workdir(), &["substrate", "test"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("claude_token_secret (dad-secrets/claude/token) is not used"),
+        "{text}"
+    );
 }

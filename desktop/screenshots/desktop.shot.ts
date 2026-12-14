@@ -2039,6 +2039,32 @@ desktopScenario("substrate-setup-placement", async (page) => {
   await substrateSetupToPlacement(page);
 });
 
+async function substrateSetupToCredentials(page: Page): Promise<void> {
+  await openSubstrateSetup(page);
+  await expect(page.getByRole("textbox", { name: "context" })).toHaveValue("substrate");
+  await substrateSetupNext(page, "Addresses");
+  await substrateSetupNext(page, "Atespace");
+  await substrateSetupNext(page, "Image");
+  await page.getByRole("textbox", { name: "image" }).fill(SUBSTRATE_SETUP_IMAGE);
+  await substrateSetupNext(page, "Credentials");
+  await expect(page.getByTestId("substrate-setup-sign-in")).toContainText("Claude Code signs in with:");
+}
+
+desktopScenario("substrate-setup-credentials", async (page) => {
+  await substrateSetupToCredentials(page);
+  await expect(page.getByRole("button", { name: "API key", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("textbox", { name: "claude_token_secret" })).toHaveCount(0);
+});
+
+desktopScenario("substrate-setup-credentials-subscription", async (page) => {
+  await substrateSetupToCredentials(page);
+  const subscription = page.getByRole("button", { name: "Subscription", exact: true });
+  await subscription.click();
+  await expect(subscription).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("textbox", { name: "claude_token_secret" }).fill("agent-secrets/claude/token");
+  await expect(page.getByTestId("substrate-setup-sign-in-note")).toBeVisible();
+});
+
 desktopScenario("substrate-setup-check", async (page) => {
   await substrateSetupChecked(page);
   // The report scrolls between the guide's title and its actions, which stay in view.

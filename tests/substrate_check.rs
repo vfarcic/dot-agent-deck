@@ -575,3 +575,71 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
         "an unknown piece goes after the known ones"
     );
 }
+
+/// Scenario: Run the check's Credentials line for each way Claude Code can sign in. With a subscription and its token Secret named, the line says the token serves Claude Code and the API key OpenCode, and checks the token's namespace like any other; with a subscription and no token Secret, the line fails, says Claude Code agents start without a credential and how to fix it; with an API key and a token Secret named, it notes the token is not used and does not ask for its namespace.
+#[spec("substrate/creds/008")]
+#[test]
+fn creds_008_the_check_says_how_claude_code_signs_in() {
+    let atespace = "dot-agent-deck-k7m2q4xa";
+    let with = |pairs: &[(&str, &str)]| {
+        let mut s = SubstrateSettings::default();
+        for (k, v) in pairs {
+            s.apply(k, v).unwrap();
+        }
+        s
+    };
+    let key = ("anthropic_key_secret", "agent-secrets/anthropic/api-key");
+    let token = ("claude_token_secret", "claude-secrets/claude/token");
+    let subscription = ("claude_sign_in", "subscription");
+
+    let both = with(&[key, token, subscription]);
+    let pass = credentials_piece(
+        &both,
+        atespace,
+        &GrantFinding::Allowed(vec!["agent-secrets".into(), "claude-secrets".into()]),
+    );
+    assert_eq!(pass.state, PieceState::Pass, "{pass:?}");
+    for part in [
+        "claude_token_secret (claude-secrets/claude/token) serves Claude Code (subscription",
+        "whether Anthropic accepts the token is not checked",
+        "anthropic_key_secret (agent-secrets/anthropic/api-key) serves OpenCode",
+    ] {
+        assert!(pass.message.contains(part), "{part:?} in {pass:?}");
+    }
+    failed(
+        &credentials_piece(
+            &both,
+            atespace,
+            &GrantFinding::Allowed(vec!["agent-secrets".into()]),
+        ),
+        PieceId::Credentials,
+        "may not use Secrets in claude-secrets",
+        "claude-secrets",
+    );
+
+    for settings in [with(&[subscription]), with(&[key, subscription])] {
+        failed(
+            &credentials_piece(&settings, atespace, &GrantFinding::Allowed(vec![])),
+            PieceId::Credentials,
+            "claude_token_secret is not set, so Claude Code agents in Substrate start without a credential",
+            "claude_token_secret <namespace/secret/key>",
+        );
+    }
+
+    let unused = credentials_piece(
+        &with(&[key, token]),
+        atespace,
+        &GrantFinding::Allowed(vec!["agent-secrets".into()]),
+    );
+    assert_eq!(unused.state, PieceState::Pass, "{unused:?}");
+    assert!(
+        unused
+            .message
+            .contains("claude_token_secret (claude-secrets/claude/token) is not used"),
+        "{unused:?}"
+    );
+    assert!(
+        unused.message.contains("serves Claude Code and OpenCode"),
+        "{unused:?}"
+    );
+}

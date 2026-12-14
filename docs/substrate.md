@@ -23,13 +23,13 @@ On a deck whose Substrate settings are missing or incomplete, **New agent**'s **
 2. **Addresses**: `control_api` and `router`. The guide proposes the addresses it finds in the cluster, or says why it found none.
 3. **Atespace**.
 4. **Image**.
-5. **Credentials**, each Secret optional.
+5. **Credentials**, each Secret optional, and whether Claude Code signs in with an API key or a subscription.
 6. **Where agents run**: where **New agent** starts this deck's agents unless you choose otherwise, **This machine** or **Substrate** (`default_runs_in`).
 7. **Test connection**: run the [connection check](#the-connection-check). **Finish** is offered once it passes; **Save without testing** leaves the guide as it is.
 
 Each step's answers are saved as you go, so leaving part-way keeps them. After **Finish**, **New agent** comes back with **Substrate** chosen. In the TUI, `Tab` and `Shift+Tab` move between steps, `Enter` edits a setting, `Left` and `Right` choose or put in what the guide found, `t` tests, `w` saves without testing and `Escape` leaves. On the CLI, `Enter` keeps what is shown or takes what was found, `-` clears a value, and `Ctrl+D` stops.
 
-In the desktop app, say "set up Substrate" to open the guide, "choose Substrate" or "this machine" at **Where agents run**, and, on the dashboard, "run new agents in Substrate by default" to change `default_runs_in`.
+In the desktop app, say "set up Substrate" to open the guide, "choose Substrate" or "this machine" at **Where agents run**, "sign Claude Code in with my subscription" or "use the API key for Claude Code" at **Credentials**, and, on the dashboard, "run new agents in Substrate by default" to change `default_runs_in`.
 
 ## Connect a deck from the desktop app
 
@@ -85,7 +85,7 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `token_file` | no | a token minted through the kubeconfig for Substrate's `ate-client` service account (see [The control API token](#the-control-api-token)) | A file on the deck's machine holding a control API token with the editor role on the atespace. |
 | `atespace` | no | `dot-agent-deck-<deck id>` | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
 | `image` | yes | — | The container image an agent runs in by default, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). A tag alone, such as `registry.example.com/agent:1`, is refused, and the refusal says how to find its digest. |
-| `anthropic_key_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | — | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
+| `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret`, `git_token_secret`, `git_hosts` | no | `claude_sign_in`: `api_key` | The Kubernetes Secrets an agent's model and git credentials come from, and the git hosts: [Credentials and Network for Agents in Substrate](substrate-credentials.md). |
 | `network.allow`, `network.defaults` | no | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
 | `checkout.max_bundle`, `checkout.import_memory` | no | `256Mi`, `2Gi` | [The size and memory limits](substrate-work.md#the-size-limit) of a project's work. |
 | `size.cpu` | no | `2` | Each agent's CPU by default, in cores (`2`) or millicores (`500m`). |

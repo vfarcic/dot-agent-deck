@@ -482,6 +482,43 @@ mod tests {
         );
     }
 
+    /// Scenario: Build the egress policy of a Claude Code agent whose deck signs Claude Code in with a subscription, beside an API key it also names. The `api.anthropic.com` rule replaces `authorization` with `Bearer ` and the token Secret's reference and carries no `x-api-key`, the KinD stub's twin carries the same, and the rule count is unchanged.
+    #[spec("substrate/creds/008")]
+    #[test]
+    fn creds_008_a_subscription_agent_s_anthropic_rule_carries_the_bearer_token() {
+        let s = settings(&[
+            ("anthropic_key_secret", "s/anthropic/api-key"),
+            ("claude_token_secret", "s/claude/token"),
+            ("claude_sign_in", "subscription"),
+        ]);
+        let credentials =
+            crate::substrate::credentials::granted(Some(&crate::event::AgentType::ClaudeCode), &s);
+        let inputs = Inputs {
+            settings: &s,
+            credentials: &credentials,
+            role: &[],
+            agent: &[],
+        };
+        let p = policy("a", inputs).unwrap();
+        let anthropic = rule(&p, "api.anthropic.com").unwrap();
+        assert_eq!(
+            headers(anthropic),
+            vec![(
+                "authorization".into(),
+                "Bearer ".into(),
+                "ate-secret://k8s.io/default/s/claude/token".into()
+            )]
+        );
+        assert_eq!(p.rules.len(), allow_list(inputs).len(), "one rule per host");
+        let twins = stub_rules(&p.rules, "dad-stub.svc.cluster.local");
+        let twin = twins
+            .iter()
+            .filter_map(|r| r.http.as_ref())
+            .find(|r| r.hostnames == ["api-anthropic-com.dad-stub.svc.cluster.local"])
+            .expect("the stub twin");
+        assert_eq!(twin.effects, anthropic.effects);
+    }
+
     /// Scenario: Build an agent's egress policy from the deck's settings, its credentials, its role's `network` and a host allowed for it alone. The policy is the union, one rule per host, the credential hosts carry the gateway's headers (an exact host keeps them beside a wildcard that also covers it), `network.defaults = off` drops the curated registries, patterns are checked as Substrate checks them, and a list over Substrate's 256 rules is refused with the count.
     #[spec("substrate/net/001")]
     #[test]

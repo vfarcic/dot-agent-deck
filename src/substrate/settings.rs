@@ -66,6 +66,8 @@ pub const KEYS: &[&str] = &[
     "atespace",
     "image",
     "anthropic_key_secret",
+    "claude_sign_in",
+    "claude_token_secret",
     "openai_key_secret",
     "git_token_secret",
     "git_hosts",
@@ -108,7 +110,13 @@ pub fn describe(key: &str) -> &'static str {
             "The container image an agent runs in by default, pinned by digest (name@sha256:…), as Substrate requires."
         }
         "anthropic_key_secret" => {
-            "The Kubernetes Secret holding the Anthropic API key for Claude Code and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
+            "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
+        }
+        "claude_sign_in" => {
+            "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode always uses anthropic_key_secret. Applies from the next agent start. Default: api_key."
+        }
+        "claude_token_secret" => {
+            "The Kubernetes Secret holding a Claude subscription token made with claude setup-token, as namespace/secret/key, for Claude Code agents when claude_sign_in is subscription. Substrate's gateway adds it to the agent's requests to Anthropic; the agent itself never holds it."
         }
         "openai_key_secret" => {
             "The Kubernetes Secret holding the OpenAI API key for Codex and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to OpenAI; the agent itself never holds it."
@@ -166,6 +174,15 @@ pub struct SubstrateSettings {
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anthropic_key_secret: Option<String>,
+    /// PRD #2662 MD1: how Claude Code signs in, `api_key` or `subscription`
+    /// ([`claude_sign_in`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_sign_in: Option<String>,
+    /// PRD #2662 MD1: the Secret holding a Claude subscription token,
+    /// `namespace/secret/key`, for Claude Code when `claude_sign_in` is
+    /// `subscription`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_token_secret: Option<String>,
     /// PRD #2662 M5a: the OpenAI key's Secret, `namespace/secret/key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_key_secret: Option<String>,
@@ -256,6 +273,8 @@ impl SubstrateSettings {
             "atespace" => self.atespace.as_deref(),
             "image" => self.image.as_deref(),
             "anthropic_key_secret" => self.anthropic_key_secret.as_deref(),
+            "claude_sign_in" => self.claude_sign_in.as_deref(),
+            "claude_token_secret" => self.claude_token_secret.as_deref(),
             "openai_key_secret" => self.openai_key_secret.as_deref(),
             "git_token_secret" => self.git_token_secret.as_deref(),
             "git_hosts" => self.git_hosts.as_deref(),
@@ -282,6 +301,8 @@ impl SubstrateSettings {
             "atespace" => &mut self.atespace,
             "image" => &mut self.image,
             "anthropic_key_secret" => &mut self.anthropic_key_secret,
+            "claude_sign_in" => &mut self.claude_sign_in,
+            "claude_token_secret" => &mut self.claude_token_secret,
             "openai_key_secret" => &mut self.openai_key_secret,
             "git_token_secret" => &mut self.git_token_secret,
             "git_hosts" => &mut self.git_hosts,
@@ -398,6 +419,43 @@ pub fn default_runs_in(settings: &SubstrateSettings) -> RunsIn {
         .unwrap_or_default()
 }
 
+/// PRD #2662 MD1: how Claude Code agents in Substrate sign in to Anthropic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClaudeSignIn {
+    /// With the API key `anthropic_key_secret` names.
+    #[default]
+    ApiKey,
+    /// With the subscription token `claude_token_secret` names.
+    Subscription,
+}
+
+/// PRD #2662 MD1: `value` as a sign-in, or why it is refused.
+pub fn parse_claude_sign_in(value: &str) -> Result<ClaudeSignIn, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "api_key" => Ok(ClaudeSignIn::ApiKey),
+        "subscription" => Ok(ClaudeSignIn::Subscription),
+        _ => Err(format!("{value:?} is not api_key or subscription")),
+    }
+}
+
+/// The word `claude_sign_in` stores for `sign_in`.
+pub fn claude_sign_in_word(sign_in: ClaudeSignIn) -> &'static str {
+    match sign_in {
+        ClaudeSignIn::ApiKey => "api_key",
+        ClaudeSignIn::Subscription => "subscription",
+    }
+}
+
+/// PRD #2662 MD1: how Claude Code signs in, by `claude_sign_in`:
+/// [`ClaudeSignIn::ApiKey`] when it is unset or not valid.
+pub fn claude_sign_in(settings: &SubstrateSettings) -> ClaudeSignIn {
+    settings
+        .claude_sign_in
+        .as_deref()
+        .and_then(|v| parse_claude_sign_in(v).ok())
+        .unwrap_or_default()
+}
+
 /// The default atespace of the deck whose id is `deck_id`.
 pub fn default_atespace(deck_id: &str) -> String {
     format!("{ATESPACE_PREFIX}{deck_id}")
@@ -416,8 +474,11 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
         "context" => Ok(value.to_string()),
         "atespace" => validate_atespace(value).map(|()| value.to_string()),
         "image" => validate_image(value).map(|()| value.to_string()),
-        "anthropic_key_secret" | "openai_key_secret" => {
+        "anthropic_key_secret" | "openai_key_secret" | "claude_token_secret" => {
             validate_secret_ref(value).map(|()| value.to_string())
+        }
+        "claude_sign_in" => {
+            parse_claude_sign_in(value).map(|sign_in| claude_sign_in_word(sign_in).to_string())
         }
         "git_token_secret" => validate_secret_name(value).map(|()| value.to_string()),
         "git_hosts" => validate_hosts(value),
@@ -803,7 +864,7 @@ pub const SETUP_STEPS: &[(&str, &str)] = &[
     ),
     (
         "Credentials",
-        "The Kubernetes Secrets that hold the agents' model and git keys. Each is optional; an agent whose key is not named here cannot reach its provider.",
+        "The Kubernetes Secrets that hold the agents' model and git keys, and how Claude Code signs in. Each Secret is optional; an agent whose key is not named here cannot reach its provider.",
     ),
     (
         "Where agents run",
@@ -823,7 +884,12 @@ pub fn step_of(key: &str) -> Option<SetupStep> {
         "control_api" | "router" => 2,
         "atespace" => 3,
         "image" => 4,
-        "anthropic_key_secret" | "openai_key_secret" | "git_token_secret" | "git_hosts" => 5,
+        "anthropic_key_secret"
+        | "claude_sign_in"
+        | "claude_token_secret"
+        | "openai_key_secret"
+        | "git_token_secret"
+        | "git_hosts" => 5,
         "default_runs_in" => 6,
         _ => return None,
     };
@@ -896,6 +962,7 @@ fn default_for(key: &str, deck_id: &str) -> Option<String> {
         "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
         "default_runs_in" => Some(runs_in_word(RunsIn::Local).into()),
+        "claude_sign_in" => Some(claude_sign_in_word(ClaudeSignIn::ApiKey).into()),
         _ => None,
     }
 }
@@ -919,6 +986,7 @@ fn has_default(key: &str) -> bool {
             | "git_hosts"
             | "network.defaults"
             | "default_runs_in"
+            | "claude_sign_in"
     )
 }
 

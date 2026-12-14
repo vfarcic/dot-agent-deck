@@ -304,6 +304,17 @@ mod tests {
         let why = refusal(&named, &pane, deck).expect("a token is not sent");
         assert!(why.contains("DEPLOY_WITH"), "{why}");
         assert!(!why.contains("ghp_"), "{why}");
+        // PRD #2662 MD1: a Claude subscription token's shape is refused too.
+        let oauth = |name: &str| (name == "TEAM_LOGIN").then(|| "sk-ant-oat01-made-up".to_string());
+        let named = names(&["TEAM_LOGIN"]);
+        assert!(refusal(&named, &[], oauth).is_some());
+        assert_eq!(for_actor(&[], &named, oauth), env(&[]));
+        // A person's own token in the pane is not sent; the deck's placeholder is.
+        let own = env(&[("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-mine")]);
+        assert_eq!(for_actor(&own, &[], |_| None), env(&[]));
+        let placeholder = credentials::placeholder(credentials::Credential::ClaudeToken);
+        let ours = env(&[("CLAUDE_CODE_OAUTH_TOKEN", &placeholder)]);
+        assert_eq!(for_actor(&ours, &[], |_| None), ours);
         assert_eq!(
             for_actor(&pane, &named, deck),
             env(&[("DOT_AGENT_DECK_PANE_ID", "p")])
@@ -337,6 +348,9 @@ mod tests {
         ]) {
             refused(name, "sets itself");
         }
+        // PRD #2662 MD1: the subscription token's variable is the deck's.
+        assert!(PLACEHOLDER_VARS.contains(&"CLAUDE_CODE_OAUTH_TOKEN"));
+        refused("CLAUDE_CODE_OAUTH_TOKEN", "sets itself");
         for name in [
             "AWS_SECRET_ACCESS_KEY",
             "GITHUB_TOKEN",

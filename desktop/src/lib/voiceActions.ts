@@ -5,7 +5,7 @@ import type { CardStep, OverviewMode } from "./agentCards";
 import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
 import { requestSettingsSection, requestSubstrateSleep, requestSubstrateTest } from "./settingsRequests";
-import { substrateGuideOpen, PLACEMENT_NOT_HEARD, placementOf, testInGuide, type Placement } from "./substrateSetup";
+import { substrateGuideOpen, PLACEMENT_NOT_HEARD, placementOf, SIGN_IN_NOT_HEARD, signInOf, testInGuide, type ClaudeSignIn, type Placement } from "./substrateSetup";
 
 /**
  * PRD #802 M2 — the frontend action registry, and the app's one dispatch seam
@@ -357,6 +357,13 @@ export type VoiceActionContext = {
   setDefaultPlacement: (place: Placement) => string | undefined;
   /** PRD #2662 M5c — the guide's Where agents run choice; answers why not when no guide is open. */
   chooseDefaultPlacement: (place: Placement) => string | undefined;
+  /**
+   * PRD #2662 MD1 — how Claude Code agents in Substrate sign in to Anthropic
+   * (`claude_sign_in`): in the open guide, its Credentials choice; with no
+   * guide open, the selected deck's setting. Answers `undefined` when it went
+   * ahead, or why not.
+   */
+  setClaudeSignIn: (method: ClaudeSignIn) => string | undefined;
   /**
    * PR #1451 round 3, change 4 — turn the page of the list on screen that is
    * split into pages while voice is on: the New agent dialog's while it has
@@ -1595,6 +1602,24 @@ export const VOICE_ACTIONS = {
     run: (context: Pick<VoiceActionContext, "chooseDefaultPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
       const place = placementOf(target.commandText);
       const refused = place === undefined ? PLACEMENT_NOT_HEARD : context.chooseDefaultPlacement(place);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* PRD #2662 MD1 — the `set_claude_sign_in` row, and the guide's API key and
+     Subscription buttons on its Credentials step: how Claude Code agents in
+     Substrate sign in to Anthropic, saved as the deck's `claude_sign_in` as it
+     is pressed. With the guide open it is the guide's own choice; with none
+     open, the selected deck's setting. The method is the user's words
+     (`command_text`), read as an API key or a subscription; anything else
+     changes nothing. The Secret names stay off voice (`editSubstrateSetting`). */
+  setClaudeSignIn: {
+    label: "Choose how Claude Code agents in Substrate sign in to Anthropic",
+    voice: true,
+    needs: ["setClaudeSignIn"],
+    run: (context: Pick<VoiceActionContext, "setClaudeSignIn"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "commandText">) => {
+      const method = signInOf(target.commandText);
+      const refused = method === undefined ? SIGN_IN_NOT_HEARD : context.setClaudeSignIn(method);
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
@@ -3298,7 +3323,7 @@ export type VoicePanelChannel = { current: Partial<VoicePanelContext> | undefine
  * Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "openSubstrateSetup" | "setDefaultPlacement" | "chooseDefaultPlacement" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "openAddDeckWithAgent" | "openSubstrateSetup" | "setDefaultPlacement" | "chooseDefaultPlacement" | "setClaudeSignIn" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "keepDeckStopToMe" | "letAgentsStopDeck" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the

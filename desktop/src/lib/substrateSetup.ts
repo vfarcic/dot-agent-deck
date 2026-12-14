@@ -60,6 +60,62 @@ export function chooseGuidePlacement(place: Placement): string | undefined {
   return chooser(place);
 }
 
+/**
+ * PRD #2662 MD1 — how Claude Code agents in Substrate sign in to Anthropic:
+ * the daemon's `claude_sign_in` words. `api_key` uses the Secret
+ * `anthropic_key_secret` names; `subscription` the token Secret
+ * `claude_token_secret` names.
+ */
+export type ClaudeSignIn = "api_key" | "subscription";
+
+/** The setting that holds the choice, which the guide shows as two buttons rather than a field. */
+export const SIGN_IN_KEY = "claude_sign_in";
+/** The setting naming the subscription token's Secret, shown only while Subscription is chosen. */
+export const TOKEN_SECRET_KEY = "claude_token_secret";
+
+/** The Credentials step's choice, in the TUI guide's words (`SIGN_IN_PROMPT`, `SIGN_IN_API_KEY_LABEL`, `SIGN_IN_SUBSCRIPTION_LABEL`). */
+export const SIGN_IN_PROMPT = "Claude Code signs in with:";
+export const SIGN_IN_CHOICES: readonly { id: ClaudeSignIn; label: string }[] = [
+  { id: "api_key", label: "API key" },
+  { id: "subscription", label: "Subscription" },
+];
+/** Shown under the choice while Subscription is chosen (the TUI's `SIGN_IN_OPENCODE_NOTE`). */
+export const SIGN_IN_OPENCODE_NOTE = "With Subscription, anthropic_key_secret serves OpenCode only.";
+
+/** Voice named no sign-in, or named both. */
+export const SIGN_IN_NOT_HEARD = "I could not tell whether Claude Code should sign in with an API key or a subscription, so nothing was changed.";
+
+/**
+ * The sign-in a spoken phrase names: `subscription` for a subscription (a
+ * plan, a setup token), `api_key` for an API key, and `undefined` when it
+ * names neither or both. The words come from the transcript
+ * (`command_text`), so they are matched as words, case-insensitively; the
+ * daemon's own words (`api_key`, `subscription`) read as themselves.
+ */
+export function signInOf(words: string | undefined): ClaudeSignIn | undefined {
+  const text = ` ${(words ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  const subscription = /\s(subscription|subscriptions|plan|oauth)\s/.test(text) || text.includes(" setup token ") || text.includes(" set up token ");
+  const apiKey = /\s(api|key|apikey)\s/.test(text);
+  if (subscription === apiKey) return undefined;
+  return subscription ? "subscription" : "api_key";
+}
+
+type SignInChooser = (method: ClaudeSignIn) => string | undefined;
+let signInChooser: SignInChooser | undefined;
+
+/** The open guide's side of the sign-in choice: choose `method` there. Answers the unregister. */
+export function registerGuideSignIn(choose: SignInChooser): () => void {
+  signInChooser = choose;
+  return () => {
+    if (signInChooser === choose) signInChooser = undefined;
+  };
+}
+
+/** Choose `method` in the open guide, or `undefined` as the chooser when no guide has registered one. */
+export function guideSignInChooser(): SignInChooser | undefined {
+  return signInChooser;
+}
+
 type Tester = () => string | undefined;
 let tester: Tester | undefined;
 

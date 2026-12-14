@@ -25,9 +25,10 @@
 //!   keeps what was saved. It opens from New agent's **Set up Substrate…**
 //!   (and goes back there), from this form's `s`, and nowhere else. Keys:
 //!   Up/Down select, Enter edits and saves, Tab next step, Shift+Tab back,
-//!   ◀/▶ choose the default placement (and, in an edit, step through what the
-//!   deck found), `t` test, Enter finish once the check passes, `w` save
-//!   without testing, Escape leave.
+//!   ◀/▶ choose the default placement, and on the Credentials step how Claude
+//!   Code signs in (PRD #2662 MD1), and in an edit step through what the deck
+//!   found, `t` test, Enter finish once the check passes, `w` save without
+//!   testing, Escape leave.
 //! - **Words.** The source of each value is the daemon's (`set`, `default`,
 //!   `unset`), and the check's lines are the CLI's, through the shared
 //!   [`crate::substrate`] helpers, so the CLI, the TUI and the desktop app say
@@ -42,7 +43,7 @@ use crate::daemon_client::{ClientError, GatedQuery};
 use crate::daemon_protocol::RunsIn;
 use crate::substrate::check::SubstrateTestReport;
 use crate::substrate::discovery::{KubeContexts, SubstrateDiscovery};
-use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
+use crate::substrate::settings::{ClaudeSignIn, SettingSource, SubstrateSettingsView};
 
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
 use crate::untrusted_text::escape_control_and_bidi;
@@ -83,6 +84,9 @@ pub enum Press {
     Back,
     /// The default placement, on the guide's placement step (◀/▶).
     Place(RunsIn),
+    /// PRD #2662 MD1: how Claude Code signs in, on the guide's Credentials
+    /// step (◀/▶).
+    SignIn(ClaudeSignIn),
     /// In an edit: the next (`true`) or previous of what the deck found.
     Propose(bool),
     /// Finish the guide once the check passed.
@@ -300,14 +304,44 @@ impl SubstrateForm {
         };
         match &self.guide {
             None => (0..view.entries.len()).collect(),
+            // PRD #2662 MD1: Claude Code's sign-in is a choice, not a row,
+            // and its token Secret is asked only when it is used.
             Some(guide) => view
                 .entries
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| e.step.as_ref().is_some_and(|s| s.order == guide.step))
+                .filter(|(_, e)| e.key != SIGN_IN_KEY)
+                .filter(|(_, e)| {
+                    e.key != TOKEN_KEY || self.sign_in() == Some(ClaudeSignIn::Subscription)
+                })
                 .map(|(i, _)| i)
                 .collect(),
         }
+    }
+
+    /// PRD #2662 MD1: how the deck signs Claude Code in, when its daemon
+    /// lists the setting (one older than MD1 does not).
+    fn sign_in(&self) -> Option<ClaudeSignIn> {
+        let entry = self.settings.as_ref()?.entry(SIGN_IN_KEY)?;
+        Some(
+            entry
+                .value
+                .as_deref()
+                .and_then(|v| crate::substrate::settings::parse_claude_sign_in(v).ok())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// PRD #2662 MD1: the guide is on the step that asks how Claude Code
+    /// signs in.
+    fn on_sign_in_step(&self) -> bool {
+        let (Some(guide), Some(view)) = (&self.guide, &self.settings) else {
+            return false;
+        };
+        view.entry(SIGN_IN_KEY)
+            .and_then(|e| e.step.as_ref())
+            .is_some_and(|step| step.order == guide.step)
     }
 
     /// PRD #2662 M5c: how many steps the guide has, as the daemon serves them.
@@ -678,6 +712,8 @@ pub(super) fn drain(ui: &mut UiState) {
                 if form.guide.is_some() && key == "kubeconfig" {
                     ask_contexts(form);
                 }
+                // PRD #2662 MD1: a sign-in change can hide the selected row.
+                form.select_in_step();
             }
             Answer::Saved {
                 key,
@@ -832,6 +868,8 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::Left if form.on_placement_step() => Press::Place(RunsIn::Local),
         KeyCode::Right if form.on_placement_step() => Press::Place(RunsIn::Substrate),
         KeyCode::Enter if form.on_placement_step() => Press::Next,
+        KeyCode::Left if form.on_sign_in_step() => Press::SignIn(ClaudeSignIn::ApiKey),
+        KeyCode::Right if form.on_sign_in_step() => Press::SignIn(ClaudeSignIn::Subscription),
         KeyCode::Enter if form.on_check_step() => {
             if form.check_passed() {
                 Press::Finish
@@ -1012,6 +1050,20 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                     form,
                     "default_runs_in".to_string(),
                     crate::substrate::settings::runs_in_word(place).to_string(),
+                );
+            }
+        }
+        Press::SignIn(sign_in) => {
+            if form.on_sign_in_step()
+                && form.ready()
+                && form.editing.is_none()
+                && !form.saving
+                && !form.testing
+            {
+                save(
+                    form,
+                    SIGN_IN_KEY.to_string(),
+                    crate::substrate::settings::claude_sign_in_word(sign_in).to_string(),
                 );
             }
         }
@@ -1232,6 +1284,38 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             lines.push(Line::styled(line, text_dim()));
         }
     }
+    if let Some(chosen) = form.sign_in().filter(|_| form.on_sign_in_step()) {
+        // PRD #2662 MD1: how Claude Code signs in is a choice, above the
+        // step's Secrets.
+        let mut spans = vec![Span::styled(
+            format!("  {SIGN_IN_PROMPT}  "),
+            text_primary(),
+        )];
+        for (i, (sign_in, label)) in SIGN_IN_CHOICES.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let style = if sign_in == chosen {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                text_primary()
+            };
+            spans.push(Span::styled(format!("[{label}]"), style));
+        }
+        lines.push(Line::from(spans));
+        let description = view
+            .entry(SIGN_IN_KEY)
+            .map_or("", |entry| entry.description.as_str());
+        for line in wrapped("  ", "  ", description, width) {
+            lines.push(Line::styled(line, text_dim()));
+        }
+        if chosen == ClaudeSignIn::Subscription {
+            for line in wrapped("  ", "  ", SIGN_IN_OPENCODE_NOTE, width) {
+                lines.push(Line::styled(line, text_dim()));
+            }
+        }
+        lines.push(Line::from(""));
+    }
     let rows_at = lines.len() + 1;
     if !shown.is_empty() && !placement {
         lines.push(Line::styled(
@@ -1428,6 +1512,19 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
 const PLACE_LOCAL_LABEL: &str = "This machine";
 const PLACE_SUBSTRATE_LABEL: &str = "Substrate";
 
+/// PRD #2662 MD1: the setting that says how Claude Code signs in, and the
+/// one naming its subscription token's Secret.
+const SIGN_IN_KEY: &str = "claude_sign_in";
+const TOKEN_KEY: &str = "claude_token_secret";
+/// PRD #2662 MD1: the Credentials step's sign-in choice, in the words both
+/// clients show (`desktop/src/lib/substrateSetup.ts`).
+const SIGN_IN_PROMPT: &str = "Claude Code signs in with:";
+const SIGN_IN_CHOICES: [(ClaudeSignIn, &str); 2] = [
+    (ClaudeSignIn::ApiKey, "API key"),
+    (ClaudeSignIn::Subscription, "Subscription"),
+];
+const SIGN_IN_OPENCODE_NOTE: &str = "With Subscription, anthropic_key_secret serves OpenCode only.";
+
 /// PRD #2662 M5c: what the deck found for the step shown: the kubeconfig's
 /// contexts on Cluster, the cluster's addresses on Addresses.
 fn guide_proposals(
@@ -1567,6 +1664,8 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
         "  t test · Enter finish once the check passes · w save without testing · Shift+Tab back · Esc leave"
     } else if form.on_placement_step() {
         "  ◀/▶ choose · Tab next · Shift+Tab back · Esc leave (what was saved stays)"
+    } else if form.on_sign_in_step() {
+        "  ↑/↓ select · Enter edit · ◀/▶ Claude Code sign-in · Tab next · Shift+Tab back · Esc leave"
     } else if form.guide.is_some() {
         "  ↑/↓ select · Enter edit · Tab next · Shift+Tab back · Esc leave (what was saved stays)"
     } else if overflow > 0 {
@@ -1654,6 +1753,20 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
                     Action::Substrate(Press::Edit),
                     idle,
                 ));
+                if form.on_sign_in_step() {
+                    for (sign_in, label) in SIGN_IN_CHOICES {
+                        buttons.push(Button::new(
+                            label,
+                            if sign_in == ClaudeSignIn::ApiKey {
+                                "◀"
+                            } else {
+                                "▶"
+                            },
+                            Action::Substrate(Press::SignIn(sign_in)),
+                            idle,
+                        ));
+                    }
+                }
             }
             buttons.push(Button::new(
                 "Next",
@@ -2744,6 +2857,126 @@ mod tests {
         };
         open(&mut ui);
         assert!(ui.substrate.guide.is_none());
+    }
+
+    /// Scenario: Open the Set up Substrate guide at its Credentials step on a deck that signs Claude Code in with an API key, press ▶ for Subscription and let the daemon answer the save, then press ◀ to go back. With API key the step shows the choice above the key rows and no token row; with Subscription it shows the token row and says the API key serves OpenCode only; ◀/▶ save `claude_sign_in` and nothing else; a selected token row that goes away moves the selection onto a shown row; and a daemon that does not list the sign-in shows no choice and leaves ◀/▶ alone.
+    #[spec("substrate/setup/021")]
+    #[test]
+    fn setup_021_the_credentials_step_chooses_how_claude_code_signs_in() {
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut ui = UiState {
+            substrate: guide_at(5),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let api = guide_text(&ui.substrate);
+        insta::assert_snapshot!("setup_guide_credentials_api_key", api);
+        assert!(api.contains("Step 5 of 7 · Credentials"), "{api}");
+        assert!(
+            api.contains("Claude Code signs in with:  [API key] [Subscription]"),
+            "{api}"
+        );
+        assert!(api.contains("anthropic_key_secret"), "{api}");
+        assert!(
+            !api.contains("claude_token_secret  "),
+            "no token row: {api}"
+        );
+        assert!(
+            !api.contains("claude_sign_in  "),
+            "the choice is no row: {api}"
+        );
+        assert!(!api.contains("serves OpenCode only"), "{api}");
+        assert!(api.contains("[Subscription ▶]"), "{api}");
+
+        assert!(matches!(
+            handle_key(key(KeyCode::Right), &mut ui),
+            Action::Substrate(Press::SignIn(ClaudeSignIn::Subscription))
+        ));
+        assert!(matches!(
+            handle_key(key(KeyCode::Left), &mut ui),
+            Action::Substrate(Press::SignIn(ClaudeSignIn::ApiKey))
+        ));
+        press(&mut ui, Press::SignIn(ClaudeSignIn::Subscription));
+        assert!(ui.substrate.saving, "the choice is saved as it is pressed");
+
+        // The daemon's answer: Claude Code now signs in with a subscription.
+        let answer = |ui: &mut UiState, sign_in: &str| {
+            let mut stored = SubstrateSettings::default();
+            stored.apply("claude_sign_in", sign_in).unwrap();
+            let view = settings::view(
+                &stored,
+                std::path::Path::new("/cfg/substrate.toml"),
+                "unit",
+                vec![],
+            );
+            let (generation, round) = (ui.substrate.generation, ui.substrate.save_round);
+            ui.substrate
+                .tx
+                .send((
+                    generation,
+                    Answer::Saved {
+                        round,
+                        key: "claude_sign_in".into(),
+                        result: Ok(GatedQuery::Answered(view)),
+                    },
+                ))
+                .unwrap();
+            drain(ui);
+        };
+        answer(&mut ui, "subscription");
+        let subscription = guide_text(&ui.substrate);
+        insta::assert_snapshot!("setup_guide_credentials_subscription", subscription);
+        assert!(
+            subscription.contains("claude_token_secret"),
+            "{subscription}"
+        );
+        assert!(
+            subscription.contains("With Subscription, anthropic_key_secret serves OpenCode only."),
+            "{subscription}"
+        );
+        assert!(
+            subscription.contains("Saved claude_sign_in."),
+            "{subscription}"
+        );
+
+        // The token row selected, then hidden by going back to the API key.
+        ui.substrate.selected = ui
+            .substrate
+            .settings
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|e| e.key == "claude_token_secret")
+            .unwrap();
+        press(&mut ui, Press::SignIn(ClaudeSignIn::ApiKey));
+        answer(&mut ui, "api_key");
+        assert_ne!(ui.substrate.selected_key(), Some("claude_token_secret"));
+        assert!(
+            ui.substrate.shown_rows().contains(&ui.substrate.selected),
+            "the selection is on a shown row"
+        );
+
+        // A daemon older than the choice: no choice, and ◀/▶ do nothing.
+        let mut old = guide_at(5);
+        old.settings
+            .as_mut()
+            .unwrap()
+            .entries
+            .retain(|e| !e.key.starts_with("claude_"));
+        let text = guide_text(&old);
+        assert!(!text.contains("signs in with"), "{text}");
+        let mut ui = UiState {
+            substrate: old,
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        assert!(matches!(
+            handle_key(key(KeyCode::Right), &mut ui),
+            Action::Continue
+        ));
+        press(&mut ui, Press::SignIn(ClaudeSignIn::Subscription));
+        assert!(!ui.substrate.saving);
     }
 
     fn contexts_answer(result: Result<GatedQuery<KubeContexts>, String>) -> Answer {

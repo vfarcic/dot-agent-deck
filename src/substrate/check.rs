@@ -706,54 +706,106 @@ pub fn granted_namespaces(policy: &str, atespace: &str) -> Result<Vec<String>, S
     Ok(allowed)
 }
 
-/// Who a credential serves, as the check says it.
-fn serves(credential: super::credentials::Credential) -> &'static str {
+/// Who a credential serves, as the check says it, with Claude Code signing
+/// in as `sign_in` (PRD #2662 MD1).
+fn serves(
+    credential: super::credentials::Credential,
+    sign_in: super::settings::ClaudeSignIn,
+) -> &'static str {
     use super::credentials::Credential;
-    match credential {
-        Credential::AnthropicKey => "Claude Code and OpenCode",
-        Credential::OpenAiKey => "Codex and OpenCode",
-        Credential::GitBasic | Credential::GitToken => "every agent's git and gh",
+    use super::settings::ClaudeSignIn;
+    match (credential, sign_in) {
+        (Credential::AnthropicKey, ClaudeSignIn::ApiKey) => "Claude Code and OpenCode",
+        (Credential::AnthropicKey, ClaudeSignIn::Subscription) => "OpenCode",
+        (Credential::ClaudeToken, _) => {
+            "Claude Code (subscription; whether Anthropic accepts the token is not checked)"
+        }
+        (Credential::OpenAiKey, _) => "Codex and OpenCode",
+        (Credential::GitBasic | Credential::GitToken, _) => "every agent's git and gh",
     }
 }
 
 /// The `credentials` piece: each credential setting that names a Secret,
 /// where that Secret is and which agents it serves, and whether the deck's
-/// atespace may use Secrets in its namespace, as `grant` found. No Secret is
-/// read: the line is built from the settings and the policy.
+/// atespace may use Secrets in its namespace, as `grant` found. It fails when
+/// Claude Code is to sign in with a subscription and no token Secret is
+/// named (PRD #2662 MD1). No Secret is read: the line is built from the
+/// settings and the policy, so a token Anthropic refuses passes here.
 pub fn credentials_piece(
     settings: &SubstrateSettings,
     atespace: &str,
     grant: &GrantFinding,
 ) -> CheckPiece {
     use super::credentials::Credential;
+    use super::settings::ClaudeSignIn;
     let id = PieceId::Credentials;
+    let sign_in = super::settings::claude_sign_in(settings);
+    let valid = |setting: &str| {
+        settings
+            .get(setting)
+            .filter(|v| super::settings::validate_value(setting, v).is_ok())
+            .map(str::to_string)
+    };
     let mut named: Vec<(&str, String, Credential)> = Vec::new();
+    // The token Secret when Claude Code signs in with an API key: named, but
+    // given to nobody.
+    let mut unused: Option<String> = None;
     for credential in Credential::ALL {
         let setting = credential.setting();
         if named.iter().any(|(s, ..)| *s == setting) {
             continue;
         }
-        let Some(value) = settings
-            .get(setting)
-            .filter(|v| super::settings::validate_value(setting, v).is_ok())
-        else {
+        let Some(value) = valid(setting) else {
             continue;
         };
-        named.push((setting, value.to_string(), credential));
+        if credential == Credential::ClaudeToken && sign_in == ClaudeSignIn::ApiKey {
+            unused = Some(value);
+            continue;
+        }
+        named.push((setting, value, credential));
+    }
+    let no_token = sign_in == ClaudeSignIn::Subscription && valid("claude_token_secret").is_none();
+    let unused_note = unused
+        .map(|secret| {
+            format!(" claude_token_secret ({secret}) is not used: claude_sign_in is api_key.")
+        })
+        .unwrap_or_default();
+    if no_token {
+        let serving: String = named
+            .iter()
+            .map(|(setting, secret, credential)| {
+                format!(
+                    "{setting} ({secret}) serves {}. ",
+                    serves(*credential, sign_in)
+                )
+            })
+            .collect();
+        return CheckPiece::fail(
+            id,
+            format!(
+                "{serving}Claude Code is set to sign in with a subscription, but claude_token_secret is not set, so Claude Code agents in Substrate start without a credential."
+            ),
+            format!(
+                "Set it with `{SET} claude_token_secret <namespace/secret/key>`, or set claude_sign_in to api_key (`{SET} claude_sign_in api_key`)."
+            ),
+        );
     }
     if named.is_empty() {
         return CheckPiece::new(
             id,
             PieceState::Info,
             format!(
-                "No credential Secret is set, so agents in Substrate get no model key or git token from the deck. Name one with `{SET} anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret)."
+                "No credential Secret is set, so agents in Substrate get no model key or git token from the deck. Name one with `{SET} anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).{unused_note}"
             ),
         );
     }
     let lines: Vec<String> = named
         .iter()
         .map(|(setting, secret, credential)| {
-            format!("{setting} ({secret}) serves {}", serves(*credential))
+            format!(
+                "{setting} ({secret}) serves {}",
+                serves(*credential, sign_in)
+            )
         })
         .collect();
     let mut namespaces: Vec<&str> = Vec::new();
@@ -763,7 +815,7 @@ pub fn credentials_piece(
             namespaces.push(namespace);
         }
     }
-    let serving = format!("{}.", lines.join("; "));
+    let serving = format!("{}.{unused_note}", lines.join("; "));
     let wanted = namespaces.join(", ");
     match grant {
         GrantFinding::Allowed(allowed) => {

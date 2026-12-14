@@ -77,7 +77,7 @@ import { agentSpokenName } from "./lib/agentNames";
 import { questionAgentName } from "./lib/voiceQuestion";
 import { PAGE_UP, PANE_AGENT_GONE, PANE_COVERED, PANE_SCROLLING_DOWN, PANE_SCROLLING_UP, PANE_TERMINAL_HIDDEN, paneScrollFailed, scrollAgentPane } from "./lib/paneScroll";
 import { getTerminal } from "./lib/terminalRegistry";
-import { chooseGuidePlacement, openSubstrateSetupFromShell, substrateGuideOpen, type Placement } from "./lib/substrateSetup";
+import { chooseGuidePlacement, guideSignInChooser, openSubstrateSetupFromShell, SIGN_IN_KEY, substrateGuideOpen, type ClaudeSignIn, type Placement } from "./lib/substrateSetup";
 import { SubstrateSetupGuide } from "./components/SubstrateSetupGuide";
 
 /** PRD #2662 M5c — a Substrate request with no deck selected. */
@@ -572,6 +572,22 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!substrateApi) return SUBSTRATE_UNREACHABLE;
     if (!selectedDeckId) return NO_DECK_FOR_SUBSTRATE;
     void substrateApi.set(selectedDeckId, "default_runs_in", place).then(
+      (reply) => {
+        if (reply.state !== "answered") panelVoiceContext.current?.reportRefused?.(reply.message);
+      },
+      (cause: unknown) => panelVoiceContext.current?.reportRefused?.(cause instanceof Error ? cause.message : String(cause)),
+    );
+    return undefined;
+  }, [selectedDeckId, substrateApi]);
+  /* PRD #2662 MD1 — `set_claude_sign_in`: how Claude Code agents in Substrate
+     sign in, chosen in an open guide, else saved as the selected deck's
+     `claude_sign_in`. */
+  const setClaudeSignIn = useCallback((method: ClaudeSignIn): string | undefined => {
+    const inGuide = guideSignInChooser();
+    if (inGuide) return inGuide(method);
+    if (!substrateApi) return SUBSTRATE_UNREACHABLE;
+    if (!selectedDeckId) return NO_DECK_FOR_SUBSTRATE;
+    void substrateApi.set(selectedDeckId, SIGN_IN_KEY, method).then(
       (reply) => {
         if (reply.state !== "answered") panelVoiceContext.current?.reportRefused?.(reply.message);
       },
@@ -1676,6 +1692,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       openSubstrateSetup,
       setDefaultPlacement,
       chooseDefaultPlacement: chooseGuidePlacement,
+      setClaudeSignIn,
       /* The page of whichever list on screen pages (PR #1451 round 3, change 4).
          The agent dashboard scrolls instead of paging (issue #1492), so with
          nothing over it, a page turn there scrolls it by about a screen. */
@@ -1711,7 +1728,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!dispatchVoiceAction(outcome.invoke, context, target)) return undefined;
     // voice-registry-exempt: the Undo beside a voice report, restoring exactly the view that dispatch replaced
     return moved ? { undo: () => setView(previous) } : {};
-  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, openSubstrateSetup, setDefaultPlacement, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
+  }, [agentView, closeAgent, confirmationOpen, confirmPaneStop, dialogLayerUp, onPrBrowserPage, openAddDeckWithAgent, openSubstrateSetup, setDefaultPlacement, setClaudeSignIn, overlaysOpen.settings, paneAgent, prBrowser, prBrowserHost, pullRequestContext, railContext, readPager, selectedDeckId, choosePaneTab, setOverlay, view, voicePane, runtime.sendTerminalInput]);
   /** PRD #1223 — what the directory browser shows, read at declaration time. */
   const readDirectories = useCallback(() => newAgentVoice.current?.directories, []);
   /** PRD #1223 — what the New agent dialog shows besides its browser, while it is open. */

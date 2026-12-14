@@ -69,6 +69,9 @@ fn setup_004_the_daemon_serves_the_guides_step_order() {
     assert_eq!(step("control_api"), step("router"));
     assert_eq!(step("anthropic_key_secret"), step("openai_key_secret"));
     assert_eq!(step("anthropic_key_secret"), step("git_token_secret"));
+    // PRD #2662 MD1: Claude Code's sign-in is asked with the credentials.
+    assert_eq!(step("anthropic_key_secret"), step("claude_sign_in"));
+    assert_eq!(step("anthropic_key_secret"), step("claude_token_secret"));
     let steps: Vec<_> = [
         "kubeconfig",
         "control_api",

@@ -666,8 +666,9 @@ try_saying  = "let agents sleep after ten minutes"
 id          = "open_substrate_setup"
 description = """Open the Set up Substrate guide on the selected deck, or, with New agent or Settings →
 Substrate open, on the deck shown there: the deck's Agent Substrate settings asked for one step at
-a time — the cluster, the addresses, the atespace, the agent image, the credentials, where New
-agent starts the deck's agents by default — ending with the connection check. Use for set up
+a time — the cluster, the addresses, the atespace, the agent image, the credentials and the
+Claude Code sign-in (API key or subscription), where New agent starts the deck's agents by
+default — ending with the connection check. Use for set up
 Substrate, Substrate setup, walk me through Substrate, connect this deck to Substrate step by step,
 configure Substrate for this deck. It saves nothing by itself. Opening the settings table instead is
 `open_substrate_settings`; running only the check is `test_substrate_connection`."""
@@ -727,6 +728,36 @@ try_saying  = "choose Substrate"
 
   [[commands.params]]
   name = "placement"
+  kind = "command_text"
+
+# PRD #2662 MD1 — how Claude Code agents in Substrate sign in to Anthropic:
+# saves the selected deck's `claude_sign_in` setting, `api_key` (the Secret
+# `anthropic_key_secret` names) or `subscription` (the token Secret
+# `claude_token_secret` names). With the Set up Substrate guide open it is the
+# guide's own Credentials choice, and the guide moves to that step to show it;
+# its API key and Subscription buttons dispatch the same registry entry
+# (`setClaudeSignIn`). The method is the user's words (`command_text`, held to
+# the transcript); the app reads them as an API key or a subscription and
+# changes nothing for any other words. The Secret names themselves stay off
+# voice (`editSubstrateSetting`'s reason).
+[[commands]]
+id          = "set_claude_sign_in"
+description = """Choose how Claude Code agents in Agent Substrate sign in to Anthropic on the selected deck:
+with an API key or with the person's Claude subscription (a token made with claude setup-token).
+Saves the deck's choice, which applies from the next agent start; OpenCode keeps the API key. Use
+for sign Claude Code in with my subscription, use my Claude subscription in Substrate, use the API
+key for Claude Code, switch Claude Code back to the API key. Set `method` to the method exactly as
+the user said it ("subscription", "my Claude subscription", "API key"), copied from their own
+words. With the Set up Substrate guide open it is that guide's Credentials choice."""
+invoke      = "setClaudeSignIn"
+screens     = ["overview"]
+unavailable_hint = "the sign-in is set from the dashboard once the agent's pane is closed"
+report      = "Claude Code in Substrate will sign in with {method} from the next agent start."
+asks_to     = "choose how Claude Code signs in to Anthropic in Substrate"
+try_saying  = "sign Claude Code in with my subscription"
+
+  [[commands.params]]
+  name = "method"
   kind = "command_text"
 
 # Issue #2663 — Add a deck, by voice (PRD #2274's add_daemon row, which opened

@@ -911,3 +911,251 @@ while IFS= read -r line; do sh -c "$line"; done
     rt.block_on(client.stop_agent(&id)).expect("stop");
     wait_deleted(&cluster, &actor, remaining(DELETED));
 }
+
+/// Starts `script` as an agent of `kind` in an actor and reads its pane until
+/// `marker`; answers the agent's id, its actor and what the pane printed. The
+/// agent is stopped if the caller panics before it stops it.
+struct Kind005Agent {
+    id: String,
+    actor: String,
+    seen: String,
+    _cleanup: StopOnPanic,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn kind_005_start(
+    rt: &tokio::runtime::Runtime,
+    client: &DaemonClient,
+    socket: &std::path::Path,
+    cwd: &std::path::Path,
+    pane: &str,
+    kind: dot_agent_deck::event::AgentType,
+    script: &str,
+    marker: &str,
+    limit: Duration,
+) -> Kind005Agent {
+    let started = rt
+        .block_on(client.start_placed_form_agent(
+            StartAgentOptions {
+                command: Some(format!("sh -c {}", shlex::try_quote(script).unwrap())),
+                cwd: Some(cwd.to_string_lossy().into()),
+                agent_type: Some(kind),
+                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
+                rows: 24,
+                cols: 160,
+                ..Default::default()
+            },
+            RunsIn::Substrate,
+        ))
+        .expect("the start is answered");
+    let GatedQuery::Answered(started) = started else {
+        panic!("the daemon advertises Substrate agents");
+    };
+    let id = started.agent_id;
+    let cleanup = StopOnPanic {
+        socket: socket.to_path_buf(),
+        id: id.clone(),
+    };
+    let mut attached = rt.block_on(client.attach(&id)).expect("attach");
+    let mut seen = String::new();
+    let until = Instant::now() + limit;
+    rt.block_on(async {
+        while !seen.contains(marker) {
+            let left = until.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(left, attached.next_output()).await {
+                Ok(Ok(Some(bytes))) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                Ok(Ok(None)) => panic!("the pane ended before {marker}: {seen:?}"),
+                Ok(Err(e)) => panic!("reading the pane: {e}; so far: {seen:?}"),
+                Err(_) => panic!("no {marker} within {}s: {seen:?}", limit.as_secs()),
+            }
+        }
+    });
+    let actor = rt
+        .block_on(client.list_agents())
+        .expect("list")
+        .into_iter()
+        .find(|r| r.id == id)
+        .and_then(|r| r.placement.and_then(|p| p.actor))
+        .expect("the record names the actor");
+    Kind005Agent {
+        id,
+        actor,
+        seen,
+        _cleanup: cleanup,
+    }
+}
+
+/// Scenario: with a Secret of dummy values (a dummy `claude-token` among them) and the stub upstream in the KinD cluster, set the deck to sign Claude Code in with a subscription and start a Claude Code agent in a real actor. Its environment holds a placeholder `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, and a real `claude -p` reaches the stub with `authorization: Bearer` and the dummy token in place of the placeholder, Claude Code's OAuth beta and no `x-api-key`. An OpenCode stand-in started after it in the same deck still gets the Anthropic API key as `x-api-key`. Prints SKIP without the cluster, the image, the dummy Secret or the stub.
+#[spec("substrate/kind/005")]
+#[test]
+fn kind_005_claude_code_signs_in_with_a_subscription_token() {
+    let deadline = Instant::now() + Duration::from_secs(480);
+    let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
+    let Some(cluster) = kind_cluster() else {
+        return skip_kind(
+            "no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)",
+        );
+    };
+    let Some(image) = cluster.image.clone() else {
+        return skip_kind(
+            "the KinD cluster's env file names no agent image (run scripts/substrate-kind.sh image)",
+        );
+    };
+    let (secret, stub) = match kind_004_fixture(&cluster) {
+        Ok(f) => f,
+        Err(why) => return skip_kind(&why),
+    };
+    let log = DaemonLog::new("kind-005");
+    let log_env = log.env();
+    let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    env.push(("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600"));
+    env.push((
+        dot_agent_deck::substrate::egress::E2E_CREDENTIAL_STUB_ENV,
+        stub.as_str(),
+    ));
+    let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
+    let cwd = daemon.home.clone();
+    let mut set: Vec<(&str, String)> = settings(&cluster, &image);
+    set.extend([
+        ("anthropic_key_secret", format!("{secret}/anthropic")),
+        ("claude_token_secret", format!("{secret}/claude-token")),
+        ("claude_sign_in", "subscription".to_string()),
+        ("network.defaults", "off".to_string()),
+    ]);
+    for (key, value) in set {
+        let out = daemon.run_deck_cli(&cwd, &["substrate", "set", key, &value]);
+        assert!(out.status.success(), "set {key}: {}", text(&out));
+    }
+
+    let nonce = format!("kind5-{}", std::process::id());
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let client = DaemonClient::new(daemon.attach_socket.clone());
+
+    // Claude Code, on the subscription.
+    let script = format!("S='{stub}'; N='{nonce}'\n")
+        + r#"printf 'kind5-dummies-in-env-%s\n' "$(env | grep -c DUMMY-)"
+case "$CLAUDE_CODE_OAUTH_TOKEN" in sk-ant-oat-dad-placeholder-*) printf 'kind5-oauth-placeholder\n' ;; esac
+if [ -n "${ANTHROPIC_API_KEY+x}" ]; then printf 'kind5-api-key-set\n'; else printf 'kind5-api-key-unset\n'; fi
+curl -s -o /dev/null -w 'kind5-bearer-%{http_code}\n' -H "Authorization: Bearer $CLAUDE_CODE_OAUTH_TOKEN" "http://api-anthropic-com.$S/$N/curl"
+ANTHROPIC_BASE_URL="http://api-anthropic-com.$S/$N" timeout -k 5 60 claude -p 'say hi' </dev/null >"$HOME/kind5-claude.out" 2>&1
+printf 'kind5-claude-done-%s\n' "$?"
+printf 'kind5-claude-said: %s\n' "$(tail -c 300 "$HOME/kind5-claude.out" | tr -d '\r' | tr '\n' ' ')"
+printf 'kind5-ready\n'
+while IFS= read -r line; do sh -c "$line"; done
+"#;
+    let claude = kind_005_start(
+        &rt,
+        &client,
+        &daemon.attach_socket,
+        &cwd,
+        "kind-005-claude",
+        dot_agent_deck::event::AgentType::ClaudeCode,
+        &script,
+        "kind5-ready",
+        remaining(FIRST_START),
+    );
+    let seen = &claude.seen;
+    assert!(
+        seen.contains("kind5-dummies-in-env-0"),
+        "the actor holds no Secret value: {seen:?}"
+    );
+    assert!(
+        seen.contains("kind5-oauth-placeholder"),
+        "CLAUDE_CODE_OAUTH_TOKEN is the deck's placeholder: {seen:?}"
+    );
+    assert!(
+        seen.contains("kind5-api-key-unset"),
+        "Claude Code on a subscription holds no API key: {seen:?}"
+    );
+    assert!(
+        seen.contains("kind5-bearer-401"),
+        "the curl probe reached the stub: {seen:?}"
+    );
+    rt.block_on(client.stop_agent(&claude.id)).expect("stop");
+    wait_deleted(&cluster, &claude.actor, remaining(DELETED));
+
+    let lines = stub_log(&cluster, &nonce);
+    let header = |url_part: &str, name: &str| -> Vec<Option<String>> {
+        lines
+            .iter()
+            .filter(|l| {
+                l["host"]
+                    .as_str()
+                    .is_some_and(|h| h.starts_with("api-anthropic-com."))
+            })
+            .filter(|l| l["url"].as_str().is_some_and(|u| u.contains(url_part)))
+            .map(|l| l[name].as_str().map(str::to_string))
+            .collect()
+    };
+    assert_eq!(
+        header("/curl", "authorization"),
+        [Some("Bearer DUMMY-CLAUDE-TOKEN-INJECTED".to_string())],
+        "{lines:?}"
+    );
+    let bearer = header("/v1/messages", "authorization");
+    assert!(
+        !bearer.is_empty()
+            && bearer
+                .iter()
+                .all(|v| v.as_deref() == Some("Bearer DUMMY-CLAUDE-TOKEN-INJECTED")),
+        "claude's token: {lines:?}"
+    );
+    assert!(
+        header("/v1/messages", "x-api-key")
+            .iter()
+            .all(Option::is_none),
+        "claude sent no API key: {lines:?}"
+    );
+    assert!(
+        header("/v1/messages", "anthropic-beta")
+            .iter()
+            .all(|v| v.as_deref().is_some_and(|b| b.contains("oauth-2025-04-20"))),
+        "claude sent its OAuth beta: {lines:?}"
+    );
+
+    // OpenCode, in the same deck, keeps the API key.
+    let script = format!("S='{stub}'; N='{nonce}'\n")
+        + r#"case "$ANTHROPIC_API_KEY" in sk-ant-dad-placeholder-*) printf 'kind5-key-placeholder\n' ;; esac
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN+x}" ]; then printf 'kind5-oauth-set\n'; else printf 'kind5-oauth-unset\n'; fi
+curl -s -o /dev/null -w 'kind5-key-%{http_code}\n' -H "x-api-key: $ANTHROPIC_API_KEY" "http://api-anthropic-com.$S/$N/opencode"
+printf 'kind5-opencode-ready\n'
+while IFS= read -r line; do sh -c "$line"; done
+"#;
+    let opencode = kind_005_start(
+        &rt,
+        &client,
+        &daemon.attach_socket,
+        &cwd,
+        "kind-005-opencode",
+        dot_agent_deck::event::AgentType::OpenCode,
+        &script,
+        "kind5-opencode-ready",
+        remaining(FIRST_START),
+    );
+    let seen = &opencode.seen;
+    assert!(seen.contains("kind5-key-placeholder"), "{seen:?}");
+    assert!(seen.contains("kind5-oauth-unset"), "{seen:?}");
+    assert!(seen.contains("kind5-key-401"), "{seen:?}");
+    rt.block_on(client.stop_agent(&opencode.id)).expect("stop");
+    wait_deleted(&cluster, &opencode.actor, remaining(DELETED));
+    let lines = stub_log(&cluster, &nonce);
+    let key: Vec<_> = lines
+        .iter()
+        .filter(|l| l["url"].as_str().is_some_and(|u| u.contains("/opencode")))
+        .map(|l| (l["x-api-key"].clone(), l["authorization"].clone()))
+        .collect();
+    assert_eq!(
+        key,
+        [(
+            serde_json::json!("DUMMY-ANTHROPIC-INJECTED"),
+            serde_json::Value::Null
+        )],
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.to_string().contains("dad-placeholder")),
+        "no placeholder reached the stub: {lines:?}"
+    );
+}

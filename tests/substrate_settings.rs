@@ -50,6 +50,9 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
             "registry.example.com/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
         ),
         ("anthropic_key_secret", "dad-secrets/anthropic/api-key"),
+        // PRD #2662 MD1: Claude Code's sign-in, stored as said in lower case.
+        ("claude_sign_in", "Subscription"),
+        ("claude_token_secret", "dad-secrets/claude/token"),
         ("size.cpu", "500m"),
         ("size.memory", "8Gi"),
         ("size.disk", "40Gi"),
@@ -74,6 +77,11 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
     assert_eq!(parsed.size.memory.as_deref(), Some("8Gi"));
     assert_eq!(parsed.sleep_after.as_deref(), Some("10m"));
     assert_eq!(parsed.get("default_runs_in"), Some("substrate"));
+    assert_eq!(parsed.get("claude_sign_in"), Some("subscription"));
+    assert_eq!(
+        parsed.get("claude_token_secret"),
+        Some("dad-secrets/claude/token")
+    );
     assert!(
         text.contains("# mine") && text.contains("future_key = \"kept\""),
         "{text}"
@@ -121,6 +129,16 @@ fn settings_002_defaults_name_the_atespace_from_the_deck() {
             .and_then(|e| e.value.as_deref()),
         Some("local"),
         "new agents default to this machine until a person chooses otherwise"
+    );
+    let sign_in = shown.entry("claude_sign_in").unwrap();
+    assert_eq!(
+        (sign_in.value.as_deref(), sign_in.source),
+        (Some("api_key"), SettingSource::Default),
+        "Claude Code signs in with the API key until a person chooses a subscription"
+    );
+    assert_eq!(
+        shown.entry("claude_token_secret").unwrap().source,
+        SettingSource::Unset
     );
     let atespace = shown.entry("atespace").unwrap();
     assert_eq!(atespace.value.as_deref(), Some("dot-agent-deck-abcdefgh"));
@@ -248,6 +266,17 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("checkout.max_bundle", "big", "size"),
         ("colour", "blue", "unknown Substrate setting"),
         ("default_runs_in", "moon", "local"),
+        ("claude_sign_in", "oauth", "not api_key or subscription"),
+        (
+            "claude_token_secret",
+            "sk-ant-oat01-made-up",
+            "never the key itself",
+        ),
+        (
+            "claude_token_secret",
+            "claude/token",
+            "namespace/secret/key",
+        ),
     ] {
         let mut s = SubstrateSettings::default();
         let refused = s

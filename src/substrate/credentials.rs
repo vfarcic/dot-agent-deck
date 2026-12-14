@@ -8,24 +8,34 @@
 //!
 //! | Setting | Hosts | Header | Agents and variables |
 //! | --- | --- | --- | --- |
-//! | `anthropic_key_secret` | `api.anthropic.com` | `x-api-key` | Claude Code, OpenCode: `ANTHROPIC_API_KEY` |
+//! | `anthropic_key_secret` | `api.anthropic.com` | `x-api-key` | OpenCode, and Claude Code with `claude_sign_in = api_key`: `ANTHROPIC_API_KEY` |
+//! | `claude_token_secret` | `api.anthropic.com` | `authorization: Bearer` | Claude Code with `claude_sign_in = subscription`: `CLAUDE_CODE_OAUTH_TOKEN` |
 //! | `openai_key_secret` | `api.openai.com` | `authorization: Bearer` | Codex: `CODEX_API_KEY`; OpenCode: `OPENAI_API_KEY` |
 //! | `git_token_secret` (key `basic`) | each of `git_hosts` | `authorization: Basic` | every agent, through `GIT_CONFIG_*` |
 //! | `git_token_secret` (key `token`) | `api.github.com` | `authorization: token` | every agent: `GH_TOKEN` |
 //!
+//! Claude Code is given exactly one of its two credentials (PRD #2662 MD1):
+//! given both variables it sends the API key and not the token, measured on
+//! Claude Code 2.1.346, so the setting that chooses decides which one it holds.
+//!
 //! Each placeholder starts with its kind's prefix ([`ANTHROPIC_PLACEHOLDER`],
-//! [`OPENAI_PLACEHOLDER`], [`GIT_PLACEHOLDER`]), which is how
+//! [`CLAUDE_TOKEN_PLACEHOLDER`], [`OPENAI_PLACEHOLDER`], [`GIT_PLACEHOLDER`]),
+//! which is how
 //! [`strip_placeholders`] takes them out of an environment again when a role
 //! moves back to this machine (design finding 8: a fresh random value never
 //! equals the one the agent was given, so matching the value missed).
 //!
 //! Pure: nothing here reads a Secret, the cluster or the process.
 
-use super::settings::SubstrateSettings;
+use super::settings::{ClaudeSignIn, SubstrateSettings};
 use crate::event::AgentType;
 
 /// The prefix of every placeholder Anthropic key.
 pub const ANTHROPIC_PLACEHOLDER: &str = "sk-ant-dad-placeholder-";
+/// PRD #2662 MD1: the prefix of every placeholder Claude subscription token.
+/// Not `sk-ant-oat01-`, the shape of a token Anthropic issues, so a secret
+/// scanner does not take a placeholder in a log or a fixture for one.
+pub const CLAUDE_TOKEN_PLACEHOLDER: &str = "sk-ant-oat-dad-placeholder-";
 /// The prefix of every placeholder OpenAI key.
 pub const OPENAI_PLACEHOLDER: &str = "sk-dad-placeholder-";
 /// The prefix of every placeholder git or `gh` token.
@@ -49,6 +59,7 @@ pub const GIT_TOKEN_KEY: &str = "token";
 /// The variables a placeholder may sit in, for [`strip_placeholders`].
 pub const PLACEHOLDER_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
     "GH_TOKEN",
@@ -59,6 +70,9 @@ pub const PLACEHOLDER_VARS: &[&str] = &[
 pub enum Credential {
     /// The Anthropic API key (`anthropic_key_secret`).
     AnthropicKey,
+    /// PRD #2662 MD1: a Claude subscription token (`claude_token_secret`),
+    /// for Claude Code when `claude_sign_in` is `subscription`.
+    ClaudeToken,
     /// The OpenAI API key (`openai_key_secret`).
     OpenAiKey,
     /// git's HTTP Basic value (`git_token_secret`, key `basic`).
@@ -69,8 +83,9 @@ pub enum Credential {
 
 impl Credential {
     /// Every credential, in the order rules and placeholders are written.
-    pub const ALL: [Credential; 4] = [
+    pub const ALL: [Credential; 5] = [
         Credential::AnthropicKey,
+        Credential::ClaudeToken,
         Credential::OpenAiKey,
         Credential::GitToken,
         Credential::GitBasic,
@@ -80,6 +95,7 @@ impl Credential {
     pub fn setting(self) -> &'static str {
         match self {
             Credential::AnthropicKey => "anthropic_key_secret",
+            Credential::ClaudeToken => "claude_token_secret",
             Credential::OpenAiKey => "openai_key_secret",
             Credential::GitBasic | Credential::GitToken => "git_token_secret",
         }
@@ -89,7 +105,10 @@ impl Credential {
     pub fn header(self) -> &'static str {
         match self {
             Credential::AnthropicKey => "x-api-key",
-            Credential::OpenAiKey | Credential::GitBasic | Credential::GitToken => "authorization",
+            Credential::ClaudeToken
+            | Credential::OpenAiKey
+            | Credential::GitBasic
+            | Credential::GitToken => "authorization",
         }
     }
 
@@ -97,7 +116,7 @@ impl Credential {
     pub fn prefix(self) -> &'static str {
         match self {
             Credential::AnthropicKey => "",
-            Credential::OpenAiKey => "Bearer ",
+            Credential::ClaudeToken | Credential::OpenAiKey => "Bearer ",
             Credential::GitBasic => "Basic ",
             Credential::GitToken => "token ",
         }
@@ -107,6 +126,7 @@ impl Credential {
     pub fn placeholder_prefix(self) -> &'static str {
         match self {
             Credential::AnthropicKey => ANTHROPIC_PLACEHOLDER,
+            Credential::ClaudeToken => CLAUDE_TOKEN_PLACEHOLDER,
             Credential::OpenAiKey => OPENAI_PLACEHOLDER,
             Credential::GitBasic | Credential::GitToken => GIT_PLACEHOLDER,
         }
@@ -115,7 +135,7 @@ impl Credential {
     /// The hosts it is injected on, for `settings`.
     pub fn hosts(self, settings: &SubstrateSettings) -> Vec<String> {
         match self {
-            Credential::AnthropicKey => vec![ANTHROPIC_HOST.to_string()],
+            Credential::AnthropicKey | Credential::ClaudeToken => vec![ANTHROPIC_HOST.to_string()],
             Credential::OpenAiKey => vec![OPENAI_HOST.to_string()],
             Credential::GitBasic => git_hosts(settings),
             Credential::GitToken => vec![GITHUB_API_HOST.to_string()],
@@ -127,7 +147,9 @@ impl Credential {
     pub fn secret(self, settings: &SubstrateSettings) -> Option<String> {
         let value = settings.get(self.setting())?;
         match self {
-            Credential::AnthropicKey | Credential::OpenAiKey => Some(value.to_string()),
+            Credential::AnthropicKey | Credential::ClaudeToken | Credential::OpenAiKey => {
+                Some(value.to_string())
+            }
             Credential::GitBasic => Some(format!("{value}/{GIT_BASIC_KEY}")),
             Credential::GitToken => Some(format!("{value}/{GIT_TOKEN_KEY}")),
         }
@@ -141,6 +163,7 @@ impl Credential {
             (Credential::AnthropicKey, Some(AgentType::ClaudeCode | AgentType::OpenCode)) => {
                 &["ANTHROPIC_API_KEY"]
             }
+            (Credential::ClaudeToken, Some(AgentType::ClaudeCode)) => &["CLAUDE_CODE_OAUTH_TOKEN"],
             (Credential::OpenAiKey, Some(AgentType::Codex)) => &["CODEX_API_KEY"],
             (Credential::OpenAiKey, Some(AgentType::OpenCode)) => &["OPENAI_API_KEY"],
             (Credential::GitToken, _) => &["GH_TOKEN"],
@@ -165,16 +188,26 @@ pub fn git_hosts(settings: &SubstrateSettings) -> Vec<String> {
 }
 
 /// The credentials `agent` gets with `settings`: each whose Secret is named
-/// and that the agent reads.
+/// and that the agent reads. Claude Code gets one of its two, the one
+/// `claude_sign_in` chooses, and none when that one's Secret is not named:
+/// a subscription with no token does not fall back to the API key.
 pub fn granted(agent: Option<&AgentType>, settings: &SubstrateSettings) -> Vec<Credential> {
+    let sign_in = super::settings::claude_sign_in(settings);
     Credential::ALL
         .into_iter()
         .filter(|c| {
             let named = settings
                 .get(c.setting())
                 .is_some_and(|v| super::settings::validate_value(c.setting(), v).is_ok());
+            let chosen = match (c, agent) {
+                (Credential::AnthropicKey, Some(AgentType::ClaudeCode)) => {
+                    sign_in == ClaudeSignIn::ApiKey
+                }
+                (Credential::ClaudeToken, _) => sign_in == ClaudeSignIn::Subscription,
+                _ => true,
+            };
             // git's Basic header is every agent's, through GIT_CONFIG_*.
-            named && (*c == Credential::GitBasic || !c.vars(agent).is_empty())
+            named && chosen && (*c == Credential::GitBasic || !c.vars(agent).is_empty())
         })
         .collect()
 }
@@ -187,6 +220,8 @@ pub fn granted(agent: Option<&AgentType>, settings: &SubstrateSettings) -> Vec<C
 pub struct Access {
     pub credentials: Vec<Credential>,
     anthropic_key_secret: Option<String>,
+    claude_sign_in: Option<String>,
+    claude_token_secret: Option<String>,
     openai_key_secret: Option<String>,
     git_token_secret: Option<String>,
     git_hosts: Option<String>,
@@ -203,6 +238,8 @@ impl Access {
         Self {
             credentials,
             anthropic_key_secret: settings.anthropic_key_secret.clone(),
+            claude_sign_in: settings.claude_sign_in.clone(),
+            claude_token_secret: settings.claude_token_secret.clone(),
             openai_key_secret: settings.openai_key_secret.clone(),
             git_token_secret: settings.git_token_secret.clone(),
             git_hosts: settings.git_hosts.clone(),
@@ -212,6 +249,8 @@ impl Access {
     /// Make `settings` name this access's Secrets and git hosts.
     pub fn place_in(&self, settings: &mut SubstrateSettings) {
         settings.anthropic_key_secret = self.anthropic_key_secret.clone();
+        settings.claude_sign_in = self.claude_sign_in.clone();
+        settings.claude_token_secret = self.claude_token_secret.clone();
         settings.openai_key_secret = self.openai_key_secret.clone();
         settings.git_token_secret = self.git_token_secret.clone();
         settings.git_hosts = self.git_hosts.clone();
@@ -343,9 +382,14 @@ pub fn merge_placement_env(env: &mut Vec<(String, String)>, added: Vec<(String, 
 
 /// Whether `value` is a placeholder this deck writes.
 pub fn is_placeholder(value: &str) -> bool {
-    [ANTHROPIC_PLACEHOLDER, OPENAI_PLACEHOLDER, GIT_PLACEHOLDER]
-        .iter()
-        .any(|prefix| value.starts_with(prefix))
+    [
+        ANTHROPIC_PLACEHOLDER,
+        CLAUDE_TOKEN_PLACEHOLDER,
+        OPENAI_PLACEHOLDER,
+        GIT_PLACEHOLDER,
+    ]
+    .iter()
+    .any(|prefix| value.starts_with(prefix))
 }
 
 /// Take every placeholder [`add_placeholders`] wrote out of `env`, by its
@@ -541,7 +585,7 @@ mod tests {
         assert_eq!(
             get(&claude, "CLAUDE_CODE_OAUTH_TOKEN"),
             None,
-            "no subscription path yet"
+            "api_key is the default sign-in"
         );
         assert_eq!(
             granted(Some(&AgentType::ClaudeCode), &all),
@@ -787,5 +831,119 @@ mod tests {
         let mut real = vec![("GH_TOKEN".to_string(), "ghp_real".to_string())];
         strip_placeholders(&mut real);
         assert_eq!(real.len(), 1, "a real token stays");
+    }
+
+    /// Scenario: Work out what each agent is started with when the deck names an Anthropic key and a Claude subscription token, for each `claude_sign_in`. With `subscription`, Claude Code gets a placeholder `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, and OpenCode still gets the API key; with `api_key` or unset, the token is never given; a subscription with no token Secret gives Claude Code nothing rather than the key; and the token's placeholder is stripped by its prefix while a person's own token stays.
+    #[spec("substrate/creds/008")]
+    #[test]
+    fn creds_008_claude_code_signs_in_with_exactly_one_credential() {
+        let both = [
+            ("anthropic_key_secret", "s/anthropic/api-key"),
+            ("claude_token_secret", "s/claude/token"),
+        ];
+        let subscription = settings(&[both[0], both[1], ("claude_sign_in", "subscription")]);
+        let claude = Some(&AgentType::ClaudeCode);
+        let opencode = Some(&AgentType::OpenCode);
+
+        assert_eq!(
+            granted(claude, &subscription),
+            vec![Credential::ClaudeToken]
+        );
+        let env = placeholders(claude, &subscription, 0);
+        assert!(
+            get(&env, "CLAUDE_CODE_OAUTH_TOKEN")
+                .is_some_and(|v| v.starts_with(CLAUDE_TOKEN_PLACEHOLDER)),
+            "{env:?}"
+        );
+        assert_eq!(
+            get(&env, "ANTHROPIC_API_KEY"),
+            None,
+            "never both: the key wins"
+        );
+        // OpenCode keeps the API key, and never reads the token.
+        assert_eq!(
+            granted(opencode, &subscription),
+            vec![Credential::AnthropicKey]
+        );
+        let env = placeholders(opencode, &subscription, 0);
+        assert!(get(&env, "ANTHROPIC_API_KEY").is_some());
+        assert_eq!(get(&env, "CLAUDE_CODE_OAUTH_TOKEN"), None);
+        for agent in [Some(&AgentType::Codex), Some(&AgentType::Pi), None] {
+            assert!(
+                !granted(agent, &subscription).contains(&Credential::ClaudeToken),
+                "{agent:?}"
+            );
+        }
+
+        // api_key, said or left unset, ignores the token Secret.
+        for sign_in in [None, Some("api_key"), Some("API_KEY")] {
+            let mut pairs = both.to_vec();
+            pairs.extend(sign_in.map(|v| ("claude_sign_in", v)));
+            let s = settings(&pairs);
+            assert_eq!(
+                granted(claude, &s),
+                vec![Credential::AnthropicKey],
+                "{sign_in:?}"
+            );
+            let env = placeholders(claude, &s, 0);
+            assert_eq!(get(&env, "CLAUDE_CODE_OAUTH_TOKEN"), None, "{sign_in:?}");
+        }
+
+        // A subscription without its Secret: no fallback to the key.
+        let no_token = settings(&[both[0], ("claude_sign_in", "subscription")]);
+        assert!(granted(claude, &no_token).is_empty());
+        assert!(placeholders(claude, &no_token, 0).is_empty());
+        assert_eq!(granted(opencode, &no_token), vec![Credential::AnthropicKey]);
+
+        // Where the token goes, and how.
+        let token = Credential::ClaudeToken;
+        assert_eq!(
+            (token.header(), token.prefix()),
+            ("authorization", "Bearer ")
+        );
+        assert_eq!(token.hosts(&subscription), vec![ANTHROPIC_HOST.to_string()]);
+        assert_eq!(
+            token.secret(&subscription).as_deref(),
+            Some("s/claude/token")
+        );
+        assert_eq!(token.setting(), "claude_token_secret");
+
+        // The access a change of sign-in is compared by carries the choice,
+        // so switching it rewrites the policy and the placeholders together.
+        let api = settings(&both);
+        assert_ne!(Access::of(claude, &api), Access::of(claude, &subscription));
+        let mut placed = SubstrateSettings::default();
+        Access::of(claude, &subscription).place_in(&mut placed);
+        assert_eq!(placed.claude_sign_in.as_deref(), Some("subscription"));
+        assert_eq!(
+            placed.claude_token_secret.as_deref(),
+            Some("s/claude/token")
+        );
+
+        // The placeholder says what it is, is not an issued token's shape,
+        // and is stripped by its prefix; a person's own token stays.
+        let p = placeholder(token);
+        assert!(is_placeholder(&p) && !p.starts_with("sk-ant-oat01-"), "{p}");
+        assert!(!is_placeholder("sk-ant-oat01-mine"));
+        let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
+        add_placeholders(&mut env, claude, &subscription);
+        strip_placeholders(&mut env);
+        assert_eq!(env, vec![("PATH".to_string(), "/usr/bin".to_string())]);
+        let mut own = vec![(
+            "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+            "sk-ant-oat01-mine".to_string(),
+        )];
+        strip_placeholders(&mut own);
+        assert_eq!(own.len(), 1, "a person's own token stays");
+        assert!(placeholders_are_for(
+            &placeholders(claude, &subscription, 0),
+            claude,
+            &subscription
+        ));
+        assert!(!placeholders_are_for(
+            &placeholders(claude, &api, 0),
+            claude,
+            &subscription
+        ));
     }
 }

@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fixtureSubstrateApi } from "../lib/substrate";
-import { chooseGuidePlacement, GUIDE_NOT_OPEN, PLACEMENT_NOT_HEARD, placementOf, substrateGuideOpen } from "../lib/substrateSetup";
+import { chooseGuidePlacement, GUIDE_NOT_OPEN, guideSignInChooser, PLACEMENT_NOT_HEARD, placementOf, SIGN_IN_NOT_HEARD, SIGN_IN_OPENCODE_NOTE, signInOf, substrateGuideOpen, type ClaudeSignIn } from "../lib/substrateSetup";
+import type { SubstrateApi } from "../lib/substrate";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { SubstrateSetupGuide } from "./SubstrateSetupGuide";
 
@@ -384,5 +385,114 @@ describe("placementOf (PRD #2662 M5c)", () => {
     for (const words of ["Substrate", "in substrate", "the cluster", "Kubernetes"]) expect(placementOf(words), words).toBe("substrate");
     for (const words of ["this machine", "locally", "local", "here", "This computer."]) expect(placementOf(words), words).toBe("local");
     for (const words of [undefined, "", "somewhere", "substrate or locally"]) expect(placementOf(words), String(words)).toBeUndefined();
+  });
+});
+
+describe("the Set up Substrate guide's Claude Code sign-in (PRD #2662 MD1)", () => {
+  /** The guide's own chooser, as App's `setClaudeSignIn` reaches it while the guide is open. */
+  const inGuide = (method: ClaudeSignIn) => {
+    const choose = guideSignInChooser();
+    return choose ? choose(method) : "no guide";
+  };
+
+  /// Scenario: Reach the Credentials step. It opens with "Claude Code signs in with:" and API key pressed, with no field for claude_sign_in and none for claude_token_secret. Press Subscription: the deck saves claude_sign_in as subscription, the claude_token_secret field appears with the note that anthropic_key_secret serves OpenCode only. Press API key: the field and the note go and api_key is saved.
+  it("substrate/setup/002: the sign-in buttons save claude_sign_in and swap the token field", async () => {
+    const api = fixtureSubstrateApi();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Credentials");
+    expect(screen.getByText("Claude Code signs in with:")).toBeVisible();
+    expect(screen.getByRole("group", { name: "Claude Code signs in with" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "API key" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("textbox", { name: "claude_sign_in" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "claude_token_secret" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "anthropic_key_secret" })).toBeVisible();
+    expect(screen.queryByText(SIGN_IN_OPENCODE_NOTE)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Subscription" })).toHaveAttribute("aria-pressed", "true"));
+    expect((await saved(api, "claude_sign_in"))?.value).toBe("subscription");
+    expect(screen.getByRole("textbox", { name: "claude_token_secret" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "anthropic_key_secret" })).toBeVisible();
+    expect(screen.getByTestId("substrate-setup-sign-in-note")).toHaveTextContent(SIGN_IN_OPENCODE_NOTE);
+
+    fireEvent.click(screen.getByRole("button", { name: "API key" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "API key" })).toHaveAttribute("aria-pressed", "true"));
+    expect((await saved(api, "claude_sign_in"))?.value).toBe("api_key");
+    expect(screen.queryByRole("textbox", { name: "claude_token_secret" })).toBeNull();
+    expect(screen.queryByTestId("substrate-setup-sign-in-note")).toBeNull();
+  });
+
+  /// Scenario: With Subscription chosen on Credentials, type a token itself (a fabricated sk-ant-oat01-… value) into claude_token_secret and press Next: the deck refuses it and the guide stays. Type the Secret's name instead and press Next: it is saved and the guide moves on.
+  it("substrate/setup/002: Next saves the token Secret's name and refuses a token", async () => {
+    const api = fixtureSubstrateApi();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Credentials");
+    fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
+    const field = await screen.findByRole("textbox", { name: "claude_token_secret" });
+    fireEvent.change(field, { target: { value: "sk-ant-oat01-fabricated-not-a-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByTestId("substrate-setup-refusal")).toHaveTextContent(/^claude_token_secret: give the Secret that holds the key/);
+    expect(stepTitle()).toBe("Credentials");
+    fireEvent.change(screen.getByRole("textbox", { name: "claude_token_secret" }), { target: { value: "agent-secrets/claude/token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
+    expect((await saved(api, "claude_token_secret"))?.value).toBe("agent-secrets/claude/token");
+    expect((await saved(api, "claude_sign_in"))?.value).toBe("subscription");
+  });
+
+  /// Scenario: The deck's daemon is older than the sign-in choice: its settings list neither claude_sign_in nor claude_token_secret. The Credentials step shows its Secret fields as before and no choice, and a spoken sign-in says the deck offers none and saves nothing.
+  it("substrate/setup/002: a deck that lists no claude_sign_in shows no choice", async () => {
+    const fixture = fixtureSubstrateApi();
+    const set = vi.spyOn(fixture, "set");
+    // The settings as an older daemon answers them, on a reading and after a save alike.
+    const withoutSignIn = <T extends Awaited<ReturnType<SubstrateApi["settings"]>>>(reply: T): T =>
+      reply.state === "answered" ? { ...reply, answer: { ...reply.answer, entries: reply.answer.entries.filter((entry) => entry.key !== "claude_sign_in" && entry.key !== "claude_token_secret") } } : reply;
+    const older: SubstrateApi = {
+      ...fixture,
+      settings: async (deckId) => withoutSignIn(await fixture.settings(deckId)),
+      set: async (deckId, key, value) => {
+        const reply = await fixture.set(deckId, key, value);
+        return reply.state === "answered" ? withoutSignIn(reply) : reply;
+      },
+    };
+    render(<SubstrateSetupGuide api={older} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Credentials");
+    expect(screen.queryByTestId("substrate-setup-sign-in")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Subscription" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "anthropic_key_secret" })).toBeVisible();
+    set.mockClear();
+    const reportRefused = vi.fn();
+    VOICE_ACTIONS.setClaudeSignIn.run({ setClaudeSignIn: inGuide, reportRefused }, { commandText: "subscription" });
+    expect(reportRefused).toHaveBeenCalledWith(expect.stringContaining("no Claude Code sign-in to choose"));
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: With the guide on Cluster, say "use my Claude subscription". The guide moves to Credentials, where Subscription shows pressed and claude_sign_in is saved; words naming neither method change nothing and say so. Once the guide closes it no longer takes the choice.
+  it("substrate/setup/002: voice's sign-in moves the guide to Credentials", async () => {
+    const api = fixtureSubstrateApi();
+    const { unmount } = render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    const reportRefused = vi.fn();
+    VOICE_ACTIONS.setClaudeSignIn.run({ setClaudeSignIn: inGuide, reportRefused }, { commandText: "use my Claude subscription" });
+    await waitFor(() => expect(stepTitle()).toBe("Credentials"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Subscription" })).toHaveAttribute("aria-pressed", "true"));
+    expect((await saved(api, "claude_sign_in"))?.value).toBe("subscription");
+    VOICE_ACTIONS.setClaudeSignIn.run({ setClaudeSignIn: inGuide, reportRefused }, { commandText: "somehow" });
+    expect(reportRefused).toHaveBeenCalledWith(SIGN_IN_NOT_HEARD);
+    expect(reportRefused.mock.calls).toEqual([[SIGN_IN_NOT_HEARD]]);
+    unmount();
+    expect(guideSignInChooser()).toBeUndefined();
+  });
+});
+
+describe("signInOf (PRD #2662 MD1)", () => {
+  /** Scenario: the words a person says for how Claude Code signs in are read as an API key or a subscription, the daemon's own words included, and words naming neither or both are not read as either. */
+  it("reads an API key or a subscription from the user's words", () => {
+    for (const words of ["subscription", "my Claude subscription", "Subscription.", "my Max plan", "the setup token", "setup-token"]) expect(signInOf(words), words).toBe("subscription");
+    for (const words of ["API key", "the api key", "key", "api_key", "an API"]) expect(signInOf(words), words).toBe("api_key");
+    for (const words of [undefined, "", "somehow", "subscription instead of the API key"]) expect(signInOf(words), String(words)).toBeUndefined();
   });
 });

@@ -6031,6 +6031,59 @@ fn substrate_setup_guide_at_placement() -> (TuiDeck, tempfile::TempDir) {
     (deck, scratch)
 }
 
+/// The guide, opened from the settings form of a deck whose addresses and
+/// image are saved, at its Credentials step.
+fn substrate_setup_guide_at_credentials() -> (TuiDeck, tempfile::TempDir) {
+    let (deck, scratch) = substrate_setup_deck();
+    substrate_cli_set(&deck, "control_api", SUBSTRATE_CONTROL_API);
+    substrate_cli_set(&deck, "router", SUBSTRATE_ROUTER);
+    substrate_cli_set(&deck, "image", SUBSTRATE_IMAGE);
+    deck.send_keys(b",");
+    deck.wait_for_string("Substrate connection");
+    deck.wait_for_string("size.disk");
+    deck.send_keys(b"s");
+    deck.wait_for_string("Step 1 of 7");
+    for step in 2..=5 {
+        deck.send_keys(b"\t");
+        deck.wait_for_string(&format!("Step {step} of 7"));
+    }
+    (deck, scratch)
+}
+
+/// Scenario: With the addresses and image saved, press `,` then `s` to open the guide and Tab to Credentials. Capture the step asking how Claude Code signs in, with API key chosen and no token row.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_setup_credentials() {
+    html_dir();
+    let (deck, _scratch) = substrate_setup_guide_at_credentials();
+    capture(&deck, "substrate-setup-credentials", |grid| {
+        grid.contains("Step 5 of 7 · Credentials")
+            && grid.contains("Claude Code signs in with:")
+            && !grid.contains("claude_token_secret")
+    });
+}
+
+/// Scenario: In the guide at Credentials, press Right to choose Subscription, then edit `claude_token_secret` and save a Secret's name. Capture Subscription chosen, the token's Secret saved and the note that the API key now serves OpenCode only.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_setup_credentials_subscription() {
+    html_dir();
+    let (deck, _scratch) = substrate_setup_guide_at_credentials();
+    deck.send_keys(b"\x1b[C");
+    deck.wait_for_string("Saved claude_sign_in.");
+    deck.wait_for_string("claude_token_secret");
+    deck.send_keys(DOWN);
+    deck.send_keys(b"\r");
+    deck.wait_for_string("Enter save");
+    deck.send_keys(b"agent-secrets/claude/token\r");
+    deck.wait_for_string("Saved claude_token_secret.");
+    capture(&deck, "substrate-setup-credentials-subscription", |grid| {
+        grid.contains("agent-secrets/claude/token")
+            && grid.contains("serves OpenCode only")
+            && grid.contains("Saved claude_token_secret.")
+    });
+}
+
 /// Scenario: In the guide, choose Substrate on Where agents run, Tab to Test connection and press `t`. Capture the passing check with Finish offered.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]

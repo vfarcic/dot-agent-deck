@@ -14,7 +14,10 @@
  * what Next already saved stays saved.
  *
  * Where agents run is two buttons, **This machine** and **Substrate**, each
- * saving `default_runs_in` when pressed. The last step runs the connection
+ * saving `default_runs_in` when pressed. Credentials opens with the same kind
+ * of choice when the deck offers it (PRD #2662 MD1): **Claude Code signs in
+ * with: API key | Subscription**, saving `claude_sign_in` when pressed, and
+ * the `claude_token_secret` field shows only while Subscription is chosen. The last step runs the connection
  * check; **Finish** is enabled once a check passes, and **Save without
  * testing** closes the guide without one.
  *
@@ -23,7 +26,8 @@
  * is not shown when it answers: it tested the settings as they were.
  *
  * Voice: the two placement buttons dispatch `VOICE_ACTIONS.chooseDefaultPlacement`
- * (the `choose_default_placement` row), and Test connection dispatches
+ * (the `choose_default_placement` row), the two sign-in buttons
+ * `VOICE_ACTIONS.setClaudeSignIn` (the `set_claude_sign_in` row), and Test connection dispatches
  * `VOICE_ACTIONS.testSubstrateConnection`, which runs the check here while the
  * guide is open. Said on another step, each first moves the guide to the step
  * that shows it (Where agents run, Test connection), so what voice did is on
@@ -35,7 +39,7 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, Cloud, PlugZap } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { SubstrateApi, SubstrateEntry, SubstrateReport, SubstrateSettingsView, SubstrateSetupStepInfo } from "../lib/substrate";
-import { PLACEMENT_CHOICES, registerGuidePlacement, registerGuideTest, type Placement } from "../lib/substrateSetup";
+import { PLACEMENT_CHOICES, registerGuidePlacement, registerGuideSignIn, registerGuideTest, SIGN_IN_CHOICES, SIGN_IN_KEY, SIGN_IN_OPENCODE_NOTE, SIGN_IN_PROMPT, TOKEN_SECRET_KEY, type ClaudeSignIn, type Placement } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 
 /** How the guide ended: Finish after a passing check, Save without testing, or Leave. */
@@ -59,6 +63,9 @@ type Check = { state: "idle" } | { state: "running" } | { state: "failed"; reaso
 
 /** The step that asks for `default_runs_in`, which the guide shows as two buttons rather than a field. */
 const PLACEMENT_KEY = "default_runs_in";
+
+/** A sign-in said while the guide cannot show it being chosen (an older deck offers no choice). */
+const SIGN_IN_NOT_SHOWN = "The Set up Substrate guide has no Claude Code sign-in to choose on this deck: its daemon is older than this app, so nothing was chosen.";
 
 /** How long after the last keystroke in the kubeconfig field its contexts are asked for. */
 const CONTEXTS_AFTER_TYPING_MS = 400;
@@ -85,6 +92,23 @@ const initialValue = (entry: SubstrateEntry) => entry.value ?? "";
 /** The settings asked for on step `order`, in the daemon's order. */
 const entriesOf = (view: SubstrateSettingsView, order: number) => view.entries.filter((entry) => entry.step?.order === order);
 
+/** How Claude Code signs in on this deck, as the daemon holds it; `undefined` from a daemon that offers no choice. */
+const chosenSignIn = (view: SubstrateSettingsView): ClaudeSignIn | undefined => {
+  const entry = view.entries.find((candidate) => candidate.key === SIGN_IN_KEY);
+  if (!entry) return undefined;
+  return entry.value?.toLowerCase() === "subscription" ? "subscription" : "api_key";
+};
+
+/**
+ * The fields step `order` shows: never the two choices the guide shows as
+ * buttons, and the subscription token's Secret only while Subscription is
+ * chosen (PRD #2662 MD1).
+ */
+const fieldsOf = (view: SubstrateSettingsView, order: number) => {
+  const subscription = chosenSignIn(view) === "subscription";
+  return entriesOf(view, order).filter((entry) => entry.key !== PLACEMENT_KEY && entry.key !== SIGN_IN_KEY && (entry.key !== TOKEN_SECRET_KEY || subscription));
+};
+
 /** The required settings still unset, for the last step's warning. */
 const stillUnset = (view: SubstrateSettingsView) => view.entries.filter((entry) => entry.required && entry.source === "unset").map((entry) => entry.key);
 
@@ -109,7 +133,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const running = useRef<number | undefined>(undefined);
   /** Whether Next is saving a step's answers. Read by voice, which can arrive between renders. */
   const busy = useRef(false);
-  /** How many placement choices are being saved; Next stays available, the check waits for them. */
+  /** How many placement and sign-in choices are being saved; Next stays available, the check waits for them. */
   const placing = useRef(0);
   const setBusy = useCallback((value: boolean) => {
     busy.current = value;
@@ -280,8 +304,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     if (loaded.state !== "ready" || !step || busy.current) return;
     setRefusal(undefined);
     setBusy(true);
-    for (const entry of entriesOf(loaded.view, step.order)) {
-      if (entry.key === PLACEMENT_KEY) continue;
+    for (const entry of fieldsOf(loaded.view, step.order)) {
       const value = (drafts[entry.key] ?? "").trim();
       if (value === (initial.current[entry.key] ?? "").trim()) continue;
       // An emptied field clears a saved value; one that held no saved value saves nothing.
@@ -321,6 +344,25 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   }, [ready, placementStep, save]);
   // Voice's choice lands here while the guide is open (`choose_default_placement`).
   useEffect(() => registerGuidePlacement(choosePlacement), [choosePlacement]);
+
+  /** The step that asks how Claude Code signs in, or -1 (a deck that offers no choice). */
+  const signInStep = loaded.state === "ready" ? steps.findIndex((candidate) => entriesOf(loaded.view, candidate.order).some((entry) => entry.key === SIGN_IN_KEY)) : -1;
+  const chooseSignIn = useCallback((method: ClaudeSignIn): string | undefined => {
+    if (!ready) return GUIDE_STILL_READING;
+    if (busy.current) return PLACEMENT_WHILE_SAVING;
+    if (signInStep < 0) return SIGN_IN_NOT_SHOWN;
+    // Said on another step, the guide first moves to Credentials, which shows the choice.
+    setIndex(signInStep);
+    setRefusal(undefined);
+    placing.current += 1;
+    void save(SIGN_IN_KEY, method).then((refused) => {
+      placing.current -= 1;
+      if (refused !== undefined && mounted.current) setRefusal(`${SIGN_IN_KEY}: ${refused}`);
+    });
+    return undefined;
+  }, [ready, signInStep, save]);
+  // Voice's `set_claude_sign_in` lands here while the guide is open.
+  useEffect(() => registerGuideSignIn(chooseSignIn), [chooseSignIn]);
 
   const runCheck = useCallback(() => {
     const round = ++checkRound.current;
@@ -371,7 +413,9 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
 
   const placement = loaded.state === "ready" ? loaded.view.entries.find((entry) => entry.key === PLACEMENT_KEY)?.value ?? "local" : "local";
   const unset = loaded.state === "ready" ? stillUnset(loaded.view) : [];
-  const fields = loaded.state === "ready" && step ? entriesOf(loaded.view, step.order).filter((entry) => entry.key !== PLACEMENT_KEY) : [];
+  const fields = loaded.state === "ready" && step ? fieldsOf(loaded.view, step.order) : [];
+  const signInEntry = loaded.state === "ready" && step ? entriesOf(loaded.view, step.order).find((entry) => entry.key === SIGN_IN_KEY) : undefined;
+  const signIn = loaded.state === "ready" ? chosenSignIn(loaded.view) : undefined;
   const asksPlacement = loaded.state === "ready" && step ? entriesOf(loaded.view, step.order).some((entry) => entry.key === PLACEMENT_KEY) : false;
 
   return createPortal(
@@ -420,6 +464,27 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
           {loaded.state === "ready" && step && (
             <>
               <p className="add-daemon-lead">{step.intro}</p>
+              {signInEntry && (
+                <div className="add-deck-picker" data-testid="substrate-setup-sign-in">
+                  <p>{SIGN_IN_PROMPT}</p>
+                  <div className="add-deck-choices" role="group" aria-label="Claude Code signs in with">
+                    {SIGN_IN_CHOICES.map((choice) => (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        className="button secondary"
+                        aria-pressed={signIn === choice.id}
+                        disabled={saving}
+                        onClick={() => VOICE_ACTIONS.setClaudeSignIn.run({ setClaudeSignIn: chooseSignIn, reportRefused: setRefusal }, { commandText: choice.id })}
+                      >
+                        {choice.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="substrate-setup-help">{signInEntry.description}</p>
+                  {signIn === "subscription" && <p className="substrate-setup-help" data-testid="substrate-setup-sign-in-note">{SIGN_IN_OPENCODE_NOTE}</p>}
+                </div>
+              )}
               {fields.map((entry) => (
                 <label key={entry.key} className="add-deck-command substrate-setup-field">
                   <span><code>{entry.key}</code>{entry.required ? " (required)" : ""}</span>

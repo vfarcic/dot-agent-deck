@@ -37,9 +37,10 @@
 #             (DAD_SUBSTRATE_KIND_ANTHROPIC_SECRET); the key is piped, never
 #             put on a command line, in a file or in a log
 #   secret --dummy
-#             for the credential test (substrate/kind/004): a Secret of fixed
-#             DUMMY values, never a real credential (dad-secrets/dad-dummy,
-#             keys anthropic, openai, basic and token), the same grant, and
+#             for the credential tests (substrate/kind/004 and 005): a Secret
+#             of fixed DUMMY values, never a real credential
+#             (dad-secrets/dad-dummy, keys anthropic, openai, basic, token
+#             and claude-token), the same grant, and
 #             its name in the env file (DAD_SUBSTRATE_KIND_DUMMY_SECRET)
 #   stub      for the same test: an in-cluster stub upstream (namespace
 #             dad-stub) that logs the credential headers each request
@@ -596,6 +597,7 @@ DUMMY_VALUES=(
   "openai=DUMMY-OPENAI-INJECTED"
   "basic=RFVNTVktR0lULUlOSkVDVEVE"
   "token=DUMMY-GH-INJECTED"
+  "claude-token=DUMMY-CLAUDE-TOKEN-INJECTED"
 )
 DUMMY=0
 STUB_NAMESPACE="dad-stub"
@@ -1010,7 +1012,7 @@ http.createServer((q, r) => {
   q.on("end", () => {
     const h = q.headers;
     console.log(JSON.stringify({ method: q.method, host: h.host, url: q.url,
-      "x-api-key": h["x-api-key"], authorization: h["authorization"] }));
+      "x-api-key": h["x-api-key"], authorization: h["authorization"], "anthropic-beta": h["anthropic-beta"] }));
     r.writeHead(401, { "content-type": "application/json" });
     r.end(JSON.stringify({ error: { type: "authentication_error", message: "dot-agent-deck stub: not a provider" } }));
   });
