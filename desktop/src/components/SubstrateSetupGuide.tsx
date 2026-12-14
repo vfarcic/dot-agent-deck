@@ -70,6 +70,8 @@ const PLACEMENT_NOT_SHOWN = "The Set up Substrate guide has no Where agents run 
 const GUIDE_STILL_READING = "The Set up Substrate guide is still reading the deck's settings, so nothing was chosen. Say it again in a moment.";
 /** A placement asked for while Next saves a step's answers (fix round 2, R2-2). */
 const PLACEMENT_WHILE_SAVING = "The Set up Substrate guide is still saving this step's answers, so nothing was chosen. Say it again once they are saved.";
+/** A choice asked for while the last one is still being saved (fix round 3, R3-1). */
+const CHOICE_WHILE_CHOOSING = "The Set up Substrate guide is still saving your last choice, so nothing else was chosen. Say it again once it is saved.";
 /** Why the guide did not run the connection check (fix round 2, R2-1 and V1). */
 const CHECK_STILL_READING = "The Set up Substrate guide is still reading the deck's settings, so the check did not run. Say it again in a moment.";
 const CHECK_NOT_SHOWN = "The Set up Substrate guide has no Test connection step to show the check on, so it did not run.";
@@ -109,8 +111,10 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const running = useRef<number | undefined>(undefined);
   /** Whether Next is saving a step's answers. Read by voice, which can arrive between renders. */
   const busy = useRef(false);
-  /** How many placement choices are being saved; Next stays available, the check waits for them. */
+  /** How many placement choices are being saved; Next stays available, the check and another choice wait for them. */
   const placing = useRef(0);
+  /** `placing` for the buttons, which wait for it too (fix round 3, R3-1). */
+  const [placingNow, setPlacingNow] = useState(false);
   const setBusy = useCallback((value: boolean) => {
     busy.current = value;
     setSaving(value);
@@ -306,19 +310,26 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   /** The step that asks where agents run, or -1. */
   const placementStep = loaded.state === "ready" ? steps.findIndex((candidate) => entriesOf(loaded.view, candidate.order).some((entry) => entry.key === PLACEMENT_KEY)) : -1;
   const choosePlacement = useCallback((place: Placement): string | undefined => {
-    if (!ready) return GUIDE_STILL_READING;
+    // In testHere's order (fix round 3, R3-2): once the settings are read, a
+    // deck with no steps has no step to show the choice on.
+    if (loaded.state === "loading") return GUIDE_STILL_READING;
+    if (!ready || placementStep < 0) return PLACEMENT_NOT_SHOWN;
     if (busy.current) return PLACEMENT_WHILE_SAVING;
-    if (placementStep < 0) return PLACEMENT_NOT_SHOWN;
+    // One choice at a time (fix round 3, R3-1): two saves in flight could land in either order.
+    if (placing.current > 0) return CHOICE_WHILE_CHOOSING;
     // Said on another step, the guide first moves to the one that shows the choice.
     setIndex(placementStep);
     setRefusal(undefined);
     placing.current += 1;
+    setPlacingNow(true);
     void save(PLACEMENT_KEY, place).then((refused) => {
       placing.current -= 1;
-      if (refused !== undefined && mounted.current) setRefusal(`${PLACEMENT_KEY}: ${refused}`);
+      if (!mounted.current) return;
+      setPlacingNow(placing.current > 0);
+      if (refused !== undefined) setRefusal(`${PLACEMENT_KEY}: ${refused}`);
     });
     return undefined;
-  }, [ready, placementStep, save]);
+  }, [loaded.state, ready, placementStep, save]);
   // Voice's choice lands here while the guide is open (`choose_default_placement`).
   useEffect(() => registerGuidePlacement(choosePlacement), [choosePlacement]);
 
@@ -472,7 +483,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                       type="button"
                       className="button secondary"
                       aria-pressed={placement === choice.id}
-                      disabled={saving}
+                      disabled={saving || placingNow}
                       onClick={() => VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: choosePlacement }, { commandText: choice.id })}
                     >
                       {choice.label}
@@ -489,7 +500,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                     </p>
                   )}
                   <div className="substrate-check-head">
-                    <button type="button" className="button secondary" disabled={check.state === "running" || saving} onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused: setRefusal })}>
+                    <button type="button" className="button secondary" disabled={check.state === "running" || saving || placingNow} onClick={() => VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused: setRefusal })}>
                       <PlugZap size={13} aria-hidden="true" />
                       {check.state === "running" ? "Testing…" : "Test connection"}
                     </button>

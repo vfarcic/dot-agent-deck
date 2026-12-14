@@ -274,6 +274,41 @@ describe("the Set up Substrate guide while it saves or reads (PRD #2662 M5c fix 
     expect(testStepless).not.toHaveBeenCalled();
   });
 
+  /// Scenario: On a deck whose daemon describes no guide steps, say "choose Substrate". Voice says the guide has no Where agents run step to show it on, not that it is still reading, and nothing is saved.
+  it("substrate/setup/002: a spoken placement on a deck with no steps says there is no step for it", async () => {
+    const stepless = fixtureSubstrateApi();
+    const plain = await stepless.settings(DECK);
+    if (plain.state === "answered") delete plain.answer.steps;
+    vi.spyOn(stepless, "settings").mockResolvedValue(plain);
+    const set = vi.spyOn(stepless, "set");
+    const reportRefused = vi.fn();
+    render(<SubstrateSetupGuide api={stepless} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByRole("alert");
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement, reportRefused }, { commandText: "Substrate" }); });
+    expect(reportRefused).toHaveBeenLastCalledWith(expect.stringMatching(/no Where agents run step/));
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Choose Substrate while the deck is slow to save it, then try This machine by click and by voice, and press Next to Test connection. Until the first choice is saved, the choice buttons and Test connection are disabled, voice says the guide is still saving the last choice, and only one choice reaches the deck.
+  it("substrate/setup/002: one placement is saved at a time, and Test connection waits for it", async () => {
+    const api = fixtureSubstrateApi({ checkReport: "router-pass", heldSaves: new Set(["default_runs_in"]) });
+    const set = vi.spyOn(api, "set");
+    const reportRefused = vi.fn();
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement }, { commandText: "Substrate" }); });
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
+    expect(screen.getByRole("button", { name: "This machine" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Substrate" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "This machine" }));
+    act(() => { VOICE_ACTIONS.chooseDefaultPlacement.run({ chooseDefaultPlacement: chooseGuidePlacement, reportRefused }, { commandText: "this machine" }); });
+    expect(reportRefused).toHaveBeenLastCalledWith(expect.stringMatching(/still saving your last choice/));
+    expect(set.mock.calls.filter(([, key]) => key === "default_runs_in")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(stepTitle()).toBe("Test connection"));
+    expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  });
+
   /// Scenario: Start the check by voice, and say "test the Substrate connection" again while it is still running. The second request is not sent to the deck; voice says the check is already running.
   it("substrate/setup/002: a second spoken check while one runs is not sent", async () => {
     const api = fixtureSubstrateApi({ checkReport: "router-pass" });

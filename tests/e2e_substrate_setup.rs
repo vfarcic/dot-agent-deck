@@ -501,7 +501,7 @@ fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
     );
 }
 
-/// Scenario: Run the CLI's setup guide against a sandboxed daemon whose saved kubeconfig names a context carrying a synthetic OSC 52 clipboard sequence, pressing Enter to keep it and then typing a second kubeconfig on a second run. The context names reach the terminal with their control characters escaped, never as raw bytes, and the contexts are listed again, from the kubeconfig typed at the first prompt, before the context prompt. A third run puts the hostile kubeconfig back and presses Enter through every prompt and the connection check, whose report names the context escaped too.
+/// Scenario: Run the CLI's setup guide against a sandboxed daemon whose saved kubeconfig names a context carrying a synthetic OSC 52 clipboard sequence, pressing Enter to keep it and then typing a second kubeconfig on a second run. The context names reach the terminal with their control characters escaped, never as raw bytes, and the contexts are listed again, from the kubeconfig typed at the first prompt, before the context prompt. A third run puts the hostile kubeconfig back and presses Enter through every prompt and the connection check, whose report names the context escaped too. A last run types a kubeconfig whose two contexts differ only by a direction character, the odd one current: the guide does not offer it, says why, and saves no context.
 #[spec("substrate/setup/019")]
 #[test]
 fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig() {
@@ -598,6 +598,33 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
         out.contains("context evil\\u{1b}]52;c;"),
         "the check names the context, escaped:\n{out:?}"
     );
+
+    // Two contexts whose names differ by a direction character, the
+    // kubeconfig's current one being the odd one (fix round 3, A3-1): the
+    // guide does not offer it, says why, and never saves either spelling for
+    // the person.
+    let twins = fixture.path().join("twins.yaml");
+    std::fs::write(
+        &twins,
+        "apiVersion: v1\nkind: Config\ncurrent-context: \"pr\\u202Eod\"\ncontexts:\n- name: prod\n  context: {cluster: c, user: u}\n- name: \"pr\\u202Eod\"\n  context: {cluster: c, user: u}\nclusters:\n- name: c\n  cluster: {server: 'https://127.0.0.1:1'}\nusers:\n- name: u\n  user: {token: t}\n",
+    )
+    .unwrap();
+    let (code, out, err) = run(format!("{}\n\n", twins.display()));
+    assert_eq!(code, 0, "stdout:\n{out:?}\nstderr:\n{err:?}");
+    assert!(
+        out.contains("The context pr\\u{202e}od is not offered"),
+        "the guide says why the current context is not offered:\n{out:?}"
+    );
+    assert!(!out.contains('\u{202e}'), "{out:?}");
+    let shown = daemon.run_deck_cli(&daemon.home, &["substrate", "show", "--json"]);
+    let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let context = shown["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == "context")
+        .unwrap();
+    assert_ne!(context["source"], "set", "nothing was chosen: {context}");
 }
 
 /// Scenario: Point a sandboxed daemon's kubeconfig at a user whose exec credential plugin sleeps for a few seconds, then ask the daemon for Substrate's addresses three times at once. The daemon looks up at most two at a time and refuses the third at once, saying a lookup is already running, instead of starting another plugin and another set of blocking reads.

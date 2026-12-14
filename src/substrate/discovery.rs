@@ -58,6 +58,42 @@ pub struct SubstrateDiscovery {
     pub notes: Vec<String>,
 }
 
+/// PRD #2662 M5c fix round 3 (A3-1): whether a guide may offer `value`, a
+/// context name or an address read from a kubeconfig or a cluster, as a
+/// setting. A value holding a control or direction character is not offered:
+/// shown escaped it is not the value, and stripped it can name another
+/// context. The guide does not propose it; it lists it escaped and says why
+/// ([`context_not_offered`], [`address_not_offered`]).
+pub fn offerable(value: &str) -> bool {
+    !value
+        .chars()
+        .any(|c| c.is_control() || crate::untrusted_text::is_bidi_format_char(c))
+}
+
+/// What a guide says about a context it does not offer ([`offerable`]), in
+/// every client's words.
+pub fn context_not_offered(name: &str) -> String {
+    format!(
+        "The context {} is not offered: its name holds control or direction characters. Rename it in the kubeconfig to use it.",
+        crate::untrusted_text::escape_control_and_bidi(name)
+    )
+}
+
+/// What a guide says about an address it does not offer ([`offerable`]).
+pub fn address_not_offered(key: &str, address: &str) -> String {
+    format!(
+        "The {key} address the cluster gave, {}, is not offered: it holds control or direction characters. Type the address.",
+        crate::untrusted_text::escape_control_and_bidi(address)
+    )
+}
+
+impl KubeContexts {
+    /// The contexts a guide does not offer ([`offerable`]), in listing order.
+    pub fn not_offered(&self) -> impl Iterator<Item = &String> {
+        self.contexts.iter().filter(|name| !offerable(name))
+    }
+}
+
 /// The kubeconfig files to read: `explicit` (a path the person typed, `~/`
 /// expanded against `home`), else the settings' `kubeconfig`, else the
 /// daemon's lookup.
