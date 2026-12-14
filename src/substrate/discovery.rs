@@ -96,11 +96,12 @@ pub fn address_not_offered(key: &str, address: &str) -> String {
 }
 
 /// What every client says about a value in the settings file that holds a
-/// control or direction character: it is shown escaped, and the deck treats
-/// it as unset ([`super::settings::resolve`]).
+/// control or direction character, or a kubeconfig, context or address with
+/// spaces at either end: it is shown escaped, and the deck treats it as
+/// unset ([`super::settings::resolve`]).
 pub fn saved_not_offered(key: &str, value: &str) -> String {
     format!(
-        "The saved {key}, {}, is not used: it holds control or direction characters. Choose or type another value.",
+        "The saved {key}, {}, is not used: it holds control or direction characters, or spaces at either end. Choose or type another value.",
         crate::untrusted_text::escape_control_and_bidi(value)
     )
 }
@@ -188,24 +189,35 @@ impl SubstrateDiscovery {
 }
 
 /// The kubeconfig files to read: `explicit` (a path the person typed, `~/`
-/// expanded against `home`), else the settings' `kubeconfig`, else the
-/// daemon's lookup.
+/// expanded against `home`), else the settings' `kubeconfig` as
+/// [`super::settings::resolve`] has it, else the daemon's lookup. These are
+/// the files the connection reads (PRD #2662 M5c fix round 5, R5-3, A5-2):
+/// a saved kubeconfig the deck does not use is not read here either. A
+/// typed path is judged as typed, by the rule a save applies, and refused
+/// with its reason; empty or only spaces, it is no path.
 pub fn kubeconfig_files(
     explicit: Option<&str>,
     settings: &SubstrateSettings,
     kubeconfig_env: Option<&str>,
     home: Option<&Path>,
-) -> Vec<PathBuf> {
-    let chosen = explicit
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-        .or_else(|| settings.kubeconfig.clone());
-    let chosen = chosen.map(|value| match (value.strip_prefix("~/"), home) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(value),
-    });
-    kube::kubeconfig_paths(chosen.as_deref(), kubeconfig_env, home)
+) -> Result<Vec<PathBuf>, String> {
+    let chosen = match explicit.filter(|v| !v.trim().is_empty()) {
+        Some(typed) => {
+            super::settings::validate_value("kubeconfig", typed).map_err(|why| {
+                format!(
+                    "the kubeconfig {} is not read: {why}",
+                    crate::untrusted_text::escape_control_and_bidi(typed)
+                )
+            })?;
+            Some(super::settings::expand_home(typed, home))
+        }
+        None => super::settings::resolve(settings, "", home).kubeconfig,
+    };
+    Ok(kube::kubeconfig_paths(
+        chosen.as_deref(),
+        kubeconfig_env,
+        home,
+    ))
 }
 
 /// The contexts the kubeconfig `files` name. Blocking: it reads them.
@@ -372,16 +384,16 @@ pub async fn list_contexts(
     let (kubeconfig_env, home) = (env.kubeconfig_env.clone(), env.home.clone());
     super::check::off_runtime(move || {
         let settings = super::settings::load_from(&settings_path).unwrap_or_default();
-        let files = kubeconfig_files(
+        kubeconfig_files(
             explicit.as_deref(),
             &settings,
             kubeconfig_env.as_deref(),
             home.as_deref(),
-        );
-        kube_contexts(&files)
+        )
+        .map(|files| kube_contexts(&files))
     })
     .await
-    .map_err(|stalled| stalled.reason("the kubeconfig"))
+    .map_err(|stalled| stalled.reason("the kubeconfig"))?
 }
 
 /// PRD #2662 M5c fix round 1 (A3): [`discover`] for the daemon, reading the
@@ -548,15 +560,53 @@ mod tests {
         settings.apply("kubeconfig", "/saved/config").unwrap();
         let home = Path::new("/home/me");
         assert_eq!(
-            kubeconfig_files(Some("~/typed"), &settings, None, Some(home)),
+            kubeconfig_files(Some("~/typed"), &settings, None, Some(home)).unwrap(),
             [PathBuf::from("/home/me/typed")]
         );
         assert_eq!(
-            kubeconfig_files(None, &settings, None, Some(home)),
+            kubeconfig_files(None, &settings, None, Some(home)).unwrap(),
             [PathBuf::from("/saved/config")]
         );
         assert_eq!(
-            kubeconfig_files(None, &SubstrateSettings::default(), None, Some(home)),
+            kubeconfig_files(None, &SubstrateSettings::default(), None, Some(home)).unwrap(),
+            [PathBuf::from("/home/me/.kube/config")]
+        );
+    }
+
+    /// PRD #2662 M5c fix round 5 (R5-3, A5-2): the contexts are listed from
+    /// the files the connection reads. A saved kubeconfig the deck does not
+    /// use (a hand edit with a direction character, or spaces at either end)
+    /// is not read for the listing either: the daemon's own lookup is. A
+    /// typed path is judged as typed and refused with its reason, never
+    /// trimmed into another path.
+    #[test]
+    fn the_contexts_are_listed_from_the_kubeconfig_the_connection_uses() {
+        let home = Path::new("/home/me");
+        for saved in ["/saved/con\u{202e}fig", " /saved/config", "/saved/config\n"] {
+            let settings = super::super::settings::parse(&format!(
+                "kubeconfig = {}\n",
+                toml::Value::String(saved.into())
+            ))
+            .unwrap();
+            assert_eq!(
+                super::super::settings::resolve(&settings, "", Some(home)).kubeconfig,
+                None,
+                "{saved:?}"
+            );
+            assert_eq!(
+                kubeconfig_files(None, &settings, None, Some(home)).unwrap(),
+                [PathBuf::from("/home/me/.kube/config")],
+                "{saved:?}"
+            );
+        }
+        let none = SubstrateSettings::default();
+        for typed in [" /typed/config", "/typed/config ", "/typed/con\u{202e}fig"] {
+            let refused = kubeconfig_files(Some(typed), &none, None, Some(home)).unwrap_err();
+            assert!(refused.starts_with("the kubeconfig "), "{refused}");
+            assert!(!refused.contains('\u{202e}'), "{refused}");
+        }
+        assert_eq!(
+            kubeconfig_files(Some("  "), &none, None, Some(home)).unwrap(),
             [PathBuf::from("/home/me/.kube/config")]
         );
     }

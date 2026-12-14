@@ -547,8 +547,15 @@ pub(super) fn open_guide(ui: &mut UiState, from: GuideFrom) {
 }
 
 /// PRD #2662 M5c: ask the deck for the contexts of the kubeconfig its
-/// settings name (or its own lookup), for the Cluster step.
+/// settings name (or its own lookup), for the Cluster step. What the last
+/// answer offered is dropped now, not when this one answers (fix round 5,
+/// A5-1): it came from another kubeconfig, and ◀/▶ must not put it in the
+/// edit while this lookup runs, or after it fails.
 fn ask_contexts(form: &mut SubstrateForm) {
+    if let Some(guide) = form.guide.as_mut() {
+        guide.contexts = None;
+        guide.contexts_failed = None;
+    }
     form.contexts_round += 1;
     let round = form.contexts_round;
     form.send(move |client| {
@@ -562,11 +569,14 @@ fn ask_contexts(form: &mut SubstrateForm) {
 }
 
 /// PRD #2662 M5c: ask the deck what the cluster its settings reach exposes,
-/// for the Addresses step.
+/// for the Addresses step. As for the contexts, what an earlier lookup
+/// offered is dropped when this one starts (fix round 5, A5-1).
 fn ask_discovery(form: &mut SubstrateForm) {
     let Some(guide) = form.guide.as_mut() else {
         return;
     };
+    guide.discovery = None;
+    guide.discovery_failed = None;
     if guide.discovering {
         return;
     }
@@ -691,10 +701,12 @@ pub(super) fn drain(ui: &mut UiState) {
                 let cleared = view
                     .entry(&key)
                     .is_none_or(|entry| entry.source != SettingSource::Set);
+                // The daemon's key, escaped (fix round 5, R5-4).
+                let shown = escape_control_and_bidi(&key);
                 form.saved = Some(if cleared {
-                    format!("Cleared {key}.")
+                    format!("Cleared {shown}.")
                 } else {
-                    format!("Saved {key}.")
+                    format!("Saved {shown}.")
                 });
                 form.settings = Some(view);
                 form.status = Status::Ready;
@@ -708,7 +720,19 @@ pub(super) fn drain(ui: &mut UiState) {
                 form.test_failed = None;
                 form.check_round += 1;
                 form.testing = false;
-                // PRD #2662 M5c: a new kubeconfig has other contexts.
+                // PRD #2662 M5c: a new kubeconfig has other contexts. A new
+                // kubeconfig or context reaches another cluster, so what a
+                // lookup found for the old one, or will find while it still
+                // runs, is not offered (fix round 5, A5-1); the Addresses
+                // step asks again.
+                if form.guide.is_some() && (key == "kubeconfig" || key == "context") {
+                    form.discovery_round += 1;
+                    if let Some(guide) = form.guide.as_mut() {
+                        guide.discovery = None;
+                        guide.discovery_failed = None;
+                        guide.discovering = false;
+                    }
+                }
                 if form.guide.is_some() && key == "kubeconfig" {
                     ask_contexts(form);
                 }
@@ -786,8 +810,14 @@ pub(super) fn drain(ui: &mut UiState) {
                             guide.contexts = Some(contexts);
                             guide.contexts_failed = None;
                         }
-                        Ok(GatedQuery::Unsupported) => guide.contexts_failed = None,
-                        Err(why) => guide.contexts_failed = Some(why),
+                        Ok(GatedQuery::Unsupported) => {
+                            guide.contexts = None;
+                            guide.contexts_failed = None;
+                        }
+                        Err(why) => {
+                            guide.contexts = None;
+                            guide.contexts_failed = Some(why);
+                        }
                     }
                 }
             }
@@ -800,8 +830,14 @@ pub(super) fn drain(ui: &mut UiState) {
                             guide.discovery = Some(found);
                             guide.discovery_failed = None;
                         }
-                        Ok(GatedQuery::Unsupported) => guide.discovery_failed = None,
-                        Err(why) => guide.discovery_failed = Some(why),
+                        Ok(GatedQuery::Unsupported) => {
+                            guide.discovery = None;
+                            guide.discovery_failed = None;
+                        }
+                        Err(why) => {
+                            guide.discovery = None;
+                            guide.discovery_failed = Some(why);
+                        }
                     }
                 }
             }
@@ -887,10 +923,13 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Substrate(press)
 }
 
-/// A paste while the form is open: into the edit in progress, its first line
-/// only (a setting is one line, and the daemon refuses a line break), with
-/// control characters dropped. Without an edit open, or while one is being
-/// saved, it is ignored.
+/// A paste while the form is open: into the edit in progress, as pasted but
+/// for one line break at its end, which is how a copied line arrives. Nothing
+/// else is dropped (PRD #2662 M5c fix round 5, A5-3): a value with a line
+/// break or a control character inside it is the daemon's to refuse, with
+/// its reason, rather than the TUI's to rewrite into another name. The edit
+/// is drawn escaped. Without an edit open, or while one is being saved, it
+/// is ignored.
 pub(super) fn paste(ui: &mut UiState, text: &str) {
     let form = &mut ui.substrate;
     if form.saving {
@@ -899,8 +938,11 @@ pub(super) fn paste(ui: &mut UiState, text: &str) {
     let Some(buffer) = form.editing.as_mut() else {
         return;
     };
-    let line = text.lines().next().unwrap_or("");
-    buffer.extend(line.chars().filter(|c| !c.is_control()));
+    let text = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    buffer.push_str(text);
     form.refusal = None;
 }
 
@@ -1356,8 +1398,10 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
             )];
             match editing {
                 Some(buffer) => {
-                    // The tail of a long edit stays in view, with the cursor.
+                    // The tail of a long edit stays in view, with the cursor;
+                    // escaped, as a paste keeps what it pasted (fix round 5).
                     let shown: String = {
+                        let buffer = escape_control_and_bidi(buffer);
                         let room = value_width.saturating_sub(1);
                         let count = buffer.chars().count();
                         buffer.chars().skip(count.saturating_sub(room)).collect()
@@ -1447,11 +1491,12 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     }
     if form.guide.is_some() {
         // PRD #2662 M5c: what the check will find missing, before it runs.
-        let unset: Vec<&str> = view
+        // The daemon's keys, escaped (fix round 5, R5-4).
+        let unset: Vec<String> = view
             .entries
             .iter()
             .filter(|entry| entry.required && entry.source == SettingSource::Unset)
-            .map(|entry| entry.key.as_str())
+            .map(|entry| escape_control_and_bidi(&entry.key))
             .collect();
         if !unset.is_empty() {
             for line in wrapped(
@@ -2555,8 +2600,12 @@ mod tests {
         );
     }
 
+    /// PRD #2662 M5c fix round 5 (A5-3): a paste goes into the edit as
+    /// pasted, but for the one line break a copied line ends with. A line
+    /// break or control character inside it is kept for the daemon to refuse
+    /// rather than dropped into another value, and the edit is drawn escaped.
     #[test]
-    fn a_paste_goes_into_the_edit_as_one_line() {
+    fn a_paste_goes_into_the_edit_as_pasted() {
         let mut ui = UiState {
             substrate: ready_form(),
             ..UiState::default()
@@ -2565,17 +2614,28 @@ mod tests {
         assert!(ui.substrate.editing.is_none());
         ui.substrate.editing = Some("reg".into());
         ui.substrate.refusal = Some("old refusal".into());
-        paste(&mut ui, "istry.example.com/agent:1\u{1b}\nsecond line");
+        paste(&mut ui, "istry.example.com/agent:1\r\n");
         assert_eq!(
             ui.substrate.editing.as_deref(),
             Some("registry.example.com/agent:1")
         );
         assert!(ui.substrate.refusal.is_none());
+        paste(&mut ui, "\u{1b}\nsecond line\n");
+        assert_eq!(
+            ui.substrate.editing.as_deref(),
+            Some("registry.example.com/agent:1\u{1b}\nsecond line")
+        );
+        let grid = guide_text(&ui.substrate);
+        assert!(grid.contains("second line"), "the edit is drawn:\n{grid}");
+        assert!(
+            !grid.contains('\u{1b}'),
+            "the edit is drawn escaped:\n{grid}"
+        );
         ui.substrate.saving = true;
         paste(&mut ui, "more");
         assert_eq!(
             ui.substrate.editing.as_deref(),
-            Some("registry.example.com/agent:1")
+            Some("registry.example.com/agent:1\u{1b}\nsecond line")
         );
     }
 
@@ -2724,8 +2784,8 @@ mod tests {
         assert_eq!(text.matches("api.\\u{202e}test").count(), 1, "{text}");
     }
 
-    /// PRD #2662 M5c fix round 4 (R4-3, A4-2, A4-4): every line the form
-    /// draws from the deck (a stored value, a problem, a refusal, why the
+    /// PRD #2662 M5c fix round 4 (R4-3, A4-2, A4-4): what the form draws
+    /// from the deck here (a stored value, a problem, a refusal, why the
     /// settings could not be read) is escaped, and a stored value holding a
     /// hidden character is not put into an edit, where saving it untouched
     /// would keep it.
@@ -3142,6 +3202,101 @@ mod tests {
         ));
         press(&mut ui, Press::SignIn(ClaudeSignIn::Subscription));
         assert!(!ui.substrate.saving);
+    }
+
+    /// PRD #2662 M5c fix round 5 (A5-1): what ◀/▶ offers comes from the
+    /// lookup for the settings now. A new lookup takes the last one's offer
+    /// back when it starts, a failed or unsupported one offers nothing, and a
+    /// saved kubeconfig or context takes back the addresses found for the
+    /// old cluster, including from a lookup still running.
+    #[test]
+    fn an_offer_from_an_earlier_lookup_is_never_put_into_the_edit() {
+        let mut ui = UiState {
+            substrate: guide_at(1),
+            ..UiState::default()
+        };
+        ui.mode = UiMode::SubstrateConnection;
+        let generation = ui.substrate.generation;
+        let send = |ui: &mut UiState, answer: Answer| {
+            ui.substrate.tx.send((generation, answer)).unwrap();
+            drain(ui);
+        };
+        assert_eq!(ui.substrate.proposals("context"), ["prod", "kind-dev"]);
+        // A new kubeconfig was saved: its lookup starts.
+        ask_contexts(&mut ui.substrate);
+        assert!(ui.substrate.proposals("context").is_empty());
+        let context_row = ui
+            .substrate
+            .settings
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|entry| entry.key == "context")
+            .unwrap();
+        ui.substrate.selected = context_row;
+        press(&mut ui, Press::Propose(true));
+        assert_eq!(
+            ui.substrate.editing, None,
+            "nothing to propose while it runs"
+        );
+        for result in [
+            Err("the deck did not answer".into()),
+            Ok(GatedQuery::Unsupported),
+        ] {
+            ask_contexts(&mut ui.substrate);
+            let round = ui.substrate.contexts_round;
+            send(&mut ui, Answer::Contexts { round, result });
+            assert!(ui.substrate.proposals("context").is_empty());
+        }
+
+        let found = || SubstrateDiscovery {
+            control_api: Some("10.0.0.1:443".into()),
+            router: Some("10.0.0.2:4443".into()),
+            notes: vec![],
+        };
+        ui.substrate.guide.as_mut().unwrap().discovery = Some(found());
+        assert_eq!(ui.substrate.proposals("control_api"), ["10.0.0.1:443"]);
+        // A lookup is running for the old cluster when the context is saved.
+        ui.substrate.guide.as_mut().unwrap().discovering = true;
+        let running = ui.substrate.discovery_round;
+        let view = ui.substrate.settings.clone().unwrap();
+        let round = ui.substrate.save_round;
+        send(
+            &mut ui,
+            Answer::Saved {
+                round,
+                key: "context".into(),
+                result: Ok(GatedQuery::Answered(view)),
+            },
+        );
+        assert!(ui.substrate.proposals("control_api").is_empty());
+        assert!(ui.substrate.proposals("router").is_empty());
+        send(
+            &mut ui,
+            Answer::Discovered {
+                round: running,
+                result: Ok(GatedQuery::Answered(found())),
+            },
+        );
+        assert!(
+            ui.substrate.proposals("control_api").is_empty(),
+            "the old cluster's answer is not offered"
+        );
+        // Entering Addresses asks again, offering nothing until it answers,
+        // and nothing when it fails.
+        ui.substrate.guide.as_mut().unwrap().discovery = Some(found());
+        ask_discovery(&mut ui.substrate);
+        assert!(ui.substrate.proposals("router").is_empty());
+        let round = ui.substrate.discovery_round;
+        send(
+            &mut ui,
+            Answer::Discovered {
+                round,
+                result: Err("the cluster did not answer".into()),
+            },
+        );
+        assert!(ui.substrate.proposals("router").is_empty());
     }
 
     fn contexts_answer(result: Result<GatedQuery<KubeContexts>, String>) -> Answer {

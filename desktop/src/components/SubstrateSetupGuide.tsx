@@ -121,6 +121,19 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   /** The values the fields started with, so Next saves only what changed. */
   const initial = useRef<Record<string, string>>({});
+  /**
+   * The fields the person typed into or picked a value for since the deck
+   * last saved them (fix round 5, R5-2, A5-4). Next saves such a field
+   * whatever its text, and a proposal never replaces it: the text a field
+   * starts with is the saved value as shown, escaped, which is not the value
+   * itself when that holds a hidden character, so comparing a choice with it
+   * cannot tell whether the choice changed anything.
+   */
+  const chosen = useRef<Set<string>>(new Set());
+  const edit = useCallback((key: string, value: string) => {
+    chosen.current.add(key);
+    setDrafts((current) => ({ ...current, [key]: value }));
+  }, []);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const [contexts, setContexts] = useState<{ contexts: string[]; problems: string[] } | undefined>(undefined);
@@ -160,6 +173,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     for (const entry of view.entries) values[entry.key] = initialValue(entry);
     const before = initial.current;
     initial.current = values;
+    if (saved !== undefined) chosen.current.delete(saved);
     setDrafts((current) => {
       const next = { ...values };
       // A field the person typed into and the deck has not saved keeps the
@@ -191,15 +205,17 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const proposed = useRef<Record<string, string | undefined>>({});
   /**
    * Propose `value` for `key` from the deck's latest reply (the kubeconfig's
-   * current context, or an address the cluster gave), or nothing when that
-   * reply offers none. A proposal is derived from the latest reply, never
-   * kept from an earlier one (fix round 4, R4-1, A4-3): a field still holding
-   * the last proposal goes back to what the deck holds, while a value the
-   * person typed stays.
+   * current context, or an address the cluster gave), or take the last
+   * proposal back with `undefined`. The lookups take it back when they start,
+   * fail or are not supported, so a field holds a proposal only from the
+   * answer for what the step shows now (fix rounds 4 and 5, R4-1, A4-3,
+   * R5-1, A5-1): it goes back to what the deck holds, while a value the
+   * person typed or picked ([`chosen`]) stays.
    */
   const propose = useCallback((key: string, value: string | undefined) => {
     const previous = proposed.current[key];
     proposed.current[key] = value || undefined;
+    if (chosen.current.has(key)) return;
     setDrafts((current) => {
       const shown = current[key] ?? "";
       const stillProposed = previous !== undefined && shown === previous;
@@ -214,7 +230,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   // for an empty field).
   const stepOrder = step?.order;
   const onCluster = loaded.state === "ready" && stepOrder !== undefined && entriesOf(loaded.view, stepOrder).some((entry) => entry.key === "context");
-  const kubeconfigDraft = (drafts.kubeconfig ?? "").trim();
+  const kubeconfigDraft = drafts.kubeconfig ?? "";
   /** The kubeconfig the contexts were last asked for on this visit to Cluster; `undefined` off it, or before the first answer. */
   const contextsAsked = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -225,6 +241,14 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     const before = contextsAsked.current;
     const first = before === undefined;
     const list = api.kubeContexts.bind(api);
+    // What the last kubeconfig proposed is taken back now, not when this one
+    // answers (fix round 5, R5-1, A5-1): Next while the lookup waits or runs
+    // must not save it with another kubeconfig.
+    propose("context", undefined);
+    // The field as the person typed it (fix round 5, A5-3); one they have not
+    // touched is the saved value as shown, so the deck reads the kubeconfig it
+    // resolves itself (R5-3).
+    const explicit = chosen.current.has("kubeconfig") && kubeconfigDraft.trim() !== "" ? kubeconfigDraft : undefined;
     let cancelled = false;
     let asked = false;
     let answered = false;
@@ -233,16 +257,22 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       contextsAsked.current = kubeconfigDraft;
       setContexts(undefined);
       setContextsError(undefined);
-      list(deckId, kubeconfigDraft === "" ? undefined : kubeconfigDraft).then(
+      list(deckId, explicit).then(
         (reply) => {
           answered = true;
-          if (cancelled || reply.state !== "answered") return;
+          if (cancelled) return;
+          if (reply.state !== "answered") {
+            propose("context", undefined);
+            return;
+          }
           setContexts({ contexts: reply.answer.contexts, problems: reply.answer.problems });
           propose("context", reply.answer.current);
         },
         (error: unknown) => {
           answered = true;
-          if (!cancelled) setContextsError(reasonOf(error));
+          if (cancelled) return;
+          propose("context", undefined);
+          setContextsError(reasonOf(error));
         },
       );
     };
@@ -263,15 +293,25 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     let cancelled = false;
     if ((keys.includes("control_api") || keys.includes("router")) && api.discover) {
       setNotes([]);
+      // What an earlier visit found, perhaps for another cluster, is taken
+      // back before this lookup answers (fix round 5, R5-1, A5-1).
+      const takeBack = () => {
+        propose("control_api", undefined);
+        propose("router", undefined);
+      };
+      takeBack();
       api.discover(deckId).then(
         (reply) => {
-          if (cancelled || reply.state !== "answered") return;
+          if (cancelled) return;
+          if (reply.state !== "answered") return takeBack();
           propose("control_api", reply.answer.controlApi);
           propose("router", reply.answer.router);
           setNotes(reply.answer.notes);
         },
         (error: unknown) => {
-          if (!cancelled) setNotes([`The deck could not look the addresses up: ${reasonOf(error)}`]);
+          if (cancelled) return;
+          takeBack();
+          setNotes([`The deck could not look the addresses up: ${reasonOf(error)}`]);
         },
       );
     }
@@ -312,10 +352,14 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     setRefusal(undefined);
     setBusy(true);
     for (const entry of fieldsOf(loaded.view, step.order)) {
-      const value = (drafts[entry.key] ?? "").trim();
-      if (value === (initial.current[entry.key] ?? "").trim()) continue;
+      // As typed (fix round 5, A5-3): the deck judges the value, and refuses
+      // one with spaces at either end rather than saving it without them.
+      const value = drafts[entry.key] ?? "";
+      // A field the person typed into or picked a value for is saved
+      // whatever its text (R5-2, A5-4); another only when it changed.
+      if (!chosen.current.has(entry.key) && value === (initial.current[entry.key] ?? "")) continue;
       // An emptied field clears a saved value; one that held no saved value saves nothing.
-      if (value === "" && entry.source !== "set") continue;
+      if (value.trim() === "" && entry.source !== "set") continue;
       const refused = await save(entry.key, value);
       if (!mounted.current) return;
       if (refused !== undefined) {
@@ -519,7 +563,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                     spellCheck={false}
                     autoCapitalize="off"
                     autoCorrect="off"
-                    onChange={(event) => setDrafts((current) => ({ ...current, [entry.key]: event.target.value }))}
+                    onChange={(event) => edit(entry.key, event.target.value)}
                   />
                   <span className="substrate-setup-help">{entry.description}</span>
                 </label>
@@ -535,7 +579,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                         className="button secondary"
                         aria-pressed={(drafts.context ?? "") === name}
                         disabled={saving}
-                        onClick={() => setDrafts((current) => ({ ...current, context: name }))}
+                        onClick={() => edit("context", name)}
                       >
                         {name}
                       </button>

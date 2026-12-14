@@ -794,13 +794,13 @@ reason = "A press on the Set up Substrate guide's scrim leaves the guide (what N
 [[site]]
 file = "desktop/src/components/SubstrateSetupGuide.tsx"
 handler = "onChange"
-code = "(event) => setDrafts((current) => ({ ...current, [entry.key]: event.target.value }))"
+code = "(event) => edit(entry.key, event.target.value)"
 reason = "A keystroke into one of the Set up Substrate guide's setting fields: a field edit inside a form, not a capability. The values are kept off voice by `editSubstrateSetting`'s no_voice reason (addresses, paths and image references are mangled by transcription)."
 
 [[site]]
 file = "desktop/src/components/SubstrateSetupGuide.tsx"
 handler = "onClick"
-code = "() => setDrafts((current) => ({ ...current, context: name }))"
+code = "() => edit(\"context\", name)"
 reason = "One of the kubeconfig's contexts listed on the guide's Cluster step: it fills the context field, as typing the name would, and saves nothing until Next. A field edit inside a form, kept off voice with the other Substrate values by `editSubstrateSetting`'s no_voice reason."
 
 [[site]]
