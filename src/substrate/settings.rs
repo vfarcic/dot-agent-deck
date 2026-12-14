@@ -113,7 +113,7 @@ pub fn describe(key: &str) -> &'static str {
             "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
         }
         "claude_sign_in" => {
-            "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode always uses anthropic_key_secret. Applies from the next agent start. Default: api_key."
+            "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode keeps anthropic_key_secret for Anthropic models. Applies from the next agent start. Default: api_key."
         }
         "claude_token_secret" => {
             "The Kubernetes Secret holding a Claude subscription token made with claude setup-token, as namespace/secret/key, for Claude Code agents when claude_sign_in is subscription. Substrate's gateway adds it to the agent's requests to Anthropic; the agent itself never holds it."

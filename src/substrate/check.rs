@@ -765,6 +765,8 @@ pub fn credentials_piece(
         named.push((setting, value, credential));
     }
     let no_token = sign_in == ClaudeSignIn::Subscription && valid("claude_token_secret").is_none();
+    // A token Secret named under api_key is set but serves nobody.
+    let none = if unused.is_some() { "in use" } else { "set" };
     let unused_note = unused
         .map(|secret| {
             format!(" claude_token_secret ({secret}) is not used: claude_sign_in is api_key.")
@@ -795,7 +797,7 @@ pub fn credentials_piece(
             id,
             PieceState::Info,
             format!(
-                "No credential Secret is set, so agents in Substrate get no model key or git token from the deck. Name one with `{SET} anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).{unused_note}"
+                "No credential Secret is {none}, so agents in Substrate get no model key or git token from the deck. Name one with `{SET} anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).{unused_note}"
             ),
         );
     }

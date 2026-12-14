@@ -576,7 +576,7 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
     );
 }
 
-/// Scenario: Run the check's Credentials line for each way Claude Code can sign in. With a subscription and its token Secret named, the line says the token serves Claude Code and the API key OpenCode, and checks the token's namespace like any other; with a subscription and no token Secret, the line fails, says Claude Code agents start without a credential and how to fix it; with an API key and a token Secret named, it notes the token is not used and does not ask for its namespace.
+/// Scenario: Run the check's Credentials line for each way Claude Code can sign in. With a subscription and its token Secret named, the line says the token serves Claude Code and the API key OpenCode, and checks the token's namespace like any other; with a subscription and no token Secret, the line fails, says Claude Code agents start without a credential and how to fix it; with an API key and a token Secret named, it notes the token is not used and does not ask for its namespace; and with the token Secret alone under an API key, it says no credential Secret is in use rather than none is set.
 #[spec("substrate/creds/008")]
 #[test]
 fn creds_008_the_check_says_how_claude_code_signs_in() {
@@ -641,5 +641,21 @@ fn creds_008_the_check_says_how_claude_code_signs_in() {
     assert!(
         unused.message.contains("serves Claude Code and OpenCode"),
         "{unused:?}"
+    );
+
+    // The token alone under api_key: a Secret is set, but none is in use.
+    let only_token = credentials_piece(&with(&[token]), atespace, &GrantFinding::Allowed(vec![]));
+    assert_eq!(only_token.state, PieceState::Info, "{only_token:?}");
+    assert!(
+        only_token
+            .message
+            .starts_with("No credential Secret is in use,"),
+        "{only_token:?}"
+    );
+    assert!(
+        only_token
+            .message
+            .contains("claude_token_secret (claude-secrets/claude/token) is not used"),
+        "{only_token:?}"
     );
 }
