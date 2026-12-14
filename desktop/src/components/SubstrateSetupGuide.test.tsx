@@ -903,7 +903,7 @@ describe("the Set up Substrate guide's Claude Code sign-in (PRD #2662 MD1)", () 
     expect(set).not.toHaveBeenCalled();
   });
 
-  /// Scenario: Press Subscription while the deck is slow to save it, then try API key by click and by voice, and say "choose Substrate". Until the first choice is saved, both sign-in buttons are disabled, voice says the guide is still saving the last choice for the sign-in and the placement alike, only one choice reaches the deck, and Test connection waits for it.
+  /// Scenario: Press Subscription while the deck is slow to save it, then try API key by click and by voice, say "choose Substrate", press Next and say "test the Substrate connection". Until the first choice is saved, both sign-in buttons and Next are disabled, voice says the guide is still saving for the sign-in, the placement and the check alike, only one choice reaches the deck, and the guide stays on Credentials.
   it("substrate/setup/002: one sign-in is saved at a time, and other choices and Test connection wait for it", async () => {
     const api = fixtureSubstrateApi({ checkReport: "router-pass", heldSaves: new Set(["claude_sign_in"]) });
     const set = vi.spyOn(api, "set");
@@ -922,8 +922,45 @@ describe("the Set up Substrate guide's Claude Code sign-in (PRD #2662 MD1)", () 
     expect(set.mock.calls.filter(([, key]) => key === "claude_sign_in")).toHaveLength(1);
     expect(set.mock.calls.filter(([, key]) => key === "default_runs_in")).toHaveLength(0);
     expect(stepTitle()).toBe("Credentials");
-    await nextUntil("Test connection");
-    expect(screen.getByRole("button", { name: "Test connection" })).toBeDisabled();
+    // MD1 fix round 1 (R1-1): the fields Next would save depend on the choice still being saved.
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+    const sentBefore = set.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const test = vi.spyOn(api, "test");
+    act(() => { VOICE_ACTIONS.testSubstrateConnection.run({ reportRefused }); });
+    expect(reportRefused).toHaveBeenLastCalledWith(expect.stringMatching(/still saving/));
+    expect(test).not.toHaveBeenCalled();
+    expect(stepTitle()).toBe("Credentials");
+    expect(set.mock.calls).toHaveLength(sentBefore);
+  });
+
+  /// Scenario: With Subscription saved, type something that is not a Secret's name into claude_token_secret, then press API key while the deck is slow to save it and press Next. Next stays disabled and the guide stays on Credentials until API key is saved; Next then moves on without sending the abandoned claude_token_secret (MD1 fix round 1, R1-1).
+  it("substrate/setup/002: Next waits for a sign-in being saved and drops the token field it hid", async () => {
+    const api = fixtureSubstrateApi();
+    const fixtureSet = api.set.bind(api);
+    let release: () => void = () => {};
+    const set = vi.spyOn(api, "set").mockImplementation(async (deck, key, value) => {
+      if (key === "claude_sign_in" && value === "api_key") await new Promise<void>((done) => { release = done; });
+      return fixtureSet(deck, key, value);
+    });
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Credentials");
+    fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
+    const field = await screen.findByRole("textbox", { name: "claude_token_secret" });
+    fireEvent.change(field, { target: { value: "sk-ant-oat01-fabricated-not-a-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "API key" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(stepTitle()).toBe("Credentials");
+    await act(async () => { release(); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "API key" })).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.queryByRole("textbox", { name: "claude_token_secret" })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(stepTitle()).toBe("Where agents run"));
+    expect(set.mock.calls.filter(([, key]) => key === "claude_token_secret")).toHaveLength(0);
+    expect(screen.queryByTestId("substrate-setup-refusal")).toBeNull();
   });
 });
 

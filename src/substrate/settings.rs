@@ -195,6 +195,11 @@ pub struct SubstrateSettings {
     pub git_hosts: Option<String>,
     #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
     pub size: SizeSettings,
+    /// PRD #2662 MD1 fix round 1 (A1-1): the [`CREDENTIAL_KEYS`] whose saved
+    /// value [`parse`] left unset because it does not validate. Only the
+    /// keys: the values are never kept.
+    #[serde(skip)]
+    pub withheld: Vec<String>,
     /// PRD #2662 M5a: the `[network]` table.
     #[serde(default, skip_serializing_if = "NetworkSettings::is_empty")]
     pub network: NetworkSettings,
@@ -382,21 +387,26 @@ impl SubstrateSettings {
     /// Each stored value that [`validate_value`] refuses (a hand edit, or a
     /// newer deck's format), as `key: reason`.
     pub fn problems(&self) -> Vec<String> {
-        KEYS.iter()
-            .filter_map(|key| {
-                let value = self.get(key)?;
-                // The value itself, escaped, when its characters are what
-                // refuse it (fix rounds 4 and 5, A4-2, R5-2): it is not used.
-                if super::discovery::holds_hidden_characters(value)
-                    || (IDENTIFIER_KEYS.contains(key) && !super::discovery::offerable(value))
-                {
-                    return Some(super::discovery::saved_not_offered(key, value));
-                }
-                validate_value(key, value)
-                    .err()
-                    .map(|why| format!("{key}: {why}"))
-            })
-            .collect()
+        let withheld = self.withheld.iter().map(|key| withheld_problem(key));
+        let stored = KEYS.iter().filter_map(|key| {
+            let value = self.get(key)?;
+            // MD1 fix round 1 (A1-1): a credential setting's value is
+            // never repeated, whatever refuses it.
+            if withholds(key, value) {
+                return Some(withheld_problem(key));
+            }
+            // The value itself, escaped, when its characters are what
+            // refuse it (fix rounds 4 and 5, A4-2, R5-2): it is not used.
+            if super::discovery::holds_hidden_characters(value)
+                || (IDENTIFIER_KEYS.contains(key) && !super::discovery::offerable(value))
+            {
+                return Some(super::discovery::saved_not_offered(key, value));
+            }
+            validate_value(key, value)
+                .err()
+                .map(|why| format!("{key}: {why}"))
+        });
+        withheld.chain(stored).collect()
     }
 }
 
@@ -405,6 +415,42 @@ fn unknown_key(key: &str) -> String {
         "unknown Substrate setting {key:?}; the settings are: {}",
         KEYS.join(", ")
     )
+}
+
+/// PRD #2662 MD1 fix round 1 (audit A1-1, A1-2): the settings that name a
+/// credential's Secret, or choose which credential Claude Code uses. A value
+/// of one of them that does not validate may be the credential itself,
+/// pasted by hand into `substrate.toml`, so the deck never repeats it: not in
+/// the view clients read, a problem, the check, the setup state or a start's
+/// refusal. [`parse`] leaves it unset and remembers only the key.
+pub const CREDENTIAL_KEYS: [&str; 5] = [
+    "anthropic_key_secret",
+    "claude_sign_in",
+    "claude_token_secret",
+    "openai_key_secret",
+    "git_token_secret",
+];
+
+/// What a client is shown in place of a credential setting's saved value
+/// that is not valid ([`CREDENTIAL_KEYS`]).
+pub const WITHHELD_VALUE: &str = "(not shown: the saved value is not valid)";
+
+/// The one sentence the deck says about `key`'s saved value when it is
+/// withheld: the key and what it takes, never the value.
+pub fn withheld_problem(key: &str) -> String {
+    let takes = match key {
+        "claude_sign_in" => "api_key or subscription",
+        "git_token_secret" => "a Secret as namespace/secret",
+        _ => "a Secret as namespace/secret/key",
+    };
+    format!(
+        "{key}: the saved value is not valid and is not shown, because it may be a credential; set {key} again to {takes}"
+    )
+}
+
+/// Whether `value`, saved as `key`, is withheld ([`CREDENTIAL_KEYS`]).
+pub fn withholds(key: &str, value: &str) -> bool {
+    CREDENTIAL_KEYS.contains(&key) && validate_value(key, value).is_err()
 }
 
 /// PRD #2662 M5c: `value` as a place, or why it is refused.
@@ -449,7 +495,9 @@ pub fn parse_claude_sign_in(value: &str) -> Result<ClaudeSignIn, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "api_key" => Ok(ClaudeSignIn::ApiKey),
         "subscription" => Ok(ClaudeSignIn::Subscription),
-        _ => Err(format!("{value:?} is not api_key or subscription")),
+        // MD1 fix round 1 (A1-2): never the value, which may be a token
+        // pasted into the wrong setting.
+        _ => Err("claude_sign_in takes api_key or subscription".into()),
     }
 }
 
@@ -1047,7 +1095,10 @@ pub fn view(
     let entries = KEYS
         .iter()
         .map(|key| {
+            let withheld = settings.withheld.iter().any(|k| k == key)
+                || settings.get(key).is_some_and(|value| withholds(key, value));
             let (value, source) = match settings.get(key) {
+                _ if withheld => (Some(WITHHELD_VALUE.to_string()), SettingSource::Set),
                 Some(value) => (Some(value.to_string()), SettingSource::Set),
                 None if has_default(key) => (default_for(key, deck_id), SettingSource::Default),
                 None => (None, SettingSource::Unset),
@@ -1139,6 +1190,24 @@ pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
             && slot.as_deref() == Some("")
         {
             *slot = None;
+        }
+    }
+    // MD1 fix round 1 (A1-1): a credential setting whose saved value does
+    // not validate may hold the credential itself. It is left unset, so no
+    // reader can use or repeat it, and only its key is remembered.
+    for key in CREDENTIAL_KEYS {
+        let Some(slot) = settings.slot(key) else {
+            continue;
+        };
+        let Some(value) = slot.as_deref() else {
+            continue;
+        };
+        let empty = value.trim().is_empty();
+        if empty || withholds(key, value) {
+            *slot = None;
+            if !empty {
+                settings.withheld.push(key.to_string());
+            }
         }
     }
     Ok(settings)
@@ -1516,6 +1585,83 @@ mod sleep_tests {
 mod credential_settings_tests {
     use super::*;
     use spec::spec;
+
+    /// A fabricated token, never a real one: credential-shaped, long and opaque.
+    const FAKE_TOKEN: &str = "sk-ant-oat01-FAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtoken0123";
+
+    /// Scenario: Write a fabricated token by hand into each credential setting of `substrate.toml`, as it is, with a line break after it, with a direction character in it and with spaces around it, then load the file. The token appears nowhere the deck answers with: not in the settings view clients read (as data or as JSON), not in the problems, the connection check's Settings line, the setup state New agent reads or a start's refusal; each of those says, in one fixed sentence, that the key's saved value is not valid and is not shown.
+    #[spec("substrate/creds/009")]
+    #[test]
+    fn creds_009_a_token_saved_by_hand_in_a_credential_setting_is_never_repeated() {
+        let variants = [
+            FAKE_TOKEN.to_string(),
+            format!("{FAKE_TOKEN}\\n"),
+            format!("{FAKE_TOKEN}\\u202e"),
+            format!("  {FAKE_TOKEN}  "),
+            format!("not a reference {FAKE_TOKEN}"),
+        ];
+        for key in CREDENTIAL_KEYS {
+            for variant in &variants {
+                let text = format!(
+                    "control_api = \"10.0.0.1:443\"\nrouter = \"10.0.0.1:30844\"\nimage = \"r.example/a@sha256:{}\"\n{key} = \"{variant}\"\n",
+                    "0".repeat(64)
+                );
+                let settings = parse(&text).expect("the file parses");
+                let shown = view(&settings, Path::new("/s.toml"), "deck0", Vec::new());
+                let json = serde_json::to_string(&shown).expect("the view serializes");
+                let check = serde_json::to_string(&super::super::check::settings_piece(&settings))
+                    .expect("the piece serializes");
+                let setup = format!("{:?}", super::super::placement::setup_state(&settings));
+                let refusal = super::super::placement::settings_refusal(&settings)
+                    .expect("an invalid credential setting refuses a start");
+                for (path, said) in [
+                    ("view", &json),
+                    ("problems", &settings.problems().join("\n")),
+                    ("check", &check),
+                    ("setup state", &setup),
+                    ("start refusal", &refusal),
+                ] {
+                    assert!(
+                        !said.contains("FAKEtoken"),
+                        "{key}: the {path} repeats the token"
+                    );
+                }
+                let entry = shown
+                    .entries
+                    .iter()
+                    .find(|e| e.key == key)
+                    .expect("the key is listed");
+                assert_eq!(entry.value.as_deref(), Some(WITHHELD_VALUE), "{key}");
+                assert_eq!(settings.problems(), vec![withheld_problem(key)], "{key}");
+                assert!(refusal.contains(&withheld_problem(key)), "{key}: {refusal}");
+                assert!(setup.contains(key), "{key}: setup names the key: {setup}");
+                assert_eq!(
+                    settings.get(key),
+                    None,
+                    "{key}: an invalid value is not used"
+                );
+            }
+        }
+    }
+
+    /// Scenario: Type a fabricated token, and other words that are not a sign-in, into `claude_sign_in` from the CLI or a settings form. The refusal names the setting and the values it takes, and never repeats what was typed.
+    #[spec("substrate/creds/010")]
+    #[test]
+    fn creds_010_a_refused_sign_in_never_repeats_what_was_typed() {
+        for typed in [FAKE_TOKEN, "subscriptions", "API KEY please"] {
+            let why = SubstrateSettings::default()
+                .apply("claude_sign_in", typed)
+                .unwrap_err();
+            assert!(!why.contains(typed), "{why}");
+            assert!(!why.contains("FAKEtoken"), "{why}");
+            assert!(
+                why.contains("api_key") && why.contains("subscription"),
+                "{why}"
+            );
+            let why = parse_claude_sign_in(typed).unwrap_err();
+            assert!(!why.contains(typed), "{why}");
+        }
+    }
 
     /// Scenario: Set the credential settings a person types into the Substrate form: an OpenAI key's Secret, a git token's Secret and the git hosts. Each takes a Secret's name, never a value, each refusal says what to give instead, `git_hosts` defaults to github.com and parses a comma-separated list, and every key is listed with a description.
     #[spec("substrate/creds/003")]

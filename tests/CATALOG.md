@@ -21985,6 +21985,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real actor (`substrate/kind/005`), or Anthropic accepting the token.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/creds/009 — A token saved by hand in a credential setting is never repeated.
+- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
+- **Agent:** none.
+- **Asserts:** for each of `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret` and `git_token_secret`, a fabricated token written into `substrate.toml` as it is, followed by a line break, holding a direction character, between spaces, or inside other words, is left unset when the file is read; it is absent from the settings view (as data and as JSON), the problems, the check's Settings piece, the setup state and a start's refusal; the view shows the fixed `WITHHELD_VALUE` for that key, and the problems, the refusal and the setup state say the one fixed sentence naming the key (MD1 fix round 1, audit A1-1).
+- **Does not assert:** the clients' rendering of that sentence, which they receive as text.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/010 — A refused `claude_sign_in` never repeats what was typed.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** a fabricated token, or other words that are not a sign-in, given to `claude_sign_in` through the setter or the parser, is refused with a reason that names `api_key` and `subscription` and holds nothing that was typed (MD1 fix round 1, audit A1-2).
+- **Does not assert:** the other settings' refusals, which may repeat a value that is not credential-adjacent (a size, a place).
+- **Platform coverage:** mac+linux+windows.
+
 #### substrate/net
 
 ##### substrate/net/001 — An agent's egress policy is the union of its credentials, the git hosts, the deck's list and its role's, one rule per host.
@@ -22197,7 +22211,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/setup/012 — The CLI guide saves each typed answer and tests the connection.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_setup.rs`): `substrate::cli::run_setup` over a sandboxed daemon's real socket, with answers on its input.
 - **Agent:** none; the synthetic passing check.
-- **Asserts:** the guide prints each step in the daemon's words, saves every typed answer, saves nothing for Enter on a default, prints the passing check, and, when its input ends at the first prompt, stops and keeps what was saved.
+- **Asserts:** the guide prints each step in the daemon's words, saves every typed answer, saves nothing for Enter on a default, asks `anthropic_key_secret` as serving OpenCode only once Subscription is chosen, prints the passing check, and, when its input ends at the first prompt, stops and keeps what was saved.
 - **Does not assert:** the `substrate setup` subcommand's terminal (its refusal from an agent's pane is `substrate/setup/008`).
 - **Platform coverage:** mac+linux.
 

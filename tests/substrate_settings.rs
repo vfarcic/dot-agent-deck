@@ -266,7 +266,7 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("checkout.max_bundle", "big", "size"),
         ("colour", "blue", "unknown Substrate setting"),
         ("default_runs_in", "moon", "local"),
-        ("claude_sign_in", "oauth", "not api_key or subscription"),
+        ("claude_sign_in", "oauth", "takes api_key or subscription"),
         (
             "claude_token_secret",
             "sk-ant-oat01-made-up",

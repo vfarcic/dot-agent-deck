@@ -374,7 +374,7 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);
   if (key === "default_runs_in" && !/^(local|substrate)$/i.test(value)) return `${JSON.stringify(value)} is not local or substrate`;
-  if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return `${JSON.stringify(value)} is not api_key or subscription`;
+  if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return "claude_sign_in takes api_key or subscription";
   if (SECRET_REFS.has(key) && value.startsWith("sk-")) return "give the Secret that holds the key (namespace/secret/key), never the key itself";
   return undefined;
 }

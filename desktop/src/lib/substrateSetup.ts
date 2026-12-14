@@ -73,7 +73,7 @@ export const SIGN_IN_KEY = "claude_sign_in";
 /** The setting naming the subscription token's Secret, shown only while Subscription is chosen. */
 export const TOKEN_SECRET_KEY = "claude_token_secret";
 
-/** The Credentials step's choice, in the TUI guide's words (`SIGN_IN_PROMPT`, `SIGN_IN_API_KEY_LABEL`, `SIGN_IN_SUBSCRIPTION_LABEL`). */
+/** The Credentials step's choice, in the TUI guide's words (`SIGN_IN_PROMPT`, `SIGN_IN_CHOICES`). */
 export const SIGN_IN_PROMPT = "Claude Code signs in with:";
 export const SIGN_IN_CHOICES: readonly { id: ClaudeSignIn; label: string }[] = [
   { id: "api_key", label: "API key" },

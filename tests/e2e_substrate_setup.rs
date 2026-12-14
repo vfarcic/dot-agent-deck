@@ -420,7 +420,7 @@ fn setup_011_the_tui_guide_saves_each_step_and_finishes_back_in_new_agent() {
     assert!(common::agent_records_on(deck.attach_socket_path()).is_empty());
 }
 
-/// Scenario: Run the CLI's setup guide against a sandboxed daemon with answers typed on its input: a kubeconfig and a context, the two addresses, Enter to keep the atespace's default, an image, subscription for how Claude Code signs in and a token Secret's name, Enter past each other credential, substrate as the default placement, and Y to test (a synthetic passing check). Every answer is saved, the default is not pinned, and the guide prints the passing check. A second run that ends its input at the first prompt stops and keeps what was saved.
+/// Scenario: Run the CLI's setup guide against a sandboxed daemon with answers typed on its input: a kubeconfig and a context, the two addresses, Enter to keep the atespace's default, an image, subscription for how Claude Code signs in and a token Secret's name, Enter past each other credential (the Anthropic key's prompt saying it serves OpenCode only), substrate as the default placement, and Y to test (a synthetic passing check). Every answer is saved, the default is not pinned, and the guide prints the passing check. A second run that ends its input at the first prompt stops and keeps what was saved.
 #[spec("substrate/setup/012")]
 #[test]
 fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
@@ -488,6 +488,11 @@ fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
     assert!(
         out.contains("Claude Code signs in with, claude_sign_in (api_key or subscription) [api_key, default]:"),
         "the sign-in is asked first on Credentials:\n{out}"
+    );
+    // MD1 fix round 1 (L1): the note the TUI and the desktop show on a subscription.
+    assert!(
+        out.contains("  anthropic_key_secret (with Subscription, for OpenCode only):"),
+        "the Anthropic key is asked for OpenCode only on a subscription:\n{out}"
     );
     assert_eq!(saved_value(&shown, "atespace"), None, "{shown}");
 

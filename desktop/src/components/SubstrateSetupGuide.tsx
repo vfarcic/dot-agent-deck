@@ -124,7 +124,8 @@ const entriesOf = (view: SubstrateSettingsView, order: number) => view.entries.f
 const chosenSignIn = (view: SubstrateSettingsView): ClaudeSignIn | undefined => {
   const entry = view.entries.find((candidate) => candidate.key === SIGN_IN_KEY);
   if (!entry) return undefined;
-  return entry.value?.toLowerCase() === "subscription" ? "subscription" : "api_key";
+  // Trimmed and case-blind, as the daemon reads it (`parse_claude_sign_in`).
+  return entry.value?.trim().toLowerCase() === "subscription" ? "subscription" : "api_key";
 };
 
 /**
@@ -197,7 +198,11 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
   const running = useRef<number | undefined>(undefined);
   /** Whether Next is saving a step's answers. Read by voice, which can arrive between renders. */
   const busy = useRef(false);
-  /** How many placement and sign-in choices are being saved; Next stays available, the check and another choice wait for them. */
+  /**
+   * How many placement and sign-in choices are being saved. The check and
+   * another choice wait for them, and so does Next on a step with fields
+   * (MD1 fix round 1, R1-1): the fields it would save depend on the choice.
+   */
   const placing = useRef(0);
   /** `placing` for the buttons, which wait for it too (fix round 3, R3-1). */
   const [placingNow, setPlacingNow] = useState(false);
@@ -205,6 +210,9 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     busy.current = value;
     setSaving(value);
   }, []);
+  /** The last save sent, and the latest one whose reply the guide shows: an earlier reply arriving later is not shown over it (MD1 fix round 1, R1-1). */
+  const sentRound = useRef(0);
+  const shownRound = useRef(0);
   const mounted = useRef(true);
   // Set on every mount: StrictMode's rehearsal unmount would otherwise leave it false and drop every answer.
   useEffect(() => {
@@ -385,10 +393,14 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       setPassed(false);
     };
     stale();
+    const round = ++sentRound.current;
     try {
       const reply = await send();
       if (reply.state === "answered") {
-        if (mounted.current) show(reply.answer, keys);
+        if (mounted.current && round > shownRound.current) {
+          shownRound.current = round;
+          show(reply.answer, keys);
+        }
         return undefined;
       }
       return reply.message;
@@ -425,6 +437,8 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
 
   const next = async () => {
     if (loaded.state !== "ready" || !step || busy.current) return;
+    // A choice still being saved decides which fields this step saves (R1-1).
+    if (placing.current > 0 && fieldsOf(loaded.view, step.order).length > 0) return;
     setRefusal(undefined);
     setBusy(true);
     const entries = entriesOf(loaded.view, step.order);
@@ -761,7 +775,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
         <div className="add-daemon-actions">
           <button type="button" className="button secondary" onClick={leave}>Leave</button>
           {loaded.state === "ready" && step && index > 0 && <button type="button" className="button secondary" disabled={saving} onClick={back}>Back</button>}
-          {loaded.state === "ready" && step && !last && <button type="button" className="button primary" disabled={saving} onClick={() => void next()}>{saving ? "Saving…" : "Next"}</button>}
+          {loaded.state === "ready" && step && !last && <button type="button" className="button primary" disabled={saving || (placingNow && fields.length > 0)} onClick={() => void next()}>{saving ? "Saving…" : "Next"}</button>}
           {last && <button type="button" className="button secondary" onClick={() => onClose("saved")}>Save without testing</button>}
           {last && <button type="button" className="button primary" disabled={!passed} onClick={() => onClose("finished")}>Finish</button>}
         </div>

@@ -564,6 +564,10 @@ pub async fn run_setup(
                     SIGN_IN_KEY => {
                         format!("Claude Code signs in with, {key} (api_key or subscription)")
                     }
+                    // The TUI's and the desktop's note (MD1 fix round 1, L1).
+                    "anthropic_key_secret" if signs_in_with_subscription(&view) => {
+                        format!("{key} (with Subscription, for OpenCode only)")
+                    }
                     _ => escape_control_and_bidi(&key),
                 };
                 let _ = write!(output, "  {label}{shown}: ");
