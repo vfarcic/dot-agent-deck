@@ -1671,7 +1671,7 @@ jobs:
   #   if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
   build-windows:
     needs: changes
-    if: false
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
     runs-on: windows-latest
     env:
       # Issue #326: see the `changes` job's `version` step.
