@@ -26,6 +26,10 @@ worker_response_timeout_minutes = 120
 # DECLARATION, not the fact that it comes first — reordering this file no longer
 # changes which provider a default run uses.
 #
+# `mixed` sets `on_demand = true` (issue #929), and `anthropic` and `GPT` inherit
+# it through `extends`: opening any of the three starts only the orchestrator,
+# and each delegate starts a named instance of the role (`coder-1`, …).
+#
 # EVERY role declares `agent = "…"` beside its `command` (issue #1243), because
 # `devbox run <script>` hides the agent from the deck. Without it the deck cannot
 # use the agent's own readiness path, and every delegation to a Codex, Pi or
@@ -44,6 +48,7 @@ worker_response_timeout_minutes = 120
 [[orchestrations]]
 name = "mixed"
 default = true
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"
