@@ -2156,7 +2156,11 @@ jobs:
   # `contains(needs.*.result, 'failure')` rather than `failure()` so the condition
   # reads as what it means, and so a CANCELLED job does not page anyone —
   # `cancelled` is not `failure`, and after the concurrency change above a
-  # post-merge run should not be cancelled at all.
+  # post-merge run should not be cancelled at all. `build-macos` is the
+  # exception (issue #2848): GitHub cancels a job it never gives a runner, and
+  # this job has no aggregate over it to turn that into a failure, so without
+  # its own clause a `main` nobody tested on macOS would alert nobody. The hold
+  # below still keeps attempt 1 quiet when a rerun follows.
   #
   # `needs` lists EVERY other job, not just the five required contexts. A red
   # `nix`, `devbox`, `desktop-web`, `desktop-browser` or `windows-cross-check`
@@ -2207,7 +2211,7 @@ jobs:
       always()
       && github.event_name == 'push'
       && github.ref == 'refs/heads/main'
-      && contains(needs.*.result, 'failure')
+      && (contains(needs.*.result, 'failure') || needs.build-macos.result == 'cancelled')
     runs-on: ubuntu-latest
     # Job-level permissions replace the file's, so `contents: read` is restated.
     # The other two let `scripts/ci-unacquired-runners.sh` read this attempt's
@@ -2235,7 +2239,7 @@ jobs:
           set -uo pipefail   # deliberately NOT -e: a red main must still be reported
 
           failed="$(printf '%s' "$NEEDS_JSON" \
-            | jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' \
+            | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")' \
             || true)"
           subject="$(git log -1 --format=%s 2>/dev/null || true)"
 

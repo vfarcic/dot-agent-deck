@@ -409,6 +409,15 @@ fn ci_unacquired_009_the_workflows_and_the_script_agree() {
         ci.contains("scripts/ci-unacquired-runners.sh \"$GITHUB_RUN_ID\""),
         "notify-main-red no longer asks the script"
     );
+    // GitHub cancels a job it never gives a runner, and `build-macos` has no
+    // aggregate to turn that into a failure.
+    assert!(
+        job_block(&ci, "notify-main-red").is_some_and(|job| job
+            .contains("needs.build-macos.result == 'cancelled'")
+            && job
+                .contains(r#"select(.value.result == "failure" or .value.result == "cancelled")"#)),
+        "notify-main-red stays silent when build-macos never gets a runner"
+    );
     assert!(
         rerun.contains("scripts/ci-unacquired-runners.sh --alert-held"),
         "rerun-unacquired.yml no longer sends a held alert"
