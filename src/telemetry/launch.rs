@@ -541,6 +541,7 @@ fn config_file_name(run_id: &str, pid: u32) -> String {
 /// The run whose configuration file `name` is, when it is named as the deck
 /// names them ([`config_file_name`]).
 #[cfg(test)]
+#[cfg(unix)]
 fn config_file_run(name: &[u8]) -> Option<&[u8]> {
     config_file_parts(name).map(|(run, _)| run)
 }

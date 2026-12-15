@@ -12,6 +12,8 @@
 //! `main` but has no PR at all — the case `git branch --merged` would wrongly
 //! delete).
 
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

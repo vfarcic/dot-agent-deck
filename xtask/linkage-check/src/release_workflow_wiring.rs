@@ -1663,9 +1663,13 @@ fn desktop_note_splice_script() -> String {
 
 /// The release note's marker lines, and the pair it carried before issue #2833
 /// renamed them, which the splice still recognises.
+#[cfg(unix)]
 const NOTE_START: &str = "<!-- desktop-app -->";
+#[cfg(unix)]
 const NOTE_END: &str = "<!-- /desktop-app -->";
+#[cfg(unix)]
 const OLD_NOTE_START: &str = "<!-- desktop-alpha -->";
+#[cfg(unix)]
 const OLD_NOTE_END: &str = "<!-- /desktop-alpha -->";
 
 #[cfg(unix)]
@@ -3054,24 +3058,29 @@ fn a_missing_desktop_manifest_fails_only_when_its_claim_was_published() {
 /// release for, as `src/self_upgrade/detect.rs` and `src/self_upgrade/mod.rs`
 /// spelled them until then. Literal on purpose: they are what shipped builds
 /// carry, so they cannot follow a rename here.
+#[cfg(unix)]
 const OLD_DESKTOP_ASSETS: [&str; 2] = [
     "dot-agent-deck-desktop-alpha-macos-arm64.dmg",
     "dot-agent-deck-desktop-alpha-linux-amd64.deb",
 ];
+#[cfg(unix)]
 const OLD_DESKTOP_MANIFEST: &str = "checksums-desktop-alpha.txt";
 
 /// The names this build's self-upgrade asks for (`Platform::desktop_asset`
 /// and `DESKTOP_MANIFEST`, pinned to the same strings by
 /// `platform_assets_match_release_names` in `src/self_upgrade/detect.rs`).
+#[cfg(unix)]
 const NEW_DESKTOP_ASSETS: [&str; 2] = [
     "dot-agent-deck-desktop-macos-arm64.dmg",
     "dot-agent-deck-desktop-linux-amd64.deb",
 ];
+#[cfg(unix)]
 const NEW_DESKTOP_MANIFEST: &str = "checksums-desktop.txt";
 
 /// The SHA-256 `manifest` lists for `asset`, read the way self-upgrade's
 /// `manifest_entry` reads it: `<64 hex>  <name>` lines, exactly one entry for
 /// the name. `None` when there is none or more than one.
+#[cfg(unix)]
 fn manifest_entry(manifest: &str, asset: &str) -> Option<String> {
     let entries: Vec<&str> = manifest
         .lines()

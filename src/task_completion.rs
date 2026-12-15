@@ -1165,6 +1165,7 @@ pub(crate) mod snapshot_probe {
     }
 
     /// The snapshot `pane_id`'s last report read, as its `Debug` text.
+    #[cfg(unix)]
     pub(crate) fn seen(pane_id: &str) -> Option<String> {
         SEEN.lock()
             .unwrap_or_else(|p| p.into_inner())

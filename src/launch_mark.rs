@@ -558,6 +558,7 @@ mod tests {
         assert_eq!(launch_from_line("not json"), None);
     }
 
+    #[cfg(unix)]
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
             .iter()

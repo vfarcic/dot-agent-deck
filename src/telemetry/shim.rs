@@ -89,6 +89,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[cfg(unix)]
 use super::config::EnvMap;
 
 /// The deck's hidden subcommand the shim scripts run. Never in the help: it
@@ -232,6 +233,7 @@ const HEAD_LEN: u64 = 16 * 1024;
 
 /// The largest script the shim reads in full to tell whether it may add to
 /// it; a larger one gets nothing.
+#[cfg(unix)]
 const SCRIPT_LIMIT: u64 = 64 * 1024;
 
 /// Write the shim scripts into `config_dir`'s [`DIR_NAME`], each running the
@@ -355,6 +357,7 @@ pub fn run_if_invoked() -> Option<ExitCode> {
 
 /// What the shim runs: the real program, its arguments, and the variables
 /// removed from its environment.
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     program: PathBuf,
@@ -364,6 +367,7 @@ struct Plan {
 
 /// A restore spawn's one-shot resume request, as the shim's environment
 /// carries it: `None` fields are unset.
+#[cfg(unix)]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct ResumeRequest {
     agent: Option<String>,
@@ -374,6 +378,7 @@ struct ResumeRequest {
     automatic: bool,
 }
 
+#[cfg(unix)]
 impl ResumeRequest {
     fn from_env(env: &EnvMap) -> Self {
         Self {
@@ -494,6 +499,7 @@ fn exact_env() -> bool {
 }
 
 /// Why the shim runs no program.
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 enum Refused {
     /// No real program of that name on `PATH`.
@@ -511,6 +517,7 @@ enum Refused {
 /// [`GUARD_ENV`] = `guard` and the environment `env` — `None` when it cannot
 /// be read exactly, which adds nothing; the program will have process id
 /// `pid`. A resume request is read from `env` ([`plan_with`]).
+#[cfg(unix)]
 #[cfg_attr(not(test), allow(dead_code))]
 fn plan(
     name: &str,
@@ -540,6 +547,7 @@ fn plan(
 
 /// The one-shot requests a spawn's environment may carry: a restore's
 /// resume, a Start over's fresh start.
+#[cfg(unix)]
 struct Requests<'a> {
     resume: &'a ResumeRequest,
     fresh: &'a ResumeRequest,
@@ -547,6 +555,7 @@ struct Requests<'a> {
 
 /// [`plan`], with the resume request `resume` read separately from the
 /// environment the telemetry decision reads.
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn plan_with(
     name: &str,
@@ -629,6 +638,7 @@ fn plan_with(
 /// add nothing ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]): with telemetry
 /// off the shim is on its `PATH` only to resume a restore and to leave its
 /// launch mark.
+#[cfg(unix)]
 fn is_passthrough(env: &EnvMap) -> bool {
     env.get(crate::launch_mark::SHIM_PASSTHROUGH_ENV)
         .is_some_and(|v| v == "1")
@@ -637,6 +647,7 @@ fn is_passthrough(env: &EnvMap) -> bool {
 /// What a refused `request` makes of the program: run unchanged for a
 /// person's, and not run at all for the daemon's own automatic restore's
 /// (review R1).
+#[cfg(unix)]
 fn refused(request: &ResumeRequest) -> Result<Vec<OsString>, Refused> {
     if request.automatic {
         Err(Refused::Withheld)
@@ -723,19 +734,9 @@ fn was_applied(acks: &crate::platform::trusted_dir::TrustedDir, token: &str) -> 
     ack_state(acks, token) == AckState::Resumed
 }
 
-#[cfg(not(unix))]
-fn resume_args(
-    _name: &str,
-    _dir: &Path,
-    _args: &[OsString],
-    _request: &ResumeRequest,
-    _env: Option<&EnvMap>,
-) -> Result<Vec<OsString>, RequestRefused> {
-    Ok(Vec::new())
-}
-
 /// The shim refused a request: it published `<token>.refused`, or, for an
 /// automatic restore's, could not check or apply it ([`unable`]).
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct RequestRefused;
 
@@ -826,16 +827,6 @@ fn fresh_args(
         Ok(()) => Ok(spec.args(session)),
         Err(_) => unable(request, prompts, false),
     }
-}
-
-#[cfg(not(unix))]
-fn fresh_args(
-    _name: &str,
-    _dir: &Path,
-    _args: &[OsString],
-    _request: &ResumeRequest,
-) -> Result<Vec<OsString>, RequestRefused> {
-    Ok(Vec::new())
 }
 
 /// The tests' form of [`settle_request`], for a person's request.
@@ -1333,7 +1324,7 @@ pub(crate) fn retire_expired(acks: &crate::platform::trusted_dir::TrustedDir, no
     remaining
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod test_seams {
     use std::cell::Cell;
 
@@ -1353,6 +1344,7 @@ pub(crate) mod test_seams {
 
 /// The arguments the deck puts in front of `name`'s own `args`, or none —
 /// whatever goes wrong deciding them, a panic included, is "none".
+#[cfg(unix)]
 fn additions(name: &str, dir: &Path, args: &[OsString], env: &EnvMap, pid: u32) -> Vec<String> {
     let decide = || match name {
         "codex" => super::launch::codex_args(args, env),
@@ -1399,6 +1391,7 @@ fn guarded(guard: Option<&OsStr>, name: &str) -> OsString {
 /// script ([`is_shim_script`]), so another deck's shim directory, or a copy
 /// or a hard link of a script, is passed over too. An empty entry is the
 /// current directory, as for the shell.
+#[cfg(unix)]
 fn resolve(name: &str, path: Option<&OsStr>, dir: &Path) -> Option<PathBuf> {
     let shim = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     std::env::split_paths(path?)
@@ -1468,6 +1461,7 @@ fn is_shim_script(head: &[u8]) -> bool {
 ///   [`names_no_decision_variable`]).
 ///
 /// A file it cannot read is none of them.
+#[cfg(unix)]
 fn launcher_is_certain(name: &str, program: &Path) -> bool {
     let Ok(canonical) = std::fs::canonicalize(program) else {
         return false;
@@ -1477,6 +1471,7 @@ fn launcher_is_certain(name: &str, program: &Path) -> bool {
 
 /// [`launcher_is_certain`] for the file at `canonical`, symlinks resolved,
 /// whose first [`SCRIPT_LIMIT`] bytes and one more are `text`.
+#[cfg(unix)]
 fn is_recognised(name: &str, canonical: &Path, text: &[u8]) -> bool {
     is_native(text)
         || (name == "codex" && is_codex_npm_launcher(canonical))
@@ -1487,6 +1482,7 @@ fn is_recognised(name: &str, canonical: &Path, text: &[u8]) -> bool {
 }
 
 /// Whether `head`, the start of a file, is an ELF or Mach-O executable.
+#[cfg(unix)]
 fn is_native(head: &[u8]) -> bool {
     const MAGICS: [[u8; 4]; 6] = [
         [0x7f, b'E', b'L', b'F'],
@@ -1502,6 +1498,7 @@ fn is_native(head: &[u8]) -> bool {
 /// Whether `canonical`, a program's path with symlinks resolved, is the
 /// launcher npm installs for Codex: the `bin` entry of the `@openai/codex`
 /// package, `bin/codex.js`, wherever the package's `node_modules` is.
+#[cfg(unix)]
 fn is_codex_npm_launcher(canonical: &Path) -> bool {
     canonical.ends_with("node_modules/@openai/codex/bin/codex.js")
 }
@@ -1509,6 +1506,7 @@ fn is_codex_npm_launcher(canonical: &Path) -> bool {
 /// Whether `canonical`, a program's path with symlinks resolved, is in the Nix
 /// store, which Nix keeps read-only: a script there is one a Nix build wrote,
 /// not one edited in place.
+#[cfg(unix)]
 fn is_nix_store_path(canonical: &Path) -> bool {
     canonical.starts_with("/nix/store/")
 }
@@ -1518,6 +1516,7 @@ fn is_nix_store_path(canonical: &Path) -> bool {
 /// decision reads. A check of the text, not of what the script does: a name
 /// the script computes or splits, and a script that runs another one that
 /// sets them, are not caught.
+#[cfg(unix)]
 fn names_no_decision_variable(text: &[u8]) -> bool {
     !["HOME", "OTEL_"]
         .iter()
@@ -1537,11 +1536,6 @@ fn is_executable_file(path: &Path) -> bool {
     };
     // SAFETY: `c_path` is a NUL-terminated path that outlives the call.
     unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
 }
 
 #[cfg(all(test, unix))]
