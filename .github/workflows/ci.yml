@@ -2239,7 +2239,7 @@ jobs:
           set -uo pipefail   # deliberately NOT -e: a red main must still be reported
 
           failed="$(printf '%s' "$NEEDS_JSON" \
-            | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")' \
+            | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key + (if .value.result == "cancelled" then " (cancelled)" else "" end)] | join(", ")' \
             || true)"
           subject="$(git log -1 --format=%s 2>/dev/null || true)"
 
