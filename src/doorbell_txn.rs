@@ -508,6 +508,7 @@ impl LatchCell {
     /// Test seam: run `hook` once, just before the next suspension's
     /// compare-and-swap.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn before_next_suspend(&self, hook: impl FnOnce() + Send + 'static) {
         *self.before_suspend.lock().unwrap() = Some(Box::new(hook));
     }

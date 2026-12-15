@@ -11,6 +11,8 @@
 //! [`STATUS_REQUEST_TIMEOUT`] deadline, since `/003`'s path fails at
 //! `connect(2)` long before it.
 
+#![cfg(unix)]
+
 use std::path::Path;
 use std::time::Duration;
 

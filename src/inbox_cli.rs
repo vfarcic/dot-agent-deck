@@ -1242,6 +1242,7 @@ pub fn parse_duration_ms(text: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use spec::spec;
 
     /// PRD #1666 C5: a stream without `--adapter-integration` is one the deck

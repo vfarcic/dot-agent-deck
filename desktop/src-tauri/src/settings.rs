@@ -2382,6 +2382,7 @@ impl RemoteEndpointSettings {
     /// a deck whose socket was discovered *this run* is testable before the
     /// document has been written back — which is the order the user does
     /// things in.
+    #[cfg(unix)]
     pub fn endpoint_at(&self, socket: RemoteSocketPath) -> RemoteEndpoint {
         let mut row = self.clone();
         row.socket = Some(socket);

@@ -5614,6 +5614,7 @@ fn boundary_066_an_open_refusal_tells_each_orchestrator_that_delegates_into_it_o
 }
 
 /// PRD #1666 part 3 (H4): a task headed `edge` whose body is `body`.
+#[cfg(unix)]
 fn edge_content(body: &str) -> Content {
     Content {
         subject: "edge".to_string(),
@@ -5625,6 +5626,7 @@ fn edge_content(body: &str) -> Content {
 /// Codex's prompt hook's and its `Stop`'s hand-overs: each envelope, the
 /// consumer it fetches as, and the room it asks the deck for, as the hook
 /// itself computes it.
+#[cfg(unix)]
 fn codex_hand_overs() -> Vec<(
     crate::inbox_prompt::Envelope,
     crate::event::InboxFetchConsumer,
@@ -5659,6 +5661,7 @@ fn codex_hand_overs() -> Vec<(
 
 /// What a Codex hook fetching as `consumer` within `room` JSON bytes is handed
 /// of `c`, posted alone to `p`/`a`.
+#[cfg(unix)]
 async fn codex_fetch(
     consumer: crate::event::InboxFetchConsumer,
     room: usize,

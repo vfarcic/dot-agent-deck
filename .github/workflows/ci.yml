@@ -1620,6 +1620,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
       - name: Type-check the workspace for Windows from Linux
+        env:
+          # Issue #2850: fail on a compiler warning, as `build-windows` does.
+          CARGO_BUILD_WARNINGS: deny
         run: |
           set -euo pipefail
           # Resolve the toolchain directory instead of trusting the script's
@@ -1737,10 +1740,24 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-nextest@0.9.151
+      # Issue #2850: `CARGO_BUILD_WARNINGS=deny` (cargo's `build.warnings`) here
+      # and on the nextest step fails the job on a compiler warning in a
+      # workspace crate, so the count stays at zero. `cargo build` and the
+      # nextest step compile what clippy below does not: the test targets and
+      # the workspace members, where about 150 warnings had gathered. Not
+      # `RUSTFLAGS=-D warnings`, which replaces every `rustflags` in
+      # `.cargo/config.toml` and rebuilds the dependencies. On the steps and not
+      # in the job's `env:`, because `rust-cache` hashes the job's `CARGO*`
+      # variables into its cache key. `windows-cross-check` above sets it too,
+      # so a new warning shows there first. The macOS
+      # jobs do not set it while their test link prints the `__eh_frame` note
+      # (#2847), which cargo counts as a warning.
       - run: cargo build
+        env:
+          CARGO_BUILD_WARNINGS: deny
       # Match the Linux `build` job's clippy invocation (no --all-targets) so a
-      # test-only lint can't fail Windows-only and be unreproducible on the
-      # Linux pre-push gate (PRD #42 review S1).
+      # clippy lint in a test can't fail Windows-only and be unreproducible on
+      # the Linux pre-push gate (PRD #42 review S1).
       - run: cargo clippy -- -D warnings
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
@@ -1759,6 +1776,8 @@ jobs:
       # dependency (`symlinks_named_like_owned_dirs_are_skipped`) is already
       # `#[cfg(unix)]`; the rest are in-memory or tempdir-based.
       - run: cargo nextest run --workspace
+        env:
+          CARGO_BUILD_WARNINGS: deny  # see the `cargo build` step above
       # Issue #564: keep this attempt's results after a job-level re-run
       # overwrites the conclusion. Full rationale on the identical step in
       # `build-macos-tests` below — the masking is a property of re-running any job,

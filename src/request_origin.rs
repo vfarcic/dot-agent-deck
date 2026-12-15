@@ -860,6 +860,7 @@ pub fn place_settled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use spec::spec;
 
     /// Scenario: A pane connects to the attach endpoint after its child starts but while publication is deliberately paused. Removing its caller identity must not classify it as a person; after publication the same connection remains refused, while an external client's connection is accepted.

@@ -7,7 +7,11 @@ rust-version.workspace = true
 
 [lib]
 name = "dot_agent_deck_desktop"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Only the `rlib` the app binary links. The `staticlib` and `cdylib` of Tauri's
+# template are for mobile, which this app does not build for, and on Windows the
+# `cdylib`'s `.pdb` has the app binary's name, so cargo warned about the
+# collision on every build (issue #2850).
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }

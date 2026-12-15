@@ -770,6 +770,7 @@ impl DesktopState {
     /// The scope it supplies is captured now and names this session's own deck,
     /// so the boundary stays armed and simply has nothing to object to.
     #[cfg(test)]
+    #[cfg(unix)]
     fn insert_unique_session(
         &self,
         session_id: String,
@@ -3125,14 +3126,17 @@ mod tests {
     /// The daemon process every scripted deck's `Hello` names
     /// ([`matching_hello`]), so a terminal opened on one of its cards is bound
     /// to it (PRD #1666 part 2, G-fix5).
+    #[cfg(unix)]
     const FIXTURE_PROCESS: &str = "fixture-process";
 
+    #[cfg(unix)]
     fn fixture_incarnation() -> Incarnation {
         Incarnation::from(Some(FIXTURE_PROCESS.to_string()))
     }
 
     /// The daemon process of a deck served in this test process by the real
     /// attach handler, which names this process.
+    #[cfg(unix)]
     fn this_process() -> Incarnation {
         Incarnation::from(Some(
             dot_agent_deck::daemon_protocol::daemon_instance_id().to_string(),

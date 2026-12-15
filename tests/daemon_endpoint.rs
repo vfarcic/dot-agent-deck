@@ -23,6 +23,8 @@
 //! `/003` queries the in-process daemon `tests/common` provides, the same way
 //! `daemon/status/001` does.
 
+#![cfg(unix)]
+
 use std::path::Path;
 use std::time::Duration;
 

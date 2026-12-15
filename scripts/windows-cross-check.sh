@@ -35,11 +35,14 @@
 # it reports the L2 tier's standing Unix-only status as dozens of E0425s. CI's
 # Windows job does not compile those targets either. Tracked by #164.
 #
-# Only ERRORS matter. CI's Windows job runs `cargo clippy -- -D warnings`
-# without `--all-targets`, so test-target warnings do not fail it. That stayed
-# true when issue #407 moved the LINUX job to
-# `cargo clippy --all-targets --features e2e -- -D warnings`: the Windows and
-# macOS jobs deliberately did not follow, for the same #164 reason as above.
+# Compiler WARNINGS matter as well as errors, in test targets too: CI sets
+# CARGO_BUILD_WARNINGS=deny for this script and for `build-windows`'s build and
+# test steps (issue #2850), so a Unix-only helper left unused on Windows fails
+# both. Run by hand, this prints warnings and still exits 0, because the default
+# `stable` toolchain can be newer than the one ci.yml pins and have lints CI does
+# not; set CARGO_BUILD_WARNINGS=deny to fail on them here too. Clippy lints in
+# test targets stay a Linux-only check: CI's Windows job runs
+# `cargo clippy -- -D warnings` without `--all-targets` (#407, #164).
 
 set -euo pipefail
 

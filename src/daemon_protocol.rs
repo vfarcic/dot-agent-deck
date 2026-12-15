@@ -11618,6 +11618,7 @@ pub const ANTIGRAVITY_MENU_NOT_SHOWN: &str =
 /// read `agent_id`'s pending question just now — [`answer_question_at`] naming
 /// the revision pending at the call (`None` when nothing is pending).
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) async fn answer_question(
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
@@ -11683,6 +11684,7 @@ async fn settle_held_answer(
 /// every request before Q35-17 was.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
+#[cfg(unix)]
 pub(crate) async fn answer_question_at(
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
