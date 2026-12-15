@@ -1821,41 +1821,6 @@ jobs:
         with:
           target: ${{ matrix.target }}
           version: 0.0.0-windows-release-check.${{ github.run_id }}
-      # TEMPORARY, removed in the next commit (PRD #164): installs the binary
-      # through the generated Scoop manifest, served from localhost.
-      - name: TEMP install from the generated Scoop manifest
-        shell: pwsh
-        env:
-          TARGET: ${{ matrix.target }}
-          CHECK_VERSION: 0.0.0-windows-release-check.${{ github.run_id }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $arch, $other = if ($env:TARGET -like 'x86_64*') { 'amd64', 'arm64' } else { 'arm64', 'amd64' }
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item "target/$env:TARGET/release/dot-agent-deck.exe" "dist/dot-agent-deck-windows-$arch.exe"
-          Set-Content "dist/dot-agent-deck-windows-$other.exe" 'placeholder'
-          bash -c 'cd dist && sha256sum dot-agent-deck-* > checksums.txt && cat checksums.txt'
-          Invoke-RestMethod https://get.scoop.sh -OutFile "$env:RUNNER_TEMP/scoop-install.ps1"
-          & "$env:RUNNER_TEMP/scoop-install.ps1" -RunAsAdmin
-          $env:PATH = "$env:USERPROFILE\scoop\shims;C:\Program Files\Git\usr\bin;$env:PATH"
-          scoop install task
-          task scoop-manifest "VERSION=v$env:CHECK_VERSION"
-          if ($LASTEXITCODE -ne 0) { throw 'task scoop-manifest failed' }
-          $manifest = Get-Content -Raw dist/dot-agent-deck.json
-          $manifest = $manifest.Replace("https://github.com/vfarcic/dot-agent-deck/releases/download/v$env:CHECK_VERSION", 'http://localhost:8765')
-          New-Item -ItemType Directory served | Out-Null
-          Set-Content served/dot-agent-deck.json $manifest
-          Get-Content served/dot-agent-deck.json
-          $server = Start-Process python -ArgumentList '-m','http.server','8765','--directory','dist' -PassThru
-          Start-Sleep 5
-          scoop install "$PWD/served/dot-agent-deck.json"
-          $command = Get-Command dot-agent-deck
-          "command: $($command.Source)"
-          Get-ChildItem "$env:USERPROFILE/scoop/apps/dot-agent-deck/current"
-          $reported = & dot-agent-deck --version
-          "reports: $reported"
-          Stop-Process $server.Id
-          if ($command.Source -notlike '*\scoop\shims\*' -or $reported -ne "dot-agent-deck $env:CHECK_VERSION") { throw 'the Scoop install is wrong' }
 
   # macOS (host = aarch64-apple-darwin) compile + clippy + unit-test gate,
   # mirroring build-windows. macOS is otherwise built ONLY in the release
