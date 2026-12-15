@@ -723,13 +723,22 @@ enum DaemonCmd {
         force: bool,
     },
     /// Run the daemon as a user service (systemd on Linux, launchd on
-    /// macOS), so it starts at login and comes back after a crash or an
-    /// upgrade. Starts it now unless a daemon is already running; never stops
-    /// one (PRD #143).
+    /// macOS, a Task Scheduler logon task on Windows), so it starts at login
+    /// and comes back after a crash or an upgrade. Starts it now unless a
+    /// daemon is already running; never stops one (PRD #143, PRD #164).
     Install,
     /// Remove the service `install` set up, so the daemon no longer starts at
     /// login. A daemon it started keeps running until `daemon stop`.
     Uninstall,
+    /// Plumbing (PRD #164): what the Windows logon task `install` registers
+    /// runs. Starts `daemon serve` with each `--env NAME=VALUE` set, and
+    /// starts it again after any exit but a clean one.
+    #[command(hide = true)]
+    Supervise {
+        /// A variable to set on the daemon, `NAME=VALUE`; repeatable.
+        #[arg(long = "env", value_name = "NAME=VALUE", allow_hyphen_values = true)]
+        env: Vec<String>,
+    },
     /// Print the attach endpoint this host's daemon is listening on, and
     /// print it **only** when a live daemon answered there.
     ///
@@ -3247,6 +3256,21 @@ fn main() -> ExitCode {
             DaemonCmd::Status { json } => run_daemon_status_cli(json),
             DaemonCmd::Install => run_daemon_install_cli(),
             DaemonCmd::Uninstall => run_daemon_uninstall_cli(),
+            DaemonCmd::Supervise { env } => {
+                let env = match env
+                    .iter()
+                    .map(|arg| dot_agent_deck::daemon_supervise::parse_env_assignment(arg))
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(env) => env,
+                    Err(e) => {
+                        eprintln!("daemon supervise: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let code = dot_agent_deck::daemon_supervise::run(&env);
+                ExitCode::from(u8::try_from(code).unwrap_or(1))
+            }
             DaemonCmd::Endpoint => run_daemon_endpoint_cli(),
             DaemonCmd::Probe { json } => run_daemon_probe_cli(json),
             DaemonCmd::Forecast { json } => run_daemon_forecast_cli(json),

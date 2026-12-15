@@ -1,6 +1,6 @@
 # Run the Daemon as a Service
 
-`dot-agent-deck daemon install` sets up the daemon of DOT Deck (`dot-agent-deck`) as a user service, so it runs without a client attached: a systemd user unit on Linux, a LaunchAgent on macOS. The service manager then starts the daemon when you log in, or at boot on Linux with lingering on, and again after a crash or an upgrade.
+`dot-agent-deck daemon install` sets up the daemon of DOT Deck (`dot-agent-deck`) as a user service, so it runs without a client attached: a systemd user unit on Linux, a LaunchAgent on macOS, a Task Scheduler task on Windows. The service manager then starts the daemon when you log in, or at boot on Linux with lingering on, and again after a crash or an upgrade.
 
 Without it, the daemon starts when you open the deck and stops about 30 seconds after the last client disconnects if no agent runs and no schedule is enabled, and after a reboot it stays down until a client starts it. Use the service when the daemon must be up on its own: a [schedule](scheduled-tasks.md) that should fire after an overnight reboot, a [remote host](remote-environments.md), or a daemon the desktop app should find already running. The desktop app, the TUI and `connect` find the service's daemon with no extra setup; setting it up is a shell command, with no control in either client.
 
@@ -21,11 +21,11 @@ the daemon is running as dot-agent-deck.service
 
 The second line appears once the daemon answers. The service runs the deck at the path in the first line, so if you later install the deck elsewhere (for example moving from Homebrew to the install script), run `daemon install` again.
 
-**Check:** `dot-agent-deck daemon status` lists the daemon's agents; `systemctl --user status dot-agent-deck.service` shows `active (running)`; on macOS, `launchctl print gui/$(id -u)/ai.devopstoolkit.dot-agent-deck` shows the job.
+**Check:** `dot-agent-deck daemon status` lists the daemon's agents; `systemctl --user status dot-agent-deck.service` shows `active (running)`; on macOS, `launchctl print gui/$(id -u)/ai.devopstoolkit.dot-agent-deck` shows the job; on Windows, `schtasks /Query /TN dot-agent-deck-daemon-<your user name>` shows the task as `Running`.
 
-Running `daemon install` again is safe: it rewrites the unit or plist and leaves a running service running, and the new settings apply from its next start. To apply them now, run `dot-agent-deck daemon stop` once no agents need the daemon, then `daemon install` again. When changing the socket overrides (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`), run `daemon stop` before you change them in your shell, since it looks for the daemon at the sockets your shell names.
+Running `daemon install` again is safe: it rewrites the unit, plist or task and leaves a running service running, and the new settings apply from its next start. To apply them now, run `dot-agent-deck daemon stop` once no agents need the daemon, then `daemon install` again. When changing the socket overrides (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`), run `daemon stop` before you change them in your shell, since it looks for the daemon at the sockets your shell names.
 
-**A daemon is already running.** If a daemon started some other way (by the TUI or `connect`) holds the sockets, `daemon install` sets the service up without starting it, and says so; the service starts at your next login. To switch now, run `dot-agent-deck daemon stop` (it refuses while agents that would not come back with their conversation run, such as orchestration roles; close them or pass `--force`), then `systemctl --user start dot-agent-deck.service`, or on macOS the `launchctl` command the output prints.
+**A daemon is already running.** If a daemon started some other way (by the TUI or `connect`) holds the sockets, `daemon install` sets the service up without starting it, and says so; the service starts at your next login. To switch now, run `dot-agent-deck daemon stop` (it refuses while agents that would not come back with their conversation run, such as orchestration roles; close them or pass `--force`), then `systemctl --user start dot-agent-deck.service`, or on macOS and Windows the command the output prints.
 
 ## Start at boot (Linux)
 
@@ -67,6 +67,8 @@ Or point at a file only you can read (`chmod 600`) with `EnvironmentFile=/home/y
 
 **macOS:** add them under `EnvironmentVariables` in `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`. `daemon install` rewrites that file, so add them again after a reinstall.
 
+**Windows:** set them as user environment variables (`setx ANTHROPIC_API_KEY sk-ant-...`, or Settings → System → About → Advanced system settings → Environment Variables). The task picks them up from its next start: your next logon, or after `dot-agent-deck daemon stop` and `schtasks /Run /TN dot-agent-deck-daemon-<your user name>`.
+
 ## macOS
 
 The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`, logging to `~/Library/Logs/dot-agent-deck.log`. Coming back after a reboot has not been tested on a Mac yet; if the service misbehaves, check `launchctl print` and that log, and please report it.
@@ -75,13 +77,30 @@ The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent
 - **Running out of memory.** A build macOS kills stops only that build; launchd restarts the service only when the daemon itself ends.
 - **Over ssh**, `daemon install` may not be able to load the plist while nobody is logged in at the Mac. It then exits with an error naming `launchctl bootstrap`; the plist loads at the next login.
 
+## Windows
+
+The service is a Task Scheduler task named `dot-agent-deck-daemon-<your user name>` (`daemon install` prints the exact name). It runs as you, without administrator rights, and starts when you log in. Install prints something like:
+
+```
+registered task dot-agent-deck-daemon-you from C:\Users\you\AppData\Local\dot-agent-deck\daemon-task.xml (runs C:\Users\you\.local\bin\dot-agent-deck.exe daemon supervise at logon)
+the daemon is running as task dot-agent-deck-daemon-you
+```
+
+The XML file in that line is a copy of the task definition for you to read; Task Scheduler keeps its own. The daemon's output goes to `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. Starting at logon has not been tested on a Windows machine yet; if the service misbehaves, check `schtasks /Query /TN dot-agent-deck-daemon-<your user name> /V /FO LIST` and that log, and please report it.
+
+- **It starts at logon, not at boot**, and stops when you log off. An unattended machine needs automatic sign-in to come back after a reboot.
+- **A crash or a kill starts it again** about two seconds later, and an upgrade restarts it on the new release, as on Linux. Battery power, idle time and running for days do not stop it.
+- **`daemon stop` stops it until your next logon**, or until you run `schtasks /Run /TN dot-agent-deck-daemon-<your user name>`.
+- **A console window can appear for a moment** when the task starts at logon.
+- **Variables from the installing shell** (the socket, state and file locations and the doorbell overrides listed above) are saved in the task. Credentials are not; see [Credentials and other environment](#credentials-and-other-environment).
+
 ## Remove the service
 
 ```bash
 dot-agent-deck daemon uninstall
 ```
 
-It removes the unit or plist, so the daemon no longer starts at login or boot. It does not stop a running daemon or its agents; `dot-agent-deck daemon stop` does. A drop-in you added stays in `~/.config/systemd/user/dot-agent-deck.service.d/`; delete it yourself.
+It removes the unit, plist or task, so the daemon no longer starts at login or boot. It does not stop a running daemon or its agents; `dot-agent-deck daemon stop` does. A drop-in you added stays in `~/.config/systemd/user/dot-agent-deck.service.d/`; delete it yourself.
 
 ## When it goes wrong
 
@@ -90,4 +109,6 @@ It removes the unit or plist, so the daemon no longer starts at login or boot. I
 - **Every agent stopped at once and the journal says `Failed with result 'oom-kill'`.** Run `dot-agent-deck daemon install` again; it applies at once, without stopping the agents. `systemctl --user show dot-agent-deck.service -p OOMPolicy` then reads `OOMPolicy=continue`; in a unit of your own, add that line under `[Service]`.
 - **`systemctl --user` fails with `Failed to connect to bus`.** No systemd user session runs for this login, as in some `su` and container shells. Log in as the user directly and run `daemon install` there.
 - **The service keeps failing with `daemon already running`.** Another daemon, usually one the TUI started, holds the sockets. Run `dot-agent-deck daemon stop`, then `systemctl --user restart dot-agent-deck.service`.
-- **Windows.** `daemon install` supports Linux and macOS. In WSL it works when systemd is enabled (`systemd=true` under `[boot]` in `/etc/wsl.conf`).
+- **Windows: `daemon install` says no daemon answered in time.** Run `schtasks /Query /TN dot-agent-deck-daemon-<your user name> /V /FO LIST` and read `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. If the task runs, your shell and the task disagree about the daemon's location: run `daemon install` from a shell without `DOT_AGENT_DECK_SOCKET` or `DOT_AGENT_DECK_ATTACH_SOCKET` set, or with the values the task should use.
+- **Windows: `daemon install` refuses a path containing `%`.** Task Scheduler would read it as an environment variable. Install the deck, or set the locations, under a path without `%`.
+- **WSL.** Inside WSL `daemon install` is the Linux one, and it works when systemd is enabled (`systemd=true` under `[boot]` in `/etc/wsl.conf`).

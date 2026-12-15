@@ -4931,6 +4931,13 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** boot or login start (systemd's own behaviour, not run here); restart after a crash or an upgrade (the PRD's recorded real-systemd verification); launchd.
 - **Platform coverage:** linux.
 
+##### daemon/service/006 — Windows Task Scheduler accepts the logon task `daemon install` renders, and `daemon uninstall`'s step deletes it.
+- **Layer:** L1 unit (src/daemon_service.rs) against the REAL `schtasks`: the task XML `render_task_xml` produces, written as UTF-16 and registered under a test-unique name with the `schtasks /Create /XML … /F` argv `task_install_steps` builds; no daemon, no PTY, no LLM.
+- **Agent:** none.
+- **Asserts:** `schtasks /Create` accepts the definition for a binary and a state directory whose paths hold spaces and an ampersand; `schtasks /Query /XML` reads back a logon trigger, an `InteractiveToken` principal at `LeastPrivilege`, no execution time limit, no battery stops, the escaped paths and the `daemon supervise --env …` arguments; after the `task_uninstall_steps` argv runs, `schtasks /Query` no longer finds the task. A drop guard deletes the task if an assertion fails first.
+- **Does not assert:** that the task starts at a real logon or that `schtasks /Run` starts `daemon supervise` (the CI runner has no interactive logon; the PRD's VM checklist covers it); the `daemon install` CLI end to end; the render and plan details pinned by `daemon_service::tests` on every host.
+- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
+
 #### daemon/endpoint
 
 ##### daemon/endpoint/001 — `dot-agent-deck daemon endpoint` refuses a stale inode no daemon is listening on, and leaves it alone.
