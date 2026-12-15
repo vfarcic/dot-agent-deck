@@ -277,6 +277,10 @@ const START_NEEDS_DECK = "Nothing was started: choose a daemon first.";
 export const START_NEEDS_DIRECTORY = "Nothing was started: choose a directory first — the agent needs one to start in.";
 /** A start is already in flight or waiting for the deck to list it. */
 export const START_IN_FLIGHT = "A start is already under way, so nothing else was started.";
+/** PRD #2662 M5c review (r4927408252): a start asked for while the Set up Substrate guide covers the form. */
+export const START_GUIDE_OPEN = "Nothing was started: the Set up Substrate guide is open. Finish or leave it first.";
+/** PRD #2662 M5c review (r4927408252): a start asked for before the deck has said again, after the guide, where new agents run. */
+export const START_PLACEMENT_PENDING = "Nothing was started: the deck is still saying where new agents run after the Substrate guide. Try again in a moment.";
 /** The sentence was about the Command field (PR #1451 round 4, audit A1): a start is asked for on its own. */
 const START_SAID_A_COMMAND = "Nothing was started: a sentence that sets the command does not also start the agent — say “start it” on its own.";
 
@@ -432,6 +436,13 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [runIn, setRunIn] = useState<RunIn | undefined>(undefined);
   /** PRD #2662 M5c — whether the Set up Substrate… guide is open over the form, for the deck chosen. */
   const [guideOpen, setGuideOpen] = useState(false);
+  /**
+   * PRD #2662 M5c review (r4927408252) — the deck's options, read again when
+   * the guide closed, have not answered yet. Until they do, the form still
+   * shows where an agent ran before the guide, so nothing starts: the Start
+   * button is disabled and a submit or a spoken start is refused.
+   */
+  const [placementPending, setPlacementPending] = useState(false);
   /**
    * A Mode page voice turned to since the Mode row last changed, with the row
    * it was turned on. Every reset of the mode drops it, even one back to the
@@ -1242,13 +1253,20 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     if (!deck) return;
     const deckId = deck.deckId;
     const seq = optionsSeq.current;
+    setPlacementPending(true);
     void runtime.newAgentOptions(deckId).then(
       (answer) => {
+        setPlacementPending(false);
         if (seq !== optionsSeq.current) return;
         setOptions(answer);
         if (outcome === "finished" && answer.kind === "deck" && answer.substrate === true) setRunIn("substrate");
       },
-      () => undefined,
+      (cause: unknown) => {
+        setPlacementPending(false);
+        if (seq !== optionsSeq.current) return;
+        // The form keeps the placement it shows; it says why it did not change.
+        setFormError(`The deck's options could not be read again after the Substrate guide: ${messageOf(cause)}`);
+      },
     );
   };
   /** PRD #2662 M2 — the Run in row by voice: the chip's own click. */
@@ -1700,7 +1718,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
 
   const submit = async () => {
-    if (!deck || !target || phase !== "idle") return;
+    if (!deck || !target || phase !== "idle" || guideOpen || placementPending) return;
     if (selectedOrchestration) {
       await submitOrchestration(selectedOrchestration);
       return;
@@ -1770,6 +1788,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    */
   const voiceStart = (dispatch: VoiceDispatchTarget): string | undefined => {
     if (phase !== "idle") return START_IN_FLIGHT;
+    if (guideOpen) return START_GUIDE_OPEN;
+    if (placementPending) return START_PLACEMENT_PENDING;
     if (trust.shown) return REVIEW_FIRST;
     if (dispatch.saysCommand) return START_SAID_A_COMMAND;
     if (!deck) return START_NEEDS_DECK;
@@ -2452,7 +2472,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           <button type="button" className="button secondary" data-testid="new-agent-discard" aria-label="Discard new agent" title={starting ? STARTING_CLOSE_BLOCKED : "Close and forget what was entered in this form"} disabled={starting} onClick={requestDiscard}>
             <Trash2 size={14} /> Discard
           </button>
-          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken}>
+          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken || guideOpen || placementPending}>
             {phase === "idle" ? <><Plus size={14} /> {selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
           </button>
         </footer>

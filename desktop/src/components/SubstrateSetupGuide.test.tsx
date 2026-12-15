@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fixtureSubstrateApi, WITHHELD_VALUE, type SubstrateApi } from "../lib/substrate";
+import { fixtureSubstrateApi, fixtureUnconfirmed, WITHHELD_VALUE, type SubstrateApi } from "../lib/substrate";
 import { chooseGuidePlacement, GUIDE_NOT_OPEN, guideSignInChooser, PLACEMENT_NOT_HEARD, placementOf, SIGN_IN_NOT_HEARD, SIGN_IN_OPENCODE_NOTE, signInOf, substrateGuideOpen, type ClaudeSignIn } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { SubstrateSetupGuide } from "./SubstrateSetupGuide";
@@ -857,6 +857,22 @@ describe("the Set up Substrate guide's Claude Code sign-in (PRD #2662 MD1)", () 
     expect((await saved(api, "claude_sign_in"))?.value).toBe("api_key");
     expect(screen.queryByRole("textbox", { name: "claude_token_secret" })).toBeNull();
     expect(screen.queryByTestId("substrate-setup-sign-in-note")).toBeNull();
+  });
+
+  /** Scenario: Press Subscription on a deck that saves it but whose answer is lost. The guide says the save is unconfirmed, reads the settings back and shows what the deck stored: Subscription pressed and the claude_token_secret field shown (review finding r4927408266). */
+  it("reads the settings back after an unconfirmed sign-in save", async () => {
+    const api = fixtureSubstrateApi({ unansweredSaves: new Set(["claude_sign_in"]) });
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Credentials");
+    expect(screen.queryByRole("textbox", { name: "claude_token_secret" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
+
+    expect(await screen.findByText((text) => text.includes(fixtureUnconfirmed("claude_sign_in")))).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Subscription" })).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByRole("textbox", { name: "claude_token_secret" })).toBeVisible();
+    expect((await saved(api, "claude_sign_in"))?.value).toBe("subscription");
   });
 
   /// Scenario: With Subscription chosen on Credentials, type a token itself (a fabricated sk-ant-oat01-… value) into claude_token_secret and press Next: the deck refuses it and the guide stays. Type the Secret's name instead and press Next: it is saved and the guide moves on.

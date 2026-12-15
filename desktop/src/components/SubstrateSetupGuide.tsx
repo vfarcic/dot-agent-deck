@@ -411,6 +411,22 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
         }
         return undefined;
       }
+      if (reply.state === "unconfirmed") {
+        // The deck may have written it (review finding r4927408266): read the
+        // settings back before anything depends on them, so the guide shows
+        // what is stored, as the Substrate panel and the TUI do. A sign-in
+        // saved this way then brings its own fields. The sentence still says
+        // the save is unconfirmed.
+        try {
+          const stored = await api.settings(deckId);
+          if (stored.state === "answered" && mounted.current && round > shownRound.current) {
+            shownRound.current = round;
+            show(stored.answer, keys);
+          }
+        } catch {
+          // Unread: the guide keeps what it showed, and says the save is unconfirmed.
+        }
+      }
       return reply.message;
     } catch (error) {
       return reasonOf(error);
@@ -419,7 +435,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
       // settings before it (fix round 2, V1).
       if (mounted.current) stale();
     }
-  }, [show]);
+  }, [api, deckId, show]);
   /** Save `key` as `value` on the deck. */
   const save = useCallback((key: string, value: string) => saveWith([key], () => api.set(deckId, key, value)), [api, deckId, saveWith]);
   /**
