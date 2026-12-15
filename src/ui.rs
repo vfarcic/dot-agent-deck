@@ -1261,6 +1261,32 @@ struct NewPaneFormState {
     /// PRD #2662 M5b: what an agent in Substrate does not get of the form's
     /// directory, once the daemon has said ([`crate::substrate::work::ProjectPreview::note`]).
     project_note: Arc<std::sync::OnceLock<String>>,
+    /// PRD #2662 (e2efix review 1, finding 5): the daemon has answered the
+    /// options query that adds the **Run in** row or the old-daemon notice.
+    /// True when nothing was asked.
+    options_answered: Arc<std::sync::atomic::AtomicBool>,
+    /// The project preview behind [`Self::project_note`] has answered, failed
+    /// or will not be asked. True when nothing was asked.
+    note_answered: Arc<std::sync::atomic::AtomicBool>,
+    /// When the form opened: its first frame waits for the two answers above
+    /// for at most [`FORM_LAYOUT_WAIT`] after this.
+    opened_at: std::time::Instant,
+    /// The form has been drawn; from then on nothing withholds it.
+    drawn: Arc<std::sync::atomic::AtomicBool>,
+    /// PRD #2662 (e2efix audit F4): the newest options query; an answer to an
+    /// older one changes nothing.
+    options_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// The newest options query failed or timed out, so where an agent from
+    /// this form would run is not known.
+    options_failed: Arc<std::sync::atomic::AtomicBool>,
+    /// A start was refused for [`Self::placement_unsettled`]; the form says
+    /// why until the placement is known.
+    placement_refused: bool,
+    /// Set the first time the project note's row is drawn, to whether the
+    /// note was known then. The row then stays while Substrate is chosen,
+    /// blank if no note comes, and a note that arrives after its row was drawn
+    /// is shortened to the form's width rather than widening it.
+    note_row: Arc<std::sync::OnceLock<bool>>,
 }
 
 impl NewPaneFormState {
@@ -1315,6 +1341,14 @@ impl NewPaneFormState {
             runs_in_touched: false,
             setup_chosen: false,
             project_note: Arc::default(),
+            options_answered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            note_answered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            opened_at: std::time::Instant::now(),
+            drawn: Arc::default(),
+            note_row: Arc::default(),
+            options_generation: Arc::default(),
+            options_failed: Arc::default(),
+            placement_refused: false,
         }
     }
 
@@ -1403,6 +1437,67 @@ impl NewPaneFormState {
         (self.effective_runs_in() == crate::daemon_protocol::RunsIn::Substrate)
             .then(|| self.project_note.get().map(String::as_str))
             .flatten()
+    }
+
+    /// PRD #2662 (e2efix review 1, finding 5): whether the project note's row
+    /// is drawn: while Substrate is chosen, when the note is known, still
+    /// coming, or its row was drawn before. Reserving it while the preview is
+    /// out keeps the note's arrival from moving the form under a click.
+    fn note_row_shown(&self) -> bool {
+        self.effective_runs_in() == crate::daemon_protocol::RunsIn::Substrate
+            && (self.project_note.get().is_some()
+                || !self
+                    .note_answered
+                    .load(std::sync::atomic::Ordering::Acquire)
+                || self.note_row.get().is_some())
+    }
+
+    /// PRD #2662 (e2efix audit F4): why this form may not start its agent
+    /// yet. A plain agent's start that names no placement runs on this
+    /// machine whatever the deck's default (the daemon reads an omitted
+    /// `runs_in` as Local), so it waits until the daemon has said what it
+    /// offers, and is refused while that is unread. A start that names
+    /// Substrate, and a mode, orchestration or schedule (which run here by
+    /// design), are not held.
+    fn placement_unsettled(&self) -> Option<&'static str> {
+        use std::sync::atomic::Ordering::Acquire;
+        let omits = !self.schedule_locked
+            && self.selection_index == 0
+            && self.effective_runs_in() == crate::daemon_protocol::RunsIn::Local;
+        if !omits {
+            None
+        } else if self.options_failed.load(Acquire) {
+            Some(PLACEMENT_UNREAD)
+        } else if !self.options_answered.load(Acquire) {
+            Some(PLACEMENT_READING)
+        } else {
+            None
+        }
+    }
+
+    /// PRD #2662 (e2efix audit F4): refuse a start while
+    /// [`Self::placement_unsettled`], and after a failed read ask again.
+    fn refuse_unplaced_start(&mut self, link: Option<&crate::embedded_pane::DaemonLink>) -> bool {
+        let Some(why) = self.placement_unsettled() else {
+            return false;
+        };
+        self.placement_refused = true;
+        if why == PLACEMENT_UNREAD {
+            ask_new_agent_options(link, self);
+        }
+        true
+    }
+
+    /// PRD #2662 (e2efix review 1, finding 5): the form has not been drawn
+    /// yet, an answer that changes its rows or width is still out, and
+    /// [`FORM_LAYOUT_WAIT`] has not passed since it opened. Its first frame
+    /// waits, so on a daemon that answers within the wait the form appears
+    /// with its **Run in** row and project note already in place.
+    fn first_frame_waits(&self) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        !self.drawn.load(Acquire)
+            && !(self.options_answered.load(Acquire) && self.note_answered.load(Acquire))
+            && self.opened_at.elapsed() < FORM_LAYOUT_WAIT
     }
 
     /// PRD #2662 M2: flip the "Run in" choice (`◀`/`▶` on the row).
@@ -1602,6 +1697,14 @@ impl NewPaneFormState {
             runs_in_touched: false,
             setup_chosen: false,
             project_note: Arc::default(),
+            options_answered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            note_answered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            opened_at: std::time::Instant::now(),
+            drawn: Arc::default(),
+            note_row: Arc::default(),
+            options_generation: Arc::default(),
+            options_failed: Arc::default(),
+            placement_refused: false,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -12226,70 +12329,169 @@ fn transition_after_dir_pick(ui: &mut UiState) {
 /// appears once the answer is yes; until then, and on any failure, the form is
 /// the one it always was.
 fn ask_whether_substrate_is_offered(ui: &UiState, form: &NewPaneFormState) {
-    let Some(link) = ui.substrate.link.as_ref() else {
+    ask_new_agent_options(ui.substrate.link.as_ref(), form);
+}
+
+/// [`ask_whether_substrate_is_offered`] on the daemon `link` reaches, so a
+/// caller holding the form mutably can ask again.
+///
+/// PRD #2662 (e2efix audit F4): each ask is a generation of its own, and only
+/// the newest one changes the form, so an earlier answer cannot overwrite a
+/// later one. An ask that fails or times out changes nothing the form offers
+/// (Finish's Substrate choice stays) and marks the placement unread, which
+/// [`NewPaneFormState::placement_unsettled`] refuses to start without.
+fn ask_new_agent_options(link: Option<&crate::embedded_pane::DaemonLink>, form: &NewPaneFormState) {
+    let Some(link) = link else {
         return;
     };
-    let offered = Arc::clone(&form.run_in_offered);
-    let setup = Arc::clone(&form.run_in_setup);
-    let default = Arc::clone(&form.run_in_default);
-    let too_old = Arc::clone(&form.substrate_too_old);
     let client = link.client.clone();
-    let note = Arc::clone(&form.project_note);
     let dir = form.dir.to_str().map(str::to_string);
+    let slots = OptionsSlots::of(form);
+    let generation = slots.begin();
     link.runtime.spawn(async move {
         // PRD #2662 M5c: whether Substrate is offered now, whether setting it
         // up is (a capable deck not set up), and the deck's default.
         // PRD #2662 M5c: and whether the daemon predates Substrate, which a
-        // daemon too old for New agent options does too.
-        let (answer, setup_answer, announced, predates) =
-            tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, async {
-                match client.new_agent_options().await {
-                    Ok(crate::daemon_client::GatedQuery::Answered(options)) => (
-                        client.offers_substrate(&options).await.unwrap_or(false),
-                        client
-                            .offers_substrate_setup(&options)
-                            .await
-                            .unwrap_or(false),
-                        options.substrate.as_ref().and_then(|o| o.default_runs_in),
-                        client.predates_substrate().await.unwrap_or(false),
-                    ),
-                    Ok(crate::daemon_client::GatedQuery::Unsupported) => (false, false, None, true),
-                    Err(_) => (false, false, None, false),
+        // daemon too old for New agent options does too. `None`: the daemon
+        // did not answer, which says nothing about where an agent would run.
+        let outcome = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, async {
+            match client.new_agent_options().await {
+                Ok(crate::daemon_client::GatedQuery::Answered(options)) => Some((
+                    client.offers_substrate(&options).await.ok()?,
+                    client.offers_substrate_setup(&options).await.ok()?,
+                    options.substrate.as_ref().and_then(|o| o.default_runs_in),
+                    client.predates_substrate().await.ok()?,
+                )),
+                Ok(crate::daemon_client::GatedQuery::Unsupported) => {
+                    Some((false, false, None, true))
                 }
-            })
-            .await
-            .unwrap_or((false, false, None, false));
-        too_old.store(predates, std::sync::atomic::Ordering::Relaxed);
-        default.store(
+                Err(_) => None,
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        if !slots.answer(generation, outcome) {
+            return;
+        }
+        // PRD #2662 M5b: git may take a while in a big repository, so the row
+        // does not wait for it.
+        let Some(dir) = dir else {
+            slots.noted(generation, None);
+            return;
+        };
+        let preview = tokio::time::timeout(PROJECT_NOTE_TIMEOUT, client.project_preview(&dir));
+        let text = match preview.await {
+            Ok(Ok(crate::daemon_client::GatedQuery::Answered(Some(preview)))) => preview.note(),
+            _ => None,
+        };
+        slots.noted(generation, text);
+    });
+}
+
+/// What a New agent form's options query answers, as [`OptionsSlots::answer`]
+/// takes it: offered, setup offered, the deck's default, predates Substrate.
+/// `None` when the daemon did not answer.
+type OptionsOutcome = Option<(bool, bool, Option<crate::daemon_protocol::RunsIn>, bool)>;
+
+/// PRD #2662 (e2efix audit F4): the parts of a [`NewPaneFormState`] its
+/// options query writes, held by the query's task.
+struct OptionsSlots {
+    offered: Arc<std::sync::atomic::AtomicBool>,
+    setup: Arc<std::sync::atomic::AtomicBool>,
+    default: Arc<std::sync::atomic::AtomicU8>,
+    too_old: Arc<std::sync::atomic::AtomicBool>,
+    note: Arc<std::sync::OnceLock<String>>,
+    options_answered: Arc<std::sync::atomic::AtomicBool>,
+    note_answered: Arc<std::sync::atomic::AtomicBool>,
+    failed: Arc<std::sync::atomic::AtomicBool>,
+    current: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl OptionsSlots {
+    fn of(form: &NewPaneFormState) -> Self {
+        Self {
+            offered: Arc::clone(&form.run_in_offered),
+            setup: Arc::clone(&form.run_in_setup),
+            default: Arc::clone(&form.run_in_default),
+            too_old: Arc::clone(&form.substrate_too_old),
+            note: Arc::clone(&form.project_note),
+            options_answered: Arc::clone(&form.options_answered),
+            note_answered: Arc::clone(&form.note_answered),
+            failed: Arc::clone(&form.options_failed),
+            current: Arc::clone(&form.options_generation),
+        }
+    }
+
+    /// A new query: its generation, with both answers marked out.
+    fn begin(&self) -> u64 {
+        use std::sync::atomic::Ordering::{AcqRel, Release};
+        let generation = self.current.fetch_add(1, AcqRel) + 1;
+        self.options_answered.store(false, Release);
+        self.note_answered.store(false, Release);
+        self.failed.store(false, Release);
+        generation
+    }
+
+    /// Apply query `generation`'s `outcome` unless a newer query started.
+    /// A failure changes nothing the form offers and marks the placement
+    /// unread. True when the project preview should be asked for next.
+    fn answer(&self, generation: u64, outcome: OptionsOutcome) -> bool {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        if self.current.load(Acquire) != generation {
+            return false;
+        }
+        let Some((answer, setup_answer, announced, predates)) = outcome else {
+            self.failed.store(true, Release);
+            self.options_answered.store(true, Release);
+            self.note_answered.store(true, Release);
+            return false;
+        };
+        self.too_old.store(predates, Relaxed);
+        self.default.store(
             match announced {
                 Some(crate::daemon_protocol::RunsIn::Local) => RUN_IN_DEFAULT_LOCAL,
                 Some(crate::daemon_protocol::RunsIn::Substrate) => RUN_IN_DEFAULT_SUBSTRATE,
                 None => RUN_IN_DEFAULT_UNKNOWN,
             },
-            std::sync::atomic::Ordering::Relaxed,
+            Relaxed,
         );
-        setup.store(
-            setup_answer && !answer,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        offered.store(answer, std::sync::atomic::Ordering::Relaxed);
-        // PRD #2662 M5b: git may take a while in a big repository, so the row
-        // does not wait for it.
-        let Some(dir) = dir.filter(|_| answer) else {
-            return;
-        };
-        let preview = tokio::time::timeout(PROJECT_NOTE_TIMEOUT, client.project_preview(&dir));
-        if let Ok(Ok(crate::daemon_client::GatedQuery::Answered(Some(preview)))) = preview.await
-            && let Some(text) = preview.note()
-        {
-            let _ = note.set(text);
+        self.setup.store(setup_answer && !answer, Relaxed);
+        self.offered.store(answer, Relaxed);
+        self.options_answered.store(true, Release);
+        if !answer {
+            self.note_answered.store(true, Release);
         }
-    });
+        answer
+    }
+
+    /// The project preview of query `generation` answered with `text`.
+    fn noted(&self, generation: u64, text: Option<String>) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if self.current.load(Acquire) != generation {
+            return;
+        }
+        if let Some(text) = text {
+            let _ = self.note.set(text);
+        }
+        self.note_answered.store(true, Release);
+    }
 }
 
 /// How long the form's note about the directory may take to arrive; the form
 /// works without it.
 const PROJECT_NOTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// PRD #2662 (e2efix audit F4): what the New Agent form says when it refuses
+/// a start whose placement it does not know yet.
+const PLACEMENT_READING: &str = "Reading where this deck starts agents; try again in a moment.";
+const PLACEMENT_UNREAD: &str = "Could not read where this deck starts agents. Enter asks again.";
+
+/// PRD #2662 (e2efix review 1, finding 5): how long the New Agent form's first
+/// frame waits for the daemon's options and project preview, so the form does
+/// not appear and then move under a click. A daemon that answers later adds
+/// its **Run in** row to a form already drawn.
+const FORM_LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(750);
 
 /// Issue #1540: the `Ctrl+n` form's Command pre-fill, read from the attached
 /// daemon when it keeps the deck's last command. Skips the daemon entirely when
@@ -12571,6 +12773,11 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                 if form.name_collision() {
                     return Action::Continue;
                 }
+                // PRD #2662 (e2efix audit F4): no start that would run here
+                // while the deck's placement is unread.
+                if form.refuse_unplaced_start(ui.substrate.link.as_ref()) {
+                    return Action::Continue;
+                }
                 // The blank-command -> `default_command` authoring default now
                 // lives in `build_new_pane_request`, so both this Enter door and
                 // the [Submit] button door apply it identically.
@@ -12721,6 +12928,9 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
         || mode == UiMode::UpgradeAll
         || mode == UiMode::TrustPrompt
         || mode == UiMode::AntigravityNotice
+        // PRD #2662 (e2efix audit F4): and so does the Substrate form and its
+        // guide, which a New agent form waits under for its placement.
+        || mode == UiMode::SubstrateConnection
     {
         return None;
     }
@@ -14971,6 +15181,12 @@ fn dispatch_action(
                 .as_ref()
                 .is_some_and(|f| f.name_collision());
             if collision {
+                return Flow::Continue;
+            }
+            // PRD #2662 (e2efix audit F4): the Enter door's placement refusal.
+            if let Some(form) = ui.new_pane_form.as_mut()
+                && form.refuse_unplaced_start(ui.substrate.link.as_ref())
+            {
                 return Flow::Continue;
             }
             if let Some(form) = ui.new_pane_form.take() {
@@ -30785,6 +31001,13 @@ fn render_new_pane_form(
     area: Rect,
     form: &NewPaneFormState,
 ) -> FormClickTargets {
+    // PRD #2662 (e2efix review 1, finding 5): nothing is drawn, and nothing
+    // can be clicked, until the answers that change the form's rows are in or
+    // the wait is over.
+    if form.first_frame_waits() {
+        return FormClickTargets::default();
+    }
+    form.drawn.store(true, std::sync::atomic::Ordering::Release);
     // PRD #170 (unify): the Scheduled-Tasks manager's Add/Edit reuse this form
     // MODE-LOCKED to schedule authoring — hide the Mode cycler + the Name field
     // and retitle the modal. The unlocked `Ctrl+n` form (the common case) is
@@ -30825,7 +31048,15 @@ fn render_new_pane_form(
     // Substrate for a plain agent.
     let run_in_visible = form.run_in_visible();
     let project_note = form.project_note();
-    let run_in_rows: u16 = if run_in_visible { 2 } else { 0 } + u16::from(project_note.is_some());
+    // PRD #2662 (e2efix review 1, finding 5): the note's row, reserved while
+    // the preview is out, and whether the note counts toward the width (only
+    // when it was known as the row was first drawn).
+    let note_row = form.note_row_shown();
+    if note_row {
+        let _ = form.note_row.set(project_note.is_some());
+    }
+    let note_widens = form.note_row.get() != Some(&false);
+    let run_in_rows: u16 = if run_in_visible { 2 } else { 0 } + u16::from(note_row);
     // PRD #2662 M5c: the old-daemon notice, wrapped to the form's width once
     // that is known, with its spacing row.
     let substrate_notice = form.substrate_notice();
@@ -30872,10 +31103,20 @@ fn render_new_pane_form(
     // PRD #140 M4.0: the warning block widens the modal when its copy is wider
     // than the chip row (`warning_w` is 0 when no warning shows, so the width is
     // unchanged in every other state).
-    let note_w = project_note.map_or(0, |note| note.chars().count() as u16 + 2);
+    let note_w = project_note
+        .filter(|_| note_widens)
+        .map_or(0, |note| note.chars().count() as u16 + 2);
+    // PRD #2662 (e2efix audit F4): why a start was refused, with its spacing
+    // row, while it still holds.
+    let placement_line = form
+        .placement_unsettled()
+        .filter(|_| form.placement_refused);
+    let placement_rows: u16 = if placement_line.is_some() { 2 } else { 0 };
+    let placement_w = placement_line.map_or(0, |line| line.chars().count() as u16 + 2);
     let desired_w = chip_row_w
         .max(warning_w)
         .max(note_w)
+        .max(placement_w)
         .saturating_add(4)
         .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
@@ -30924,6 +31165,7 @@ fn render_new_pane_form(
         + cmd_rows
         + run_in_rows
         + notice_rows
+        + placement_rows
         + schedule_rows
         + warning_rows;
     let popup_area = modal_rect(desired_w, desired_h, area, 56, 10);
@@ -31082,10 +31324,14 @@ fn render_new_pane_form(
         lines.push(Line::from(spans));
         // PRD #2662 M5b: what the agent does not get of this directory.
         if let Some(note) = project_note {
-            lines.push(Line::styled(
-                format!("  {note}"),
-                Style::default().fg(Color::Yellow),
-            ));
+            let mut text = format!("  {note}");
+            if !note_widens && text.chars().count() > inner_width {
+                text = text.chars().take(inner_width.saturating_sub(1)).collect();
+                text.push('…');
+            }
+            lines.push(Line::styled(text, Style::default().fg(Color::Yellow)));
+        } else if note_row {
+            lines.push(Line::from(""));
         }
     }
     // PRD #2662 M5c: on a deck whose daemon predates Substrate, the form says
@@ -31095,6 +31341,14 @@ fn render_new_pane_form(
         for line in notice_lines {
             lines.push(Line::styled(line, text_dim()));
         }
+    }
+    // PRD #2662 (e2efix audit F4): why the start was refused.
+    if let Some(line) = placement_line {
+        lines.push(Line::from(""));
+        lines.push(Line::styled(
+            format!("  {line}"),
+            Style::default().fg(Color::Yellow),
+        ));
     }
     // PRD #140 M4.0: the same-cwd shared-resource warning sits directly above
     // the action row — the last thing read before Enter — and is purely
@@ -50993,6 +51247,284 @@ mod tests {
         assert!(text.contains("Submit"), "the buttons still fit: {text}");
         form.select_next_mode();
         assert!(!render(&form).contains("Uncommitted"));
+    }
+
+    /// The New agent form's text, and where its fields, chips and buttons can
+    /// be clicked.
+    type DrawnForm = (
+        String,
+        Vec<(FormField, Rect)>,
+        Vec<(usize, Rect)>,
+        Vec<Rect>,
+    );
+
+    /// The New agent form drawn at 80x24.
+    fn new_agent_form_at_80x24(form: &NewPaneFormState) -> DrawnForm {
+        let mut targets = None;
+        let text = buffer_to_string(&render_overlay_to_buffer(80, 24, |frame| {
+            let area = frame.area();
+            targets = Some(render_new_pane_form(frame, area, form));
+        }));
+        let (fields, chips, buttons) = targets.expect("rendered");
+        let buttons = buttons.into_iter().map(|(_, rect)| rect).collect();
+        (text, fields, chips, buttons)
+    }
+
+    /// PRD #2662 (e2efix review 1, finding 5): the form's first frame waits
+    /// for the daemon's options and project preview, so it does not appear
+    /// and then move under a click; the wait is bounded, and once the form is
+    /// drawn a later question does not hide it again.
+    #[test]
+    fn the_new_agent_forms_first_frame_waits_for_its_layout() {
+        let form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        let slots = OptionsSlots::of(&form);
+        let asked = slots.begin();
+        let (text, fields, chips, buttons) = new_agent_form_at_80x24(&form);
+        assert!(!text.contains("New Agent"), "drawn while waiting:\n{text}");
+        assert!(fields.is_empty() && chips.is_empty() && buttons.is_empty());
+
+        assert!(slots.answer(asked, Some((true, false, None, false))));
+        let (text, ..) = new_agent_form_at_80x24(&form);
+        assert!(
+            !text.contains("New Agent"),
+            "the preview is still out:\n{text}"
+        );
+        slots.noted(asked, None);
+        let (text, _, _, buttons) = new_agent_form_at_80x24(&form);
+        assert!(
+            text.contains("New Agent") && text.contains("Run in:"),
+            "{text}"
+        );
+        assert!(!buttons.is_empty());
+
+        // Drawn once, it stays drawn while a later question is out.
+        slots.begin();
+        assert!(new_agent_form_at_80x24(&form).0.contains("New Agent"));
+
+        // A daemon that does not answer holds the form only for the wait.
+        let mut slow = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        OptionsSlots::of(&slow).begin();
+        slow.opened_at = std::time::Instant::now() - FORM_LAYOUT_WAIT;
+        assert!(new_agent_form_at_80x24(&slow).0.contains("New Agent"));
+    }
+
+    /// Scenario: On a deck set up for Substrate whose default is Substrate, the New agent form is drawn before the daemon's note about the project arrives. The note's row is already there, so when the note comes, longer than the form is wide, the form keeps its size and every field, chip and button stays where it was; a project with no note keeps the blank row.
+    #[test]
+    fn a_late_project_note_does_not_move_the_new_agent_form() {
+        let long = "No git commit in this directory: the agent starts in an empty folder";
+        for note in [Some(long), None] {
+            let form = NewPaneFormState::new(
+                PathBuf::from("/tmp/project"),
+                "name".into(),
+                "sh".into(),
+                vec![],
+            );
+            let slots = OptionsSlots::of(&form);
+            let asked = slots.begin();
+            assert!(slots.answer(
+                asked,
+                Some((
+                    true,
+                    false,
+                    Some(crate::daemon_protocol::RunsIn::Substrate),
+                    false
+                ))
+            ));
+            assert_eq!(
+                form.effective_runs_in(),
+                crate::daemon_protocol::RunsIn::Substrate
+            );
+            // Past the first-frame wait, as on a slow repository.
+            let mut form = form;
+            form.opened_at = std::time::Instant::now() - FORM_LAYOUT_WAIT;
+            let before = new_agent_form_at_80x24(&form);
+            assert!(before.0.contains("Run in:"), "{}", before.0);
+
+            slots.noted(asked, note.map(str::to_string));
+            let after = new_agent_form_at_80x24(&form);
+            assert_eq!(before.1, after.1, "fields moved:\n{}", after.0);
+            assert_eq!(before.2, after.2, "chips moved:\n{}", after.0);
+            assert_eq!(before.3, after.3, "buttons moved:\n{}", after.0);
+            assert_eq!(
+                before.0.lines().filter(|l| l.contains('│')).count(),
+                after.0.lines().filter(|l| l.contains('│')).count(),
+                "the form changed height:\n{}",
+                after.0
+            );
+            if note.is_some() {
+                assert!(after.0.contains("No git commit in this"), "{}", after.0);
+                assert!(
+                    after.0.contains('…'),
+                    "the late note is shortened:\n{}",
+                    after.0
+                );
+            }
+        }
+    }
+
+    /// PRD #2662 (e2efix audit F4): after the guide's Finish, the form has
+    /// Substrate chosen and asks the deck again. A read that fails keeps that
+    /// choice, so the start still names Substrate, and choosing Local then is
+    /// refused until the deck's placement is read.
+    #[test]
+    fn a_failed_read_after_finish_keeps_substrate_chosen() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut form = NewPaneFormState::new(
+            PathBuf::from("/tmp/project"),
+            "name".into(),
+            "sh".into(),
+            vec![],
+        );
+        let slots = OptionsSlots::of(&form);
+        let first = slots.begin();
+        slots.answer(first, Some((false, true, None, false)));
+        assert!(form.setup_offered(), "a deck not set up offers the guide");
+
+        // What `leave_guide(.., true)` does before it asks again.
+        form.run_in_offered.store(true, Relaxed);
+        form.run_in_setup.store(false, Relaxed);
+        form.runs_in = crate::daemon_protocol::RunsIn::Substrate;
+        form.runs_in_touched = true;
+        let refresh = slots.begin();
+        assert_eq!(
+            form.placement_unsettled(),
+            None,
+            "a start naming Substrate is not held"
+        );
+
+        assert!(!slots.answer(refresh, None));
+        assert_eq!(
+            build_new_pane_request(&form, "").runs_in,
+            Some(crate::daemon_protocol::RunsIn::Substrate),
+            "the failed read switched the start to Local"
+        );
+        form.toggle_runs_in();
+        assert_eq!(
+            form.effective_runs_in(),
+            crate::daemon_protocol::RunsIn::Local
+        );
+        assert_eq!(form.placement_unsettled(), Some(PLACEMENT_UNREAD));
+    }
+
+    /// PRD #2662 (e2efix audit F4): of two reads in flight, only the newer
+    /// one changes the form, whichever answers first.
+    #[test]
+    fn only_the_newest_options_read_changes_the_form() {
+        let substrate = Some((
+            true,
+            false,
+            Some(crate::daemon_protocol::RunsIn::Substrate),
+            false,
+        ));
+        let not_set_up = Some((false, true, None, false));
+        for older_answers_last in [true, false] {
+            let form = NewPaneFormState::new(
+                PathBuf::from("/tmp/project"),
+                "name".into(),
+                "sh".into(),
+                vec![],
+            );
+            let slots = OptionsSlots::of(&form);
+            let older = slots.begin();
+            let newer = slots.begin();
+            if older_answers_last {
+                assert!(slots.answer(newer, substrate));
+                assert!(!slots.answer(older, not_set_up));
+            } else {
+                assert!(!slots.answer(older, not_set_up));
+                assert_eq!(
+                    form.placement_unsettled(),
+                    Some(PLACEMENT_READING),
+                    "the older answer released the newer read"
+                );
+                assert!(slots.answer(newer, substrate));
+            }
+            assert!(form.substrate_offered() && !form.setup_offered());
+            slots.noted(older, Some("from the older read".into()));
+            assert!(form.project_note.get().is_none());
+            slots.noted(newer, None);
+            assert_eq!(
+                form.effective_runs_in(),
+                crate::daemon_protocol::RunsIn::Substrate
+            );
+        }
+    }
+
+    /// Scenario: A New agent form whose deck has not yet said where it starts agents, or whose read failed, refuses Enter on a plain agent that would run on this machine and says why under the form; once the deck answers, Enter starts the agent.
+    #[test]
+    fn a_start_naming_no_placement_waits_for_the_deck() {
+        use std::sync::atomic::Ordering::Release;
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        for fails in [false, true] {
+            let mut ui = default_ui();
+            ui.mode = UiMode::NewPaneForm;
+            let form = NewPaneFormState::new(
+                PathBuf::from("/tmp/project"),
+                "name".into(),
+                "sh".into(),
+                vec![],
+            );
+            let slots = OptionsSlots::of(&form);
+            let asked = slots.begin();
+            if fails {
+                slots.answer(asked, None);
+            }
+            form.drawn.store(true, Release);
+            ui.new_pane_form = Some(form);
+            ui.new_pane_form.as_mut().unwrap().focused = FormField::Command;
+            assert!(matches!(
+                handle_new_pane_form_key(enter, &mut ui),
+                Action::Continue
+            ));
+            let form = ui.new_pane_form.as_ref().expect("the form stays open");
+            let why = if fails {
+                PLACEMENT_UNREAD
+            } else {
+                PLACEMENT_READING
+            };
+            assert!(new_agent_form_at_80x24(form).0.contains(why));
+
+            // The deck answers: nothing offered, so this machine it is.
+            let asked = if fails { slots.begin() } else { asked };
+            slots.answer(asked, Some((false, false, None, false)));
+            assert!(
+                !new_agent_form_at_80x24(ui.new_pane_form.as_ref().unwrap())
+                    .0
+                    .contains("where this deck starts agents")
+            );
+            match handle_new_pane_form_key(enter, &mut ui) {
+                Action::SpawnPane(req) => assert_eq!(req.runs_in, None),
+                other => panic!("expected SpawnPane, got {other:?}"),
+            }
+        }
+    }
+
+    /// PRD #2662 (e2efix audit F4): the Substrate form and its guide, which a
+    /// New agent form waits under, own the keyboard: no global shortcut opens
+    /// another form, switches tabs or spawns behind them.
+    #[test]
+    fn the_substrate_guide_keeps_global_shortcuts_out() {
+        let kb = KeybindingConfig::default();
+        for key in [
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        ] {
+            assert!(
+                global_action_for_mode(&kb, UiMode::SubstrateConnection, &key).is_none(),
+                "{key:?}"
+            );
+        }
     }
 
     /// PRD #2662 M2: the form draws "Run in: [Local] [Substrate]" under
