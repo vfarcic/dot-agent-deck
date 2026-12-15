@@ -848,11 +848,15 @@ mod tests {
             refused.stderr.contains("repo/img\\u{202e}gnp"),
             "{refused:?}"
         );
-        // MD1 fix round 2 (A2-1): a kubeconfig that is not valid is withheld
-        // now; a context, whose wrong value may be shown, is still escaped.
-        let legacy = super::super::settings::parse("context = \"k/x\\u001b[2J\"\n").unwrap();
-        let view =
+        // MD1 fix round 3: this deck withholds every value that is not
+        // valid, so only another daemon could send one with a control
+        // character; it is escaped all the same.
+        let legacy = super::super::settings::parse("context = \"k/x\"\n").unwrap();
+        let mut view =
             super::super::settings::view(&legacy, std::path::Path::new("/x"), "unit", vec![]);
+        if let Some(entry) = view.entries.iter_mut().find(|e| e.key == "context") {
+            entry.value = Some("k/x\u{1b}[2J".into());
+        }
         let saved = set_output("context", "k/x", false, Ok(GatedQuery::Answered(view)));
         assert!(!saved.stdout.contains('\u{1b}'), "{saved:?}");
         assert!(saved.stdout.contains("k/x\\u{1b}[2J"), "{saved:?}");

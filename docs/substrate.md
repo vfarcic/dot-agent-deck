@@ -38,7 +38,7 @@ In the desktop app, say "set up Substrate" to open the guide, "choose Substrate"
 3. Press the pencil beside a setting, type its value, and press **Save** or `Enter`. **Cancel** or `Escape` leaves it as it was, until you press **Save**: from then until the deck answers, the edit cannot be cancelled, because the deck may already have saved it. An empty value clears the setting.
 4. Press **Test connection** to run the [connection check](#the-connection-check).
 
-A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: "lots" is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.
+A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: it is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.
 
 By voice, say "open Substrate settings" or "test the Substrate connection" ([Voice Control](desktop/voice.md)). Values are typed, not spoken: an address, a path or an image reference is too easy to mishear.
 

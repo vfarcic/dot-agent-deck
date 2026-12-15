@@ -206,7 +206,9 @@ fn setup_023_a_value_the_guide_does_not_offer_is_neither_proposed_saved_nor_used
         [discovery::context_not_offered("pr\u{202e}od")]
     );
 
-    // A4-2, A4-4: a value already in the file is not used, and is shown escaped.
+    // A4-2, A4-4: a value already in the file is not used; since MD1 fix
+    // round 3 it is not shown either, and its problem names the setting and
+    // why, never the value.
     let stored = settings::parse(
         "context = \"pr\\u202eod\"\nrouter = \"legacy\\u001b[2J:443\"\nkubeconfig = \"/home/dev/.kube/con\\u202efig\"\n",
     )
@@ -217,7 +219,15 @@ fn setup_023_a_value_the_guide_does_not_offer_is_neither_proposed_saved_nor_used
     assert_eq!(resolved.kubeconfig, None);
     let problems = stored.problems();
     assert!(
-        problems.contains(&discovery::saved_not_offered("context", "pr\u{202e}od")),
+        problems
+            .iter()
+            .any(|p| p.starts_with("context: ") && p.contains("direction of text")),
+        "{problems:?}"
+    );
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.contains("pr\u{202e}od") || p.contains("legacy") || p.contains("/home/dev")),
         "{problems:?}"
     );
     let view = settings::view(

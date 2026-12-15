@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { SettingsBridgeProvider, type SettingsBridge } from "../lib/settingsBridge";
 import { requestSubstrateSleep, requestSubstrateTest } from "../lib/settingsRequests";
-import { fixtureSubstrateApi, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
+import { fixtureSubstrateApi, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
 import { SubstratePanel } from "./SubstratePanel";
 
 const LOCAL: SubstrateDeckChoice = { id: "deck-local", label: "Local daemon" };
@@ -67,7 +67,10 @@ describe("Settings → Substrate (PRD #2662)", () => {
     fireEvent.change(screen.getByLabelText("New value for size.memory"), { target: { value: "lots" } });
     await act(async () => { fireEvent.click(within(row("size.memory")).getByRole("button", { name: "Save" })); });
 
-    expect(within(row("size.memory")).getByRole("alert")).toHaveTextContent('size.memory was not saved: "lots" is not a size: give it as 4Gi, 512Mi, 20Gi or similar');
+    expect(within(row("size.memory")).getByRole("alert")).toHaveTextContent("size.memory was not saved: it is not a size: give it as 4Gi, 512Mi, 20Gi or similar");
+    // MD1 fix round 3: the reason never repeats the value; the field still shows what was typed.
+    expect(within(row("size.memory")).getByRole("alert")).not.toHaveTextContent("lots");
+    expect(screen.getByLabelText("New value for size.memory")).toHaveValue("lots");
     // The refused edit stays open; Cancel leaves the stored value as it was.
     fireEvent.click(within(row("size.memory")).getByRole("button", { name: "Cancel" }));
     expect(row("size.memory")).toHaveTextContent("4Gi");
@@ -137,7 +140,23 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(row("sleep_after")).toHaveTextContent("off");
 
     await act(async () => { requestSubstrateSleep("10s"); });
-    expect(within(row("sleep_after")).getByRole("alert")).toHaveTextContent('sleep_after was not saved: "10s" is shorter than a minute');
+    expect(within(row("sleep_after")).getByRole("alert")).toHaveTextContent("sleep_after was not saved: it is shorter than a minute");
+  });
+
+  /** Scenario: the deck withholds the saved image because it is not valid; the row shows the placeholder, and editing it starts from an empty field rather than the placeholder (MD1 fix round 3, R3-L5). */
+  it("starts an edit of a withheld value empty", async () => {
+    const api = fixtureSubstrateApi();
+    const settings = api.settings.bind(api);
+    api.settings = async (deckId: string) => {
+      const reply = await settings(deckId);
+      if (reply.state !== "answered") return reply;
+      const entries = reply.answer.entries.map((e) => (e.key === "image" ? { ...e, value: WITHHELD_VALUE, source: "set" as const } : e));
+      return { state: "answered", answer: { ...reply.answer, entries } };
+    };
+    await renderPanel(bridge(api));
+    expect(row("image")).toHaveTextContent(WITHHELD_VALUE);
+    fireEvent.click(within(row("image")).getByRole("button", { name: "Edit image" }));
+    expect(screen.getByLabelText("New value for image")).toHaveValue("");
   });
 
   /** Scenario: the deck's daemon predates the settings; the section says so instead of showing an empty form. */

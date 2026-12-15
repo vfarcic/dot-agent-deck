@@ -39,7 +39,7 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, Cloud, PlugZap } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { SubstrateApi, SubstrateEntry, SubstrateReport, SubstrateSetReply, SubstrateSettingsView, SubstrateSetupStepInfo } from "../lib/substrate";
-import { escapeControlAndBidi } from "../lib/displayText";
+import { WITHHELD_VALUE } from "../lib/substrate";
 import { PLACEMENT_CHOICES, registerGuidePlacement, registerGuideSignIn, registerGuideTest, SIGN_IN_CHOICES, SIGN_IN_KEY, SIGN_IN_OPENCODE_NOTE, SIGN_IN_PROMPT, TOKEN_SECRET_KEY, type ClaudeSignIn, type Placement } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 
@@ -110,12 +110,12 @@ const sameKubeconfig = (typed: string, saved: string) => typed === saved || (bla
 /** Whether pasted text holds a line break, a control or a direction character, which the deck neither offers nor saves. */
 const HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
-/** Why a paste into the kubeconfig or context field was not put in it (fix round 6, A6-3), in the words the deck uses for such a value. */
-const pasteRefused = (key: string, text: string) =>
-  `The pasted ${key}, ${escapeControlAndBidi(text)}, is not used: it holds control or direction characters, or a line break. Choose or type another value.`;
+/** Why a paste into the kubeconfig or context field was not put in it (fix round 6, A6-3), never repeating the paste, which may be a credential (MD1 fix round 3, R3-L1). */
+const pasteRefused = (key: string) =>
+  `The pasted ${key} is not used: it holds control or direction characters, or a line break. Choose or type another value.`;
 
-/** The value a field starts with: what is in effect, else empty. */
-const initialValue = (entry: SubstrateEntry) => entry.value ?? "";
+/** The value a field starts with: what is in effect, else empty; never the placeholder for a withheld value (MD1 fix round 3, R3-L5). */
+const initialValue = (entry: SubstrateEntry) => (entry.value === WITHHELD_VALUE ? "" : (entry.value ?? ""));
 
 /** The settings asked for on step `order`, in the daemon's order. */
 const entriesOf = (view: SubstrateSettingsView, order: number) => view.entries.filter((entry) => entry.step?.order === order);
@@ -688,7 +688,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
                       const text = event.clipboardData.getData("text");
                       if (!HIDDEN.test(text)) return;
                       event.preventDefault();
-                      setRefusal(pasteRefused(entry.key, text));
+                      setRefusal(pasteRefused(entry.key));
                     } : undefined}
                   />
                   <span className="substrate-setup-help">{entry.description}</span>

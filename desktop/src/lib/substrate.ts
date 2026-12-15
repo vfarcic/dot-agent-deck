@@ -363,19 +363,25 @@ const FIXTURE_IDENTIFIER_KEYS = new Set(["kubeconfig", "context", "control_api",
 const FIXTURE_SPACES = "it has spaces at either end, which would make it name another value";
 /** A control or direction character, which the daemon refuses in any value. */
 const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+/** A whole Anthropic or OpenAI key, a subset of the daemon's `CREDENTIAL_TOKENS`. */
+const FIXTURE_TOKEN = /^(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,})$/;
+
+/** What the daemon shows in place of a saved value it withholds because it is not valid (`WITHHELD_VALUE` in `src/substrate/settings.rs`). A client never offers it for editing. */
+export const WITHHELD_VALUE = "(not shown: the saved value is not valid)";
 
 function fixtureRefusal(key: string, value: string): string | undefined {
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
   if ((key === "control_api" || key === "router") && value.includes("://")) return "give host:port, without a scheme such as https://";
-  if ((key === "control_api" || key === "router") && !/^[^\s:]+:\d+$/.test(value)) return `"${value}" is not host:port`;
-  if (SIZES.has(key) && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return `"${value}" is not a size: give it as 4Gi, 512Mi, 20Gi or similar`;
-  if (SIZES.has(key) && Number.parseFloat(value) === 0 && !(key === "checkout.import_memory" && value === "0")) return `"${value}" is not a usable size`;
-  if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return `"${value}" is not a CPU amount: give cores (2, 1.5) or millicores (500m)`;
+  // The daemon never repeats a value it refuses (MD1 fix round 3), and neither does the fixture: the person's field shows what they typed.
+  if ((key === "control_api" || key === "router") && !/^[^\s:]+:\d+$/.test(value)) return "give host:port";
+  if (SIZES.has(key) && !/^\d+(\.\d+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$/.test(value)) return "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar";
+  if (SIZES.has(key) && Number.parseFloat(value) === 0 && !(key === "checkout.import_memory" && value === "0")) return "it is not a usable size";
+  if (key === "size.cpu" && !/^\d+(\.\d+)?m?$/.test(value)) return "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)";
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);
-  if (key === "default_runs_in" && !/^(local|substrate)$/i.test(value)) return `${JSON.stringify(value)} is not local or substrate`;
-  if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return "claude_sign_in takes api_key or subscription";
-  if (SECRET_REFS.has(key) && value.startsWith("sk-")) return "give the Secret that holds the key (namespace/secret/key), never the key itself";
+  if (key === "default_runs_in" && !/^(local|substrate)$/i.test(value)) return "it is not local or substrate";
+  if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return "it takes api_key or subscription";
+  if (SECRET_REFS.has(key) && FIXTURE_TOKEN.test(value)) return "give the Secret that holds the key (namespace/secret/key), never the key itself";
   return undefined;
 }
 
@@ -383,9 +389,9 @@ function fixtureRefusal(key: string, value: string): string | undefined {
 function sleepAfterRefusal(value: string): string | undefined {
   if (value.toLowerCase() === "off") return undefined;
   const match = /^(\d+)([smh])$/.exec(value);
-  if (!match) return `${JSON.stringify(value)} is not a delay: give it as 90s, 5m or 1h (at least 1m), or off`;
+  if (!match) return "it is not a delay: give it as 90s, 5m or 1h (at least 1m), or off";
   const seconds = Number(match[1]) * { s: 1, m: 60, h: 3600 }[match[2] as "s" | "m" | "h"];
-  if (seconds < 60) return `${JSON.stringify(value)} is shorter than a minute: an agent that sleeps that soon would be suspended and woken over and over`;
+  if (seconds < 60) return "it is shorter than a minute: an agent that sleeps that soon would be suspended and woken over and over";
   return undefined;
 }
 
@@ -396,11 +402,11 @@ const IMAGE_DIGEST_HINT = "find its digest with `docker buildx imagetools inspec
 function imageRefusal(value: string): string | undefined {
   if (/\s/.test(value)) return "an image reference has no spaces";
   const at = value.lastIndexOf("@");
-  if (at < 0) return `"${value}" is not pinned by digest: Substrate runs an image only by its digest, so give it as ${value}@sha256:<digest>; ${IMAGE_DIGEST_HINT}`;
+  if (at < 0) return `it is not pinned by digest: Substrate runs an image only by its digest, so give it as <image>@sha256:<digest>; ${IMAGE_DIGEST_HINT}`;
   const name = value.slice(0, at);
   const digest = value.slice(at + 1);
-  if (!name || name.includes("@")) return `"${value}" is not an image reference: give it as name@sha256:<digest>`;
-  if (!/^sha256:[0-9a-f]{64}$/.test(digest)) return `"${digest}" is not a sha256 digest: give sha256: and 64 lowercase hex digits; ${IMAGE_DIGEST_HINT}`;
+  if (!name || name.includes("@")) return "it is not an image reference: give it as name@sha256:<digest>";
+  if (!/^sha256:[0-9a-f]{64}$/.test(digest)) return `its digest is not a sha256 digest: give sha256: and 64 lowercase hex digits; ${IMAGE_DIGEST_HINT}`;
   return undefined;
 }
 

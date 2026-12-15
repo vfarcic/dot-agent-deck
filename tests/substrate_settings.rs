@@ -267,10 +267,17 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("colour", "blue", "unknown Substrate setting"),
         ("default_runs_in", "moon", "local"),
         ("claude_sign_in", "oauth", "takes api_key or subscription"),
+        // MD1 fix round 3: a token as long as a real one is refused as a
+        // key; a short made-up one is not a reference either.
+        (
+            "claude_token_secret",
+            "sk-ant-oat01-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up",
+            "never the key itself",
+        ),
         (
             "claude_token_secret",
             "sk-ant-oat01-made-up",
-            "never the key itself",
+            "namespace/secret/key",
         ),
         (
             "claude_token_secret",
@@ -325,7 +332,9 @@ fn settings_003_validation_refuses_with_a_reason() {
         },
     )
     .unwrap_err();
-    assert!(refused.starts_with("\"lots\" is not a size"), "{refused}");
+    // MD1 fix round 3: the reason, never the value.
+    assert!(refused.starts_with("it is not a size"), "{refused}");
+    assert!(!refused.contains("lots"), "{refused}");
     std::fs::write(&path, "size = \"not a table\"\n").unwrap();
     let broken = settings::edit_at(
         &path,

@@ -195,11 +195,12 @@ pub struct SubstrateSettings {
     pub git_hosts: Option<String>,
     #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
     pub size: SizeSettings,
-    /// PRD #2662 MD1 fix round 1 (A1-1): the [`CREDENTIAL_KEYS`] whose saved
-    /// value [`parse`] left unset because it does not validate. Only the
-    /// keys: the values are never kept.
+    /// PRD #2662 MD1 fix rounds 1 and 3: each setting whose saved value
+    /// [`parse`] left unset because it does not validate, with why, in words
+    /// that never repeat the value ([`validate_value`]). The values are never
+    /// kept.
     #[serde(skip)]
-    pub withheld: Vec<String>,
+    pub withheld: Vec<(String, String)>,
     /// PRD #2662 M5a: the `[network]` table.
     #[serde(default, skip_serializing_if = "NetworkSettings::is_empty")]
     pub network: NetworkSettings,
@@ -344,7 +345,7 @@ impl SubstrateSettings {
         let slot = self.slot(key).ok_or_else(|| unknown_key(key))?;
         *slot = normalized;
         // Review R2-L1: a value set again is the one the key holds now.
-        self.withheld.retain(|k| k != key);
+        self.withheld.retain(|(k, _)| k != key);
         Ok(())
     }
 
@@ -377,37 +378,35 @@ impl SubstrateSettings {
         }
     }
 
-    /// The required keys that are not set, in [`REQUIRED`]'s order.
+    /// The required keys that are not set, in [`REQUIRED`]'s order. A key
+    /// whose saved value is withheld is set, and [`Self::problems`] says why
+    /// it is not valid (MD1 fix round 3).
     pub fn missing_required(&self) -> Vec<&'static str> {
         REQUIRED
             .iter()
             .copied()
-            .filter(|key| self.get(key).is_none())
+            .filter(|key| self.get(key).is_none() && !self.withheld.iter().any(|(k, _)| k == key))
             .collect()
     }
 
-    /// Each stored value that [`validate_value`] refuses (a hand edit, or a
-    /// newer deck's format), as `key: reason`.
+    /// Each saved value that [`validate_value`] refuses (a hand edit, or a
+    /// newer deck's format), as `key: reason`. The reason never repeats the
+    /// value, for any setting (MD1 fix round 3): a value that is not valid may
+    /// be a credential typed into the wrong place.
     pub fn problems(&self) -> Vec<String> {
-        let withheld = self.withheld.iter().map(|key| withheld_problem(key));
+        let withheld = self
+            .withheld
+            .iter()
+            .map(|(key, why)| format!("{key}: {why}"));
         let stored = KEYS.iter().filter_map(|key| {
             let value = self.get(key)?;
-            // MD1 fix rounds 1 and 2 (A1-1, A2-1): a value that is not
-            // valid is never repeated, whatever refuses it, unless its key
-            // is in ECHO_SAFE_KEYS and it is not shaped like a credential.
-            if withholds(key, value) {
-                return Some(withheld_problem(key));
+            if let Err(why) = validate_value(key, value) {
+                return Some(format!("{key}: {why}"));
             }
-            // The value itself, escaped, when its characters are what
-            // refuse it (fix rounds 4 and 5, A4-2, R5-2): it is not used.
-            if super::discovery::holds_hidden_characters(value)
-                || (IDENTIFIER_KEYS.contains(key) && !super::discovery::offerable(value))
-            {
-                return Some(super::discovery::saved_not_offered(key, value));
-            }
-            validate_value(key, value)
-                .err()
-                .map(|why| format!("{key}: {why}"))
+            // A valid value a guide would not offer: only an empty
+            // identifier is both (fix rounds 4 and 5, A4-2, R5-2).
+            (IDENTIFIER_KEYS.contains(key) && !super::discovery::offerable(value))
+                .then(|| super::discovery::saved_not_offered(key, value))
         });
         withheld.chain(stored).collect()
     }
@@ -422,9 +421,8 @@ fn unknown_key(key: &str) -> String {
 
 /// PRD #2662 MD1 fix round 1 (audit A1-1, A1-2): the settings that name a
 /// credential's Secret, or choose which credential Claude Code uses. Since
-/// fix round 2 (A2-1) the rule that withholds a value is not this list but
-/// [`ECHO_SAFE_KEYS`]: a value of one of these that does not validate is
-/// withheld because none of them is on that list.
+/// fix round 3 the rule that withholds a value is not a list of settings:
+/// every setting's invalid value is withheld ([`withholds`]).
 pub const CREDENTIAL_KEYS: [&str; 5] = [
     "anthropic_key_secret",
     "claude_sign_in",
@@ -433,116 +431,59 @@ pub const CREDENTIAL_KEYS: [&str; 5] = [
     "git_token_secret",
 ];
 
-/// PRD #2662 MD1 fix round 2 (audit A2-1): the settings whose saved value
-/// may be repeated when it is not valid, so a person sees what to fix: the
-/// addresses and context the guides offer (M5c), the atespace, the image,
-/// the sizes, the network switch, the sleep delay, the checkout limits and
-/// the place. Their values name nothing secret. Every other setting, a key
-/// added later included, is withheld when it is not valid ([`withholds`]),
-/// and so is a value of one of these shaped like a credential
-/// ([`looks_like_credential`]).
-pub const ECHO_SAFE_KEYS: [&str; 13] = [
-    "control_api",
-    "router",
-    "context",
-    "atespace",
-    "image",
-    "size.cpu",
-    "size.memory",
-    "size.disk",
-    "network.defaults",
-    "sleep_after",
-    "checkout.max_bundle",
-    "checkout.import_memory",
-    "default_runs_in",
-];
-
 /// What a client is shown in place of a saved value that is withheld
 /// ([`withholds`]).
 pub const WITHHELD_VALUE: &str = "(not shown: the saved value is not valid)";
 
-/// The one sentence the deck says about `key`'s saved value when it is
-/// withheld: the key and what it takes, never the value.
-pub fn withheld_problem(key: &str) -> String {
-    let takes = match key {
-        "claude_sign_in" => "api_key or subscription",
-        "git_token_secret" => "a Secret as namespace/secret",
-        "anthropic_key_secret" | "claude_token_secret" | "openai_key_secret" => {
-            "a Secret as namespace/secret/key"
-        }
-        "kubeconfig" | "token_file" => "an absolute path, or one starting with ~/",
-        "git_hosts" => "host names, comma-separated, such as github.com",
-        "network.allow" => "host names, comma-separated, such as docs.example.com or *.example.com",
-        _ => "the value its description asks for",
-    };
-    format!(
-        "{key}: the saved value is not valid and is not shown, because it may be a credential; set {key} again to {takes}"
-    )
-}
-
-/// Whether `value`, saved as `key`, is withheld: it does not validate, and
-/// either `key` is not in [`ECHO_SAFE_KEYS`] (a key added later included) or
-/// the value is shaped like a credential (MD1 fix round 2, audit A2-1).
+/// Whether `value`, saved as `key`, is withheld: it does not validate, for
+/// any setting, a key added later included (MD1 fix round 3). The deck never
+/// repeats such a value: a client shows the placeholder [`WITHHELD_VALUE`]
+/// and the problem names the setting and why ([`SubstrateSettings::problems`]).
 pub fn withholds(key: &str, value: &str) -> bool {
     validate_value(key, value).is_err()
-        && (!ECHO_SAFE_KEYS.contains(&key) || looks_like_credential(value))
 }
 
-/// PRD #2662 MD1 fix round 2 (audit A2-1, A2-3): how the tokens a person is
-/// likely to paste by mistake begin: Anthropic's and OpenAI's keys and
-/// Claude's subscription token (`sk-`, so `sk-ant-` and `sk-proj-` too),
-/// GitHub's tokens and GitLab's personal token.
-pub const CREDENTIAL_PREFIXES: [&str; 7] =
-    ["sk-", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"];
+/// PRD #2662 MD1 fix round 3: the tokens a person is likely to paste by
+/// mistake, each by how it begins and the fewest characters a real one has,
+/// its prefix included: Anthropic's keys and Claude's subscription token
+/// (108 characters), OpenAI's project, service-account and admin keys,
+/// GitHub's classic tokens (40) and fine-grained tokens (93), and GitLab's
+/// personal token (26). A bare `sk-` is not on it: it begins ordinary names.
+pub const CREDENTIAL_TOKENS: [(&str, usize); 11] = [
+    ("sk-ant-", 80),
+    ("sk-proj-", 50),
+    ("sk-svcacct-", 50),
+    ("sk-admin-", 50),
+    ("ghp_", 40),
+    ("gho_", 40),
+    ("ghs_", 40),
+    ("ghu_", 40),
+    ("ghr_", 40),
+    ("github_pat_", 80),
+    ("glpat-", 26),
+];
 
-/// The fewest characters a word starting with one of
-/// [`CREDENTIAL_PREFIXES`] has before [`looks_like_credential`] takes it for
-/// a token: every token of those kinds is longer, while a name such as
-/// `sk-tools` is not.
-pub const CREDENTIAL_WORD_MIN_LEN: usize = 20;
+/// Whether `text` is, as a whole, a token of a kind [`CREDENTIAL_TOKENS`]
+/// knows: it begins with one of its prefixes, is at least as long as such a
+/// token, and holds only the letters, digits, `-` and `_` tokens are made of.
+fn is_credential_token(text: &str) -> bool {
+    text.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && CREDENTIAL_TOKENS
+            .iter()
+            .any(|(prefix, min)| text.len() >= *min && text.starts_with(prefix))
+}
 
-/// The fewest characters of a Secret reference's part that
-/// [`credential_shaped_part`] takes for a token when it mixes upper- and
-/// lowercase letters and digits.
-pub const RANDOM_PART_MIN_LEN: usize = 32;
-
-/// PRD #2662 MD1 fix round 2 (audit A2-1): whether `value` holds a word that
-/// starts with one of [`CREDENTIAL_PREFIXES`] (or GitLab's `glpat-`) and has
-/// at least [`CREDENTIAL_WORD_MIN_LEN`] characters, a word being a longest
-/// run of ASCII letters, digits, `-` and `_`. Such a value is refused for
-/// every setting ([`validate_value`]) and never repeated ([`withholds`]).
-/// It recognises those prefixes only: a token of another shape is not.
+/// PRD #2662 MD1 fix round 3: whether `value`, or one of its `/`-separated
+/// parts, is as a whole a known token ([`is_credential_token`]). A part that
+/// only begins with a token's prefix, or holds one inside a longer name, is
+/// not. It is high-confidence, not complete: it is one more reason
+/// [`validate_value`] refuses a value, and the deck repeats no invalid value
+/// whether this recognises it or not.
 pub fn looks_like_credential(value: &str) -> bool {
     value
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-        .any(|word| {
-            word.len() >= CREDENTIAL_WORD_MIN_LEN
-                && CREDENTIAL_PREFIXES
-                    .iter()
-                    .chain(&["glpat-"])
-                    .any(|prefix| word.starts_with(prefix))
-        })
-}
-
-/// PRD #2662 MD1 fix round 2 (audit A2-3): whether one part of a Secret
-/// reference (its namespace, its Secret's name or its key) may be a
-/// credential rather than a name: it starts with one of
-/// [`CREDENTIAL_PREFIXES`] or `glpat-`, at any length; it holds a word
-/// [`looks_like_credential`] finds; or it has at least
-/// [`RANDOM_PART_MIN_LEN`] characters and mixes uppercase letters,
-/// lowercase letters and digits, as a random token does. A namespace and a
-/// Secret's name are lowercase, so only a key can meet the last rule.
-pub fn credential_shaped_part(part: &str) -> bool {
-    let has = |f: fn(&u8) -> bool| part.as_bytes().iter().any(f);
-    CREDENTIAL_PREFIXES
-        .iter()
-        .chain(&["glpat-"])
-        .any(|prefix| part.starts_with(prefix))
-        || looks_like_credential(part)
-        || (part.len() >= RANDOM_PART_MIN_LEN
-            && has(u8::is_ascii_uppercase)
-            && has(u8::is_ascii_lowercase)
-            && has(u8::is_ascii_digit))
+        .split('/')
+        .any(|part| is_credential_token(part.trim()))
 }
 
 /// Why a value shaped like a credential is refused, for a setting that does
@@ -554,7 +495,7 @@ pub fn parse_runs_in(value: &str) -> Result<RunsIn, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "local" => Ok(RunsIn::Local),
         "substrate" => Ok(RunsIn::Substrate),
-        _ => Err(format!("{value:?} is not local or substrate")),
+        _ => Err("it is not local or substrate".into()),
     }
 }
 
@@ -593,7 +534,7 @@ pub fn parse_claude_sign_in(value: &str) -> Result<ClaudeSignIn, String> {
         "subscription" => Ok(ClaudeSignIn::Subscription),
         // MD1 fix round 1 (A1-2): never the value, which may be a token
         // pasted into the wrong setting.
-        _ => Err("claude_sign_in takes api_key or subscription".into()),
+        _ => Err("it takes api_key or subscription".into()),
     }
 }
 
@@ -686,7 +627,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
             .map_err(|_| NETWORK_ALLOW_RULE.into()),
         "network.defaults" => match value.to_ascii_lowercase().as_str() {
             v @ ("on" | "off") => Ok(v.to_string()),
-            _ => Err(format!("{value:?} is not on or off")),
+            _ => Err("it is not on or off".into()),
         },
         "size.cpu" => parse_cpu_millicores(value).map(|_| value.to_string()),
         "size.memory" | "size.disk" | "checkout.max_bundle" => {
@@ -703,8 +644,8 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
 /// `namespace/secret/key`: a Kubernetes Secret and the key in it. The value
 /// names the Secret; it is never the key itself.
 pub fn validate_secret_ref(value: &str) -> Result<(), String> {
-    // MD1 fix round 2 (A2-3): any part, not only the start of the whole.
-    if value.split('/').any(credential_shaped_part) {
+    // MD1 fix rounds 2 and 3: any part that is a whole known token.
+    if looks_like_credential(value) {
         return Err(
             "give the Secret that holds the key (namespace/secret/key), never the key itself"
                 .into(),
@@ -730,23 +671,21 @@ pub fn secret_ref_parts(value: &str) -> Option<(&str, &str, &str)> {
     let mut parts = value.split('/');
     let found = (parts.next()?, parts.next()?, parts.next()?);
     let (namespace, name, key) = found;
-    // MD1 fix round 2 (A2-3): a part shaped like a credential makes no
+    // MD1 fix rounds 2 and 3: a part that is a known token makes no
     // reference, so it never reaches an agent's policy.
     (parts.next().is_none()
         && k8s_label(namespace)
         && k8s_subdomain(name)
         && k8s_secret_key(key)
-        && ![namespace, name, key]
-            .into_iter()
-            .any(credential_shaped_part))
+        && !looks_like_credential(value))
     .then_some(found)
 }
 
 /// PRD #2662 M5a: `namespace/secret`, a Kubernetes Secret whose keys the deck
 /// knows (the git token's `basic` and `token`). Never a token itself.
 pub fn validate_secret_name(value: &str) -> Result<(), String> {
-    // MD1 fix round 2 (A2-3): any part, by the rule Secret references share.
-    if value.split('/').any(credential_shaped_part) {
+    // MD1 fix rounds 2 and 3: any part, by the rule Secret references share.
+    if looks_like_credential(value) {
         return Err(
             "give the Secret that holds the token (namespace/secret), never the token itself"
                 .into(),
@@ -876,7 +815,7 @@ pub fn validate_address(value: &str) -> Result<(), String> {
     }
     match port.parse::<u16>() {
         Ok(port) if port > 0 => Ok(()),
-        _ => Err(format!("{port:?} is not a port (1-65535)")),
+        _ => Err("the part after the last : is not a port (1-65535)".into()),
     }
 }
 
@@ -922,18 +861,16 @@ pub fn validate_image(value: &str) -> Result<(), String> {
     }
     let Some((name, digest)) = value.rsplit_once('@') else {
         return Err(format!(
-            "\"{value}\" is not pinned by digest: Substrate runs an image only by its digest, so give it as {value}@sha256:<digest>; {IMAGE_DIGEST_HINT}"
+            "it is not pinned by digest: Substrate runs an image only by its digest, so give it as <image>@sha256:<digest>; {IMAGE_DIGEST_HINT}"
         ));
     };
     if name.is_empty() || name.contains('@') {
-        return Err(format!(
-            "\"{value}\" is not an image reference: give it as name@sha256:<digest>"
-        ));
+        return Err("it is not an image reference: give it as name@sha256:<digest>".into());
     }
     let hex = digest.strip_prefix("sha256:").unwrap_or("");
     if hex.len() != 64 || !hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
         return Err(format!(
-            "\"{digest}\" is not a sha256 digest: give sha256: and 64 lowercase hex digits; {IMAGE_DIGEST_HINT}"
+            "its digest is not a sha256 digest: give sha256: and 64 lowercase hex digits; {IMAGE_DIGEST_HINT}"
         ));
     }
     Ok(())
@@ -963,8 +900,7 @@ pub fn validate_atespace(value: &str) -> Result<(), String> {
 /// CPU as Kubernetes writes it — cores (`2`, `1.5`) or millicores (`500m`) —
 /// in millicores, the unit Substrate's API takes.
 pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
-    let refuse =
-        || format!("{value:?} is not a CPU amount: give cores (2, 1.5) or millicores (500m)");
+    let refuse = || "it is not a CPU amount: give cores (2, 1.5) or millicores (500m)".to_string();
     let millicores = if let Some(milli) = value.strip_suffix('m') {
         milli.parse::<i64>().map_err(|_| refuse())?
     } else {
@@ -974,12 +910,12 @@ pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
         }
         let millicores = (cores * 1000.0).round();
         if millicores >= i64::MAX as f64 {
-            return Err(format!("{value:?} is more CPU than a size can hold"));
+            return Err("it is more CPU than a size can hold".into());
         }
         millicores as i64
     };
     if millicores <= 0 {
-        return Err(format!("{value:?} is not more than zero"));
+        return Err("it is not more than zero".into());
     }
     Ok(millicores)
 }
@@ -987,7 +923,7 @@ pub fn parse_cpu_millicores(value: &str) -> Result<i64, String> {
 /// Memory or disk as Kubernetes writes it (`4Gi`, `512Mi`, `1G`, or plain
 /// bytes), in bytes, the unit Substrate's API takes.
 pub fn parse_bytes(value: &str) -> Result<i64, String> {
-    let refuse = || format!("{value:?} is not a size: give it as 4Gi, 512Mi, 20Gi or similar");
+    let refuse = || "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar".to_string();
     const UNITS: &[(&str, i64)] = &[
         ("Ki", 1 << 10),
         ("Mi", 1 << 20),
@@ -1009,7 +945,7 @@ pub fn parse_bytes(value: &str) -> Result<i64, String> {
     }
     let bytes = amount * multiplier as f64;
     if bytes < 1.0 || bytes > i64::MAX as f64 {
-        return Err(format!("{value:?} is not a usable size"));
+        return Err("it is not a usable size".into());
     }
     Ok(bytes.round() as i64)
 }
@@ -1224,7 +1160,7 @@ pub fn view(
     let entries = KEYS
         .iter()
         .map(|key| {
-            let withheld = settings.withheld.iter().any(|k| k == key)
+            let withheld = settings.withheld.iter().any(|(k, _)| k == key)
                 || settings.get(key).is_some_and(|value| withholds(key, value));
             let (value, source) = match settings.get(key) {
                 _ if withheld => (Some(WITHHELD_VALUE.to_string()), SettingSource::Set),
@@ -1323,9 +1259,10 @@ pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
             *slot = None;
         }
     }
-    // MD1 fix rounds 1 and 2 (A1-1, A2-1): a saved value that is withheld
-    // ([`withholds`]) may hold a credential. It is left unset, so no reader
-    // can use or repeat it, and only its key is remembered.
+    // MD1 fix rounds 1 to 3: a saved value that is not valid may hold a
+    // credential, whatever the setting. It is left unset, so no reader can
+    // use or repeat it, and only its key and why are remembered.
+    let mut withheld = Vec::new();
     for key in KEYS {
         let Some(slot) = settings.slot(key) else {
             continue;
@@ -1333,14 +1270,14 @@ pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
         let Some(value) = slot.as_deref() else {
             continue;
         };
-        let empty = value.trim().is_empty();
-        if empty || withholds(key, value) {
+        if value.trim().is_empty() {
             *slot = None;
-            if !empty {
-                settings.withheld.push(key.to_string());
-            }
+        } else if let Err(why) = validate_value(key, value) {
+            *slot = None;
+            withheld.push((key.to_string(), why));
         }
     }
+    settings.withheld = withheld;
     Ok(settings)
 }
 
@@ -1582,8 +1519,7 @@ pub fn parse_sleep_after(value: &str) -> Result<Option<std::time::Duration>, Str
     if value.eq_ignore_ascii_case("off") {
         return Ok(None);
     }
-    let refuse =
-        || format!("{value:?} is not a delay: give it as 90s, 5m or 1h (at least 1m), or off");
+    let refuse = || "it is not a delay: give it as 90s, 5m or 1h (at least 1m), or off".to_string();
     // Review R5-3: every value this accepts is ASCII, and splitting off the
     // last byte of anything else could cut a character in two.
     if !value.is_ascii() {
@@ -1606,9 +1542,9 @@ pub fn parse_sleep_after(value: &str) -> Result<Option<std::time::Duration>, Str
         .ok_or_else(refuse)?;
     let delay = std::time::Duration::from_secs(seconds);
     if delay < MIN_SLEEP_AFTER {
-        return Err(format!(
-            "{value:?} is shorter than a minute: an agent that sleeps that soon would be suspended and woken over and over"
-        ));
+        return Err(
+            "it is shorter than a minute: an agent that sleeps that soon would be suspended and woken over and over".into(),
+        );
     }
     Ok(Some(delay))
 }
@@ -1755,10 +1691,24 @@ mod credential_settings_tests {
     use super::*;
     use spec::spec;
 
-    /// A fabricated token, never a real one: credential-shaped, long and opaque.
-    const FAKE_TOKEN: &str = "sk-ant-oat01-FAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtoken0123";
+    /// A fabricated token, never a real one: shaped and as long as a Claude
+    /// subscription token (MD1 fix round 3: the token check knows real
+    /// lengths).
+    const FAKE_TOKEN: &str = "sk-ant-oat01-FAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtokenFAKEtoken0123AA";
 
-    /// Scenario: Write a fabricated token by hand into each credential setting of `substrate.toml`, as it is, with a line break after it, with a direction character in it and with spaces around it, then load the file. The token appears nowhere the deck answers with: not in the settings view clients read (as data or as JSON), not in the problems, the connection check's Settings line, the setup state New agent reads or a start's refusal. The view shows a fixed placeholder, the problems and the refusal say one fixed sentence naming the key, and the setup state names only the key.
+    /// The one problem the deck reports for `key` in `settings`: it names the
+    /// key, and holds none of `value`.
+    fn assert_one_problem_naming(settings: &SubstrateSettings, key: &str, value: &str) {
+        let problems = settings.problems();
+        assert_eq!(problems.len(), 1, "{key}: {problems:?}");
+        assert!(problems[0].starts_with(&format!("{key}: ")), "{problems:?}");
+        assert!(
+            !value.is_empty() && !problems[0].contains(value),
+            "{key}: {problems:?}"
+        );
+    }
+
+    /// Scenario: Write a fabricated token by hand into each credential setting of `substrate.toml`, as it is, with a line break after it, with a direction character in it and with spaces around it, then load the file. The token appears nowhere the deck answers with: not in the settings view clients read (as data or as JSON), not in the problems, the connection check's Settings line, the setup state New agent reads or a start's refusal. The view shows a fixed placeholder, the problems and the refusal name the key and why its value is not valid, and the setup state names only the key.
     #[spec("substrate/creds/009")]
     #[test]
     fn creds_009_a_token_saved_by_hand_in_a_credential_setting_is_never_repeated() {
@@ -1801,8 +1751,11 @@ mod credential_settings_tests {
                     .find(|e| e.key == key)
                     .expect("the key is listed");
                 assert_eq!(entry.value.as_deref(), Some(WITHHELD_VALUE), "{key}");
-                assert_eq!(settings.problems(), vec![withheld_problem(key)], "{key}");
-                assert!(refusal.contains(&withheld_problem(key)), "{key}: {refusal}");
+                assert_one_problem_naming(&settings, key, "FAKEtoken");
+                assert!(
+                    refusal.contains(&settings.problems()[0]),
+                    "{key}: {refusal}"
+                );
                 assert!(setup.contains(key), "{key}: setup names the key: {setup}");
                 assert_eq!(
                     settings.get(key),
@@ -1888,31 +1841,12 @@ mod credential_settings_tests {
         text
     }
 
-    /// Scenario: Write a fabricated token by hand into every Substrate setting of `substrate.toml` that is not on the list of settings whose wrong value may be shown (the credential settings, `token_file`, `kubeconfig`, the git hosts and the network list, and any setting added later), plain, with a line break, with a direction character, between spaces and inside other words, then load the file; then write it into the settings on that list too. The token appears nowhere the deck answers with, the view shows the fixed placeholder, and the problems say the one fixed sentence naming only the key; a setting on the list still shows a wrong value that is not shaped like a credential, and typing the token into any setting is refused without repeating it.
+    /// Scenario: Write a fabricated token by hand into every Substrate setting of `substrate.toml`, plain, with a line break, with a direction character, between spaces, inside other words and as the last part of a path, then load the file; then write other wrong values (a word where a size goes, a relative path, an address where a host name goes). Whatever the setting, the wrong value appears nowhere the deck answers with, the view shows the fixed placeholder, and the problem names the setting and why, never the value; typing it into any setting is refused without repeating it, and a setting set again is no longer withheld.
     #[spec("substrate/creds/011")]
     #[test]
-    fn creds_011_an_invalid_value_is_withheld_unless_its_setting_may_show_it() {
-        for key in ECHO_SAFE_KEYS {
-            assert!(KEYS.contains(&key), "{key} is a setting");
-        }
-        let withheld_keys: Vec<&str> = KEYS
-            .iter()
-            .copied()
-            .filter(|k| !ECHO_SAFE_KEYS.contains(k))
-            .collect();
-        for key in [
-            "token_file",
-            "kubeconfig",
-            "git_hosts",
-            "network.allow",
-            "claude_token_secret",
-        ] {
-            assert!(withheld_keys.contains(&key), "{key} defaults to withheld");
-        }
-        // A key this build does not know yet is withheld: only the list
-        // shows a value.
+    fn creds_011_an_invalid_value_is_never_repeated_for_any_setting() {
+        // A key this build does not know yet is withheld too.
         assert!(withholds("a_future_setting", "anything"));
-
         let variants = [
             FAKE_TOKEN.to_string(),
             format!("{FAKE_TOKEN}\\n"),
@@ -1925,6 +1859,17 @@ mod credential_settings_tests {
         for key in KEYS {
             for variant in &variants {
                 let settings = parse(&file_setting(key, variant)).expect("the file parses");
+                if settings.withheld.is_empty() {
+                    // A context may be any name, so a token inside a longer
+                    // one is a valid context, kept and shown as stored: the
+                    // limitation docs/develop/agent-link.md records.
+                    assert_eq!(
+                        (*key, variant.as_str()),
+                        ("context", format!("not a value {FAKE_TOKEN}").as_str()),
+                        "only that value is valid"
+                    );
+                    continue;
+                }
                 for (path, said) in every_outward_path(&settings) {
                     assert!(
                         !said.contains("FAKEtoken"),
@@ -1938,11 +1883,7 @@ mod credential_settings_tests {
                     Some(WITHHELD_VALUE),
                     "{key} = {variant:?}"
                 );
-                assert_eq!(
-                    settings.problems(),
-                    vec![withheld_problem(key)],
-                    "{key} = {variant:?}"
-                );
+                assert_one_problem_naming(&settings, key, "FAKEtoken");
                 assert_eq!(settings.get(key), None, "{key}: not used");
             }
             for typed in [FAKE_TOKEN.to_string(), format!("~/{FAKE_TOKEN}")] {
@@ -1952,34 +1893,40 @@ mod credential_settings_tests {
                 assert!(!why.contains("FAKEtoken"), "{key}: {why}");
             }
         }
-        // Withheld whatever refuses it, not only a credential's shape.
+        // Withheld whatever refuses it, not only a credential's shape, and
+        // whichever setting holds it (MD1 fix round 3).
         for (key, value) in [
             ("token_file", "relative/path"),
             ("kubeconfig", "relative/kube"),
             ("git_hosts", "1.2.3.4"),
             ("network.allow", "https://docs.example.com"),
+            ("size.cpu", "lots"),
+            ("size.memory", "lots"),
+            ("checkout.import_memory", "lots"),
+            ("network.defaults", "maybe"),
+            ("sleep_after", "soonish"),
+            ("default_runs_in", "elsewhere"),
+            ("image", "registry.example/agent:latest"),
+            ("control_api", "control.example:http"),
+            ("atespace", "Not_An_Atespace"),
         ] {
             let settings = parse(&file_setting(key, value)).unwrap();
-            assert_eq!(settings.problems(), vec![withheld_problem(key)], "{key}");
+            assert_one_problem_naming(&settings, key, value);
+            for (path, said) in every_outward_path(&settings) {
+                assert!(!said.contains(value), "{key}: the {path}: {said}");
+            }
             let why = SubstrateSettings::default().apply(key, value).unwrap_err();
             assert!(!why.contains(value), "{key}: {why}");
         }
         let settings = parse(&file_setting("kubeconfig", "/k/x\\u001b[2J")).unwrap();
-        assert_eq!(
-            settings.problems(),
-            vec![withheld_problem("kubeconfig")],
-            "a kubeconfig with a control character is withheld too"
-        );
-        // A setting on the list still shows a wrong value that is not shaped
-        // like a credential, so a person sees what to fix.
-        let settings = parse(&file_with("[size]\ncpu = \"lots\"\n")).unwrap();
-        assert!(
-            settings.problems().iter().any(|p| p.contains("lots")),
-            "{:?}",
-            settings.problems()
-        );
+        assert_one_problem_naming(&settings, "kubeconfig", "/k/x");
+        // A required setting whose value is withheld is reported once, as
+        // not valid, not also as not set.
+        let settings = parse(&file_setting("image", "registry.example/agent:latest")).unwrap();
+        assert!(settings.missing_required().is_empty(), "{settings:?}");
         let mut applied = parse(&file_with("token_file = \"relative/path\"\n")).unwrap();
-        assert_eq!(applied.withheld, vec!["token_file".to_string()]);
+        assert_eq!(applied.withheld.len(), 1);
+        assert_eq!(applied.withheld[0].0, "token_file");
         applied.apply("token_file", "/run/token").unwrap();
         assert!(
             applied.withheld.is_empty(),
@@ -2059,12 +2006,15 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Give each Secret-naming setting a reference whose namespace, Secret name or key is a fabricated token (one with a known token prefix, and one long random string without a prefix), typed into the setter and written into `substrate.toml` by hand. The setter refuses it without repeating it, the file's value is withheld, and no credential reference is made from it for an agent's policy; ordinary references still pass.
+    /// Scenario: Give each Secret-naming setting a reference whose Secret name or key is a fabricated token as long as a real one, typed into the setter and written into `substrate.toml` by hand. The setter refuses it without repeating it, the file's value is withheld, and no credential reference is made from it for an agent's policy; a namespace, a Secret or a key whose name only starts like a token, or mixes cases and digits, still passes.
     #[spec("substrate/creds/013")]
     #[test]
     fn creds_013_a_token_inside_a_secret_reference_is_refused() {
         let lower = FAKE_TOKEN.to_ascii_lowercase();
-        let random = "Q7wErTy9UiOp2AsDfGh4JkLzXcVb8NmQ1w";
+        let github = format!(
+            "ghp_{}",
+            "FAKEtoken0123456789abcdefghijklmnopq".get(..36).unwrap()
+        );
         for key in [
             "anthropic_key_secret",
             "claude_token_secret",
@@ -2075,20 +2025,8 @@ mod credential_settings_tests {
                     format!("dad-secrets/anthropic/{FAKE_TOKEN}"),
                     FAKE_TOKEN.to_string(),
                 ),
-                (
-                    format!("dad-secrets/anthropic/{random}"),
-                    random.to_string(),
-                ),
                 (format!("dad-secrets/{lower}/api-key"), lower.clone()),
-                (format!("{lower}/anthropic/api-key"), lower.clone()),
-                (
-                    "dad-secrets/anthropic/sk-proj-abc".to_string(),
-                    "sk-proj-abc".to_string(),
-                ),
-                (
-                    "dad-secrets/anthropic/ghp_abc".to_string(),
-                    "ghp_abc".to_string(),
-                ),
+                (format!("dad-secrets/anthropic/{github}"), github.clone()),
             ] {
                 let why = validate_value(key, &reference).expect_err("refused");
                 assert!(why.contains("never the key itself"), "{reference}: {why}");
@@ -2110,19 +2048,16 @@ mod credential_settings_tests {
             }
         }
         // The git token's Secret, namespace/secret, by the same rule.
-        for reference in [
-            format!("dad-secrets/{lower}"),
-            format!("{lower}/github"),
-            "dad-secrets/sk-team".to_string(),
-        ] {
-            let why = validate_value("git_token_secret", &reference).unwrap_err();
-            assert!(why.contains("never the token itself"), "{reference}: {why}");
-            let settings = parse(&file_setting("git_token_secret", &reference)).unwrap();
-            assert_eq!(settings.get("git_token_secret"), None, "{reference}");
-        }
-        // A part that starts with a token's prefix is refused at any length,
-        // as the whole reference was before (`sk-proj-abc`): a Secret, its
-        // namespace or its key named that way cannot be told from a token.
+        let why = validate_value("git_token_secret", &format!("dad-secrets/{lower}")).unwrap_err();
+        assert!(why.contains("never the token itself"), "{why}");
+        let settings = parse(&file_setting(
+            "git_token_secret",
+            &format!("dad-secrets/{lower}"),
+        ))
+        .unwrap();
+        assert_eq!(settings.get("git_token_secret"), None);
+        // Names that only start like a token, or are too short to be one, and
+        // keys that mix cases and digits, are names (review R3-1, R3-2).
         for ordinary in [
             "dad-secrets/anthropic/api-key",
             "dad-secrets/anthropic/ANTHROPIC_API_KEY",
@@ -2130,11 +2065,206 @@ mod credential_settings_tests {
             "dad-secrets/openai/api.key-1",
             "team-a/skeleton/task-key",
             "dad-secrets/anthropic/a-long-but-ordinary-secret-key-name-for-anthropic",
+            "dad-secrets/anthropic/sk-proj-abc",
+            "dad-secrets/anthropic/ghp_abc",
+            "dad-secrets/anthropic/Q7wErTy9UiOp2AsDfGh4JkLzXcVb8NmQ1w",
         ] {
             assert!(
                 validate_value("anthropic_key_secret", ordinary).is_ok(),
                 "{ordinary}"
             );
+            assert!(secret_ref_parts(ordinary).is_some(), "{ordinary}");
+        }
+        assert!(validate_value("git_token_secret", "dad-secrets/sk-team").is_ok());
+    }
+
+    /// Scenario: Set every setting to a legitimate value that starts with `sk-` or holds a long Secret key mixing cases and digits: Secret references with versioned or file-named keys, namespaces and Secrets named `sk-…`, an image under an `sk-` organisation, an EKS context, an atespace, kubeconfig paths and host names. Each is accepted by the setter and the file, used, and shown as it is stored.
+    #[spec("substrate/creds/014")]
+    #[test]
+    fn creds_014_legitimate_names_that_look_a_little_like_tokens_are_accepted() {
+        let digest = "0".repeat(64);
+        let image = format!("ghcr.io/sk-platform-engineering/agent@sha256:{digest}");
+        let accepted: Vec<(&str, String)> = vec![
+            (
+                "claude_token_secret",
+                "dad-secrets/claude/CLAUDE_SUBSCRIPTION_TOKEN_v1.txt".into(),
+            ),
+            (
+                "anthropic_key_secret",
+                "dad-secrets/anthropic/ANTHROPIC_API_KEY_2026_12_15.txt".into(),
+            ),
+            (
+                "openai_key_secret",
+                "dad-secrets/openai/OpenAI_Service_Account_Key_v2.json".into(),
+            ),
+            (
+                "anthropic_key_secret",
+                "dad-secrets/anthropic/ANTHROPIC_API_KEY_v2_us_east_1_prod".into(),
+            ),
+            (
+                "anthropic_key_secret",
+                "dad-secrets/anthropic/AnthropicApiKey-v1-production-2026".into(),
+            ),
+            (
+                "anthropic_key_secret",
+                "dad-secrets/anthropic/org.example.AnthropicApiKey.v1.prod".into(),
+            ),
+            ("anthropic_key_secret", "sk-prod/anthropic/api-key".into()),
+            ("openai_key_secret", "dad-secrets/sk-ai/api-key".into()),
+            ("git_token_secret", "dad-secrets/sk-team".into()),
+            (
+                "git_token_secret",
+                "dad-secrets/sk-credentials-7b9d4c8f2a".into(),
+            ),
+            ("image", image),
+            (
+                "context",
+                "arn:aws:eks:eu-central-1:123456789012:cluster/sk-production-cluster-01".into(),
+            ),
+            ("atespace", "sk-agent-substrate-prod".into()),
+            (
+                "kubeconfig",
+                "/home/user/.kube/sk-production-kubeconfig".into(),
+            ),
+            ("token_file", "/home/user/.kube/sk-production-token".into()),
+            (
+                "control_api",
+                "sk-substrate-control-api.internal.example.com:443".into(),
+            ),
+            (
+                "router",
+                "sk-substrate-router.internal.example.com:30844".into(),
+            ),
+            ("git_hosts", "sk-git.internal.example.com,github.com".into()),
+            (
+                "network.allow",
+                "sk-docs.internal.example.com,*.sk-tools.example.com".into(),
+            ),
+        ];
+        for (key, value) in &accepted {
+            assert_eq!(
+                validate_value(key, value).as_deref(),
+                Ok(value.as_str()),
+                "{key}"
+            );
+            let mut settings = SubstrateSettings::default();
+            settings
+                .apply(key, value)
+                .unwrap_or_else(|why| panic!("{key}: {why}"));
+            assert_eq!(settings.get(key), Some(value.as_str()), "{key}");
+            let settings = parse(&file_setting(key, value)).unwrap();
+            assert_eq!(
+                settings.get(key),
+                Some(value.as_str()),
+                "{key}: kept from the file"
+            );
+            assert!(
+                settings.problems().is_empty(),
+                "{key}: {:?}",
+                settings.problems()
+            );
+            let shown = view(&settings, Path::new("/s.toml"), "deck0", Vec::new());
+            assert_eq!(
+                shown.entry(key).and_then(|e| e.value.as_deref()),
+                Some(value.as_str()),
+                "{key}: shown as stored"
+            );
+        }
+    }
+
+    /// Scenario: Write values the token check does not take for a token into every setting — a 19-character word with a known prefix, a token split by a space or a `+`, a whole token run on from another word, and a long random string without a prefix — by hand and through the setter. A value the setting refuses is never repeated by the setter, the view, the problems, the connection check, the setup state or a start's refusal; a value the setting accepts (a context may be any name) is kept and shown as stored.
+    #[spec("substrate/creds/015")]
+    #[test]
+    fn creds_015_a_value_the_token_check_misses_is_still_never_repeated_when_refused() {
+        let probes = [
+            "ghp_FAKEtoken0123ab".to_string(),
+            "ghp_FAKEtoken0123ab rest-of-the-FAKEtoken-value-0123456789".to_string(),
+            "ghp_FAKEtoken0123ab+rest-of-the-FAKEtoken-value-0123456789".to_string(),
+            format!("imagename{FAKE_TOKEN}"),
+            "QkFTRTY0RkFLRXRva2VuRkFLRXRva2VuRkFLRXRva2VuRkFLRXRva2Vu".to_string(),
+        ];
+        for probe in &probes {
+            assert!(
+                !looks_like_credential(probe),
+                "{probe}: the token check misses it"
+            );
+        }
+        let mut refused_keys = Vec::new();
+        for key in KEYS {
+            for probe in &probes {
+                let settings = parse(&file_setting(key, probe)).expect("the file parses");
+                match validate_value(key, probe) {
+                    Err(_) => {
+                        refused_keys.push(*key);
+                        for (path, said) in every_outward_path(&settings) {
+                            assert!(
+                                !said.contains(probe.as_str())
+                                    && !said.contains("FAKEtoken")
+                                    && !said.contains("QkFTRTY0"),
+                                "{key} = {probe:?}: the {path} repeats it: {said}"
+                            );
+                        }
+                        let why = SubstrateSettings::default().apply(key, probe).unwrap_err();
+                        assert!(
+                            !why.contains("FAKEtoken") && !why.contains("QkFTRTY0"),
+                            "{key}: {why}"
+                        );
+                    }
+                    Ok(_) => {
+                        let shown = view(&settings, Path::new("/s.toml"), "deck0", Vec::new());
+                        assert_eq!(
+                            shown.entry(key).and_then(|e| e.value.as_deref()),
+                            Some(probe.as_str()),
+                            "{key}: a valid value is shown as stored"
+                        );
+                    }
+                }
+            }
+        }
+        for key in [
+            "image",
+            "size.cpu",
+            "size.memory",
+            "network.defaults",
+            "default_runs_in",
+        ] {
+            assert!(refused_keys.contains(&key), "{key} refuses the probes");
+        }
+    }
+
+    /// Scenario: Check values against the token check: a whole token of each known kind at the shortest length a real one has, alone or as one `/`-separated part of a longer value, is taken for a token; the same one character shorter, one that only starts a longer part, a bare `sk-` name and a long random string are not.
+    #[spec("substrate/creds/016")]
+    #[test]
+    fn creds_016_the_token_check_takes_only_whole_known_tokens() {
+        for (prefix, min) in CREDENTIAL_TOKENS {
+            let token = format!(
+                "{prefix}{}",
+                "a1B2".repeat(40).get(..min - prefix.len()).unwrap()
+            );
+            assert_eq!(token.len(), min);
+            assert!(looks_like_credential(&token), "{token}");
+            assert!(looks_like_credential(&format!("ns/{token}/key")), "{token}");
+            assert!(
+                looks_like_credential(&format!("/home/u/{token}")),
+                "{token}"
+            );
+            let short = &token[..min - 1];
+            assert!(!looks_like_credential(short), "{short}");
+            for inside in [
+                format!("x{token}"),
+                format!("{token}.txt"),
+                format!("{token} more"),
+                format!("ns/{token}@sha256:00"),
+            ] {
+                assert!(!looks_like_credential(&inside), "{inside}");
+            }
+        }
+        for name in [
+            "sk-platform-engineering-and-other-teams-and-groups-of-people-2026",
+            "sk-production-cluster-01",
+            "Q7wErTy9UiOp2AsDfGh4JkLzXcVb8NmQ1wQ7wErTy9UiOp2AsDfGh4",
+        ] {
+            assert!(!looks_like_credential(name), "{name}");
         }
     }
 
@@ -2151,8 +2281,20 @@ mod credential_settings_tests {
             validate_value("openai_key_secret", "dad-secrets/openai/api-key").as_deref(),
             Ok("dad-secrets/openai/api-key")
         );
+        // MD1 fix round 3: a short `sk-proj-` word is not a key, and is
+        // refused as not a reference; a key as long as a real one is refused
+        // as a key. Neither refusal repeats it.
         let why = validate_value("openai_key_secret", "sk-proj-abc").unwrap_err();
-        assert!(why.contains("never the key itself"), "{why}");
+        assert!(
+            why.contains("namespace/secret/key") && !why.contains("sk-proj-abc"),
+            "{why}"
+        );
+        let key = format!("sk-proj-{}", "a1B2".repeat(12));
+        let why = validate_value("openai_key_secret", &key).unwrap_err();
+        assert!(
+            why.contains("never the key itself") && !why.contains(&key),
+            "{why}"
+        );
         assert!(validate_value("openai_key_secret", "dad-secrets/openai").is_err());
 
         // A git token's Secret is namespace/secret: the deck reads its two keys.
@@ -2352,12 +2494,17 @@ mod identifier_tests {
         let stored = parse("context = \" prod \"\nrouter = \"10.0.0.2:4443 \"\n").unwrap();
         assert_eq!(resolve(&stored, "", None).context, None);
         assert_eq!(resolve(&stored, "", None).router, None);
+        // MD1 fix round 3: reported by the setting and why, never the value.
         let problems = stored.problems();
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(
-            problems.contains(&crate::substrate::discovery::saved_not_offered(
-                "context", " prod "
-            )),
+            problems
+                .iter()
+                .any(|p| p.starts_with("context: ") && p.contains("spaces at either end")),
+            "{problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|p| p.contains(" prod ")),
             "{problems:?}"
         );
     }

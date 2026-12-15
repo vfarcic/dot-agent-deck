@@ -37,6 +37,7 @@ import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import { onSubstrateSleep, onSubstrateTest } from "../lib/settingsRequests";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
+import { WITHHELD_VALUE } from "../lib/substrate";
 import { registerSetupHost, substrateGuideOpen } from "../lib/substrateSetup";
 import { overlayAbove } from "../hooks/useInertBackground";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -267,8 +268,10 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     setSaved(undefined);
     setUnconfirmed(undefined);
     // Start from the stored value; a default is not stored, so saving an
-    // untouched edit does not pin it.
-    setEdit({ key: entry.key, value: entry.source === "set" ? (entry.value ?? "") : "", saving: false });
+    // untouched edit does not pin it. A withheld value is not the value
+    // (MD1 fix round 3, R3-L5): the person types a new one.
+    const stored = entry.source === "set" ? (entry.value ?? "") : "";
+    setEdit({ key: entry.key, value: stored === WITHHELD_VALUE ? "" : stored, saving: false });
   };
 
   if (!api) {
