@@ -129,6 +129,14 @@ const chosenSignIn = (view: SubstrateSettingsView): ClaudeSignIn | undefined => 
 };
 
 /**
+ * Where new agents start by default, as the daemon reads it (`parse_runs_in`:
+ * trimmed and case-blind): Local for anything else, a withheld value
+ * included, as the terminal's guide shows it (MD1 fix round 4, R4-L1).
+ */
+const chosenPlacement = (view: SubstrateSettingsView): "local" | "substrate" =>
+  view.entries.find((entry) => entry.key === PLACEMENT_KEY)?.value?.trim().toLowerCase() === "substrate" ? "substrate" : "local";
+
+/**
  * The fields step `order` shows: never the two choices the guide shows as
  * buttons, and the subscription token's Secret only while Subscription is
  * chosen (PRD #2662 MD1).
@@ -589,7 +597,7 @@ export function SubstrateSetupGuide({ api, deckId, deckName, onClose }: Substrat
     body.current?.scrollTo?.({ top: 0 });
   }, [index]);
 
-  const placement = loaded.state === "ready" ? loaded.view.entries.find((entry) => entry.key === PLACEMENT_KEY)?.value ?? "local" : "local";
+  const placement = loaded.state === "ready" ? chosenPlacement(loaded.view) : "local";
   const unset = loaded.state === "ready" ? stillUnset(loaded.view) : [];
   const fields = loaded.state === "ready" && step ? fieldsOf(loaded.view, step.order) : [];
   const signInEntry = loaded.state === "ready" && step ? entriesOf(loaded.view, step.order).find((entry) => entry.key === SIGN_IN_KEY) : undefined;

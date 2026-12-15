@@ -370,20 +370,21 @@ pub fn parse_kubeconfigs(
     };
     // PRD #2662 M5c fix round 4 (A4-1, A4-2): the deck connects through no
     // context the guide would not offer, the kubeconfig's current one
-    // included, so a name that reads as another is never the one used.
-    if !super::discovery::offerable(&context_name) {
+    // included, so a name that reads as another is never the one used. MD1
+    // fix round 4 (audit A4-1): nor one that looks like a credential, and
+    // neither refusal repeats the name, which may be one.
+    let source = if context.is_some() {
+        "the Substrate context setting"
+    } else {
+        "its current-context"
+    };
+    if !super::discovery::context_usable(&context_name) {
         return Err(invalid(format!(
-            "its {} {} is not used: it holds control or direction characters, or spaces at either end. Rename it in the kubeconfig, or set the Substrate context setting",
-            if context.is_some() {
-                "context"
-            } else {
-                "current-context"
-            },
-            crate::untrusted_text::escape_control_and_bidi(&context_name)
+            "the context {source} names is not used: its name holds control or direction characters, has spaces at either end, or looks like a credential. Rename it in the kubeconfig, or set the Substrate context setting"
         )));
     }
     let (ctx, _) = named(&docs, "contexts", &context_name, "context")
-        .ok_or_else(|| invalid(format!("it has no context named {context_name:?}")))?;
+        .ok_or_else(|| invalid(format!("it has no context of the name {source} gives")))?;
     let cluster_name = s(ctx, "cluster")
         .ok_or_else(|| invalid(format!("context {context_name:?} names no cluster")))?;
     let (cluster, cluster_dir) = named(&docs, "clusters", cluster_name, "cluster")
@@ -1038,6 +1039,27 @@ mod tests {
         );
         let text = kubeconfig("", "    exec: null\n");
         assert_eq!(parse(&text).unwrap().credential, Credential::None);
+    }
+
+    /// MD1 fix round 4: a context the Substrate setting names and the
+    /// kubeconfig does not have is refused without repeating it, since it
+    /// may be a credential pasted into the setting; a current-context the
+    /// kubeconfig itself names is named.
+    #[test]
+    fn a_missing_context_from_the_setting_is_not_repeated() {
+        let text = kubeconfig("", "    token: t\n");
+        let probe = "ghp_FAKEtoken0123ab";
+        match parse_kubeconfig(&text, Path::new("/cfg/kube/config"), Some(probe)) {
+            Err(KubeError::KubeconfigInvalid(m)) => {
+                assert!(m.contains("context setting"), "{m}");
+                assert!(!m.contains("FAKEtoken"), "{m}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        refused(
+            &text.replace("current-context: dev", "current-context: gone"),
+            "no context of the name its current-context gives",
+        );
     }
 
     #[test]

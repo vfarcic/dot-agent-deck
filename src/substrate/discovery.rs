@@ -42,6 +42,16 @@ pub struct KubeContexts {
     /// Why a file could not be read, one sentence each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// PRD #2662 MD1 fix round 4 (audit A4-1): how many names, among the
+    /// contexts and the `current-context`, were left out because the deck
+    /// could not use them ([`context_usable`]). Only the count, never the
+    /// names: an older client reads it as absent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub withheld: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// What the cluster exposes for the guide's Addresses step. Each address is
@@ -80,13 +90,26 @@ pub fn holds_hidden_characters(value: &str) -> bool {
         .any(|c| c.is_control() || crate::untrusted_text::is_bidi_format_char(c))
 }
 
-/// What a guide says about a context it does not offer ([`offerable`]), in
-/// every client's words.
-pub fn context_not_offered(name: &str) -> String {
-    format!(
-        "The context {} is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
-        crate::untrusted_text::escape_control_and_bidi(name)
-    )
+/// PRD #2662 MD1 fix round 4 (audit A4-1): whether a context name read from
+/// a kubeconfig may be offered, proposed, sent to a client or used: it is
+/// [`offerable`] and the deck would save it as the `context` setting
+/// ([`super::settings::validate_value`]), so a name that looks like a
+/// credential is neither shown nor used, as a setting's value would not be.
+pub fn context_usable(name: &str) -> bool {
+    offerable(name) && super::settings::validate_value("context", name).is_ok()
+}
+
+/// What a guide says about the `count` contexts it does not offer
+/// ([`context_usable`]), in every client's words. It names how many, never
+/// which (MD1 fix round 4, audit A4-1).
+pub fn contexts_not_offered(count: usize) -> String {
+    if count == 1 {
+        "1 context in the kubeconfig cannot be used and is not shown: its name holds control or direction characters, has spaces at either end, or looks like a credential. Rename it in the kubeconfig to use it.".to_string()
+    } else {
+        format!(
+            "{count} contexts in the kubeconfig cannot be used and are not shown: their names hold control or direction characters, have spaces at either end, or look like a credential. Rename them in the kubeconfig to use them."
+        )
+    }
 }
 
 /// What a guide says about an address it does not offer ([`offerable`]).
@@ -120,8 +143,9 @@ pub struct ContextOffer {
     pub current: Option<String>,
     /// Why a file could not be read, escaped.
     pub problems: Vec<String>,
-    /// One sentence for each context it does not offer, the current one
-    /// included when no listed context names it ([`context_not_offered`]).
+    /// One sentence saying how many contexts it does not offer, the current
+    /// one included when no listed context names it
+    /// ([`contexts_not_offered`]); empty when it offers every one.
     pub not_offered: Vec<String>,
 }
 
@@ -137,29 +161,42 @@ pub struct AddressOffer {
 }
 
 impl KubeContexts {
-    /// What a guide offers from these contexts, by [`offerable`] on each name
-    /// as the kubeconfig wrote it.
+    /// These contexts as the daemon answers them (MD1 fix round 4, audit
+    /// A4-1): each name [`context_usable`] refuses, among the contexts and
+    /// the `current-context`, is left out and only counted in `withheld`, so
+    /// no reply carries one.
+    pub fn without_unusable(mut self) -> Self {
+        let before = self.contexts.len();
+        let current_listed = self
+            .current
+            .as_ref()
+            .is_some_and(|current| self.contexts.contains(current));
+        self.contexts.retain(|name| context_usable(name));
+        self.withheld += before - self.contexts.len();
+        if let Some(current) = self.current.take() {
+            if context_usable(&current) {
+                self.current = Some(current);
+            } else if !current_listed {
+                self.withheld += 1;
+            }
+        }
+        self
+    }
+
+    /// What a guide offers from these contexts, by [`context_usable`] on
+    /// each name as the kubeconfig wrote it, so a reply from a daemon that
+    /// sent every name is offered the same way.
     pub fn offer(&self) -> ContextOffer {
         let escape = crate::untrusted_text::escape_control_and_bidi;
-        let mut refused: Vec<&String> = self.contexts.iter().filter(|n| !offerable(n)).collect();
-        if let Some(current) = self.current.as_ref().filter(|c| !offerable(c))
-            && !refused.contains(&current)
-        {
-            refused.push(current);
-        }
+        let scrubbed = self.clone().without_unusable();
         ContextOffer {
             files: self.files.iter().map(|f| escape(f)).collect(),
-            contexts: self
-                .contexts
-                .iter()
-                .filter(|n| offerable(n))
-                .cloned()
-                .collect(),
-            current: self.current.clone().filter(|c| offerable(c)),
+            contexts: scrubbed.contexts,
+            current: scrubbed.current,
             problems: self.problems.iter().map(|p| escape(p)).collect(),
-            not_offered: refused
+            not_offered: (scrubbed.withheld > 0)
+                .then(|| contexts_not_offered(scrubbed.withheld))
                 .into_iter()
-                .map(|n| context_not_offered(n))
                 .collect(),
         }
     }
@@ -262,13 +299,14 @@ pub fn context_offered_by(context: &str, found: &KubeContexts) -> Result<(), Str
     if offer.contexts.iter().any(|name| name == context) {
         return Ok(());
     }
-    let escape = crate::untrusted_text::escape_control_and_bidi;
     let files = if offer.files.is_empty() {
         "the kubeconfig".to_string()
     } else {
         offer.files.join(", ")
     };
-    let mut why = format!("the context {} is not one {files} offers", escape(context));
+    // MD1 fix round 4 (R4-1): the refusal names the setting and why, never
+    // the context it refuses, which may be a credential pasted into it.
+    let mut why = format!("the context is not one {files} offers");
     if !offer.contexts.is_empty() {
         why.push_str(&format!(" (it offers {})", offer.contexts.join(", ")));
     }
@@ -316,7 +354,7 @@ pub fn kube_contexts(files: &[PathBuf]) -> KubeContexts {
             }
         }
     }
-    out
+    out.without_unusable()
 }
 
 /// The context names and the `current-context` of one kubeconfig's `text`.
@@ -762,14 +800,17 @@ mod tests {
             contexts: vec!["b1".into(), "b\u{202e}2".into()],
             current: Some("b1".into()),
             problems: vec![],
+            withheld: 0,
         };
         assert_eq!(context_offered_by("b1", &found), Ok(()));
         assert_eq!(context_offered_by("", &found), Ok(()));
         let refused = context_offered_by("a1", &found).unwrap_err();
         assert!(
-            refused.starts_with("the context a1 is not one /k/B offers (it offers b1)"),
+            refused.starts_with("the context is not one /k/B offers (it offers b1)"),
             "{refused}"
         );
+        // MD1 fix round 4 (R4-1): never the context it refuses.
+        assert!(!refused.contains("a1"), "{refused}");
         let hidden = context_offered_by("b\u{202e}2", &found).unwrap_err();
         assert!(!hidden.contains('\u{202e}'), "{hidden}");
         // A kubeconfig that was read and names no context offers none.

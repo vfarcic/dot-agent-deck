@@ -412,6 +412,8 @@ fn scrubbed_contexts(
             .chain(&offer.not_offered)
             .map(escaped_message)
             .collect(),
+        // Said in `problems`, by the offer's sentence (MD1 fix round 4).
+        withheld: 0,
     }
 }
 
@@ -509,6 +511,7 @@ mod tests {
             contexts: vec!["kind-dev".into(), "kind-\u{1b}[31mdev".into()],
             current: Some("kind-dev".into()),
             problems: vec!["bad\u{1b} file\nsecond line".into()],
+            withheld: 0,
         });
         assert_eq!(contexts.files, ["/home/dev/.kube/con\\u{202e}fig"]);
         assert_eq!(contexts.contexts, ["kind-dev"]);
@@ -517,7 +520,7 @@ mod tests {
             contexts.problems,
             [
                 "bad\\u{1b} file\\nsecond line",
-                "The context kind-\\u{1b}[31mdev is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
+                "1 context in the kubeconfig cannot be used and is not shown: its name holds control or direction characters, has spaces at either end, or looks like a credential. Rename it in the kubeconfig to use it.",
             ]
         );
         let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
@@ -535,14 +538,21 @@ mod tests {
     /// PRD #2662 M5c fix round 3 (A3-1): two contexts whose names differ by
     /// a control character, the odd one current. Stripping it would make it
     /// read, and be saved, as the other; the guide offers only the plain one
-    /// and says why the other is not offered.
+    /// and says how many it does not offer, never which (MD1 fix round 4,
+    /// audit A4-1), a name that looks like a credential included.
     #[test]
     fn a_context_that_differs_by_a_control_character_is_not_offered_as_another() {
         let contexts = scrubbed_contexts(dot_agent_deck::substrate::discovery::KubeContexts {
             files: vec![],
-            contexts: vec!["prod".into(), "pr\u{7}od".into(), "dev\u{202e}".into()],
+            contexts: vec![
+                "prod".into(),
+                "pr\u{7}od".into(),
+                "dev\u{202e}".into(),
+                format!("ghp_{}", "FAKEtoken0".repeat(4).get(..36).unwrap()),
+            ],
             current: Some("pr\u{7}od".into()),
             problems: vec![],
+            withheld: 0,
         });
         assert_eq!(contexts.contexts, ["prod"]);
         assert_eq!(
@@ -552,8 +562,7 @@ mod tests {
         assert_eq!(
             contexts.problems,
             [
-                "The context pr\\u{7}od is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
-                "The context dev\\u{202e} is not offered: its name holds control or direction characters, or spaces at either end. Rename it in the kubeconfig to use it.",
+                "3 contexts in the kubeconfig cannot be used and are not shown: their names hold control or direction characters, have spaces at either end, or look like a credential. Rename them in the kubeconfig to use them.",
             ]
         );
         let found = scrubbed_discovery(dot_agent_deck::substrate::discovery::SubstrateDiscovery {
@@ -581,11 +590,12 @@ mod tests {
             contexts: vec!["prod".into()],
             current: Some("pr\u{202e}od".into()),
             problems: vec![],
+            withheld: 0,
         });
         assert_eq!(contexts.contexts, ["prod"]);
         assert_eq!(contexts.current, None);
         assert_eq!(contexts.problems.len(), 1, "{:?}", contexts.problems);
-        assert!(contexts.problems[0].starts_with("The context pr\\u{202e}od is not offered"));
+        assert!(contexts.problems[0].starts_with("1 context in the kubeconfig cannot be used"));
     }
 
     /// PRD #2662 M5c fix round 4 (R4-3, A4-4): a refused, unsent or

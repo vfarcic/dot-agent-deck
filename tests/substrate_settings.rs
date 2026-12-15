@@ -267,7 +267,7 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("colour", "blue", "unknown Substrate setting"),
         ("default_runs_in", "moon", "local"),
         ("claude_sign_in", "oauth", "takes api_key or subscription"),
-        // MD1 fix round 3: a token as long as a real one is refused as a
+        // MD1 fix round 3: a token the token check takes is refused as a
         // key; a short made-up one is not a reference either.
         (
             "claude_token_secret",

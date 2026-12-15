@@ -412,20 +412,20 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("other-a"));
   });
 
-  /// Scenario: The deck's own kubeconfig proposes prod. Type another kubeconfig whose current context is not offered (its name holds a direction character) and which has a prod of its own, then press Next. The guide takes back the prod it proposed for the first kubeconfig, so Next saves the kubeconfig with the context cleared, as one choice, and never that prod (PRD #2662 M5c fix rounds 4 and 6, R4-1 and A4-3).
+  /// Scenario: The deck's own kubeconfig proposes prod. Type another kubeconfig whose current context is not offered (the deck says one context is not shown) and which has a prod of its own, then press Next. The guide takes back the prod it proposed for the first kubeconfig, so Next saves the kubeconfig with the context cleared, as one choice, and never that prod (PRD #2662 M5c fix rounds 4 and 6, R4-1 and A4-3).
   it("substrate/setup/002: a kubeconfig that offers no current context takes back the last one's proposal", async () => {
     const api = fixtureSubstrateApi();
     api.kubeContexts = vi.fn(async (_deckId: string, kubeconfig?: string) => ({
       state: "answered" as const,
       answer: kubeconfig === "/synthetic/B"
-        ? { files: ["/synthetic/B"], contexts: ["prod"], problems: ["The context dev\\u{202e} is not offered: its name holds control or direction characters."] }
+        ? { files: ["/synthetic/B"], contexts: ["prod"], problems: ["1 context in the kubeconfig cannot be used and is not shown: its name holds control or direction characters, has spaces at either end, or looks like a credential. Rename it in the kubeconfig to use it."] }
         : { files: ["/synthetic/A"], contexts: ["prod"], current: "prod", problems: [] },
     }));
     const setCluster = vi.spyOn(api as Required<SubstrateApi>, "setCluster");
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("prod"));
     fireEvent.change(screen.getByRole("textbox", { name: "kubeconfig" }), { target: { value: "/synthetic/B" } });
-    await screen.findByText(/The context dev/);
+    await screen.findByText(/1 context in the kubeconfig cannot be used/);
     await waitFor(() => expect(screen.getByRole("textbox", { name: "context" })).toHaveValue(""));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Addresses", { exact: true });
@@ -474,7 +474,9 @@ describe("the Set up Substrate guide's Cluster step (PRD #2662 M5c review R1-9)"
     expect(screen.getByRole("textbox", { name: "context" })).toHaveValue("mine");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     // Fix round 6: sent with the kubeconfig, as one choice, and refused: /synthetic/B offers no mine.
-    expect(await screen.findByText(/kubeconfig and context: the context mine is not one \/synthetic\/B offers/)).toBeVisible();
+    expect(await screen.findByText(/kubeconfig and context: the context is not one \/synthetic\/B offers/)).toBeVisible();
+    // MD1 fix round 4 (R4-1): the refusal never repeats the refused context.
+    expect(screen.getByTestId("substrate-setup-refusal").textContent).not.toContain("mine");
     expect(setCluster).toHaveBeenCalledWith(DECK, "/synthetic/B", "mine");
     expect(set).not.toHaveBeenCalled();
     expect(stepTitle()).toBe("Cluster");
@@ -704,6 +706,23 @@ describe("Set up Substrate guide: the kubeconfig and its context are one choice 
     render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
     await waitFor(() => expect(field("token_file")).toBeVisible());
     expect(field("token_file")).toHaveValue("");
+  });
+
+  /// Scenario: The deck withholds the saved default_runs_in because it is not valid. On the Where agents run step This machine shows as pressed, the default the deck uses, as the terminal's guide shows it (MD1 fix round 4, R4-L1).
+  it("substrate/setup/002: a withheld placement shows the default pressed", async () => {
+    const api = fixtureSubstrateApi();
+    const settings = api.settings.bind(api);
+    api.settings = async (deckId: string) => {
+      const reply = await settings(deckId);
+      if (reply.state !== "answered") return reply;
+      const entries = reply.answer.entries.map((e) => (e.key === "default_runs_in" ? { ...e, value: WITHHELD_VALUE, source: "set" as const } : e));
+      return { state: "answered", answer: { ...reply.answer, entries } };
+    };
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await screen.findByText("Cluster", { exact: true });
+    await nextUntil("Where agents run");
+    expect(screen.getByRole("button", { name: "This machine" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Substrate" })).toHaveAttribute("aria-pressed", "false");
   });
 
   /// Scenario: Type a tab into the empty token_file field and press Next. A tab is not blank: the guide sends it, and the deck refuses it, as it would a tab typed at the command line, rather than the guide dropping it (R6-4).

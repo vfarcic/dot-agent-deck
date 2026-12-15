@@ -514,10 +514,10 @@ fn setup_012_the_cli_guide_saves_each_answer_and_tests_the_connection() {
     );
 }
 
-/// Scenario: Run the CLI's setup guide against a sandboxed daemon whose saved kubeconfig names a context carrying a synthetic OSC 52 clipboard sequence, pressing Enter to keep it and then typing a second kubeconfig on a second run. The context names reach the terminal with their control characters escaped, never as raw bytes, and the contexts are listed again, from the kubeconfig typed at the first prompt, before the context prompt. A third run puts the hostile kubeconfig back and presses Enter through every prompt and the connection check, whose report names the context escaped too. A last run types a kubeconfig whose two contexts differ only by a direction character, the odd one current: the guide does not offer it, says why, and saves no context.
+/// Scenario: Run the CLI's setup guide against a sandboxed daemon whose saved kubeconfig names a context carrying a synthetic OSC 52 clipboard sequence, pressing Enter to keep it and then typing a second kubeconfig on a second run. The hostile context never reaches the terminal, raw or escaped: the guide says one context is not shown, and the contexts are listed again, from the kubeconfig typed at the first prompt, before the context prompt. A third run puts the hostile kubeconfig back and presses Enter through every prompt and the connection check, whose report refuses the current-context without naming it. A last run types a kubeconfig whose two contexts differ only by a direction character, the odd one current: the guide does not offer it, says one context is not shown, and saves no context.
 #[spec("substrate/setup/019")]
 #[test]
-fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig() {
+fn setup_019_the_cli_guide_never_shows_an_unusable_context_and_rereads_a_typed_kubeconfig() {
     let fixture = common::harness_tempdir().unwrap();
     // `name` is a YAML double-quoted scalar's body.
     let kubeconfig = |name: &str| {
@@ -564,9 +564,15 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
         !out.contains('\u{1b}') && !out.contains('\u{7}') && !err.contains('\u{1b}'),
         "a context name reached the terminal as raw control bytes:\n{out:?}"
     );
+    // MD1 fix round 4 (audit A4-1): a context the deck cannot use is
+    // counted, never named, not even escaped.
     assert!(
-        out.contains("evil\\u{1b}]52;c;"),
-        "the context is shown, escaped:\n{out:?}"
+        out.contains("1 context in the kubeconfig cannot be used"),
+        "the guide says a context is not shown:\n{out:?}"
+    );
+    assert!(
+        !out.contains("evil") && !out.contains("REVBREJF"),
+        "the context is named:\n{out:?}"
     );
 
     // A kubeconfig typed at the first prompt is the one the context
@@ -587,8 +593,9 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
     );
 
     // Back on the hostile kubeconfig, Enter through every prompt and the
-    // connection check: the check's Kubeconfig line quotes the context the
-    // kubeconfig makes current, and it too is escaped (fix round 2, A2).
+    // connection check: the check's Kubeconfig line refuses the context the
+    // kubeconfig makes current, without naming it (fix round 2, A2; MD1 fix
+    // round 4, audit A4-1).
     let (_, out, err) = run(format!("{}\n", hostile.display()));
     assert!(out.contains("Saved kubeconfig."), "{out:?}\n{err:?}");
     let (code, out, err) = run("\n".repeat(64));
@@ -608,14 +615,18 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
         "the connection check printed a context name as raw control bytes:\n{out:?}\n{err:?}"
     );
     assert!(
-        out.contains("context evil\\u{1b}]52;c;"),
-        "the check names the context, escaped:\n{out:?}"
+        out.contains("the context its current-context names is not used"),
+        "the check refuses the current-context:\n{out:?}"
+    );
+    assert!(
+        !out.contains("evil") && !out.contains("REVBREJF") && !err.contains("evil"),
+        "the check names the context:\n{out:?}\n{err:?}"
     );
 
     // Two contexts whose names differ by a direction character, the
     // kubeconfig's current one being the odd one (fix round 3, A3-1): the
-    // guide does not offer it, says why, and never saves either spelling for
-    // the person.
+    // guide does not offer it, says one context is not shown without naming
+    // it, and never saves either spelling for the person.
     let twins = fixture.path().join("twins.yaml");
     std::fs::write(
         &twins,
@@ -625,10 +636,13 @@ fn setup_019_the_cli_guide_escapes_context_names_and_rereads_a_typed_kubeconfig(
     let (code, out, err) = run(format!("{}\n\n", twins.display()));
     assert_eq!(code, 0, "stdout:\n{out:?}\nstderr:\n{err:?}");
     assert!(
-        out.contains("The context pr\\u{202e}od is not offered"),
-        "the guide says why the current context is not offered:\n{out:?}"
+        out.contains("1 context in the kubeconfig cannot be used"),
+        "the guide says the current context is not offered:\n{out:?}"
     );
-    assert!(!out.contains('\u{202e}'), "{out:?}");
+    assert!(
+        !out.contains('\u{202e}') && !out.contains("pr\\u{202e}od"),
+        "{out:?}"
+    );
     let shown = daemon.run_deck_cli(&daemon.home, &["substrate", "show", "--json"]);
     let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
     let context = shown["entries"]

@@ -142,7 +142,7 @@ fn twin_kubeconfig(twin_yaml: &str) -> String {
     )
 }
 
-/// Scenario: Read a kubeconfig whose current context is a twin of `prod` with a line break or a direction character in its name, save such values as settings, and print the settings. The guide proposes no current context and says why, naming the twin escaped, also when only `current-context` names it; the twin is not turned into `prod` anywhere; the deck refuses to save a hidden character and, finding one in its file, neither uses that value nor connects through the twin as the kubeconfig's current context, and says so with the value escaped; `substrate show` prints every value and problem escaped (PRD #2662 M5c fix round 4: A4-1, A4-2, A4-4, R4-2).
+/// Scenario: Read a kubeconfig whose current context is a twin of `prod` with a line break or a direction character in its name, save such values as settings, and print the settings. The guide proposes no current context and says how many contexts it does not show, never naming the twin, also when only `current-context` names it; the twin is not turned into `prod` anywhere; the deck refuses to save a hidden character and, finding one in its file, neither uses that value nor connects through the twin as the kubeconfig's current context, and says so with the value escaped; `substrate show` prints every value and problem escaped (PRD #2662 M5c fix round 4: A4-1, A4-2, A4-4, R4-2).
 #[spec("substrate/setup/023")]
 #[test]
 fn setup_023_a_value_the_guide_does_not_offer_is_neither_proposed_saved_nor_used() {
@@ -161,18 +161,22 @@ fn setup_023_a_value_the_guide_does_not_offer_is_neither_proposed_saved_nor_used
             contexts: names,
             current,
             problems: vec![],
+            withheld: 0,
         };
         let offer = found.offer();
         assert_eq!(offer.contexts, ["prod"]);
         assert_eq!(offer.current, None, "the twin is not proposed");
-        assert_eq!(offer.not_offered, [discovery::context_not_offered(twin)]);
+        // MD1 fix round 4 (audit A4-1): counted, never named.
+        assert_eq!(offer.not_offered, [discovery::contexts_not_offered(1)]);
         // With no context saved, the deck does not connect through the twin.
         let unset = kube::parse_kubeconfig(&config, Path::new("/synthetic/config"), None);
         let why = unset
             .expect_err("a hidden current context is refused")
             .to_string();
         assert!(why.contains("current-context"), "{why}");
-        assert!(!why.contains(twin), "the twin is named escaped: {why}");
+        assert!(!why.contains(twin), "the twin is not named: {why}");
+        let escaped = dot_agent_deck::untrusted_text::escape_control_and_bidi(twin);
+        assert!(!why.contains(escaped.as_str()), "nor escaped: {why}");
         assert_eq!(
             kube::parse_kubeconfig(&config, Path::new("/synthetic/config"), Some("prod"))
                 .unwrap()
@@ -198,13 +202,11 @@ fn setup_023_a_value_the_guide_does_not_offer_is_neither_proposed_saved_nor_used
         contexts: vec!["prod".into()],
         current: Some("pr\u{202e}od".into()),
         problems: vec![],
+        withheld: 0,
     }
     .offer();
     assert_eq!(dangling.current, None);
-    assert_eq!(
-        dangling.not_offered,
-        [discovery::context_not_offered("pr\u{202e}od")]
-    );
+    assert_eq!(dangling.not_offered, [discovery::contexts_not_offered(1)]);
 
     // A4-2, A4-4: a value already in the file is not used; since MD1 fix
     // round 3 it is not shown either, and its problem names the setting and

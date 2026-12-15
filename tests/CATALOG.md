@@ -22028,17 +22028,24 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/015 — A value the token check misses is still never repeated when its setting refuses it.
-- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
+- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs`, `src/substrate/placement.rs` and `src/substrate/discovery.rs`).
 - **Agent:** none.
-- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; a setting that accepts one (`context`) keeps and shows it as stored; `image`, the sizes, `network.defaults` and `default_runs_in` are among the settings that refuse them (MD1 fix round 3, audit A3-1).
+- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; a setting that accepts one (`context`) keeps and shows it as stored; `image`, the sizes, `network.defaults` and `default_runs_in` are among the settings that refuse them; as a context the kubeconfig saved with it does not offer, each is refused by `context_offered_by` and by `cluster_pair_in_effect` (the daemon's `SetSubstrateCluster`) without being repeated (MD1 fix rounds 3 and 4, audit A3-1, review R4-1).
 - **Does not assert:** that a provider would accept any of the probes as a credential.
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/016 — The token check takes only whole tokens of known kinds, at real lengths.
+##### substrate/creds/016 — The token check takes only whole tokens of known kinds, from their minimum lengths.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly its shortest length is recognised alone, as a middle part of a reference and as the last part of a path; one character shorter is not, nor is it with a character before it, a suffix, a space and more, or an `@sha256:` after it in the same part; a long bare `sk-` name, `sk-production-cluster-01` and a long mixed-case string are not (MD1 fix round 3).
+- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly the minimum length the constant sets (no longer than a real one) is recognised alone, as a middle part of a reference and as the last part of a path; one character shorter is not, nor is it with a character before it, a suffix, a space and more, or an `@sha256:` after it in the same part; a long bare `sk-` name, `sk-production-cluster-01` and a long mixed-case string are not (MD1 fix round 3).
 - **Does not assert:** the exact lengths real providers issue today, which the constant's comment records.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/017 — A kubeconfig context named like a token is never shown or used.
+- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/discovery.rs`, `src/substrate/kube.rs`, `src/substrate/check.rs` and `src/substrate/cli.rs`).
+- **Agent:** none; a fabricated kubeconfig on the reserved `.invalid` domain, nothing contacted.
+- **Asserts:** for a kubeconfig with a context `dev`, a context named like a whole GitHub token, the same name with a line break, and a `current-context` named like a GitLab token that no context has, the daemon's `ListKubeContexts` reply lists only `dev`, proposes no current context and counts three left out; the guide's offer, from that reply or from an older daemon's reply carrying every name, offers only `dev` and says three are not shown; a refused context save, by `context_offered_by` and by the daemon's `SetSubstrateCluster` path, lists only `dev`; the connection check's Kubeconfig piece fails on the missing `current-context`, and on one that names the token, and neither its report nor `substrate test`'s output repeats either token (MD1 fix round 4, audit A4-1).
+- **Does not assert:** how each client draws the offer (unit tests in `src/ui_substrate.rs` and `desktop/src-tauri/src/substrate.rs`), or a kubeconfig's cluster and user names.
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/net
@@ -22299,10 +22306,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real older release's daemon (`cargo xver` pairs one), or the desktop app (Vitest, `desktop/src/components/NewAgentDialog.test.tsx`).
 - **Platform coverage:** mac+linux.
 
-##### substrate/setup/019 — The CLI guide escapes kubeconfig context names and re-reads a typed kubeconfig.
+##### substrate/setup/019 — The CLI guide never shows a kubeconfig context it cannot use, and re-reads a typed kubeconfig.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_setup.rs`), over a real sandboxed daemon.
 - **Agent:** none; synthetic kubeconfigs, one whose context name and current context carry a harmless OSC 52 clipboard sentinel.
-- **Asserts:** the guide's output carries no raw ESC or BEL from the kubeconfig, shows the context name with its control characters escaped, and, after a kubeconfig is typed at the first prompt, lists that kubeconfig's contexts before the context prompt; and that a run pressing Enter through every prompt and the connection check prints the check's report, which names the context, with no raw ESC or BEL either (fix round 2, A2). And that, given a typed kubeconfig whose two contexts `prod` and `pr\u202Eod` differ only by a right-to-left override, the odd one current, the guide prints no raw override, says the odd context is not offered and why, and saves no context (fix round 3, A3-1).
+- **Asserts:** the guide's output carries no raw ESC or BEL from the kubeconfig and does not name the hostile context, raw or escaped, saying instead that one context is not shown, and, after a kubeconfig is typed at the first prompt, lists that kubeconfig's contexts before the context prompt; and that a run pressing Enter through every prompt and the connection check prints the check's report, which refuses the current-context without naming it, with no raw ESC or BEL either (fix round 2, A2; MD1 fix round 4, audit A4-1). And that, given a typed kubeconfig whose two contexts `prod` and `pr\u202Eod` differ only by a right-to-left override, the odd one current, the guide prints neither spelling of the odd one, says one context is not shown, and saves no context (fix round 3, A3-1).
 - **Does not assert:** the TUI or the desktop app's rendering of such names (their report rendering goes through the same `SubstrateTestReport::for_display`, covered by unit tests), or a real cluster.
 - **Platform coverage:** mac+linux.
 
@@ -22344,7 +22351,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/setup/023 — A value the guide does not offer is neither proposed, saved nor used.
 - **Layer:** integration, fast tier (`tests/substrate_setup.rs`).
 - **Agent:** none; fabricated kubeconfigs on the reserved `.invalid` domain, nothing contacted.
-- **Asserts:** for a current context that is a twin of `prod` with a line break or a direction character, the kubeconfig's `current-context` is read as written, the offer proposes no current context and names the twin escaped in one sentence, also when only `current-context` names it; with no context saved the kubeconfig is refused rather than connected through the twin, while `prod` connects to its own cluster; `context`, `control_api` and `router` holding a hidden character are refused before trimming; a value already in the settings file holding one is treated as unset and reported with the escaped value; `substrate show` prints the file, values and problems escaped (PRD #2662 M5c fix round 4: A4-1, A4-2, A4-4, R4-2).
+- **Asserts:** for a current context that is a twin of `prod` with a line break or a direction character, the kubeconfig's `current-context` is read as written, the offer proposes no current context and says in one sentence how many contexts it does not show, never naming the twin, also when only `current-context` names it; with no context saved the kubeconfig is refused, without naming the twin, rather than connected through the twin, while `prod` connects to its own cluster; `context`, `control_api` and `router` holding a hidden character are refused before trimming; a value already in the settings file holding one is treated as unset and reported with the escaped value; `substrate show` prints the file, values and problems escaped (PRD #2662 M5c fix round 4: A4-1, A4-2, A4-4, R4-2; MD1 fix round 4, audit A4-1).
 - **Does not assert:** a real kubeconfig or cluster, or how a client draws the sentences (unit tests in `src/ui_substrate.rs`, `src/substrate/cli.rs` and `desktop/src-tauri/src/substrate.rs`, and `substrate/setup/002`).
 - **Platform coverage:** mac+linux+windows.
 
