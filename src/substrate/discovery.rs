@@ -890,9 +890,6 @@ mod tests {
         assert_eq!(typed_kubeconfig("/tmp/k"), Ok(Some("/tmp/k")));
     }
 
-    /// PRD #2662 M5c fix round 6 (A6-4): an unnamed context in a kubeconfig
-    /// is no choice: it is neither listed nor offered.
-    #[test]
     /// Review finding r4927408279: the kubeconfig files together are read
     /// within one budget, as the connection reads them, and a reply lists
     /// context names only up to its own budget, saying how many it left out.
@@ -981,6 +978,8 @@ mod tests {
         assert_eq!(defined.offer().current.as_deref(), Some("prod"));
     }
 
+    /// PRD #2662 M5c fix round 6 (A6-4): an unnamed context in a kubeconfig
+    /// is no choice: it is neither listed nor offered.
     #[test]
     fn an_unnamed_context_is_not_listed() {
         let (contexts, current) = contexts_in(
