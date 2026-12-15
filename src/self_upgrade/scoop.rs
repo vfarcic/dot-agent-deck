@@ -70,12 +70,14 @@ pub fn roots(host: &dyn Host) -> Vec<ScoopRoot> {
 }
 
 /// Whether the folder holding `exe` carries the two files Scoop writes into
-/// every version it installs.
+/// every version it installs: `scoop-install.json` and `scoop-manifest.json`,
+/// which an older Scoop named `install.json` and `manifest.json` (it still reads
+/// those).
 pub fn has_receipt(host: &dyn Host, exe: &Path) -> bool {
     exe.parent().is_some_and(|dir| {
-        ["install.json", "manifest.json"]
-            .iter()
-            .all(|file| host.exists(&dir.join(file)))
+        ["install.json", "manifest.json"].iter().all(|file| {
+            host.exists(&dir.join(format!("scoop-{file}"))) || host.exists(&dir.join(file))
+        })
     })
 }
 
@@ -252,6 +254,25 @@ mod tests {
             None,
             "the files alone, outside Scoop's layout, are not an install"
         );
+    }
+
+    /// Both names Scoop has given the two files (ScoopInstaller/Scoop#6732
+    /// added the prefix), and neither file alone. `/` separators, so the host
+    /// running the test can split the path.
+    #[test]
+    fn scoop_008_a_receipt_is_both_files_under_either_name() {
+        let dir = "/s/apps/dot-agent-deck/0.50.0";
+        let receipt = |files: &[&str]| {
+            let mut host = machine();
+            for file in files {
+                host.files.insert(PathBuf::from(format!("{dir}/{file}")));
+            }
+            has_receipt(&host, &PathBuf::from(format!("{dir}/dot-agent-deck.exe")))
+        };
+        assert!(receipt(&["scoop-install.json", "scoop-manifest.json"]));
+        assert!(receipt(&["install.json", "manifest.json"]));
+        assert!(!receipt(&["scoop-install.json"]));
+        assert!(!receipt(&["manifest.json"]));
     }
 
     #[test]
