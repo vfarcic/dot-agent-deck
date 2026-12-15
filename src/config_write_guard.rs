@@ -281,7 +281,8 @@ pub fn default_test_roots() -> Vec<PathBuf> {
 /// How many times [`resolve_for_containment`] resolves an entry again when
 /// another writer's rename got in the way — the entry missing and then
 /// present between two looks, or on Windows an open of the file being replaced
-/// denied — before it refuses the path. About a second at 5 ms a try, which
+/// denied, or resolved to where NTFS keeps the replaced file — before it
+/// refuses the path. About a second at 5 ms a try, which
 /// leaves room for a scanner holding the replaced file open a while.
 const RESOLVE_RACE_RETRIES: u32 = 200;
 
@@ -303,6 +304,20 @@ fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
     let mut raced = 0;
     loop {
         match std::fs::canonicalize(existing) {
+            // Windows only: resolving opens the entry and then asks the open
+            // handle for its path. When another writer's rename replaced the
+            // file in between, that handle is on the replaced file, which NTFS
+            // has already moved to the volume's `$Extend\$Deleted`, and the
+            // answer is that path — the form most `codex_trust_008` failures
+            // took on a Windows runner. Resolve it again, a bounded number of
+            // times; past that, the path is judged as resolved, outside every
+            // owned root, and refused.
+            Ok(canonical)
+                if raced < RESOLVE_RACE_RETRIES && resolved_a_replaced_file(&canonical) =>
+            {
+                raced += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             Ok(canonical) => {
                 let mut resolved = canonical;
                 for name in missing.iter().rev() {
@@ -355,6 +370,21 @@ fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Whether `canonical`, a resolved path, is under a volume's `$Extend\$Deleted`,
+/// where NTFS keeps a file that was deleted or renamed over while a handle to it
+/// stays open. Always false elsewhere, where no path starts with a volume prefix.
+fn resolved_a_replaced_file(canonical: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut components = canonical.components();
+    let named = |c: Option<Component<'_>>, want: &str| matches!(c, Some(Component::Normal(name)) if name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(want)));
+    matches!(components.next(), Some(Component::Prefix(_)))
+        && matches!(components.next(), Some(Component::RootDir))
+        && named(components.next(), "$Extend")
+        && named(components.next(), "$Deleted")
+}
+
 /// Whether `e`, from opening an entry to resolve it, is what Windows reports
 /// for a file that a concurrent rename is replacing. Always false elsewhere,
 /// where that open does not fail.
@@ -366,6 +396,35 @@ fn replaced_while_opened(e: &io::Error) -> bool {
             e.raw_os_error(),
             Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
         )
+}
+
+#[cfg(test)]
+mod replaced_file_tests {
+    use super::*;
+
+    /// Scenario: the signs of another writer's rename landing mid-resolve — a
+    /// path under a volume's `$Extend\$Deleted`, an open denied or refused for
+    /// sharing — are retried on Windows only; on every other platform, and for
+    /// any other path or error, nothing changes.
+    #[test]
+    fn only_windows_retries_a_resolve_a_concurrent_rename_got_in_the_way_of() {
+        let deleted = Path::new(r"\\?\C:\$Extend\$Deleted\000B00000015954F3DDD691C");
+        let lowercase = Path::new(r"\\?\C:\$extend\$deleted\000B00000015954F3DDD691C");
+        assert_eq!(resolved_a_replaced_file(deleted), cfg!(windows));
+        assert_eq!(resolved_a_replaced_file(lowercase), cfg!(windows));
+        assert!(!resolved_a_replaced_file(Path::new(
+            r"\\?\C:\Users\runner\AppData\Local\Temp\.tmp\config.toml"
+        )));
+        assert!(!resolved_a_replaced_file(Path::new("/$Extend/$Deleted/x")));
+        assert!(!resolved_a_replaced_file(Path::new(r"\\?\C:\$Extend")));
+
+        let denied = io::Error::from_raw_os_error(5);
+        let sharing = io::Error::from_raw_os_error(32);
+        assert_eq!(replaced_while_opened(&denied), cfg!(windows));
+        assert_eq!(replaced_while_opened(&sharing), cfg!(windows));
+        assert!(!replaced_while_opened(&io::Error::from_raw_os_error(2)));
+        assert!(!replaced_while_opened(&io::Error::other("no os error")));
+    }
 }
 
 // Unix-only: the tests need symlinks.
