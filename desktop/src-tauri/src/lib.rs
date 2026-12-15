@@ -486,7 +486,8 @@ struct StopHow {
 }
 
 impl StopHow {
-    #[cfg(test)]
+    /// For `restart_binding_tests`, which is Unix only.
+    #[cfg(all(test, unix))]
     const KEEP: Self = Self {
         keep_worktree: true,
         discard_work: false,

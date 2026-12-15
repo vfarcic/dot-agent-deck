@@ -13294,8 +13294,8 @@ impl AgentPtyRegistry {
     }
 
     /// TEST: give agent `agent_id` the placement `placement`, as a spawn on
-    /// an agent host would have.
-    #[cfg(test)]
+    /// an agent host would have. Its caller, `remote_pty`, is Unix only.
+    #[cfg(all(test, unix))]
     pub(crate) fn set_placement_for_test(
         &self,
         agent_id: &str,
@@ -13313,8 +13313,9 @@ impl AgentPtyRegistry {
         self.inner.lock().pending_spawns.keys().cloned().collect()
     }
 
-    /// TEST: the pane kind generation `agent_id` was spawned with.
-    #[cfg(test)]
+    /// TEST: the pane kind generation `agent_id` was spawned with. Its
+    /// caller, `remote_pty`, is Unix only.
+    #[cfg(all(test, unix))]
     pub(crate) fn pane_kind_of_for_test(
         &self,
         agent_id: &str,

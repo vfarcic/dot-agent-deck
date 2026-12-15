@@ -2401,6 +2401,8 @@ pub(crate) use tests::AllowanceGuard;
 mod tests {
     use super::*;
     use dot_agent_deck::daemon_client::LocalEndpoint;
+    // The one `#[spec]` test in this module is `#[cfg(unix)]`.
+    #[cfg(unix)]
     use spec::spec;
     use std::sync::{Mutex, MutexGuard};
 

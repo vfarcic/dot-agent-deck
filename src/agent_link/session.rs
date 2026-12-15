@@ -340,14 +340,15 @@ impl LinkEnd {
         let _ = self.control_tx.send(frame).await;
     }
 
-    /// Test seam: the peer acknowledged everything up to `seq`.
-    #[cfg(test)]
+    /// Test seam: the peer acknowledged everything up to `seq`. Its callers
+    /// (`agent_host`, `remote_pty`) are Unix only.
+    #[cfg(all(test, unix))]
     pub(crate) fn ack_for_test(&self, seq: u64) {
         self.note_acked(seq);
     }
 
-    /// Test seam: the queue [`Self::control`] fills.
-    #[cfg(test)]
+    /// Test seam: the queue [`Self::control`] fills (Unix only, as above).
+    #[cfg(all(test, unix))]
     pub(crate) fn control_rx_for_test(&self) -> &tokio::sync::Mutex<mpsc::Receiver<Frame>> {
         &self.control_rx
     }
