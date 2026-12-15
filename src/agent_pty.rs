@@ -19500,8 +19500,10 @@ impl AgentPtyRegistry {
                 })?;
             applied = Some((launch, change, session));
         }
+        // Off Unix the checked value is `()`, and binding it to `_` trips
+        // clippy's `let_unit_value`; `let ()` uses it and asserts its type.
         #[cfg(not(unix))]
-        let _ = checked;
+        let () = checked;
         #[cfg(test)]
         {
             let written = self.respawn_written.lock().unwrap().take();
