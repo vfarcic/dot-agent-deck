@@ -247,9 +247,12 @@ tasks:
     cmds:
       - |
         . "$DAD_TASKFILE_DIR/scripts/release-channel-vars.sh"
-        # Optional: no release builds a Windows binary yet, and the manifest has
-        # always been written with an empty hash in that case (see the helper).
-        SHA_WINDOWS_AMD64=$(dad_checksum dot-agent-deck-windows-amd64.exe optional) || exit 1
+        # Both are required: a missing one fails here, before any manifest is
+        # written, rather than publishing an empty hash for a URL that 404s.
+        SHA_WINDOWS_AMD64=$(dad_checksum dot-agent-deck-windows-amd64.exe) || exit 1
+        SHA_WINDOWS_ARM64=$(dad_checksum dot-agent-deck-windows-arm64.exe) || exit 1
+        # `#/dot-agent-deck.exe` is Scoop's rename of the downloaded file, so one
+        # `bin` serves both architectures and the command is `dot-agent-deck`.
         cat > "dist/${DAD_CHANNEL_NAME}.json" << MANIFEST
         {
             "version": "${VERSION_NO_V}",
@@ -258,22 +261,28 @@ tasks:
             "license": "MIT",
             "architecture": {
                 "64bit": {
-                    "url": "${BASE_URL}/dot-agent-deck-windows-amd64.exe",
+                    "url": "${BASE_URL}/dot-agent-deck-windows-amd64.exe#/dot-agent-deck.exe",
                     "hash": "${SHA_WINDOWS_AMD64}"
+                },
+                "arm64": {
+                    "url": "${BASE_URL}/dot-agent-deck-windows-arm64.exe#/dot-agent-deck.exe",
+                    "hash": "${SHA_WINDOWS_ARM64}"
                 }
             },
-            "bin": [["dot-agent-deck-windows-amd64.exe", "dot-agent-deck"]],
+            "bin": "dot-agent-deck.exe",
             "checkver": "github",
             "autoupdate": {
                 "architecture": {
                     "64bit": {
-                        "url": "https://github.com/vfarcic/dot-agent-deck/releases/download/v\$version/dot-agent-deck-windows-amd64.exe"
+                        "url": "https://github.com/vfarcic/dot-agent-deck/releases/download/v\$version/dot-agent-deck-windows-amd64.exe#/dot-agent-deck.exe"
+                    },
+                    "arm64": {
+                        "url": "https://github.com/vfarcic/dot-agent-deck/releases/download/v\$version/dot-agent-deck-windows-arm64.exe#/dot-agent-deck.exe"
                     }
                 }
             }
         }
         MANIFEST
-        sed -i.bak -e 's/^        //' "dist/${DAD_CHANNEL_NAME}.json" && rm -f "dist/${DAD_CHANNEL_NAME}.json.bak"
 
   scoop-publish:
     desc: Push Scoop manifest to the bucket repository (VERSION is the v-prefixed release tag; NAME defaults to dot-agent-deck; pass NAME=dot-agent-deck-beta to update the parallel pre-release manifest)

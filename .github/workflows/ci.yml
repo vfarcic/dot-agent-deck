@@ -64,9 +64,10 @@ on:
   # runs every job. They exist so an agent's pre-PR sweep can drop the halves
   # it already has: `build_macos=false` when its gates ran on macOS,
   # `linux_jobs=false` for the non-Linux jobs alone, and (issue #2827)
-  # `build_windows=false` to leave out `build-windows`, so
+  # `build_windows=false` to leave out `build-windows` and
+  # `build-windows-release`, so
   # `-f linux_jobs=false -f build_windows=false` is `build-macos` alone and
-  # `-f linux_jobs=false -f build_macos=false` is `build-windows` alone.
+  # `-f linux_jobs=false -f build_macos=false` is the two Windows jobs alone.
   # The inputs are read only on this event; every other event ignores them.
   workflow_dispatch:
     inputs:
@@ -75,11 +76,11 @@ on:
         type: boolean
         default: true
       build_windows:
-        description: Run build-windows (the only Windows job). false skips it.
+        description: Run build-windows and build-windows-release (the only Windows jobs). false skips them.
         type: boolean
         default: true
       linux_jobs:
-        description: Run the Linux jobs, cross-version included. false skips them, for a sweep that needs only build-macos or build-windows.
+        description: Run the Linux jobs, cross-version included. false skips them, for a sweep that needs only build-macos or the Windows jobs.
         type: boolean
         default: true
 
@@ -143,7 +144,7 @@ env:
 # `.git/config` for the life of the job, readable by anything the job runs.
 # `e2e-deterministic` is the sharp case and has its own note below — it executes
 # the PTY e2e tier, which is contributor-authored code — but the flag is on all
-# seventeen checkouts rather than that one, because no job here needs the credential
+# twenty-one checkouts rather than that one, because no job here needs the credential
 # after the fetch:
 #
 #   * none of them pushes, and the `permissions:` block above grants no write
@@ -161,7 +162,8 @@ env:
 #     and has drifted before — it read "nine" while there were already ten, and
 #     issue #1088's `notify-main-red` made it eleven, issue #953's
 #     `desktop-driver` twelve, issue #1507's `cross-version` thirteen and the
-#     split of `build` and `e2e-deterministic` into parallel jobs seventeen — so
+#     split of `build` and `e2e-deterministic` into parallel jobs seventeen; it
+#     read that while there were twenty, before `build-windows-release` — so
 #     recount with
 #     `grep -cE '^ +- uses: actions/checkout@' .github/workflows/ci.yml` rather
 #     than trusting the number. The pattern is anchored to a step line on
@@ -262,7 +264,7 @@ jobs:
       # runs only when a job here will build (the same conditions those jobs
       # carry), so a lock-only PR cannot go red over a tag it would not use. On
       # a manual run with `linux_jobs=false` (issue #2090), `build-macos` runs
-      # only when `build_macos` is on and `build-windows` only when
+      # only when `build_macos` is on and the Windows jobs only when
       # `build_windows` is on (issue #2827), so either keeps this step running.
       - id: version
         if: steps.detect.outputs.devbox_only != 'true' && steps.detect.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.linux_jobs || inputs.build_macos || inputs.build_windows)
@@ -1657,7 +1659,8 @@ jobs:
   # That second point is why `scripts/windows-cross-check.sh --features e2e` is
   # red locally and is not a gate (issue #368). Porting the harness to Windows
   # named pipes + ConPTY and running full integration/e2e on a Windows VM is
-  # tracked by #164 (M10). aarch64-pc-windows-msvc is #164 (M9), not M8.
+  # tracked by #164 (M10). aarch64-pc-windows-msvc is built by
+  # `build-windows-release` below, not here.
   #
   # ON AGAIN since issue #2827 (2026-12-14), on pull requests and pushes to
   # `main`. #1739 switched it off with `if: false` on 2026-10-18 because no
@@ -1770,6 +1773,54 @@ jobs:
           name: nextest-windows-attempt-${{ github.run_attempt }}
           path: target/nextest/default/junit.xml
           if-no-files-found: warn
+
+  # PRD #164 — `release.yml`'s two Windows builds, without publishing anything.
+  # Each leg runs the action the release leg runs, on the same runner, with a
+  # sentinel version: release profile, static C runtime, the version found in the
+  # file and reported by running it. `build-windows` above covers none of that,
+  # and it is x86_64 only, so this is the one job that builds ARM64.
+  #
+  # On pushes to `main` and manual runs, not on pull requests. A failed Windows
+  # leg stops the whole release after `prepare` has committed its changelog, and
+  # `tag-release.yml` refuses a `main` whose run is red, so a push run is early
+  # enough to keep that from happening. What it can catch that `build-windows`
+  # cannot is mostly a dependency that stops building for ARM64 or in release
+  # mode, which is too rare to make every pull request wait for two release
+  # builds. Dispatch it on a branch that touches the action or the matrix.
+  #
+  # No tests here: `build-windows` runs them, on x86_64. No Rust cache either: a
+  # release leg has none, and `main`'s caches already fill the repository's
+  # limit (see the note above `jobs:`).
+  build-windows-release:
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
+    strategy:
+      # One architecture's failure says nothing about the other's.
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+          targets: ${{ matrix.target }}
+      # The sentinel carries this run's id, so finding it proves the injection
+      # reached `build.rs`. A valid SemVer prerelease, because `build.rs`
+      # ignores an injected value that does not parse.
+      - name: Build and verify the release binary
+        uses: ./.github/actions/windows-release-build
+        with:
+          target: ${{ matrix.target }}
+          version: 0.0.0-windows-release-check.${{ github.run_id }}
 
   # macOS (host = aarch64-apple-darwin) compile + clippy + unit-test gate,
   # mirroring build-windows. macOS is otherwise built ONLY in the release
@@ -2252,6 +2303,7 @@ jobs:
       - e2e-deterministic
       - windows-cross-check
       - build-windows
+      - build-windows-release
       - build-macos
       - security
       - nix

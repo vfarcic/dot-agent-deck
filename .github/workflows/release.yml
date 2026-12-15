@@ -400,6 +400,17 @@ jobs:
     permissions:
       contents: read
     strategy:
+      # Every leg is required: `finalize` needs this whole matrix, so one failed
+      # leg (and `fail-fast`, on by default, then cancels the others) means no
+      # GitHub Release, no Homebrew formula and no Scoop manifest. PRD #164's
+      # Windows legs follow that policy like the Linux and macOS ones, which is
+      # why `ci.yml` runs their build on every push to `main`. The way out of a
+      # failed leg is re-running it.
+      #
+      # `artifact_suffix` + `binary_ext` name the published asset, and
+      # `dot-agent-deck upgrade` asks for exactly those names
+      # (`Platform::cli_asset` in src/self_upgrade/detect.rs);
+      # `release_workflow_wiring.rs` compares the two.
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
@@ -422,6 +433,20 @@ jobs:
             artifact_suffix: darwin-arm64
             use_cross: false
             binary_ext: ""
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact_suffix: windows-amd64
+            use_cross: false
+            binary_ext: ".exe"
+          # A native ARM64 runner rather than a cross-compile from
+          # `windows-latest`: it can run the `.exe` it built, so the version
+          # check executes the published binary, and it needs no cross setup for
+          # aws-lc-sys's C and assembly.
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            artifact_suffix: windows-arm64
+            use_cross: false
+            binary_ext: ".exe"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -436,7 +461,10 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: ${{ matrix.target }}
+      # Not on Windows: `ci.yml`'s `build-windows-release` proves those legs
+      # without a cache, and a tag run has no saved one to restore.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.os != 'Windows'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # only main's caches are readable by other runs; see ci.yml's cache note
           key: ${{ matrix.target }}
@@ -469,7 +497,7 @@ jobs:
       # no boundary to lose it at. An empty value degrades safely: `build.rs`
       # treats blank as "not injected" and falls back to git.
       - name: Build
-        if: ${{ !matrix.use_cross }}
+        if: ${{ !matrix.use_cross && runner.os != 'Windows' }}
         env:
           DAD_VERSION: ${{ needs.prepare.outputs.version }}
           # `matrix.*` values are static literals in this file, so this is
@@ -494,7 +522,17 @@ jobs:
         with:
           target: ${{ matrix.target }}
           version: ${{ needs.prepare.outputs.version }}
+      # PRD #164: the Windows legs build through an action `ci.yml` runs too.
+      # It checks the version in the file's bytes and by running the binary.
+      - name: Build for Windows and verify the released version
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-release-build
+        with:
+          target: ${{ matrix.target }}
+          version: ${{ needs.prepare.outputs.version }}
       - name: Package
+        # The Windows runners' default shell is PowerShell.
+        shell: bash
         env:
           MATRIX_TARGET: ${{ matrix.target }}
           MATRIX_ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
@@ -642,6 +680,11 @@ jobs:
       # are the highest-value sink for an injected value: bind both the version
       # and the channel name through `env:` and pass each `task` variable as a
       # single quoted argv element.
+      #
+      # Homebrew before Scoop: generating the Scoop manifest fails when
+      # `checksums.txt` lacks either Windows `.exe`, and by then the release and
+      # the formula are out. A failed leg never gets this far (see `build`'s
+      # matrix), so that failure means an asset was lost on the way here.
       - name: Generate Homebrew formula
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -681,11 +724,11 @@ jobs:
   # That is deliberate: `continue-on-error: true` would keep the run green and
   # make a silently missing artifact indistinguishable from a healthy release.
   #
-  # Windows is deliberately absent. A Tauri bundle carries the daemon as a
-  # sidecar; no Windows daemon binary is published (this matrix has no
-  # `*-pc-windows-*` leg either); and a Windows GUI cannot reach a remote Linux
-  # daemon instead, because the IPC transport is a named pipe on Windows and a
-  # Unix socket everywhere else. See PRD #740 Decision 1, and issue #741.
+  # Windows is deliberately absent: the desktop app on Windows is issue #2829.
+  # The CLI matrix above does publish the Windows daemon binary (PRD #164), but
+  # a Windows GUI cannot reach a remote Linux daemon with it, because the IPC
+  # transport is a named pipe on Windows and a Unix socket everywhere else. See
+  # PRD #740 Decision 1, and issue #741.
   desktop-bundle:
     needs: prepare
     # `inputs` is empty on a tag push, so this is true and the default is to

@@ -3816,3 +3816,393 @@ fn the_baked_version_check_fails_unless_the_binary_carries_the_version() {
         );
     }
 }
+
+/// The shared Windows release build (PRD #164).
+const WINDOWS_BUILD_ACTION: &str = ".github/actions/windows-release-build/action.yml";
+const USES_WINDOWS_BUILD: &str = "./.github/actions/windows-release-build";
+const DETECT_RS: &str = "src/self_upgrade/detect.rs";
+
+/// The target each `Platform` variant is built as. The asset NAMES are not
+/// here: they are read from `Platform::cli_asset`.
+const CLI_TARGETS: [(&str, &str); 6] = [
+    ("LinuxAmd64", "x86_64-unknown-linux-gnu"),
+    ("LinuxArm64", "aarch64-unknown-linux-gnu"),
+    ("MacosAmd64", "x86_64-apple-darwin"),
+    ("MacosArm64", "aarch64-apple-darwin"),
+    ("WindowsAmd64", "x86_64-pc-windows-msvc"),
+    ("WindowsArm64", "aarch64-pc-windows-msvc"),
+];
+
+/// `Platform::cli_asset`'s arms as `variant -> asset name`, parsed from the
+/// source because this crate does not depend on the deck's.
+fn upgrade_cli_assets() -> BTreeMap<String, String> {
+    let file = syn::parse_file(&read_repo_file(DETECT_RS)).expect("detect.rs parses");
+    let body = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(i) if i.trait_.is_none() => Some(i),
+            _ => None,
+        })
+        .flat_map(|i| &i.items)
+        .find_map(|item| match item {
+            syn::ImplItem::Fn(f) if f.sig.ident == "cli_asset" => Some(&f.block),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{DETECT_RS} has no `cli_asset` method"));
+    let Some(syn::Stmt::Expr(syn::Expr::Match(m), _)) = body.stmts.last() else {
+        panic!("{DETECT_RS}'s `cli_asset` is no longer one `match`; update this reader");
+    };
+    m.arms
+        .iter()
+        .map(|arm| {
+            let (syn::Pat::Path(pat), syn::Expr::Lit(body)) = (&arm.pat, &*arm.body) else {
+                panic!("a `cli_asset` arm is not `Variant => \"name\"`; update this reader");
+            };
+            let syn::Lit::Str(name) = &body.lit else {
+                panic!("a `cli_asset` arm does not return a string literal");
+            };
+            let variant = pat.path.segments.last().expect("a path").ident.to_string();
+            (variant, name.value())
+        })
+        .collect()
+}
+
+/// One leg of a job's `strategy.matrix.include`, as its string and bool values.
+type Leg = BTreeMap<String, String>;
+
+fn matrix_legs(text: &str, job: &str) -> Vec<Leg> {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let docs = YamlLoader::load_from_str(text).expect("the workflow is valid YAML");
+    docs[0]["jobs"][job]["strategy"]["matrix"]["include"]
+        .as_vec()
+        .unwrap_or_else(|| panic!("`{job}` has no `strategy.matrix.include`"))
+        .iter()
+        .map(|leg| {
+            leg.as_hash()
+                .expect("a matrix entry is a mapping")
+                .iter()
+                .map(|(k, v)| {
+                    let v = match v {
+                        Yaml::Boolean(b) => b.to_string(),
+                        other => other.as_str().unwrap_or_default().to_string(),
+                    };
+                    (k.as_str().unwrap_or_default().to_string(), v)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Scenario: Reads release.yml's `build` matrix and `Platform::cli_asset` and
+/// checks each target is built exactly once under the asset name
+/// `dot-agent-deck upgrade` downloads, with nothing extra, and that the Scoop
+/// manifest template names both Windows assets.
+#[test]
+fn the_cli_matrix_publishes_every_asset_an_upgrade_asks_for() {
+    let assets = upgrade_cli_assets();
+    let expected: BTreeMap<String, String> = CLI_TARGETS
+        .iter()
+        .map(|(variant, target)| {
+            let asset = assets
+                .get(*variant)
+                .unwrap_or_else(|| panic!("`cli_asset` has no arm for {variant}"));
+            (target.to_string(), asset.clone())
+        })
+        .collect();
+    assert_eq!(
+        assets.len(),
+        CLI_TARGETS.len(),
+        "`cli_asset` names a platform this test has no target for: {assets:?}"
+    );
+
+    let legs = matrix_legs(&workflow(), "build");
+    let published: BTreeMap<String, String> = legs
+        .iter()
+        .map(|leg| {
+            (
+                leg["target"].clone(),
+                format!(
+                    "dot-agent-deck-{}{}",
+                    leg["artifact_suffix"], leg["binary_ext"]
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(
+        published, expected,
+        "release.yml's `build` matrix (left) and {DETECT_RS}'s `cli_asset` (right) disagree: \
+         an installed copy would ask for an asset the release does not have"
+    );
+    assert_eq!(legs.len(), published.len(), "a target is built twice");
+
+    let taskfile = read_repo_file("Taskfile.yml");
+    for variant in ["WindowsAmd64", "WindowsArm64"] {
+        let asset = &assets[variant];
+        assert!(
+            taskfile.contains(&format!("\"${{BASE_URL}}/{asset}#/dot-agent-deck.exe\"")),
+            "Taskfile.yml's Scoop manifest does not download {asset}"
+        );
+    }
+}
+
+/// The one step of `block` that uses the shared Windows build.
+fn windows_build_step(what: &str, block: &str) -> String {
+    let found: Vec<String> = steps(block)
+        .iter()
+        .map(|s| step_code(s))
+        .filter(|s| step_uses(s) == Some(USES_WINDOWS_BUILD))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "{what} must run `{USES_WINDOWS_BUILD}` exactly once"
+    );
+    found[0].clone()
+}
+
+/// Scenario: Reads release.yml's `build` job and ci.yml's
+/// `build-windows-release` and checks both build the same Windows targets on
+/// the same runners through the same action, the release with the version it
+/// publishes and CI with a per-run sentinel, and that a red CI leg reaches
+/// `notify-main-red`.
+#[test]
+fn the_release_and_ci_share_the_windows_build_step() {
+    let release_text = workflow();
+    let ci_text = read_repo_file(".github/workflows/ci.yml");
+    let windows = |text: &str, job: &str| -> Vec<(String, String)> {
+        matrix_legs(text, job)
+            .into_iter()
+            .filter(|leg| leg["target"].contains("-windows-"))
+            .map(|leg| (leg["target"].clone(), leg["os"].clone()))
+            .collect()
+    };
+    let released = windows(&release_text, "build");
+    assert_eq!(released.len(), 2, "{released:?}");
+    assert_eq!(
+        released,
+        windows(&ci_text, "build-windows-release"),
+        "ci.yml's `build-windows-release` must build release.yml's Windows legs on the same \
+         runners, or it stops predicting them"
+    );
+
+    let all = jobs(&release_text);
+    let build = job(&all, "build");
+    let step = windows_build_step("release.yml's `build` job", build);
+    assert_eq!(
+        step_value(&step, "if").as_deref(),
+        Some("runner.os == 'Windows'")
+    );
+    assert_eq!(
+        step_value(&step, "target").as_deref(),
+        Some("${{ matrix.target }}")
+    );
+    assert_eq!(
+        step_value(&step, "version").as_deref(),
+        Some("${{ needs.prepare.outputs.version }}")
+    );
+    assert_eq!(
+        step_value(&step_code(named_step(build, "Build")), "if").as_deref(),
+        Some("${{ !matrix.use_cross && runner.os != 'Windows' }}"),
+        "the plain build must leave the Windows legs to the shared action, which checks them"
+    );
+
+    let ci = jobs(&ci_text);
+    let ci_job = ci
+        .get("build-windows-release")
+        .expect("ci.yml has build-windows-release");
+    let step = windows_build_step("ci.yml's `build-windows-release`", ci_job);
+    assert_eq!(step_value(&step, "if"), None);
+    assert_eq!(
+        step_value(&step, "target").as_deref(),
+        Some("${{ matrix.target }}")
+    );
+    let sentinel = step_value(&step, "version").unwrap_or_default();
+    assert!(
+        sentinel.starts_with("0.0.0-") && sentinel.contains("${{ github.run_id }}"),
+        "CI must inject a per-run sentinel version, got `{sentinel}`"
+    );
+    assert!(
+        code(&ci["notify-main-red"])
+            .lines()
+            .any(|l| l.trim() == "- build-windows-release"),
+        "`notify-main-red` must need `build-windows-release`: it runs on `main` only"
+    );
+}
+
+/// Scenario: Reads release.yml and checks a failed CLI leg still stops the
+/// release (`finalize` needs `build`, and nothing in `build` is non-fatal) and
+/// that the Homebrew formula is published before the Scoop manifest is
+/// generated, so a manifest that cannot be generated does not hold it back.
+#[test]
+fn a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew() {
+    let all = jobs(&workflow());
+    let finalize = job(&all, "finalize");
+    assert!(needs(finalize).contains(&"build".to_string()));
+    for name in ["build", "finalize"] {
+        assert!(
+            !code(job(&all, name)).contains("continue-on-error"),
+            "`{name}` has a non-fatal step or leg: a release could publish without one of its assets"
+        );
+    }
+    let order: Vec<usize> = [
+        "task homebrew-publish",
+        "task scoop-manifest",
+        "task scoop-publish",
+    ]
+    .iter()
+    .map(|cmd| step_index(&steps(finalize), cmd, |s| step_code(s).contains(cmd)))
+    .collect();
+    assert!(order.is_sorted(), "finalize runs {order:?}");
+}
+
+/// The checks on the shared Windows build, over its text so the mutation test
+/// can feed it an edited copy.
+fn assert_windows_build_action(text: &str) {
+    let all_steps = action_steps(text);
+    let find = |needle: &str| {
+        all_steps
+            .iter()
+            .position(|s| s.contains(needle))
+            .unwrap_or_else(|| panic!("{WINDOWS_BUILD_ACTION} has no step running `{needle}`"))
+    };
+    let build_at = find("cargo build --release --target \"$TARGET\"");
+    let baked_at = find(
+        "verify-baked-version.sh \"target/$TARGET/release/dot-agent-deck.exe\" \"$DAD_VERSION\" \"$(git rev-parse HEAD)\"",
+    );
+    let run_at = find("\"$exe\" --version");
+    assert!(build_at < baked_at && build_at < run_at);
+    for required in [
+        "DAD_VERSION: ${{ inputs.version }}",
+        "RUSTC_WRAPPER: \"\"",
+        "RUSTFLAGS: -C target-feature=+crt-static",
+    ] {
+        assert!(
+            all_steps[build_at].lines().any(|l| l.trim() == required),
+            "{WINDOWS_BUILD_ACTION}'s build step lost `{required}`"
+        );
+    }
+    assert!(
+        all_steps[run_at].contains("\"$reported\" != \"dot-agent-deck $DAD_VERSION\""),
+        "the binary's own answer must be compared with the injected version"
+    );
+    for step in &all_steps {
+        for key in ["if:", "continue-on-error:"] {
+            assert!(
+                !step.lines().any(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("- ").unwrap_or(l).starts_with(key)
+                }),
+                "{WINDOWS_BUILD_ACTION} sets `{key}`, so a check can be skipped or ignored \
+                 while the build stays green.\n{step}"
+            );
+        }
+    }
+}
+
+/// Scenario: Reads the Windows build action and checks it builds with the
+/// injected version, then both finds that version in the file and runs the file
+/// to compare what it reports, with no step that can be skipped or ignored.
+#[test]
+fn the_windows_build_step_verifies_the_version_by_bytes_and_by_running_it() {
+    assert_windows_build_action(&read_repo_file(WINDOWS_BUILD_ACTION));
+}
+
+/// Scenario: Feeds the guards above a release.yml with a Windows leg dropped,
+/// an asset renamed, the wrong runner, a non-fatal leg and the shared build
+/// replaced, and the action with its checks disabled, and checks each edit is
+/// rejected.
+#[test]
+fn the_windows_release_guards_reject_mutations() {
+    let original = workflow();
+    let arm_leg = "          - target: aarch64-pc-windows-msvc\n            os: windows-11-arm\n            artifact_suffix: windows-arm64\n            use_cross: false\n            binary_ext: \".exe\"\n";
+    let amd_leg = "          - target: x86_64-pc-windows-msvc\n            os: windows-latest\n            artifact_suffix: windows-amd64\n            use_cross: false\n            binary_ext: \".exe\"\n";
+    let assets: fn() = the_cli_matrix_publishes_every_asset_an_upgrade_asks_for;
+    let shared: fn() = the_release_and_ci_share_the_windows_build_step;
+    let policy: fn() = a_failed_cli_leg_stops_the_release_and_scoop_comes_after_homebrew;
+    let cases: [(&str, String, fn()); 7] = [
+        (
+            "ARM64 leg dropped",
+            replace_once(&original, arm_leg, ""),
+            assets,
+        ),
+        (
+            "x86_64 leg dropped",
+            replace_once(&original, amd_leg, ""),
+            assets,
+        ),
+        (
+            "asset renamed",
+            replace_once(
+                &original,
+                "artifact_suffix: windows-arm64",
+                "artifact_suffix: windows-aarch64",
+            ),
+            assets,
+        ),
+        (
+            "extension lost",
+            replace_once(&original, amd_leg, &amd_leg.replace("\".exe\"", "\"\"")),
+            assets,
+        ),
+        (
+            "ARM64 moved to another runner",
+            replace_once(&original, "os: windows-11-arm", "os: windows-latest"),
+            shared,
+        ),
+        (
+            "shared build dropped",
+            replace_once(&original, USES_WINDOWS_BUILD, "./.github/actions/other"),
+            shared,
+        ),
+        (
+            "a leg made non-fatal",
+            replace_once(
+                &original,
+                "    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          fetch-depth: 0\n",
+                "    continue-on-error: true\n    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          fetch-depth: 0\n",
+            ),
+            policy,
+        ),
+    ];
+    for (label, mutated, guard) in cases {
+        WORKFLOW_OVERRIDE.with(|slot| *slot.borrow_mut() = Some(mutated));
+        let rejected = std::panic::catch_unwind(guard).is_err();
+        WORKFLOW_OVERRIDE.with(|slot| *slot.borrow_mut() = None);
+        assert!(rejected, "mutation accepted: {label}");
+    }
+
+    let action = read_repo_file(WINDOWS_BUILD_ACTION);
+    let verify = "    - name: Verify the injected version is baked into the binary\n";
+    let run = "    - name: Run the binary and check what it reports\n";
+    for (label, mutated) in [
+        (
+            "byte check skippable",
+            replace_once(
+                &action,
+                verify,
+                &format!("{verify}      if: runner.arch == 'X64'\n"),
+            ),
+        ),
+        (
+            "run check non-fatal",
+            replace_once(
+                &action,
+                run,
+                &format!("{run}      continue-on-error: true\n"),
+            ),
+        ),
+        (
+            "static C runtime dropped",
+            replace_once(
+                &action,
+                "        RUSTFLAGS: -C target-feature=+crt-static\n",
+                "",
+            ),
+        ),
+    ] {
+        let rejected =
+            std::panic::catch_unwind(move || assert_windows_build_action(&mutated)).is_err();
+        assert!(rejected, "mutation accepted: {label}");
+    }
+}

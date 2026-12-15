@@ -1,0 +1,75 @@
+# PRD #164 — the release build of `dot-agent-deck.exe`, shared by the two
+# workflows that run it, the way `cross-build` is shared by the ARM64 Linux leg:
+#
+#   - `release.yml`'s two Windows legs, which publish the binary, and
+#   - `ci.yml`'s `build-windows-release`, which runs the same build with a
+#     sentinel version on pushes to `main` and publishes nothing.
+#
+# One copy means what CI proves is what a tag builds;
+# `release_workflow_wiring.rs` fails if either stops using it.
+#
+# Run it on a runner of the target's own architecture: the last step executes
+# the binary, so a runner that cannot do that fails the job instead of skipping
+# the check.
+name: windows-release-build
+description: Build the release dot-agent-deck.exe with an injected version, and check that the binary carries and reports it.
+inputs:
+  target:
+    description: The Rust target triple to build, e.g. aarch64-pc-windows-msvc.
+    required: true
+  version:
+    description: The version to inject as DAD_VERSION and then find in the binary. Must be non-empty; the check refuses an empty one.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build
+      shell: bash
+      env:
+        # Issue #250: the version being built, not what `git describe` finds.
+        DAD_VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+        # `.cargo/config.toml`'s rustc wrapper is a bash script, which Windows
+        # cannot execute (issue #2669). Empty is cargo's "no wrapper".
+        RUSTC_WRAPPER: ""
+        # Link the C runtime in. By default an MSVC build needs
+        # VCRUNTIME140.dll, which a Windows machine has only once something
+        # installed the Visual C++ Redistributable; a downloaded `.exe` would
+        # fail to start without it.
+        RUSTFLAGS: -C target-feature=+crt-static
+      run: cargo build --release --target "$TARGET"
+    # Reads the file without running it, the same check the ARM64 Linux leg
+    # gets (issues #250 and #2826).
+    - name: Verify the injected version is baked into the binary
+      shell: bash
+      env:
+        DAD_VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+      run: bash .github/scripts/verify-baked-version.sh "target/$TARGET/release/dot-agent-deck.exe" "$DAD_VERSION" "$(git rev-parse HEAD)"
+    - name: Run the binary and check what it reports
+      shell: bash
+      env:
+        DAD_VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        exe="target/$TARGET/release/dot-agent-deck.exe"
+        # `tr`: a Windows program may end its line with CR LF.
+        reported=$("$exe" --version | tr -d '\r')
+        echo "$exe reports: $reported"
+        if [ "$reported" != "dot-agent-deck $DAD_VERSION" ]; then
+          echo "::error::${exe} reports '${reported}', not 'dot-agent-deck ${DAD_VERSION}'."
+          exit 1
+        fi
+        # `dot-agent-deck upgrade` refuses to replace a copy whose build id ends
+        # in `-dirty`, so a checkout Windows sees as modified must not ship.
+        sha=$(git rev-parse HEAD)
+        if grep -a -q -E -- "-g${sha:0:7}[0-9a-f]*-dirty" "$exe"; then
+          echo "::error::${exe} was built from a modified checkout (its build id ends in -dirty):"
+          git status --porcelain
+          exit 1
+        fi
+        if grep -a -q -i -F 'vcruntime140' "$exe"; then
+          echo "::error::${exe} needs VCRUNTIME140.dll, so it does not start on a machine without the Visual C++ Redistributable. The build lost +crt-static."
+          exit 1
+        fi

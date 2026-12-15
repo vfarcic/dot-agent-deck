@@ -53,9 +53,10 @@ impl Platform {
         matches!(self, Self::WindowsAmd64 | Self::WindowsArm64)
     }
 
-    /// The release asset holding the CLI binary (`release.yml`'s
-    /// `artifact_suffix` matrix; for Windows, the name `Taskfile.yml`'s Scoop
-    /// manifest points at).
+    /// The release asset holding the CLI binary. `release.yml`'s `build`
+    /// matrix and `Taskfile.yml`'s Scoop manifest use the same names;
+    /// `xtask/linkage-check/src/release_workflow_wiring.rs` reads them from
+    /// this `match` and compares.
     pub fn cli_asset(self) -> &'static str {
         match self {
             Self::LinuxAmd64 => "dot-agent-deck-linux-amd64",
@@ -968,8 +969,7 @@ mod tests {
         assert_eq!(Platform::from_os_arch("windows", "x86"), None);
     }
 
-    /// The asset names are the ones `Taskfile.yml`'s Scoop manifest downloads;
-    /// and Windows is neither Linux (no collector, no `.deb`) nor macOS.
+    /// Windows is neither Linux (no collector, no `.deb`) nor macOS.
     #[test]
     fn windows_platforms_have_their_own_assets_and_are_not_linux() {
         for (arch, platform, asset) in [
@@ -995,10 +995,6 @@ mod tests {
             assert!(platform.is_linux() && !platform.is_windows());
         }
         assert!(!Platform::MacosArm64.is_linux());
-        assert!(
-            include_str!("../../Taskfile.yml").contains("/dot-agent-deck-windows-amd64.exe"),
-            "the Scoop manifest downloads the asset an upgrade asks for"
-        );
     }
 
     // ── Matrix rows: Windows ──

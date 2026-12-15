@@ -15,9 +15,9 @@
 //!   inert — so the next task added with a spliced variable goes red here
 //!   rather than waiting for the next audit;
 //! - three source the validator under `bash` with good and hostile values;
-//! - the last runs the two generating tasks through go-task itself, whose
+//! - the last two run the generating tasks through go-task itself, whose
 //!   built-in interpreter (mvdan/sh) is what executes the task bodies in a
-//!   release. It skips where `task` is not on PATH, except where
+//!   release. They skip where `task` is not on PATH, except where
 //!   `DAD_REQUIRE_GO_TASK` is set: ci.yml's Linux `build` job installs go-task
 //!   and sets it, and devbox installs go-task too. `build-macos` does not, so
 //!   there the `bash` tests are what runs; the script keeps to constructs both
@@ -239,19 +239,20 @@ fn release_channel_vars_003_rejects_hostile_and_malformed_values_without_running
     );
 }
 
-/// Run `dad_checksum dot-agent-deck-linux-amd64 [mode]` against a
+/// Run `dad_checksum dot-agent-deck-linux-amd64` against a
 /// `dist/checksums.txt` holding `checksums`.
-fn checksum(checksums: &str, mode: &str) -> Output {
+fn checksum(checksums: &str) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
     fs::create_dir(dir.path().join("dist")).expect("dist/");
     fs::write(dir.path().join("dist/checksums.txt"), checksums).expect("checksums.txt");
     let script = repo_root().join("scripts/release-channel-vars.sh");
     Command::new("bash")
         .arg("-c")
-        .arg(r#". "$1" && x=$(dad_checksum dot-agent-deck-linux-amd64 $2) || exit 1; printf '%s' "$x""#)
+        .arg(
+            r#". "$1" && x=$(dad_checksum dot-agent-deck-linux-amd64) || exit 1; printf '%s' "$x""#,
+        )
         .arg("release-channel-vars-test")
         .arg(&script)
-        .arg(mode)
         .current_dir(dir.path())
         .env("DAD_RELEASE_VERSION", "v1.2.3")
         .env("DAD_CHANNEL_NAME", "dot-agent-deck")
@@ -275,39 +276,21 @@ fn release_channel_vars_004_checksum_helper_takes_exactly_one_sha256() {
     ];
     let absent = format!("{other}  dot-agent-deck-linux-arm64\n");
 
-    for mode in ["", "optional"] {
-        let out = checksum(&good, mode);
-        assert!(
-            out.status.success(),
-            "mode {mode:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stdout), sha, "mode {mode:?}");
+    let out = checksum(&good);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), sha);
 
-        // `optional` relaxes only absence: a line that is there is still
-        // held to the shape.
-        for bad in &malformed {
-            let out = checksum(bad, mode);
-            assert!(
-                !out.status.success(),
-                "mode {mode:?} accepted checksums.txt {bad:?} and printed {:?}",
-                String::from_utf8_lossy(&out.stdout)
-            );
-        }
-    }
-
-    for missing in [String::new(), absent] {
-        let out = checksum(&missing, "");
+    let missing = [String::new(), absent];
+    for bad in malformed.iter().chain(&missing) {
+        let out = checksum(bad);
         assert!(
-            !out.status.success(),
-            "a required asset absent from checksums.txt {missing:?} was accepted"
-        );
-        let out = checksum(&missing, "optional");
-        assert!(
-            out.status.success() && out.stdout.is_empty(),
-            "an optional asset absent from checksums.txt {missing:?} should print nothing and \
-             succeed; stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
+            !out.status.success() && out.stdout.is_empty(),
+            "accepted checksums.txt {bad:?} and printed {:?}",
+            String::from_utf8_lossy(&out.stdout)
         );
     }
 }
@@ -320,24 +303,32 @@ fn task_present() -> bool {
         .unwrap_or(false)
 }
 
-/// Greptile's finding on PR #1283: the tests above drive the validator under
-/// `bash`, but go-task runs the task bodies under its own interpreter, and the
-/// first version of this fix aborted `scoop-manifest` on the release's real
-/// `dist/` — which has no Windows binary. So this runs the two generating
-/// tasks through `task` itself, from a copy of the real Taskfile and
-/// validator, against a `dist/` shaped like the one release.yml's `finalize`
-/// assembles. It needs go-task on PATH (devbox installs it) and skips without.
-#[test]
-fn release_channel_vars_005_generating_tasks_run_under_go_task_on_the_release_dist() {
+/// The assets release.yml's build matrix produces, each with the digit its
+/// fake SHA-256 repeats: the deck for six platforms, and the collector for the
+/// two Linux ones.
+const RELEASE_ASSETS: [(&str, &str); 8] = [
+    ("darwin-arm64", "1"),
+    ("darwin-amd64", "2"),
+    ("linux-arm64", "3"),
+    ("linux-amd64", "4"),
+    ("collector-linux-arm64", "5"),
+    ("collector-linux-amd64", "6"),
+    ("windows-amd64.exe", "7"),
+    ("windows-arm64.exe", "8"),
+];
+
+/// A copy of the real Taskfile and validator beside a `dist/checksums.txt`
+/// listing every release asset but `without`. `None` when go-task is absent.
+fn release_dist(without: Option<&str>) -> Option<tempfile::TempDir> {
     if !task_present() {
-        // ci.yml's Linux `build` job installs go-task and sets this, so the
-        // one job that can run this test cannot pass it by skipping.
+        // ci.yml's Linux `test` job installs go-task and sets this, so the
+        // one job that can run these tests cannot pass them by skipping.
         assert!(
             std::env::var_os("DAD_REQUIRE_GO_TASK").is_none(),
             "DAD_REQUIRE_GO_TASK is set but go-task (`task`) is not on PATH"
         );
         eprintln!("SKIP: needs go-task (`task`) on PATH");
-        return;
+        return None;
     }
     let root = repo_root();
     let dir = tempfile::tempdir().expect("temp dir");
@@ -350,45 +341,43 @@ fn release_channel_vars_005_generating_tasks_run_under_go_task_on_the_release_di
     )
     .expect("copy the validator");
     fs::create_dir_all(w.join("dist")).expect("dist/");
-    // The assets release.yml's build matrix produces: the deck for four
-    // platforms, the collector for the two Linux ones, and no Windows binary.
-    let assets = [
-        ("darwin-arm64", "1"),
-        ("darwin-amd64", "2"),
-        ("linux-arm64", "3"),
-        ("linux-amd64", "4"),
-        ("collector-linux-arm64", "5"),
-        ("collector-linux-amd64", "6"),
-    ];
-    let checksums: String = assets
+    let checksums: String = RELEASE_ASSETS
         .iter()
+        .filter(|(a, _)| Some(*a) != without)
         .map(|(a, c)| format!("{}  dot-agent-deck-{a}\n", c.repeat(64)))
         .collect();
     fs::write(w.join("dist/checksums.txt"), checksums).expect("checksums.txt");
+    Some(dir)
+}
 
-    for (task, args) in [
-        (
-            "homebrew-formula",
-            vec!["VERSION=v0.42.0-rc.1", "NAME=dot-agent-deck-beta"],
-        ),
-        (
-            "scoop-manifest",
-            vec!["VERSION=v0.42.0-rc.1", "NAME=dot-agent-deck-beta"],
-        ),
-    ] {
-        let out = Command::new("task")
-            .arg("--silent")
-            .arg(task)
-            .args(&args)
-            .current_dir(w)
-            .output()
-            .expect("run task");
-        assert!(
-            out.status.success(),
-            "`task {task}` failed on the release-shaped dist/: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+fn run_task(dir: &Path, task: &str, version: &str, name: &str) -> Output {
+    Command::new("task")
+        .arg("--silent")
+        .arg(task)
+        .arg(format!("VERSION={version}"))
+        .arg(format!("NAME={name}"))
+        .current_dir(dir)
+        .output()
+        .expect("run task")
+}
+
+/// Greptile's finding on PR #1283: the tests above drive the validator under
+/// `bash`, but go-task runs the task bodies under its own interpreter, so this
+/// runs the Homebrew one through `task` itself, against a `dist/` shaped like
+/// the one release.yml's `finalize` assembles. It needs go-task on PATH
+/// (devbox installs it) and skips without.
+#[test]
+fn release_channel_vars_005_homebrew_formula_runs_under_go_task_on_the_release_dist() {
+    let Some(dir) = release_dist(None) else {
+        return;
+    };
+    let w = dir.path();
+    let out = run_task(w, "homebrew-formula", "v0.42.0-rc.1", "dot-agent-deck-beta");
+    assert!(
+        out.status.success(),
+        "`task homebrew-formula` failed on the release-shaped dist/: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     let base = "https://github.com/vfarcic/dot-agent-deck/releases/download/v0.42.0-rc.1";
     let rb = fs::read_to_string(w.join("dist/dot-agent-deck-beta.rb")).expect("formula");
@@ -436,14 +425,82 @@ fn release_channel_vars_005_generating_tasks_run_under_go_task_on_the_release_di
         !macos.contains("collector"),
         "the macOS block names the collector, which has no macOS asset:\n{macos}"
     );
-    let json = fs::read_to_string(w.join("dist/dot-agent-deck-beta.json")).expect("manifest");
-    for line in [
-        "    \"version\": \"0.42.0-rc.1\",\n".to_string(),
-        format!("    \"url\": \"{base}/dot-agent-deck-windows-amd64.exe\",\n"),
-        "    \"hash\": \"\"\n".to_string(),
-        "releases/download/v$version/dot-agent-deck-windows-amd64.exe\"\n".to_string(),
+}
+
+/// Scenario: Runs `task scoop-manifest` for the stable and the beta channel
+/// against a release-shaped `checksums.txt` and reads the JSON it writes: both
+/// architectures have their own URL and hash, and the installed command is
+/// `dot-agent-deck`.
+#[test]
+fn release_channel_vars_006_scoop_manifest_covers_both_windows_architectures() {
+    let Some(dir) = release_dist(None) else {
+        return;
+    };
+    for (version, name) in [
+        ("v0.42.0", "dot-agent-deck"),
+        ("v0.42.0-rc.1", "dot-agent-deck-beta"),
     ] {
-        assert!(json.contains(&line), "manifest lacks {line:?}:\n{json}");
+        let out = run_task(dir.path(), "scoop-manifest", version, name);
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json = fs::read_to_string(dir.path().join(format!("dist/{name}.json")))
+            .expect("the manifest is named after the channel");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&json).expect("the Scoop manifest is valid JSON");
+        let repo = "https://github.com/vfarcic/dot-agent-deck/releases/download";
+        // Scoop saves each download under the name after `#/`, and names the
+        // command after the file in `bin`.
+        let url = |tag: &str, arch: &str| {
+            format!("{repo}/{tag}/dot-agent-deck-windows-{arch}.exe#/dot-agent-deck.exe")
+        };
+        assert_eq!(manifest["version"], version.trim_start_matches('v'));
+        assert_eq!(manifest["bin"], "dot-agent-deck.exe");
+        assert_eq!(
+            manifest["architecture"],
+            serde_json::json!({
+                "64bit": { "url": url(version, "amd64"), "hash": "7".repeat(64) },
+                "arm64": { "url": url(version, "arm64"), "hash": "8".repeat(64) },
+            })
+        );
+        assert_eq!(
+            manifest["autoupdate"]["architecture"],
+            serde_json::json!({
+                "64bit": { "url": url("v$version", "amd64") },
+                "arm64": { "url": url("v$version", "arm64") },
+            })
+        );
     }
-    serde_json::from_str::<serde_json::Value>(&json).expect("the Scoop manifest is valid JSON");
+}
+
+/// Scenario: Runs `task scoop-manifest` against a `checksums.txt` missing one
+/// Windows asset, then the other, and checks it fails naming that asset and
+/// writes no manifest, while `task homebrew-formula` still succeeds.
+#[test]
+fn release_channel_vars_007_a_missing_windows_checksum_writes_no_scoop_manifest() {
+    for asset in ["windows-amd64.exe", "windows-arm64.exe"] {
+        let Some(dir) = release_dist(Some(asset)) else {
+            return;
+        };
+        let out = run_task(dir.path(), "scoop-manifest", "v0.42.0", "dot-agent-deck");
+        assert!(
+            !out.status.success(),
+            "a manifest was generated without {asset}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!("no single SHA-256 for dot-agent-deck-{asset}")),
+            "{stderr}"
+        );
+        assert!(!dir.path().join("dist/dot-agent-deck.json").exists());
+
+        let out = run_task(dir.path(), "homebrew-formula", "v0.42.0", "dot-agent-deck");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

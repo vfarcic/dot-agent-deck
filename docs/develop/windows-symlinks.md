@@ -76,6 +76,6 @@ The alternative is to stop relying on a symlink for `AGENTS.md` — copy it, or 
 
 - It fixes **one** of the three. `.agents/skills` and `docs/img` are directory links; duplicating a whole skills tree is worse than duplicating one file, so the Windows exposure would remain for the larger part of the set while the cleanest part of the design was given up.
 - A copy can go stale, and a copy that goes stale fails the *same silent way* — an agent reading conventions that no longer match. Preventing that means a generator plus a CI drift check, which is more machinery than the check this page describes, guarding a weaker property.
-- The blast radius is small. **No Windows binaries are released** — `release.yml` builds `x86_64`/`aarch64` for `apple-darwin` and `unknown-linux-gnu` only — so no end user is exposed. The population is Windows *contributors* building from source, for whom a one-time setting is a proportionate fix.
+- The blast radius is small. The Windows binaries a release ships (PRD #164) are built on GitHub's runners, whose checkout makes real links, and contain none of these files, so no end user is exposed. The population is Windows *contributors* building from source, for whom a one-time setting is a proportionate fix.
 
-If the balance ever changes — a released Windows artifact, or contributors repeatedly losing time to this — revisit it then, with `.agents/skills/` in scope rather than `AGENTS.md` alone.
+If the balance ever changes — contributors repeatedly losing time to this, say — revisit it then, with `.agents/skills/` in scope rather than `AGENTS.md` alone.
