@@ -7315,9 +7315,10 @@ fn with_token_env<T>(
 #[cfg(unix)]
 #[test]
 fn the_redaction_seam_never_reads_the_claude_token_file() {
-    // Not `harness_tempdir`: allocating one installs the seam, which is what
-    // this test needs to install itself, after the environment is set.
-    let dir = tempfile::tempdir().expect("a scratch dir");
+    // Not `harness_tempdir`: allocating any harness temp dir installs the
+    // seam, which is what this test needs to install itself, after the
+    // environment is set. So the one bare constructor, opted out of rule 8.
+    let dir = tempfile::tempdir().expect("a scratch dir"); // linkage-check:allow-bare-tempdir
     let file = dir.path().join("token");
     std::fs::write(&file, FABRICATED_CLAUDE_LONG_LIVED_TOKEN).unwrap();
     with_token_env(dir.path(), None, Some(&file), || {
