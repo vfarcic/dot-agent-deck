@@ -174,7 +174,64 @@ impl Plane {
 
     fn ready(&self, pane: &str) -> Value {
         let path = self.root.path().join(format!("ready-{pane}.json"));
-        if !common::wait_until(common::child_boot_budget(), || path.is_file()) {
+        // THROWAWAY (#2789): time every start, and on a miss sample the
+        // processes and then keep waiting, so slow reads apart from stuck.
+        let epoch = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64()
+        };
+        let asked = epoch();
+        let budget = common::child_boot_budget();
+        let phases = || {
+            std::fs::read_to_string(self.root.path().join(format!("phases-{pane}")))
+                .unwrap_or_else(|error| format!("<no phases: {error}>"))
+                .lines()
+                .map(|line| match line.split_once(' ') {
+                    Some((at, what)) if at.parse::<f64>().is_ok() => {
+                        format!("+{:.3}s {what}; ", at.parse::<f64>().unwrap() - asked)
+                    }
+                    _ => format!("{line}; "),
+                })
+                .collect::<String>()
+        };
+        let started = common::wait_until(budget, || path.is_file());
+        let took = epoch() - asked;
+        eprintln!(
+            "START-TIMING {pane} took={took:.3}s budget={budget:?} {}",
+            phases()
+        );
+        if !started {
+            let sh = |script: &str| {
+                let out = std::process::Command::new("sh")
+                    .args(["-c", script])
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            eprintln!("MISS {pane} uptime: {}", sh("uptime"));
+            eprintln!(
+                "MISS {pane} processes:\n{}",
+                sh(
+                    "ps -axo pid,ppid,stat,pcpu,etime,command | sort -k4 -nr | cut -c1-220 | head -60"
+                )
+            );
+            let root = self.root.path().display();
+            eprintln!(
+                "MISS {pane} samples:\n{}",
+                sh(&format!(
+                    "command -v sample >/dev/null && for p in {} $(pgrep -f '{root}' | tail -4); do \
+                     echo \"== $p\"; sample $p 1 2>/dev/null | head -120; done",
+                    self.daemon.pid()
+                ))
+            );
+            let late = common::wait_until(std::time::Duration::from_secs(40), || path.is_file());
+            eprintln!(
+                "MISS {pane} eventually_started={late} after {:.3}s {}",
+                epoch() - asked,
+                phases()
+            );
             let record = self
                 .records()
                 .into_iter()

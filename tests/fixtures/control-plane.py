@@ -23,6 +23,16 @@ signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
 signal.alarm(300)
 
 
+# THROWAWAY (#2789): when each startup phase ended, for Plane::ready's report.
+def phase(name):
+    import time
+    with open(root / ("phases-" + pane), "a") as out:
+        out.write("%.3f %s pid=%d\n" % (time.time(), name, os.getpid()))
+
+
+phase("python-up")
+
+
 def write_json(name, value):
     dest = root / (name + "-" + pane + ".json")
     tmp = dest.with_suffix(".pending")
@@ -139,7 +149,9 @@ if len(sys.argv) > 3 and sys.argv[3] == "person-handoff":
 
 if not os.environ.get("CONTROL_PLANE_NO_HOOK"):
     hook("SessionStart", source="resume" if "--resume" in sys.argv[3:] else "startup")
+    phase("session-start-hook-done")
     hook("UserPromptSubmit", prompt="CONTROL-PLANE-PRIVATE-PROMPT-1886")
+    phase("prompt-hook-done")
 write_json("ready", {"agent": os.environ["DOT_AGENT_DECK_AGENT_ID"],
                      "pane": pane, "pid": os.getpid(),
                      "session": session, "argv": sys.argv[3:],
