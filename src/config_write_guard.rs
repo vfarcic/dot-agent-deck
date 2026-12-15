@@ -66,7 +66,7 @@
 //! write that did not happen is never silent.
 
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Arms containment explicitly. Any non-empty value.
 pub const MARKER_ENV: &str = "DOT_AGENT_DECK_TEST_CONFIG_WRITE";
@@ -421,22 +421,45 @@ fn resolve_with(dest: &Path, fs: &mut impl ResolveFs) -> io::Result<PathBuf> {
     }
 }
 
-/// Whether `canonical`, a resolved path, is under a volume's `$Extend\$Deleted`,
-/// where NTFS keeps a file that was deleted or renamed over while a handle to it
-/// stays open. Returns false off Windows, by `cfg!`.
+/// Whether `canonical`, a resolved path, is under a local volume's
+/// `$Extend\$Deleted`, where NTFS keeps a file that was deleted or renamed over
+/// while a handle to it stays open. Returns false off Windows, by `cfg!`.
 fn resolved_a_replaced_file(canonical: &Path) -> bool {
     cfg!(windows) && under_a_volumes_deleted_dir(canonical)
 }
 
-/// The path half of [`resolved_a_replaced_file`]: a volume prefix (`C:` or
-/// `\\?\C:`, say), the root after it, then [`names_the_deleted_dir`]. The
-/// standard library yields a `Component::Prefix` on Windows alone, so off
+/// The path half of [`resolved_a_replaced_file`]: a prefix that
+/// [`names_a_local_volume`], the root after it, then [`names_the_deleted_dir`].
+/// The standard library yields a `Component::Prefix` on Windows alone, so off
 /// Windows this returns false.
 fn under_a_volumes_deleted_dir(path: &Path) -> bool {
     let mut components = path.components();
-    matches!(components.next(), Some(Component::Prefix(_)))
+    matches!(components.next(), Some(Component::Prefix(prefix)) if names_a_local_volume(prefix.kind()))
         && matches!(components.next(), Some(Component::RootDir))
         && names_the_deleted_dir(components)
+}
+
+/// Whether `prefix` is a form that names a local volume, where on NTFS the
+/// root's `$Extend` is the file system's own reserved directory: a drive
+/// (`C:`), a verbatim drive (`\\?\C:`), or a verbatim volume GUID
+/// (`\\?\Volume{…}`, in any letter case), the name of a volume mounted without
+/// a drive letter. A share (`\\server\share` or
+/// `\\?\UNC\server\share`), a device namespace (`\\.\…`) and any other
+/// verbatim name do not count: a `$Extend\$Deleted` under a share root may be
+/// an ordinary directory, and counting it would spend the whole retry budget on
+/// every resolve of a path under it. A replaced file reached through one of
+/// those prefixes is therefore not retried, and the containment check judges
+/// the path as resolved. `Prefix` is a plain enum, so a test on any platform
+/// covers this.
+fn names_a_local_volume(prefix: Prefix<'_>) -> bool {
+    match prefix {
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+        Prefix::Verbatim(name) => name.to_str().is_some_and(|name| {
+            name.get(..7)
+                .is_some_and(|head| head.eq_ignore_ascii_case("Volume{"))
+        }),
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(_) => false,
+    }
 }
 
 /// Whether the first two of `below_root`, the components after a volume's
@@ -472,10 +495,11 @@ mod replaced_file_tests {
     use std::collections::HashMap;
 
     /// Scenario: classifier coverage. The signs of another writer's rename
-    /// landing mid-resolve — a path under a volume's `$Extend\$Deleted`, in
-    /// either the verbatim or the ordinary drive form and in any letter case,
-    /// and an open denied or refused for sharing — are recognised on Windows;
-    /// near misses are not, and off Windows both classifiers return false.
+    /// landing mid-resolve — a path under a local volume's `$Extend\$Deleted`,
+    /// in the verbatim drive, ordinary drive or verbatim volume-GUID form and in
+    /// any letter case, and an open denied or refused for sharing — are
+    /// recognised on Windows; near misses, a share root's `$Extend\$Deleted`
+    /// among them, are not, and off Windows both classifiers return false.
     #[test]
     fn the_classifiers_recognise_a_replace_on_windows_and_return_false_elsewhere() {
         for replaced in [
@@ -485,6 +509,8 @@ mod replaced_file_tests {
             r"C:\$Extend\$Deleted\x",
             r"c:\$EXTEND\$DELETED\x",
             r"D:\$eXtEnD\$dElEtEd\x",
+            r"\\?\Volume{0f3b2c4d-1a2b-11ee-9f00-806e6f6e6963}\$Extend\$Deleted\x",
+            r"\\?\VOLUME{0f3b2c4d-1a2b-11ee-9f00-806e6f6e6963}\$extend\$deleted\x",
         ] {
             assert_eq!(
                 resolved_a_replaced_file(Path::new(replaced)),
@@ -502,6 +528,11 @@ mod replaced_file_tests {
             r"C:$Extend\$Deleted\x",
             r"\$Extend\$Deleted\x",
             "/$Extend/$Deleted/x",
+            r"\\server\share\$Extend\$Deleted\x",
+            r"\\?\UNC\server\share\$Extend\$Deleted\x",
+            r"\\.\C:\$Extend\$Deleted\x",
+            r"\\?\GLOBALROOT\$Extend\$Deleted\x",
+            r"\\?\Volumes\$Extend\$Deleted\x",
         ] {
             assert!(
                 !resolved_a_replaced_file(Path::new(near_miss)),
@@ -547,6 +578,35 @@ mod replaced_file_tests {
         assert!(is_a_replace_denial_code(&io::Error::from_raw_os_error(5)));
         assert!(is_a_replace_denial_code(&io::Error::from_raw_os_error(32)));
         assert!(!is_a_replace_denial_code(&io::Error::from_raw_os_error(2)));
+    }
+
+    /// Scenario: the prefix rule under the Windows path predicate, run on every
+    /// platform — a drive, a verbatim drive and a verbatim volume GUID in any
+    /// letter case name a local volume; a share in either form, a device
+    /// namespace and any other verbatim name do not.
+    #[test]
+    fn only_a_drive_or_a_volume_guid_prefix_names_a_local_volume() {
+        use std::ffi::OsStr;
+        let os = OsStr::new;
+        for local in [
+            Prefix::Disk(b'C'),
+            Prefix::VerbatimDisk(b'C'),
+            Prefix::Verbatim(os("Volume{0f3b2c4d-1a2b-11ee-9f00-806e6f6e6963}")),
+            Prefix::Verbatim(os("volume{0f3b2c4d-1a2b-11ee-9f00-806e6f6e6963}")),
+        ] {
+            assert!(names_a_local_volume(local), "{local:?}");
+        }
+        for not_local in [
+            Prefix::UNC(os("server"), os("share")),
+            Prefix::VerbatimUNC(os("server"), os("share")),
+            Prefix::DeviceNS(os("C:")),
+            Prefix::Verbatim(os("GLOBALROOT")),
+            Prefix::Verbatim(os("Volumes")),
+            Prefix::Verbatim(os("Volume")),
+            Prefix::Verbatim(os("")),
+        ] {
+            assert!(!names_a_local_volume(not_local), "{not_local:?}");
+        }
     }
 
     /// A [`ResolveFs`] whose `canonicalize` answers from a script, given the
