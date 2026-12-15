@@ -507,6 +507,18 @@ enum Commands {
         #[command(subcommand)]
         cmd: PaneCmd,
     },
+    /// List or close the instances of an on-demand orchestration (issue
+    /// #929). Runs in the orchestrator's pane: each `delegate --to <role>`
+    /// starts a new instance named `<role>-<N>`, which stays open after it
+    /// reports until it is closed here.
+    ///
+    /// Exit status: 0 done; 1 refused or failed (the message names a stable
+    /// [code]); 2 the running daemon predates instances; 3 no deck daemon is
+    /// running.
+    Instance {
+        #[command(subcommand)]
+        action: InstanceCmd,
+    },
     /// Daemon-side subcommands. Used internally by remote transports — not
     /// part of the everyday user surface.
     Daemon {
@@ -684,6 +696,24 @@ enum PaneCmd {
     Spawn {
         /// Worker role name to spawn (as declared in .dot-agent-deck.toml).
         role: String,
+    },
+}
+
+/// Issue #929: `dot-agent-deck instance …`. See
+/// [`dot_agent_deck::instance_cli`].
+#[derive(Subcommand)]
+enum InstanceCmd {
+    /// List this orchestration's open instances: name, declared role, and
+    /// `busy` (it owes a work-done) or `idle`.
+    List {
+        /// Print a JSON array instead of the table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Close one instance: its agent and pane end. Its number is not reused.
+    Close {
+        /// The instance's name, such as `reviewer-1`.
+        name: String,
     },
 }
 
@@ -1449,6 +1479,283 @@ enum ConfigAction {
     },
 }
 
+/// Issue #929 (review F7): what the `Hello` capability probe learned about
+/// whether the daemon may start instances before it answers a delegate
+/// (review on PR #2778, Qodo "Slow probes hide unconfirmed delegates").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnDemandSupport {
+    /// The daemon answered and advertised
+    /// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`].
+    Supported,
+    /// The daemon positively did not advertise it: it answered `Hello`
+    /// without it. Only this keeps the legacy 5 s wait and silent success.
+    Unsupported,
+    /// The probe learned nothing: it ran out of time, the attach socket was
+    /// missing or refused the connection, the connection broke before an
+    /// answer was read, or the answer was a refusal or a frame this build
+    /// cannot read. A current daemon that is busy starting
+    /// instances looks exactly like this, so the delegate is treated as one
+    /// that may start them: the long wait, and silence reported as
+    /// unconfirmed.
+    Unknown,
+}
+
+impl OnDemandSupport {
+    /// Whether a delegate gets the long wait, and an unanswered one is
+    /// reported as unconfirmed rather than as a silent success.
+    fn may_start_instances(self) -> bool {
+        self != OnDemandSupport::Unsupported
+    }
+}
+
+/// Classify the capability probe's outcome; `None` is a probe that ran out of
+/// its two seconds.
+fn classify_on_demand_probe(
+    outcome: Option<
+        Result<
+            dot_agent_deck::daemon_client::DaemonCapabilities,
+            dot_agent_deck::daemon_client::ClientError,
+        >,
+    >,
+) -> OnDemandSupport {
+    match outcome {
+        None => OnDemandSupport::Unknown,
+        Some(Ok(capabilities)) => {
+            if capabilities.supports(dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION) {
+                OnDemandSupport::Supported
+            } else {
+                OnDemandSupport::Unsupported
+            }
+        }
+        // Review (PR #2778, r4915182543): no failure proves an older daemon.
+        // A missing or refused attach socket is also what a current daemon
+        // shows while its attach endpoint rebinds, and its hook socket keeps
+        // accepting delegates meanwhile; a refused, garbled or other-protocol
+        // `Hello`, or one this handle did not admit, can come from a newer
+        // daemon as well as an older one. Only a `Hello` answered without the
+        // capability is a daemon that does not start instances. A hook socket
+        // with no daemon behind it still reports `Unreachable`: both waits
+        // connect the same way.
+        Some(Err(_)) => OnDemandSupport::Unknown,
+    }
+}
+
+/// Issue #929 (review F7): ask the daemon, within two seconds, whether it
+/// advertises [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`],
+/// so a delegate to it may start instances before it answers.
+#[tokio::main(flavor = "current_thread")]
+async fn daemon_starts_on_demand_instances() -> OnDemandSupport {
+    let client = DaemonClient::new(client_attach_socket_path());
+    classify_on_demand_probe(
+        tokio::time::timeout(std::time::Duration::from_secs(2), client.capabilities())
+            .await
+            .ok(),
+    )
+}
+
+/// Issue #929 (review F7): what a delegate to `roles` that got no answer
+/// prints, or `None` to stay silent and succeed. `support` is what the
+/// capability probe learned, and `silence` why no reply line came back (`None`
+/// when the transport did not say). Against a daemon that does not advertise
+/// on-demand orchestrations silence is an older daemon that may not answer
+/// this verb, and must stay a success (see the `NoReply` arm). Against one
+/// that may start instances, silence is reported as unconfirmed: the delegate
+/// may have reached a worker or started instances and posted the task
+/// already, so the message says not to send it again — a resend would deliver
+/// it twice, or start more instances — and how to see where it went.
+///
+/// Review (PR #2778, Qodo "Slow worker starts can look confirmed" and "Every
+/// delegate now waits on an extra daemon query"): which of the two applies
+/// is decided from the daemon's capability alone, never from a guess at
+/// whether this delegate will start instances. Only the daemon's planner
+/// knows that (a declared role named like an open instance starts a worker),
+/// and asking it first cost every delegate a round trip.
+///
+/// Review (PR #2778, CI on `0eedb6b9`): the message says what happened. A
+/// daemon that closed the connection without writing a byte did not "fail to
+/// answer within 60 seconds"; it is reported as unconfirmed, in those words.
+///
+/// Review (PR #2778, r4916492676): that holds when the probe learned nothing
+/// (`Unknown`) too. An older daemon answers `Hello` without the capability,
+/// so it reads as `Unsupported` and keeps the silent success; `Unknown` means
+/// the probe itself failed, which a current daemon that then died or was
+/// interrupted after reading the delegate also produces. A false "unconfirmed,
+/// do NOT send it again" there costs little, and a false success hides a lost
+/// task, so only `Unsupported` stays silent.
+fn unanswered_delegate_message(
+    support: OnDemandSupport,
+    silence: Option<dot_agent_deck::hook::NoReplyKind>,
+    roles: &[String],
+) -> Option<String> {
+    use dot_agent_deck::hook::NoReplyKind;
+    let what_happened = match (support, silence) {
+        (OnDemandSupport::Unsupported, _) => return None,
+        (_, Some(NoReplyKind::ClosedWithoutReply)) => format!(
+            "the daemon closed the connection without answering the delegate to {}",
+            roles.join(", ")
+        ),
+        (_, Some(NoReplyKind::Broken)) => format!(
+            "the connection to the daemon broke before it answered the delegate to {}",
+            roles.join(", ")
+        ),
+        (_, Some(NoReplyKind::TimedOut) | None) => format!(
+            "the daemon did not answer the delegate to {} within {} seconds",
+            roles.join(", "),
+            dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT.as_secs()
+        ),
+    };
+    let bin = dot_agent_deck::platform::paths::binary_name();
+    Some(format!(
+        "Error: {what_happened}, so whether it was delivered is unconfirmed. It may have \
+         reached the worker, or started instances, and posted the task already: do NOT send it \
+         again. Check the worker's card, or in an on-demand orchestration run `{bin} instance \
+         list` to see which instances are open and busy."
+    ))
+}
+
+/// Issue #929: the refusal for a dispatch that would open an `on_demand`
+/// orchestration against a daemon that does not advertise
+/// [`dot_agent_deck::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`], or `None`
+/// when it may go ahead. With `--dir`, the config is read from `dir`, and only
+/// an on-demand target asks the daemon anything.
+///
+/// Review (PR #2778, F6): with no `--dir`, the daemon resolves the dispatch
+/// from the caller agent's registered directory, not from this process's,
+/// which differs once the caller has changed directories. So the daemon is
+/// asked first: one that supports on-demand orchestrations needs no check,
+/// and against one that does not, the config is read from the caller's
+/// registered directory ([`caller_registered_dir`]), falling back to this
+/// process's directory only when the daemon does not name it.
+///
+/// Review (PR #2778, Qodo "`--single` pays for the on-demand pre-flight"): an
+/// explicit `--single` opens no orchestration, so it returns before any config
+/// is read or the daemon is asked anything.
+fn on_demand_dispatch_refusal(
+    dir: Option<&str>,
+    shape: Option<&dot_agent_deck::event::DispatchShape>,
+) -> Option<String> {
+    on_demand_dispatch_refusal_with(
+        dir,
+        shape,
+        on_demand_capability_refusal,
+        on_demand_capability_refusal_and_caller_dir,
+    )
+}
+
+/// [`on_demand_dispatch_refusal`], with the two questions to the daemon
+/// passed in: `capability` alone (with `--dir`), and `capability_and_dir`
+/// (without), so a test can show which, if either, is asked.
+fn on_demand_dispatch_refusal_with(
+    dir: Option<&str>,
+    shape: Option<&dot_agent_deck::event::DispatchShape>,
+    capability: impl FnOnce() -> Option<String>,
+    capability_and_dir: impl FnOnce() -> (Option<String>, Option<std::path::PathBuf>),
+) -> Option<String> {
+    if matches!(
+        shape,
+        Some(dot_agent_deck::event::DispatchShape::SingleAgent)
+    ) {
+        return None;
+    }
+    let opens_on_demand = |dir: &std::path::Path| {
+        let config = dot_agent_deck::spawn::load_config_for_dir(dir);
+        dot_agent_deck::dispatch::dispatch_opens_on_demand(config.as_ref(), dir, shape)
+    };
+    if let Some(dir) = dir {
+        let dir = std::path::PathBuf::from(dir);
+        if !opens_on_demand(&dir) {
+            return None;
+        }
+        return capability();
+    }
+    match capability_and_dir() {
+        (None, _) => None,
+        (Some(refusal), registered) => {
+            let dir = registered.or_else(|| std::env::current_dir().ok())?;
+            opens_on_demand(&dir).then_some(refusal)
+        }
+    }
+}
+
+/// F6: the directory the daemon resolves this caller's dispatch from — its
+/// own agent record's `cwd` among `records`, found by this process's
+/// `DOT_AGENT_DECK_AGENT_ID` — or `None` when no record names it.
+fn caller_registered_dir(
+    records: &[dot_agent_deck::agent_pty::AgentRecord],
+    agent_id: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let agent_id = agent_id?;
+    records
+        .iter()
+        .find(|record| record.id == agent_id)
+        .and_then(|record| record.cwd.as_deref())
+        .map(std::path::PathBuf::from)
+}
+
+/// [`on_demand_capability_refusal`], and, when it refuses (an older daemon),
+/// the caller's registered directory as that daemon lists it.
+#[tokio::main(flavor = "current_thread")]
+async fn on_demand_capability_refusal_and_caller_dir()
+-> (Option<String>, Option<std::path::PathBuf>) {
+    let refusal = on_demand_capability_refusal_async().await;
+    if refusal.is_none() {
+        return (None, None);
+    }
+    let client = DaemonClient::new(client_attach_socket_path());
+    let records = tokio::time::timeout(std::time::Duration::from_secs(10), client.list_agents())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let agent_id = std::env::var(DOT_AGENT_DECK_AGENT_ID).ok();
+    (
+        refusal,
+        caller_registered_dir(&records, agent_id.as_deref()),
+    )
+}
+
+/// [`on_demand_dispatch_refusal`]'s question to the daemon, bounded.
+#[tokio::main(flavor = "current_thread")]
+async fn on_demand_capability_refusal() -> Option<String> {
+    on_demand_capability_refusal_async().await
+}
+
+/// [`on_demand_capability_refusal`], on the caller's runtime.
+async fn on_demand_capability_refusal_async() -> Option<String> {
+    let client = DaemonClient::new(client_attach_socket_path());
+    match tokio::time::timeout(std::time::Duration::from_secs(10), client.capabilities()).await {
+        Ok(Ok(capabilities)) => capabilities
+            .require_on_demand_orchestration(true)
+            .err()
+            .map(|e| match e {
+                dot_agent_deck::daemon_client::ClientError::Server(message) => message,
+                other => other.to_string(),
+            }),
+        Ok(Err(e)) => Some(format!(
+            "could not ask the daemon whether it supports on-demand orchestrations ({e}); \
+             nothing was dispatched"
+        )),
+        Err(_) => Some(
+            "the daemon did not say in time whether it supports on-demand orchestrations; \
+             nothing was dispatched"
+                .to_string(),
+        ),
+    }
+}
+
+/// PRD #468: `dispatch --dir <path>` as the absolute path the daemon is sent,
+/// resolved against this process's working directory and checked to be an
+/// existing directory ([`dot_agent_deck::dispatch::resolve_existing_dir`]).
+fn resolve_dispatch_dir(path: &str) -> Result<String, String> {
+    let dir = dot_agent_deck::dispatch::resolve_existing_dir(std::path::Path::new(path))?;
+    dir.into_os_string().into_string().map_err(|dir| {
+        format!(
+            "--dir {}: the path is not valid UTF-8, which the daemon cannot be sent",
+            std::path::Path::new(&dir).display()
+        )
+    })
+}
+
 /// Resolve the task/summary text for `delegate` / `work-done` from the mutually
 /// exclusive `--task` / `--task-file` inputs.
 ///
@@ -1466,19 +1773,6 @@ enum ConfigAction {
 /// file** (issue #328): a FIFO with no writer would otherwise block the CLI
 /// forever inside `open`, and a character device such as `/dev/zero` never
 /// ends. See [`read_task_input`].
-/// PRD #468: `dispatch --dir <path>` as the absolute path the daemon is sent,
-/// resolved against this process's working directory and checked to be an
-/// existing directory ([`dot_agent_deck::dispatch::resolve_existing_dir`]).
-fn resolve_dispatch_dir(path: &str) -> Result<String, String> {
-    let dir = dot_agent_deck::dispatch::resolve_existing_dir(std::path::Path::new(path))?;
-    dir.into_os_string().into_string().map_err(|dir| {
-        format!(
-            "--dir {}: the path is not valid UTF-8, which the daemon cannot be sent",
-            std::path::Path::new(&dir).display()
-        )
-    })
-}
-
 fn resolve_task(
     task: Option<String>,
     task_file: Option<String>,
@@ -1962,15 +2256,55 @@ fn delegate_verdict(
             dot_agent_deck::state::busy_worker_remedy()
         ));
     }
-    if resp.unresolved_roles.is_empty() {
+    // Issue #929 (review R7): a role whose on-demand instance did not start
+    // is named with the reason, not with the causes of reaching no worker.
+    let start_failed: Vec<&str> = resp
+        .instance_start_failures
+        .iter()
+        .map(|failure| failure.role.as_str())
+        .collect();
+    if !resp.instance_start_failures.is_empty() {
+        let reasons: Vec<String> = resp
+            .instance_start_failures
+            .iter()
+            .map(|failure| {
+                format!(
+                    "{}: {}",
+                    dot_agent_deck::untrusted_text::escape_control_and_bidi(&failure.role),
+                    dot_agent_deck::untrusted_text::escape_control_and_bidi(&failure.error)
+                )
+            })
+            .collect();
+        let delivered = if resp.delivered.is_empty() {
+            String::new()
+        } else {
+            format!(" It WAS delivered to: {}.", resp.delivered.join(", "))
+        };
+        notes.insert(
+            0,
+            format!(
+                "Warning: delegate from pane {pane_id} could not start a new instance of \
+                 role(s): {}.{delivered} Retry only the roles that missed.",
+                reasons.join("; ")
+            ),
+        );
+    }
+    let unresolved_roles: Vec<&str> = resp
+        .unresolved_roles
+        .iter()
+        .map(String::as_str)
+        .filter(|role| !start_failed.contains(role))
+        .collect();
+    if unresolved_roles.is_empty() {
         return DelegateVerdict {
             // A reply with `busy` and an empty `delivered` but no `error` is not
             // one this daemon writes; if one arrives, nothing landed.
-            failed: resp.delivered.is_empty() && !resp.busy.is_empty(),
+            failed: resp.delivered.is_empty()
+                && (!resp.busy.is_empty() || !start_failed.is_empty()),
             message: (!notes.is_empty()).then(|| notes.join("\n")),
         };
     }
-    let unresolved = resp.unresolved_roles.join(", ");
+    let unresolved = unresolved_roles.join(", ");
     // The five causes, stated as the five causes rather than as the one that
     // happens to be most common. Issue #554 added the fourth: the daemon routes
     // by the role name a pane was started with, so a role renamed in the toml
@@ -2464,7 +2798,28 @@ fn main() -> ExitCode {
             // real failure, the second has to stay a success or every delegate
             // against an older daemon reports a phantom error.
             use dot_agent_deck::hook::SocketReply;
-            let line = match dot_agent_deck::hook::send_and_await_reply(&json) {
+            // Issue #929 (review F7): a daemon that advertises on-demand
+            // orchestrations may start instances before it answers, so every
+            // delegate to it gets the longer wait, and its silence is
+            // reported; any other daemon keeps the 5 s wait and the silent
+            // success below. Review (PR #2778, Qodo): decided from the
+            // capability alone, with no `instance list` asked first and no
+            // guess from target names; the daemon answers a delegate that
+            // starts nothing as promptly as before, so the longer budget only
+            // bounds a daemon that is starting instances or not answering.
+            //
+            // Review (PR #2778, Qodo "Slow probes hide unconfirmed
+            // delegates"): a probe that learned nothing (`Unknown`) is
+            // treated like a daemon that advertises, since a current daemon
+            // busy starting instances looks exactly like that; only a daemon
+            // that positively did not advertise keeps the legacy contract.
+            let support = daemon_starts_on_demand_instances();
+            let (reply, silence) = if support.may_start_instances() {
+                dot_agent_deck::hook::send_and_await_on_demand_delegate_reply(&json)
+            } else {
+                (dot_agent_deck::hook::send_and_await_reply(&json), None)
+            };
+            let line = match reply {
                 SocketReply::Unreachable => {
                     eprintln!(
                         "Error: could not reach the dot-agent-deck daemon socket, so the \
@@ -2490,7 +2845,15 @@ fn main() -> ExitCode {
                 // double-dispatches the worker. Exit 0 with no output is the
                 // "do not resend" signal; the record of the broken write is
                 // the `warn!` `request_from_socket_at_detailed` logs.
-                SocketReply::NoReply => return ExitCode::SUCCESS,
+                SocketReply::NoReply => {
+                    return match unanswered_delegate_message(support, silence, &signal_roles) {
+                        Some(message) => {
+                            eprintln!("{message}");
+                            ExitCode::FAILURE
+                        }
+                        None => ExitCode::SUCCESS,
+                    };
+                }
                 SocketReply::Line(line) => line,
             };
             let Some(resp) = parse_delegate_reply(&line) else {
@@ -2663,6 +3026,14 @@ fn main() -> ExitCode {
                         dot_agent_deck::hook::send_dispatch_with_launch(&signal),
                     );
                 }
+                // Issue #929: an on-demand orchestration is dispatched only to a
+                // daemon that starts its workers on delegate.
+                if let Some(refusal) =
+                    on_demand_dispatch_refusal(signal.dir.as_deref(), signal.shape.as_ref())
+                {
+                    eprintln!("Error: {refusal}");
+                    return ExitCode::FAILURE;
+                }
                 let msg = dot_agent_deck::event::DaemonMessage::Dispatch(signal);
                 let json = match serde_json::to_string(&msg) {
                     Ok(j) => j,
@@ -2700,6 +3071,13 @@ fn main() -> ExitCode {
         }
         Some(Commands::Card { action }) => run_card_cli(action),
         Some(Commands::Fleet { action }) => run_fleet_cli(action),
+        Some(Commands::Instance { action }) => {
+            use dot_agent_deck::instance_cli as cli;
+            print_cli_output(match action {
+                InstanceCmd::List { json } => cli::run_list(json),
+                InstanceCmd::Close { name } => cli::run_close(&name),
+            })
+        }
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
         Some(Commands::SendSavedTask { agent_id }) => run_send_saved_task_cli(agent_id),
         Some(Commands::Inbox { action }) => match action {
@@ -5611,6 +5989,223 @@ mod tests {
     use clap::Parser;
     use dot_agent_deck::bounded_read::MAX_TASK_BYTES;
 
+    /// Review (PR #2778, F7, and Qodo "Slow worker starts can look
+    /// confirmed"): an unanswered delegate stays a silent success against a
+    /// daemon that does not advertise on-demand orchestrations, and is
+    /// reported as unconfirmed, with "do not send it again", against one that
+    /// does, whatever the targets are: a role name, an open instance's name
+    /// (which a later config edit can make a declared role that starts a
+    /// worker), or a role of an eager team.
+    /// Review (PR #2778, Qodo "Slow probes hide unconfirmed delegates"): only
+    /// a daemon that positively did not advertise keeps the legacy 5 s wait
+    /// and silent success. A probe that ran out of time or broke mid-exchange
+    /// learned nothing, and is treated like an advertising daemon.
+    #[test]
+    fn a_probe_that_learned_nothing_is_not_read_as_an_older_daemon() {
+        use dot_agent_deck::daemon_client::{ClientError, DaemonCapabilities};
+        use dot_agent_deck::daemon_protocol::{AttachResponse, CAP_ON_DEMAND_ORCHESTRATION};
+        let mut advertising = AttachResponse::ok();
+        advertising.capabilities = Some(vec![CAP_ON_DEMAND_ORCHESTRATION.to_string()]);
+        let mut other = AttachResponse::ok();
+        other.capabilities = Some(vec!["something-else".to_string()]);
+        let io = |kind| ClientError::Io(std::io::Error::from(kind));
+        let cases = [
+            (
+                Some(Ok(DaemonCapabilities::from_hello(&advertising))),
+                OnDemandSupport::Supported,
+            ),
+            (
+                Some(Ok(DaemonCapabilities::from_hello(&other))),
+                OnDemandSupport::Unsupported,
+            ),
+            (
+                Some(Ok(DaemonCapabilities::absent())),
+                OnDemandSupport::Unsupported,
+            ),
+            (
+                Some(Err(ClientError::Server("unknown op".into()))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::Malformed("garbled".into()))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(io(std::io::ErrorKind::NotFound))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(io(std::io::ErrorKind::ConnectionRefused))),
+                OnDemandSupport::Unknown,
+            ),
+            (None, OnDemandSupport::Unknown),
+            (
+                Some(Err(ClientError::SocketMissing("/gone/attach.sock".into()))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::ProtocolMismatch {
+                    daemon: Some(1),
+                    local: 2,
+                })),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::NotAdmitted("not admitted".into()))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(io(std::io::ErrorKind::UnexpectedEof))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(io(std::io::ErrorKind::ConnectionReset))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::TimedOut(std::time::Duration::from_secs(
+                    2,
+                )))),
+                OnDemandSupport::Unknown,
+            ),
+            (
+                Some(Err(ClientError::Unanswered("cut off".into()))),
+                OnDemandSupport::Unknown,
+            ),
+        ];
+        for (outcome, expected) in cases {
+            let label = format!("{outcome:?}");
+            let got = classify_on_demand_probe(outcome);
+            assert_eq!(got, expected, "{label}");
+            assert_eq!(
+                got.may_start_instances(),
+                expected != OnDemandSupport::Unsupported,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unanswered_delegate_is_unconfirmed_whenever_the_daemon_starts_instances() {
+        use dot_agent_deck::hook::NoReplyKind;
+        for targets in [&["reviewer"][..], &["reviewer-1"], &["coder", "reviewer-2"]] {
+            let roles: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
+            for silence in [
+                None,
+                Some(NoReplyKind::TimedOut),
+                Some(NoReplyKind::ClosedWithoutReply),
+                Some(NoReplyKind::Broken),
+            ] {
+                assert_eq!(
+                    unanswered_delegate_message(OnDemandSupport::Unsupported, silence, &roles),
+                    None
+                );
+            }
+            for support in [OnDemandSupport::Supported, OnDemandSupport::Unknown] {
+                let message =
+                    unanswered_delegate_message(support, Some(NoReplyKind::TimedOut), &roles)
+                        .expect("reported");
+                assert!(
+                    message.contains("unconfirmed")
+                        && message.contains("do NOT send it again")
+                        && message.contains("instance list")
+                        && message.contains("within 60 seconds")
+                        && message.contains(&roles.join(", ")),
+                    "{message}"
+                );
+            }
+        }
+        assert!(
+            dot_agent_deck::hook::ON_DEMAND_DELEGATE_REPLY_TIMEOUT
+                > dot_agent_deck::hook::DELEGATE_REPLY_TIMEOUT
+        );
+    }
+
+    /// Review (PR #2778, CI on `0eedb6b9`): a delegate whose connection
+    /// closed at once with no reply is not reported as a 60 s timeout, but as
+    /// unconfirmed, in words that say the daemon closed. Review (PR #2778,
+    /// r4916492676): that holds when the probe learned nothing (`Unknown`)
+    /// too, since a current daemon whose probe failed and which then died
+    /// looks the same; only a daemon that answered `Hello` without the
+    /// capability (`Unsupported`) stays silent. A broken exchange says so.
+    #[test]
+    fn an_unanswered_delegate_says_how_it_went_unanswered() {
+        use dot_agent_deck::hook::NoReplyKind;
+        let roles = vec!["worker".to_string()];
+        assert_eq!(
+            unanswered_delegate_message(
+                OnDemandSupport::Unsupported,
+                Some(NoReplyKind::ClosedWithoutReply),
+                &roles
+            ),
+            None
+        );
+        for support in [OnDemandSupport::Supported, OnDemandSupport::Unknown] {
+            let closed =
+                unanswered_delegate_message(support, Some(NoReplyKind::ClosedWithoutReply), &roles)
+                    .expect("reported");
+            assert!(
+                closed.contains("closed the connection without answering the delegate to worker")
+                    && closed.contains("unconfirmed")
+                    && closed.contains("do NOT send it again")
+                    && !closed.contains("seconds"),
+                "{support:?}: {closed}"
+            );
+            let broken = unanswered_delegate_message(support, Some(NoReplyKind::Broken), &roles)
+                .expect("reported");
+            assert!(
+                broken.contains("broke before it answered the delegate to worker")
+                    && broken.contains("unconfirmed")
+                    && !broken.contains("seconds"),
+                "{broken}"
+            );
+        }
+    }
+
+    /// Review (PR #2778, Qodo "`--single` pays for the on-demand
+    /// pre-flight"): an explicit `--single` dispatch opens no orchestration,
+    /// so the pre-flight asks the daemon nothing, with or without `--dir`.
+    #[test]
+    fn a_single_agent_dispatch_asks_the_daemon_nothing() {
+        let single = dot_agent_deck::event::DispatchShape::SingleAgent;
+        let refusal = on_demand_dispatch_refusal_with(
+            None,
+            Some(&single),
+            || panic!("the capability was asked for a --single dispatch"),
+            || panic!("the capability and directory were asked for a --single dispatch"),
+        );
+        assert_eq!(refusal, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let refusal = on_demand_dispatch_refusal_with(
+            tmp.path().to_str(),
+            Some(&single),
+            || panic!("the capability was asked for a --single dispatch"),
+            || panic!("the capability and directory were asked for a --single dispatch"),
+        );
+        assert_eq!(refusal, None);
+    }
+
+    /// Review (PR #2778, F6): against a daemon without on-demand support, a
+    /// dispatch with no `--dir` is checked against the directory the daemon
+    /// resolves it from — the caller agent's registered `cwd` — not this
+    /// process's directory; a caller the daemon does not list gives `None`,
+    /// for the process's directory to stand in.
+    #[test]
+    fn the_dispatch_preflight_reads_the_callers_registered_directory() {
+        let records: Vec<dot_agent_deck::agent_pty::AgentRecord> =
+            serde_json::from_value(serde_json::json!([
+                {"id": "7", "cwd": "/elsewhere"},
+                {"id": "9", "cwd": "/project"},
+            ]))
+            .unwrap();
+        assert_eq!(
+            caller_registered_dir(&records, Some("9")),
+            Some(std::path::PathBuf::from("/project"))
+        );
+        assert_eq!(caller_registered_dir(&records, Some("8")), None);
+        assert_eq!(caller_registered_dir(&records, None), None);
+    }
+
     // --- PRD #220: the dispatch shape selector's parsing ---
 
     fn parse_dispatch(
@@ -6311,6 +6906,28 @@ mod tests {
             serde_json::from_str(r#"{"kind":"delegate","delivered":["coder"]}"#).unwrap();
         assert!(old.blocked.is_empty());
         assert!(delegate_verdict("pane-1", &old).message.is_none());
+    }
+
+    /// Issue #929 (review R7): from an on-demand orchestration, a role whose
+    /// instance did not start beside one that did is reported with its start
+    /// error, not as a role that reached no worker.
+    #[test]
+    fn delegate_verdict_names_why_an_instance_did_not_start() {
+        let mut resp = reply(&["reviewer-1"], &["coder"], None);
+        resp.instance_start_failures = vec![dot_agent_deck::event::InstanceStartFailure {
+            role: "coder".into(),
+            error: "failed to start `coder-1`: no such command".into(),
+        }];
+        let v = delegate_verdict("pane-1", &resp);
+        assert!(!v.failed, "reviewer-1 has the task: exit 0");
+        let msg = v.message.expect("the failed start must be reported");
+        assert!(
+            msg.contains("could not start a new instance")
+                && msg.contains("coder: failed to start `coder-1`: no such command")
+                && msg.contains("It WAS delivered to: reviewer-1"),
+            "{msg}"
+        );
+        assert!(!msg.contains("reached no worker"), "{msg}");
     }
 
     /// Issue #580: a busy worker beside a delivered one is a partial outcome.

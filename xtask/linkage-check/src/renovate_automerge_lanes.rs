@@ -290,6 +290,13 @@ fn cases() -> Vec<(&'static str, Update, Outcome)> {
         ("a github-actions container", update("github-actions", "node", Some("container"), WORKFLOW, "minor", "26.0.0"), Held),
         ("typebox", update("npm", "typebox", dev, "pi-extension/package.json", "patch", "1.3.27"), Disabled),
         ("portable-pty", update("cargo", "portable-pty", Some("dependencies"), "Cargo.toml", "patch", "0.9.0"), Disabled),
+        // The github-actions manager's `uses-with` lane reads each toolchain's
+        // workflow half a second time, from a datasource that offers a release
+        // before devbox does, so every PR it opens fails the lockstep check.
+        // The custom.regex lane reads that half from devbox instead.
+        ("#1319: pnpm's uses-with lane", update("github-actions", "pnpm", Some("uses-with"), WORKFLOW, "minor", "12.9.0"), Disabled),
+        ("#1478: the Rust toolchain's uses-with lane", update("github-actions", "rust", Some("uses-with"), WORKFLOW, "patch", "1.99.1"), Disabled),
+        ("#2844: cargo-nextest's uses-with lane", update("github-actions", "cargo-nextest", Some("uses-with"), WORKFLOW, "patch", "0.9.151"), Disabled),
         // Lanes #2790 leaves as they were.
         ("a cargo patch", update("cargo", "serde", Some("dependencies"), "Cargo.toml", "patch", "1.0.200"), MergedOnRequiredChecks),
         ("a cargo 1.x minor", update("cargo", "serde", Some("dependencies"), "Cargo.toml", "minor", "1.0.200"), MergedOnRequiredChecks),

@@ -90,7 +90,8 @@ pub(crate) const FAULT_AFTER_HANDOVER: &str = "work-done-after-handover";
 /// `<seam>.fault` makes the next pass of that fault point fail. Only the
 /// `work-done-*` seams, team relinking's `restore-task-*` seams and its
 /// `restore-relink-read` and `restore-relink-record-read` faults, the automatic restore's
-/// `auto-restore-plan-committed` and `auto-restore-member-started` pauses, startup's
+/// `auto-restore-plan-committed`, `auto-restore-member-started` and
+/// `auto-restore-role-registration` pauses, startup's
 /// `startup-hydration-after-cards` and `startup-hydration-committed`, and the
 /// spawn's `dispatch-seed` pause
 /// ([`crate::spawn::PAUSE_DISPATCH_SEED`]) read them. Built only with the
@@ -117,6 +118,7 @@ pub(crate) mod e2e_seams {
             && name != "auto-restore-plan-committed"
             && name != "auto-restore-planning"
             && name != "auto-restore-member-started"
+            && name != "auto-restore-role-registration"
         {
             return None;
         }
@@ -138,6 +140,20 @@ pub(crate) mod e2e_seams {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// [`pause`] that is taken only by the caller whose `key` the armed
+    /// marker names (any caller when the marker is empty), so a test can stop
+    /// one agent of several at the seam.
+    pub(crate) async fn pause_for(name: &str, key: &str) {
+        let Some(root) = root(name) else {
+            return;
+        };
+        let armed = root.join(format!("{name}.armed"));
+        match std::fs::read_to_string(&armed) {
+            Ok(wanted) if wanted.trim().is_empty() || wanted.trim() == key => pause(name).await,
+            _ => {}
         }
     }
 
@@ -248,6 +264,9 @@ struct Snapshot {
     instance: Option<String>,
     is_orchestrator: bool,
     orchestrator_pane: Option<String>,
+    /// Issue #929: the on-demand instance the reporting pane holds, if any,
+    /// so its report says it stays open until the orchestrator closes it.
+    on_demand_instance: Option<String>,
 }
 
 async fn snapshot(state: &RwLock<AppState>, pane_id: &str) -> Snapshot {
@@ -264,6 +283,10 @@ impl Snapshot {
                 .map(|identity| identity.id.clone()),
             is_orchestrator: state.orchestrator_pane_ids.contains(pane_id),
             orchestrator_pane: state.orchestrator_for_worker(pane_id),
+            on_demand_instance: state
+                .on_demand_instances
+                .of_pane(pane_id)
+                .map(|instance| instance.name.clone()),
         }
     }
 }
@@ -538,6 +561,7 @@ async fn transact(
                         role: snap.role.clone(),
                         cwd: cwd.clone(),
                         worker_agent,
+                        on_demand_instance: snap.on_demand_instance.clone(),
                     },
                 )
                 .await;
@@ -625,6 +649,8 @@ struct SaveContext {
     /// was gone, and then no copy is written.
     cwd: Option<String>,
     worker_agent: String,
+    /// Issue #929: the on-demand instance that reports, if it is one.
+    on_demand_instance: Option<String>,
 }
 
 /// Spawn the save task under its supervisor, and wait for the result the
@@ -1016,6 +1042,7 @@ async fn save(
             task_id: task_id.clone(),
             role: claimed.role.clone().unwrap_or_else(|| "worker".to_string()),
             cwd: ctx.cwd.clone(),
+            on_demand_instance: ctx.on_demand_instance.clone(),
         },
         ClaimMode::Uncorrelated => crate::state::ReportPost::Note {
             role: ctx.role.clone(),

@@ -1310,8 +1310,11 @@ export type AgentTab =
    * orchestrator and its workers may sit in different per-pane directories
    * while belonging to one orchestration. Optional because the daemon reports
    * it only when the tab declared one (PRD #745 M8).
+   *
+   * `onDemandInstance` — issue #929: the daemon lists this agent as an
+   * on-demand instance. Absent for a declared role, whatever its name.
    */
-  | { kind: "orchestration"; name: string; roleIndex: number; roleName: string; isStartRole: boolean; cwd?: string; displayTitle?: string; orchestrationId?: string };
+  | { kind: "orchestration"; name: string; roleIndex: number; roleName: string; isStartRole: boolean; cwd?: string; displayTitle?: string; orchestrationId?: string; onDemandInstance?: boolean };
 
 /**
  * A pane the deck knows about.

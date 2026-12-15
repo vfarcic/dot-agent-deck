@@ -33,6 +33,7 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `name` | string | no | the directory's name | Shown in the tab bar and on the `Orch: <name>` Mode chip; used by `dispatch --orchestration <name>` and a schedule's `shape = "orchestration:<name>"`. |
 | `default` | boolean | no | `false` | Marks the orchestration a run opens when nothing names one. See [Which orchestration a schedule opens](#which-orchestration-a-schedule-opens). |
 | `extends` | string | no | — | The `name` of another orchestration in the same file whose roles this one inherits. See [Sharing a workflow with `extends`](#sharing-a-workflow-with-extends). |
+| `on_demand` | boolean | no | `false` | Starts only the orchestrator when the orchestration opens; each task to a role starts a new instance of it. Inherited through `extends`. Will become the default in a later release; set `false` to keep every role starting at open. See [On-demand workers](orchestration-on-demand.md). |
 | `subscribe` | array of strings | no | `[]` | Announcement topics received by roles in this orchestration. See [Announcements and pooled jobs](orchestration-delegation.md#announcements-and-pooled-jobs). |
 | `roles` | array of tables | yes | — | The roles, written as `[[orchestrations.roles]]` entries. `validate` requires at least two after inheritance. A block that `extends` another may list only the roles it changes. |
 

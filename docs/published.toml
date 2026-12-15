@@ -53,6 +53,11 @@ title = "Delegation and messages"
 description = "The commands DOT Deck's orchestrator and worker agents run (delegate, work-done, ack, inbox, pane), one task per worker, announcements and pooled jobs, and messaging an orchestrator from outside with inbox send."
 
 [[page]]
+slug = "orchestration-on-demand"
+title = "On-demand workers"
+description = "Start an orchestration's AI agent workers only when the orchestrator gives them a task, with on_demand = true: instances such as reviewer-2, follow-ups by name, instance list and instance close, restarts, and older daemons. Becomes the default in a later release."
+
+[[page]]
 slug = "orchestration-delivery"
 title = "Message delivery"
 description = "How DOT Deck delivers messages to AI agents: what a card says while one waits and what to do, which agents wake on their own, the input-box checks, and turning the doorbell off."

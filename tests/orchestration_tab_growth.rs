@@ -92,6 +92,7 @@ fn role(name: &str, start: bool) -> OrchestrationRoleConfig {
 fn two_role_config(orchestration_name: &str) -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: orchestration_name.to_string(),
         roles: vec![role("orchestrator", true), role("reviewer", false)],
     }
@@ -103,6 +104,7 @@ fn config_with(
 ) -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
+        on_demand: false,
         name: orchestration_name.to_string(),
         roles,
     }

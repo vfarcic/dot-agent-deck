@@ -22,6 +22,10 @@ use crate::project_config::{
 /// are re-exported here beside the [`SessionStatus::Blocked`] they explain.
 pub use crate::quota_block::{BlockedKind, BlockedReason};
 
+// Issue #929: on-demand orchestrations' instances, kept in one place.
+#[path = "state_on_demand.rs"]
+pub mod on_demand;
+
 const MAX_RECENT_EVENTS: usize = 50;
 
 /// Issues #697 / #601: the most UNPROVEN sessions one [`AppState`] keeps — the
@@ -587,10 +591,18 @@ struct UnprovenSession {
 /// when it is that orchestration's first role — grouped by orchestration id and
 /// name, as the startup hydration partitions a listing into tabs. A membership
 /// with no orchestration id, or no cwd to build the tab in, adds nothing.
+///
+/// Issue #929 (review, PR #2778): `on_demand_instance` is the daemon's word
+/// that the agent is an on-demand instance
+/// ([`crate::daemon_client::AgentListing::on_demand_instance_agents`]), carried
+/// to the surface so the instance gets a card of its own beside its role's,
+/// as the startup hydration gives it, even where the project's config cannot
+/// be read.
 fn add_listed_role_to_surface(
     surfaces: &mut Vec<OrchestrationSurface>,
     record: &crate::agent_pty::AgentRecord,
     pane_id: &str,
+    on_demand_instance: bool,
 ) {
     let Some(crate::agent_pty::TabMembership::Orchestration {
         name,
@@ -636,6 +648,7 @@ fn add_listed_role_to_surface(
         role_index: *role_index,
         role_name: role_name.clone(),
         is_start_role: *is_start_role,
+        on_demand_instance,
     });
 }
 
@@ -2448,6 +2461,10 @@ pub struct AppState {
     /// Daemon-only, like the routing map beside it: the TUI's `AppState` never
     /// routes and never populates it.
     pub orchestration_titles: HashMap<OrchestrationIdentity, OrchestrationTitle>,
+    /// Issue #929: the instances this daemon started for delegates from
+    /// on-demand orchestrations, and their numbering. Daemon-only, like the
+    /// routing maps beside it; see [`on_demand`].
+    pub on_demand_instances: on_demand::OnDemandInstances,
     /// Issue #1395: the per-publish orchestrator context file each
     /// orchestration's coordinator was started with, keyed by the same
     /// identity as [`Self::orchestration_titles`]. Created only by the daemon's
@@ -4153,6 +4170,9 @@ pub(crate) enum ReportPost {
         task_id: String,
         role: String,
         cwd: Option<String>,
+        /// Issue #929: the on-demand instance that reports, which stays open
+        /// after its report until the orchestrator closes it.
+        on_demand_instance: Option<String>,
     },
     /// A note that completes no task.
     Note {
@@ -4172,6 +4192,24 @@ pub(crate) enum ReportPost {
     },
 }
 
+/// Issue #929: the deck's sentence closing a report from an on-demand
+/// instance. The deck never closes an instance on its own, so the
+/// orchestrator is told, with every report, that this one is still open and
+/// how to reuse or close it.
+///
+/// Audit A4: the name is a role label from the project config, so in the two
+/// commands it is quoted for a POSIX shell, and in the sentence it is kept to
+/// one line with no terminal controls.
+pub(crate) fn instance_stays_open_notice(instance: &str) -> String {
+    let shown = crate::untrusted_text::escape_control_and_bidi(instance);
+    let word = crate::platform::paths::shell_quote_if_needed(&shown);
+    format!(
+        " Instance {shown} stays open until closed (dot-agent-deck daemon report): send it \
+         a follow-up with `dot-agent-deck delegate --to {word}`, or close it with \
+         `dot-agent-deck instance close {word}` once you no longer need it."
+    )
+}
+
 /// PRD #1666 part 3, round 5 (plan §2 step 4): compose the post a kept report
 /// is published as, with the convenience copies today's reports had: a task's
 /// report filed to `.dot-agent-deck/work-done-<role>.md`, and a report too
@@ -4184,7 +4222,12 @@ pub(crate) async fn compose_report_post(
     report: &str,
 ) -> crate::inbox::Content {
     match post {
-        ReportPost::Task { task_id, role, cwd } => {
+        ReportPost::Task {
+            task_id,
+            role,
+            cwd,
+            on_demand_instance,
+        } => {
             let safe = sanitize_role_name(&role);
             let channel = file_commissioned_report_off_runtime(
                 cwd.clone(),
@@ -4218,6 +4261,9 @@ pub(crate) async fn compose_report_post(
                     &format!("has completed task {task_id}"),
                     1,
                 );
+                if let Some(instance) = on_demand_instance.as_deref() {
+                    preface.push_str(&instance_stays_open_notice(&sanitize_role_name(instance)));
+                }
             }
             content
         }
@@ -6907,6 +6953,10 @@ async fn dispatch_one_owned(
     state: Option<SharedState>,
     commission_in_flight: Option<crate::agent_pty::CommissionDispatchInFlight>,
     recorded_title: Option<OrchestrationTitle>,
+    // Issue #929: the declared role when `pane_id` holds an on-demand
+    // instance. Its config supplies the task's prompt template; its `clear`
+    // does not apply, since an instance's agent is never replaced.
+    instance_of: Option<String>,
 ) {
     // The order lock, then the dispatch lock, as before: dispatches to one pane
     // still run one at a time in the order they queued.
@@ -6943,7 +6993,12 @@ async fn dispatch_one_owned(
                 crate::trust_requests::RefusedCaller::new(&orchestrator_pane_id, agent, "delegate")
             });
             trust_refusal = configs.trust_refusal("delegate", c, identity.name(), caller.as_ref());
-            lookup_orchestration_role_indexed(&configs, c, identity.name(), &target_role)
+            lookup_orchestration_role_indexed(
+                &configs,
+                c,
+                identity.name(),
+                instance_of.as_deref().unwrap_or(&target_role),
+            )
         }
         _ => None,
     };
@@ -7094,6 +7149,7 @@ async fn dispatch_one_owned(
     let mut worker_agent_id: Option<String> = None;
     if let Some(role) = role_config.as_ref()
         && role.clear
+        && instance_of.is_none()
     {
         let recreated_display_title = match (role_index, orchestration.as_ref()) {
             (Some(_), Some(_)) => recorded_title
@@ -10420,6 +10476,19 @@ impl AppState {
     /// keeps the stream's process: a report on a stream from another one drops
     /// it instead ([`Self::drop_cards_replaced_by`]).
     pub fn card_unseen_agents(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        self.card_unseen_agents_with_instances(records, &[]);
+    }
+
+    /// [`Self::card_unseen_agents`], with `instances` the agent ids the
+    /// snapshot's daemon names as on-demand instances
+    /// ([`crate::daemon_client::AgentListing::on_demand_instance_agents`]).
+    /// Issue #929 (review, PR #2778): each is surfaced as an instance, so it
+    /// gets a slot of its own rather than its declared role's.
+    pub fn card_unseen_agents_with_instances(
+        &mut self,
+        records: &[crate::agent_pty::AgentRecord],
+        instances: &[String],
+    ) {
         if self.agent_ownership.is_some() {
             return;
         }
@@ -10440,7 +10509,12 @@ impl AppState {
             if let Some(crate::agent_pty::TabMembership::Orchestration { .. }) =
                 record.tab_membership
             {
-                add_listed_role_to_surface(&mut surfaces, record, pane_id);
+                add_listed_role_to_surface(
+                    &mut surfaces,
+                    record,
+                    pane_id,
+                    instances.contains(&record.id),
+                );
                 if !carded {
                     uncarded_roles.push((record, pane_id));
                 }
@@ -12805,10 +12879,19 @@ impl AppState {
         // pane's conversations, so a pane reusing the id must not inherit it.
         self.waiting_superseded_sessions.remove(pane_id);
         self.pauses_after_turn_end.remove(pane_id);
+        self.on_demand_instances.forget_pane(pane_id);
         if let Some(identity) = self.pane_orchestration_map.remove(pane_id) {
             // Issue #555 / #962: the title goes when the last pane of its
             // orchestration does.
             self.prune_orchestration_title(&identity);
+            // Issue #929: and so does its instance numbering.
+            if !self
+                .pane_orchestration_map
+                .values()
+                .any(|id| id == &identity)
+            {
+                self.on_demand_instances.forget_orchestration(&identity);
+            }
             // Issue #1395 item 2: and so does its per-publish context file.
             // Decided here, under the caller's lock; the unlink runs on a
             // blocking thread so no caller holds the state lock across IO.
@@ -13433,6 +13516,12 @@ impl AppState {
             let recorded_title = orchestration
                 .as_ref()
                 .and_then(|identity| self.orchestration_title_record(identity));
+            // Issue #929: an on-demand instance's task is wrapped in its
+            // declared role's template.
+            let instance_of = self
+                .on_demand_instances
+                .declared_role_of(&pane_id)
+                .map(str::to_owned);
             tokio::spawn(async move {
                 dispatch_one_owned(
                     registry,
@@ -13449,6 +13538,7 @@ impl AppState {
                     state_for_dispatch,
                     commission_in_flight,
                     recorded_title,
+                    instance_of,
                 )
                 .await;
             });
@@ -13664,9 +13754,34 @@ pub async fn handle_attested_delegate(
     event_tx: &broadcast::Sender<BroadcastMsg>,
     sender_agent_id: Option<&str>,
 ) -> crate::event::DelegateResponse {
+    // Issue #929: a role the restart's restore has published but not yet
+    // registered again is waited for, briefly, rather than reported as
+    // reaching no worker. Review (PR #2778, F2): before any on-demand
+    // instance is started, so a delegate refused here has started nothing —
+    // a retry would otherwise leave one more unused worker each time.
+    if let Some(refusal) = on_demand::hold_for_restoring_targets(&signal, state, registry).await {
+        return refusal;
+    }
+    // Issue #929: from an on-demand orchestration, each role named starts a
+    // new instance first, and the delegate is then routed to the instances.
+    let on_demand::OnDemandStart {
+        signal,
+        start_failures,
+    } = match on_demand::start_on_demand_instances(
+        signal,
+        state,
+        registry,
+        event_tx,
+        sender_agent_id,
+    )
+    .await
+    {
+        Ok(start) => start,
+        Err(response) => return *response,
+    };
     let (guard, configs) =
         read_guard_with_project_configs(state, |s| s.delegate_config_dirs(&signal, registry)).await;
-    let response = guard
+    let mut response = guard
         .handle_attested_delegate_with_configs(
             signal,
             registry,
@@ -13690,6 +13805,9 @@ pub async fn handle_attested_delegate(
             "delegate: replying before every task was posted (a respawn is still under way)"
         );
     }
+    // Issue #929 (review R7): a role whose instance did not start is in
+    // `unresolved_roles`; the reply also says why.
+    on_demand::report_start_failures(&mut response, start_failures);
     response
 }
 
@@ -14668,6 +14786,7 @@ pub async fn handle_spawn_role_with_state(
                 role_index: resolved.role_index,
                 role_name: signal.role.clone(),
                 is_start_role: false,
+                on_demand_instance: false,
             }],
             // Issue #1395: a spawned role is never the start role, which alone
             // carries the context path.
@@ -21671,6 +21790,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         id
@@ -21733,6 +21853,7 @@ mod tests {
             None,
             id.clone(),
             PointerQueueClock::new(registry.clone(), "ic-worker".to_string(), Some(seq)),
+            None,
             None,
             None,
             None,
@@ -21949,6 +22070,7 @@ mod tests {
             Some(cwd),
             id.clone(),
             PointerQueueClock::new(registry.clone(), worker_pane, None),
+            None,
             None,
             None,
             None,
@@ -22761,6 +22883,7 @@ mod tests {
                 None,
                 registry.inbox().mint_id(),
                 PointerQueueClock::new(registry.clone(), WORKER_PANE.to_string(), Some(armed.seq)),
+                None,
                 None,
                 None,
                 None,

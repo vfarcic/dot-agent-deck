@@ -181,6 +181,7 @@ pub(super) async fn dispatch_orchestration(
             roles: vec![role(0, "orchestrator"), role(1, "worker")],
             config: Box::new(OrchestrationConfig {
                 default: false,
+                on_demand: false,
                 name: name.to_string(),
                 roles: vec![OrchestrationRoleConfig {
                     agent: None,

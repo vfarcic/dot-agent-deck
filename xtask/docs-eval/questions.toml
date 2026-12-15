@@ -320,6 +320,15 @@ none = []
 regex = []
 
 [[question]]
+id = "orchestration-on-demand-01"
+page = "orchestration-on-demand"
+question = "In my orchestration, I want workers to start only when the orchestrator gives them a task, so two reviews can run at once. What do I set in .dot-agent-deck.toml, and which command closes an instance such as reviewer-2?"
+all = ["dot-agent-deck instance close"]
+any = []
+none = []
+regex = ['on_demand\s*=\s*true']
+
+[[question]]
 id = "interrupted-work-01"
 page = "interrupted-work"
 question = "After the daemon restarts, the deck brings my agents back by itself. How do I turn that off so they stay listed for me to restore by hand?"

@@ -76,7 +76,7 @@ With no confirmation dialog, `close` refuses what a dialog would make you think 
 |---|---|---|
 | `not-reported` | The unit has not run `work-done --done`. | Wait for its report, or pass `--force`. |
 | `busy` | An agent is Thinking, Working, Compacting, **Needs Input**, Blocked or **Waiting**, or Idle with background work. | Let it finish or answer it, or pass `--force` (which also stops background work). |
-| `strands-orchestration` | `--pane` named one role of a running orchestration. | Use `--orchestration-of <PANE_ID>`, or pass `--force`. |
+| `strands-orchestration` | `--pane` named one role of a running orchestration. An instance of an on-demand orchestration is not refused this way ([On-demand workers](orchestration-on-demand.md#seeing-and-closing-instances-yourself)). | Use `--orchestration-of <PANE_ID>`, or pass `--force`. |
 | `not-your-unit` | An agent asked to close something it did not dispatch. | Close it from a shell, or ask its dispatcher. |
 | `own-pane` | An agent asked to close itself or its own team. | Close it from a shell or a client. |
 | `not-attested` / `superseded` | The request came from a pane the deck cannot confirm, or from a replaced agent. | Run `close` from the agent now in that pane, or from a shell. |
@@ -140,7 +140,7 @@ Both clients close the same things and clean up worktrees the same way, with a c
 
 **Desktop app:** press the stop control on the agent's row and then **Close agent**, or **Close** on an orchestration's group header and then **Close all N roles**. On a role, the confirmation offers **Close agent** (that role only) and **Close orchestration**. For a dispatched unit it has a **Keep the worktree** checkbox, and it warns when uncommitted changes or worktrees inside will keep the worktree. A notice afterwards names any directory kept; dismiss it with **×**. See [Desktop App → Dashboard](desktop/dashboard.md#closing-agents-and-orchestrations).
 
-**TUI:** select the card, or go to the orchestration's tab, and press `Ctrl+W` in command mode, or click `[Close]` or the tab's `[×]`, then choose **Close**, or **Close, keep worktree** to keep it whatever its state. The confirmation warns of a kept worktree (`Holds other worktrees, so it is KEPT:`), and the status line reports what happened, such as `Worktree kept on request:`. The TUI has no single-role close: closing a role closes its whole orchestration.
+**TUI:** select the card, or go to the orchestration's tab, and press `Ctrl+W` in command mode, or click `[Close]` or the tab's `[×]`, then choose **Close**, or **Close, keep worktree** to keep it whatever its state. The confirmation warns of a kept worktree (`Holds other worktrees, so it is KEPT:`), and the status line reports what happened, such as `Worktree kept on request:`. Closing a declared role closes its whole orchestration; in an orchestration with `on_demand = true`, `Ctrl+W` on an instance's card closes that instance only ([On-demand workers](orchestration-on-demand.md#seeing-and-closing-instances-yourself)).
 
 The keep choice appears only when the daemon can keep a worktree. A unit closed with `close` disappears from both clients.
 
