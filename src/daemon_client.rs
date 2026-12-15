@@ -6759,8 +6759,7 @@ mod tests {
             Endpoint::Remote(base).identity()
         );
     }
-    // `spec::spec` is needed cross-platform by `pane_input_011` (a pure serde
-    // decode test that stays cross-platform below).
+    #[cfg(unix)]
     use spec::spec;
     // PRD #42 M8/review B1: the attach-server harness below binds a real
     // listener at a filesystem tempdir path and spawns `/bin/sh`, neither of
@@ -6768,8 +6767,8 @@ mod tests {
     // → `ERROR_INVALID_NAME`; no `/bin/sh`). Gate the harness + the tests that
     // use it to Unix so the Windows `cargo nextest run` step compiles and does
     // not panic. The pure tests below (`ensure_socket_exists_reports_missing`,
-    // `sanitize_record_tab_membership_*`, `run_now_outcome_*`,
-    // `pane_input_011`) stay cross-platform. No Unix coverage is lost — all of
+    // `sanitize_record_tab_membership_*`, `run_now_outcome_*`) stay
+    // cross-platform. No Unix coverage is lost — all of
     // these still run on Unix. (PRD #20's `pane_input_012`/`015` drive the
     // socket harness, so they join the Unix-gated set.)
     #[cfg(unix)]

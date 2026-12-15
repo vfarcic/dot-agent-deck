@@ -141,6 +141,7 @@ fn orchestration_dispatch_008_the_contained_link_and_path_keep_the_checkout_out(
         "the contained deck must be the build under test, byte for byte"
     );
     // A symlink on unix, so it resolves to the link; elsewhere a second hard link.
+    #[cfg(unix)]
     let on_path = common::contained_deck_path_dir().join(contained.file_name().unwrap());
     #[cfg(unix)]
     assert_eq!(
@@ -250,10 +251,12 @@ fn orchestration_dispatch_008_the_contained_link_and_path_keep_the_checkout_out(
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
     if scratch.starts_with(checkout) || scratch.starts_with(&canonical_checkout) {
         std::fs::create_dir_all(scratch).expect("create cargo's per-target scratch dir");
+        #[cfg(unix)]
         let dir = tempfile::Builder::new()
             .prefix("contain-path-")
             .tempdir_in(scratch)
             .expect("scratch dir under the target directory");
+        #[cfg(unix)]
         let profile = dir.path().join("profile-bin");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &profile).expect("link the profile dir out");

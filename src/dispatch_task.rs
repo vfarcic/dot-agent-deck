@@ -826,6 +826,7 @@ mod tests {
 
     /// A stand-in for git: `sh -c <script>`, the git arguments reaching the
     /// script as `$1`, `$2`, ...
+    #[cfg(unix)]
     fn fake_git(script: &'static str) -> impl Fn(&Path) -> Command + Send + 'static {
         move |dir: &Path| {
             let mut cmd = Command::new("/bin/sh");

@@ -178,10 +178,10 @@ mod reports;
 #[path = "inbox_claims.rs"]
 mod claims;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use claims::claim_seams;
 pub(crate) use claims::{Admission, ClaimSpec, Claimed, CommitOutcome, FailOutcome};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use reports::seams as report_seams;
 pub(crate) use reports::{AfterSection, RecordView, Registration, ReplacementOutcome};
 #[cfg(test)]
@@ -2175,6 +2175,7 @@ impl InboxHub {
 
     /// TEST: the delegated tasks whose delivery is watched, by id.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn watched_tasks_for_test(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.lock().delegates.keys().cloned().collect();
         ids.sort();
@@ -2183,6 +2184,7 @@ impl InboxHub {
 
     /// TEST: lower the task ledger's tombstone bound to `per_instance`.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn set_task_tombstones_for_test(&self, per_instance: usize) {
         let mut st = self.lock();
         let _ = st.guarded_section(|_, reports| reports.tasks.set_bound_for_test(per_instance));
@@ -2849,6 +2851,7 @@ impl InboxHub {
     /// `agent_id` in `pane_id`, the suspension shown and the typed-fallback
     /// refusal.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn wake_projection_for_test(
         &self,
         pane_id: &str,
@@ -3054,6 +3057,7 @@ impl InboxHub {
 
     /// Test seam: run `hold` with the hub's lock held on this thread.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn with_state_held_for_test(&self, hold: impl FnOnce()) {
         let _st = self.lock();
         hold();
@@ -3774,6 +3778,7 @@ impl InboxHub {
 
     /// Whether the inbox keeps a turn clock for `agent_id` in `pane_id`.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn has_turn_clock(&self, pane_id: &str, agent_id: &str) -> bool {
         self.lock()
             .receipts

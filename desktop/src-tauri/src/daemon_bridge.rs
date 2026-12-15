@@ -432,16 +432,19 @@ impl DaemonLinks {
     /// The gate [`DaemonLinks::trusted`] waits on for `endpoint`, so a test
     /// can hold it and make acquiring the link slow.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn establishment_gate_for_test(&self, endpoint: &Endpoint) -> Arc<AsyncMutex<()>> {
         self.gate(&endpoint.identity())
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn pin_cache_age_for_test(&self, age: Duration) {
         *self.test_cache_age.lock().unwrap() = Some(age);
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn assert_fresh_cache_clock_for_test(&self) {
         assert_eq!(
             *self.test_cache_age.lock().unwrap(),
@@ -775,6 +778,7 @@ impl DaemonLinks {
     /// "the map is empty" is the direct statement of that, where a second
     /// `trusted()` re-handshaking is an inference from it.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) async fn held(&self) -> usize {
         self.links.lock().await.len()
     }
@@ -782,6 +786,7 @@ impl DaemonLinks {
     /// [`Self::held`] from synchronous code, such as a publish callback;
     /// `None` while someone else holds the map.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn held_now(&self) -> Option<usize> {
         self.links.try_lock().ok().map(|links| links.len())
     }
@@ -793,6 +798,7 @@ impl DaemonLinks {
     /// ask. The counter itself is unconditional so the field's cost is the same
     /// in both builds.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn handshake_count(&self) -> usize {
         self.handshakes.load(Ordering::Relaxed)
     }
@@ -2414,7 +2420,7 @@ pub(crate) async fn reconnect_and_snapshot(
 
 /// The allowance switches' test guard, for `terminal`'s tests of the held
 /// client's admission under Connect anyway.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use tests::AllowanceGuard;
 
 #[cfg(test)]

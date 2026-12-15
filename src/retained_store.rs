@@ -1613,6 +1613,7 @@ impl RetainedStore {
     /// Test seam: every write fails, as a full or broken disk would, until
     /// it is switched off.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn fail_writes_for_test(&self, fail: bool) {
         self.seams.fail_all_writes.store(fail, Ordering::SeqCst);
     }
@@ -1620,6 +1621,7 @@ impl RetainedStore {
     /// Test seam: every removal fails, as a broken disk would, until it is
     /// switched off.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn fail_unlinks_for_test(&self, fail: bool) {
         self.seams.fail_unlink.store(fail, Ordering::SeqCst);
     }
@@ -1631,6 +1633,7 @@ impl RetainedStore {
 
     /// TEST: poison the store's lock (R5), as a panic under it would.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn poison_for_test(self: &Arc<Self>) {
         let store = Arc::clone(self);
         let _ = std::thread::spawn(move || {
@@ -2771,6 +2774,7 @@ mod seams {
 
         /// Arm a pause at `at`, once: the sweep and the test each meet the
         /// returned barrier twice.
+        #[cfg(unix)]
         pub(super) fn pause_at(&self, at: Pause) -> Arc<Barrier> {
             let barrier = Arc::new(Barrier::new(2));
             self.pauses.lock().unwrap().insert(at, Arc::clone(&barrier));

@@ -1251,6 +1251,7 @@ impl InboxHub {
 
     /// Test probe: claim `claim_id`, read.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn claim_for_test<R>(
         &self,
         claim_id: u64,
@@ -1283,6 +1284,7 @@ pub(crate) mod claim_seams {
 
     /// Run `hook` at seam `name` of the next commit of a report from
     /// `worker_pane`; keyed by pane, so concurrent tests do not meet.
+    #[cfg(unix)]
     pub(crate) fn on(name: &'static str, worker_pane: &str, hook: impl FnOnce() + Send + 'static) {
         HOOKS
             .lock()

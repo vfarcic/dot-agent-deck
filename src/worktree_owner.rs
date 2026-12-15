@@ -933,6 +933,7 @@ pub(crate) mod seams {
     /// Run `hook` once, right before [`super::marked_launch_in`] opens the
     /// marker at `marker`: whatever stood at the path a moment earlier, the
     /// open meets what the hook leaves there.
+    #[cfg(unix)]
     pub(crate) fn arm_before_marker_open(marker: &Path, hook: impl FnOnce() + Send + 'static) {
         let key = key(marker).expect("the marker's directory resolves");
         BEFORE_MARKER_OPEN

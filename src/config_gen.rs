@@ -1107,6 +1107,8 @@ mod tests {
             classify_existing_config(Err(Error::from(ErrorKind::NotFound)), no_follow),
             ExistingConfig::Absent
         );
+        // Only the Unix arm below adds to it.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut errors = vec![
             Error::from(ErrorKind::PermissionDenied),
             Error::other("unavailable mount"),

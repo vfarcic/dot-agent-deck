@@ -2177,6 +2177,7 @@ mod tests {
         assert_eq!(out.stdout.len(), 1000);
     }
 
+    #[cfg(unix)]
     fn stdout_cap(bytes: usize) -> OutputCaps {
         OutputCaps {
             stdout: Some(bytes),

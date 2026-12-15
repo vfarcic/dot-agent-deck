@@ -3915,6 +3915,7 @@ placement = \"card\" # on the card, on purpose
     }
 
     /// The lock file beside `path`'s config: where both deck writers lock.
+    #[cfg(unix)]
     fn lock_beside(path: &std::path::Path) -> std::path::PathBuf {
         path.parent().unwrap().join(crate::config::CONFIG_LOCK_NAME)
     }
