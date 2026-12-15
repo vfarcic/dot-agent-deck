@@ -357,10 +357,11 @@ mod tests {
         );
 
         child.stdin.take().unwrap().write_all(b"\n").unwrap();
-        let exe = lines
-            .map(|line| line.unwrap())
-            .find_map(|line| line.strip_prefix("exe=").map(str::to_string));
-        assert_eq!(exe.as_deref(), target.to_str());
+        // Read to the end: the copy still prints its test summary, and fails
+        // when its output is closed under it.
+        let output: Vec<String> = lines.map(|line| line.unwrap()).collect();
+        let exe = output.iter().find_map(|line| line.strip_prefix("exe="));
+        assert_eq!(exe, target.to_str());
         assert!(child.wait().unwrap().success());
 
         let gone = (0..100).any(|_| {

@@ -1943,9 +1943,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("dot-agent-deck");
         std::fs::write(&target, b"old").unwrap();
-        let temp = dir
-            .path()
-            .join(format!(".dot-agent-deck.upgrade-{}", std::process::id()));
+        let temp = dir.path().join(replace_running::temp_name(
+            "dot-agent-deck",
+            std::process::id(),
+            cfg!(windows),
+        ));
         let mut host = FakeHost::new();
         let cancel = host.cancel.clone();
         host = host.handle(&temp.to_string_lossy(), move |args| {
