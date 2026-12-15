@@ -278,10 +278,12 @@ pub fn default_test_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// How many times [`resolve_for_containment`] resolves an entry again when it
-/// was missing and then present — another writer's rename landing between the
-/// two looks — before it refuses the path.
-const RESOLVE_RACE_RETRIES: u32 = 20;
+/// How many times [`resolve_for_containment`] resolves an entry again when
+/// another writer's rename got in the way — the entry missing and then
+/// present between two looks, or on Windows an open of the file being replaced
+/// denied — before it refuses the path. About a second at 5 ms a try, which
+/// leaves room for a scanner holding the replaced file open a while.
+const RESOLVE_RACE_RETRIES: u32 = 200;
 
 /// Resolve `dest` the way the writer's own open will: canonicalize the longest
 /// existing ancestor, then append what does not exist yet.
@@ -337,9 +339,33 @@ fn resolve_for_containment(dest: &Path) -> io::Result<PathBuf> {
                     .parent()
                     .ok_or_else(|| refuse("no ancestor of the path exists"))?;
             }
+            // Windows only: resolving opens the entry, and an open of a file that
+            // another writer's rename is replacing — the old file is
+            // delete-pending until its last handle closes — fails with
+            // ERROR_ACCESS_DENIED (or ERROR_SHARING_VIOLATION) where Unix
+            // succeeds, as eight `codex_trust_008` writers met on a Windows
+            // runner. Resolve it again, a bounded number of times; a denial that
+            // persists is a real one and is refused below.
+            Err(e) if raced < RESOLVE_RACE_RETRIES && replaced_while_opened(&e) => {
+                raced += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             Err(e) => return Err(refuse(&format!("cannot resolve the path: {e}"))),
         }
     }
+}
+
+/// Whether `e`, from opening an entry to resolve it, is what Windows reports
+/// for a file that a concurrent rename is replacing. Always false elsewhere,
+/// where that open does not fail.
+fn replaced_while_opened(e: &io::Error) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows)
+        && matches!(
+            e.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        )
 }
 
 // Unix-only: the tests need symlinks.
