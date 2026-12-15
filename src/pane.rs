@@ -516,6 +516,20 @@ pub trait PaneController: Send + Sync {
     fn pane_agent_id(&self, _pane_id: &str) -> Option<String> {
         None
     }
+    /// Issue #929: whether an orchestration with `on_demand` set to
+    /// `on_demand` may be opened through this controller —
+    /// [`crate::daemon_client::DaemonCapabilities::require_on_demand_orchestration`]
+    /// asked of the daemon behind it. `Err` is the sentence the user reads.
+    /// The default, for a controller with no daemon behind it, allows only an
+    /// ordinary orchestration: nothing here would start an on-demand worker.
+    fn require_on_demand_orchestration(&self, on_demand: bool) -> Result<(), String> {
+        crate::daemon_client::DaemonCapabilities::absent()
+            .require_on_demand_orchestration(on_demand)
+            .map_err(|e| match e {
+                crate::daemon_client::ClientError::Server(message) => message,
+                other => other.to_string(),
+            })
+    }
     /// PRD #1223: drop this controller's LOCAL attachment to `pane_id` without
     /// telling the daemon anything — for a pane whose agent another client
     /// already stopped. Unlike [`Self::close_pane`] it sends no `stop-agent`

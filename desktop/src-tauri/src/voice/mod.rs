@@ -770,6 +770,7 @@ pub mod test_support {
             cwd: None,
             display_title: None,
             orchestration_id: None,
+            on_demand_instance: false,
         };
         agent
     }

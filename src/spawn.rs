@@ -1035,6 +1035,16 @@ async fn spawn_with_unit(
             roles,
             config: orch_config,
         } => {
+            // Issue #929: an `on_demand` orchestration starts only its
+            // orchestrator; each worker is started by the delegate that gives
+            // it work. Every role keeps its own `role_index`, so the one kept
+            // here is seated where the config puts it.
+            let roles = if orch_config.on_demand {
+                let seat = orchestrator_role_index(&roles);
+                roles.into_iter().skip(seat).take(1).collect()
+            } else {
+                roles
+            };
             let orch_idx = orchestrator_role_index(&roles);
             // PRD #222 parity: compose the ORCHESTRATOR CONTEXT, exactly as the
             // interactive `Ctrl+n` path does, instead of delivering the caller's
@@ -2154,6 +2164,7 @@ pub(crate) fn surface_attach_started_agent(
                     role_index: *role_index,
                     role_name: role_name.clone(),
                     is_start_role: *is_start_role,
+                    on_demand_instance: false,
                 }],
                 // Issue #1395: stamped onto the start role's record by the
                 // caller from daemon state; `None` for every other role.
@@ -2305,6 +2316,7 @@ fn surface_spawned_orchestration(
             role_index: role.role_index,
             role_name: role.role_name.clone(),
             is_start_role: role.is_start_role,
+            on_demand_instance: false,
         })
         .collect();
     let surface = crate::event::OrchestrationSurface {
@@ -3352,6 +3364,7 @@ mod tests {
                 ],
                 config: Box::new(OrchestrationConfig {
                     default: false,
+                    on_demand: false,
                     name: "partial-454".to_string(),
                     roles: vec![OrchestrationRoleConfig {
                         agent: None,
@@ -3437,6 +3450,7 @@ mod tests {
                 roles: vec![role(0, "orchestrator"), role(1, "worker")],
                 config: Box::new(OrchestrationConfig {
                     default: false,
+                    on_demand: false,
                     name: task.to_string(),
                     roles: vec![OrchestrationRoleConfig {
                         agent: None,
@@ -3651,6 +3665,7 @@ mod tests {
                     ],
                     config: Box::new(OrchestrationConfig {
                         default: false,
+                        on_demand: false,
                         name: task.clone(),
                         roles: vec![OrchestrationRoleConfig {
                             agent: None,
@@ -3996,6 +4011,7 @@ mod tests {
                 ],
                 config: Box::new(OrchestrationConfig {
                     default: false,
+                    on_demand: false,
                     name: "refusal-1065".to_string(),
                     roles: vec![
                         declared("orchestrator", true, template),
@@ -4749,6 +4765,7 @@ mod tests {
         let orch = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
             default: false,
+            on_demand: false,
             roles: Vec::new(),
         };
         assert_eq!(

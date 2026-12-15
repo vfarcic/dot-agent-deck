@@ -2206,6 +2206,14 @@ impl InboxHub {
             .unwrap_or_default()
     }
 
+    /// Issue #929 (audit A3): the panes [`Self::open_tasks_of`] would find a
+    /// task for, all at once; empty when the report state is torn, as there.
+    pub fn panes_with_open_tasks(&self) -> HashSet<String> {
+        self.lock()
+            .guarded_read(|reports| reports.tasks.panes_with_open_tasks())
+            .unwrap_or_default()
+    }
+
     /// Issue #2099: the delegated tasks generation `(pane_id, agent_id)` still
     /// owes a report for, by id — not one a report is being saved for; empty
     /// when the report state is torn.

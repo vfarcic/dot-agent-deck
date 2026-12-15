@@ -1174,6 +1174,10 @@ pub struct AgentListing {
     /// ([`crate::ended_role::EndedRole::sanitized`]). Empty from a daemon that
     /// does not report them.
     pub ended_roles: Vec<crate::ended_role::EndedRole>,
+    /// Issue #929: the ids of the records that are on-demand instances
+    /// ([`crate::daemon_protocol::AttachResponse::on_demand_instance_agents`]).
+    /// Empty from a daemon that reports none.
+    pub on_demand_instance_agents: Vec<String>,
     /// PRD #1666 part 2 (G-fix4): the daemon process that answered, from the
     /// `Hello` on the listing's own connection — what a client binds an action
     /// on one of these records to ([`DaemonClient::bound_to`]). `None` from an
@@ -1470,7 +1474,27 @@ impl DaemonCapabilities {
     pub fn supports_keep_worktree(&self) -> bool {
         self.supports(crate::daemon_protocol::CAP_KEEP_WORKTREE)
     }
+
+    /// Issue #929: whether an orchestration may be opened against this daemon.
+    /// `Ok(())` for an ordinary orchestration (`on_demand` false), whatever the
+    /// daemon advertised, and for an on-demand one when the daemon advertises
+    /// [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`]. Otherwise an
+    /// error telling the user to upgrade the daemon: every client open path
+    /// refuses with it rather than starting every role.
+    pub fn require_on_demand_orchestration(&self, on_demand: bool) -> Result<(), ClientError> {
+        if !on_demand || self.supports(crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION) {
+            return Ok(());
+        }
+        Err(ClientError::Server(ON_DEMAND_UNSUPPORTED.to_string()))
+    }
 }
+
+/// Issue #929: the refusal [`DaemonCapabilities::require_on_demand_orchestration`]
+/// gives, one spelling for every client.
+pub const ON_DEMAND_UNSUPPORTED: &str = "this orchestration sets `on_demand = true`, which the \
+     running daemon does not support (it would start every role at once). Nothing was started. \
+     Upgrade the daemon to a release that supports on-demand orchestrations, or set \
+     `on_demand = false`.";
 
 /// Issue #717 / #1958: what [`DaemonClient::worktree_close_preview`] learned
 /// about closing a set of panes.
@@ -2336,6 +2360,7 @@ impl DaemonClient {
             .into_iter()
             .map(crate::ended_role::EndedRole::sanitized)
             .collect();
+        let on_demand_instance_agents = resp.on_demand_instance_agents.unwrap_or_default();
         if let Some(mut records) = resp.agent_records {
             for rec in &mut records {
                 sanitize_record_tab_membership(rec);
@@ -2344,6 +2369,7 @@ impl DaemonClient {
                 records,
                 schedule_revision,
                 ended_roles,
+                on_demand_instance_agents,
                 incarnation,
             });
         }
@@ -2386,6 +2412,7 @@ impl DaemonClient {
                 .collect(),
             schedule_revision,
             ended_roles,
+            on_demand_instance_agents,
             incarnation,
         })
     }
@@ -5793,7 +5820,7 @@ impl DaemonClient {
     /// The records are sanitised exactly as [`Self::list_agents`]'s are.
     pub async fn subscribe_events_with_snapshot(
         &self,
-    ) -> Result<GatedQuery<(EventSubscription, Vec<AgentRecord>)>, ClientError> {
+    ) -> Result<GatedQuery<(EventSubscription, Vec<AgentRecord>, Vec<String>)>, ClientError> {
         // A gated handle sends the request on the connection whose `Hello` it
         // checked; an ungated one checks on its own connection first, as it
         // did before the gate existed.
@@ -5838,6 +5865,10 @@ impl DaemonClient {
         for rec in &mut records {
             sanitize_record_tab_membership(rec);
         }
+        // Issue #929 (review, PR #2778): the listed agents that are on-demand
+        // instances, as `AgentListing::on_demand_instance_agents` carries
+        // them; empty from a daemon that does not say.
+        let instances = resp.on_demand_instance_agents.unwrap_or_default();
         // The write half stays alive with the subscription, for the reason
         // `subscribe_events` gives.
         Ok(GatedQuery::Answered((
@@ -5847,6 +5878,7 @@ impl DaemonClient {
                 incarnation,
             },
             records,
+            instances,
         )))
     }
 
@@ -13046,6 +13078,9 @@ pub(crate) mod restart_fixture {
         withheld: Vec<&'static str>,
         generate_reply: Option<AttachResponse>,
         silent_generate: bool,
+        /// Agent records every listing carries beside the fixture's own
+        /// `pane-1` ([`RestartingDaemon::list_also`]).
+        extra_agents: Vec<serde_json::Value>,
     }
 
     pub(crate) struct RestartingDaemon {
@@ -13110,6 +13145,12 @@ pub(crate) mod restart_fixture {
     }
 
     impl RestartingDaemon {
+        /// List `records` too, beside `pane-1`, in every listing and
+        /// snapshot from here on, so a test can attach more than one pane.
+        pub(crate) fn list_also(&self, records: Vec<serde_json::Value>) {
+            self.script.lock().unwrap().extra_agents.extend(records);
+        }
+
         /// Serve as the process `first` until told to restart. Call inside a
         /// tokio runtime.
         pub(crate) fn spawn(first: &'static str) -> Self {
@@ -13195,6 +13236,14 @@ pub(crate) mod restart_fixture {
                                 } else {
                                     serve(&op)
                                 };
+                                let mut reply = reply;
+                                if let Some(records) = reply.agent_records.as_mut() {
+                                    let extra = script.lock().unwrap().extra_agents.clone();
+                                    records.extend(extra.into_iter().map(|record| {
+                                        serde_json::from_value(record)
+                                            .expect("an extra agent record")
+                                    }));
+                                }
                                 let _ = write_resp(&mut stream, &reply).await;
                                 // Hold an attach or subscription open, as a
                                 // daemon would, until the client leaves.
