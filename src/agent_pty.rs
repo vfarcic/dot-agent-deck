@@ -17759,8 +17759,7 @@ impl AgentPtyRegistry {
 
     /// PRD #1666 part 3 (Q35-15): a generation's fence gate and its writer,
     /// by its agent id, for the `e2e` build's control verb and the tests.
-    #[cfg(any(test, feature = "e2e"))]
-    #[cfg(unix)]
+    #[cfg(any(feature = "e2e", all(test, unix)))]
     pub(crate) fn composer_fence(
         &self,
         agent_id: &str,
@@ -17772,8 +17771,7 @@ impl AgentPtyRegistry {
 
     /// PRD #1666 part 3 (Q35-20a): a generation's input, which holds its
     /// drain-frontier queue, by its agent id.
-    #[cfg(any(test, feature = "e2e"))]
-    #[cfg(unix)]
+    #[cfg(any(feature = "e2e", all(test, unix)))]
     pub(crate) fn composer_input(
         &self,
         agent_id: &str,
