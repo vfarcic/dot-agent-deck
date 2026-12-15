@@ -111,11 +111,11 @@ fn refresh_command(binary: &std::path::Path) -> Option<String> {
 
 /// `binary <args>` for this platform's default shell, through the upgrade's
 /// own check of a path a shown command names
-/// ([`crate::self_upgrade::plan::shown_path`]): `None` for a path that is not
+/// ([`crate::self_upgrade::plan::shown_path_on`]): `None` for a path that is not
 /// UTF-8, too long, or carries a character a reader would not see, so no
 /// command ever names another file than `binary`.
 fn command_for(binary: &std::path::Path, args: &str) -> Option<String> {
-    let shown = crate::self_upgrade::plan::shown_path(binary)?;
+    let shown = crate::self_upgrade::plan::shown_path_on(binary, cfg!(windows))?;
     Some(format!(
         "{} {args}",
         crate::hook_binary::shell_program(shown)
@@ -451,7 +451,7 @@ mod tests {
 
     /// The paths [`crate::self_upgrade::plan`] will not put in a shown
     /// command (`plan_017`, `plan_018`): control and formatting characters, a
-    /// backslash, a path past the shown length, and one that is not UTF-8.
+    /// backslash off Windows, a path past the shown length, and one that is not UTF-8.
     fn unshowable() -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = [
             "/home/u/state\n/x",
@@ -460,11 +460,14 @@ mod tests {
             "/home/u/sta\u{200B}te/x",
             "/home/u/state\u{FEFF}/x",
             "/home/u/state\u{0085}/x",
-            "/home/u/back\\slash/x",
         ]
         .iter()
         .map(PathBuf::from)
         .collect();
+        // On Windows a backslash separates folders.
+        if !cfg!(windows) {
+            paths.push(PathBuf::from("/home/u/back\\slash/x"));
+        }
         paths.push(PathBuf::from(format!(
             "/home/u/{}",
             "x".repeat(crate::self_upgrade::plan::MAX_SHOWN_PATH_CHARS)

@@ -187,8 +187,9 @@ fn answering_copy(
     ))
 }
 
-// Every test here models a Unix install layout: native Windows is
-// unsupported (#164).
+// Every test here models a Unix install layout, joined with this host's
+// separator. No release has a desktop app for Windows (#2829), so there is no
+// other copy to find there: `find_desktop` answers `NotOffered`.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

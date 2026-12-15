@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::detect::Installation;
 use super::plan::{self, PlanAction, PlanLine, Releases, UpgradePlan};
+use super::replace_running;
 use super::verify::{self, Provenance, ProvenanceCheck};
 use super::{
     CLI_BINARY, DESKTOP_APP_BUNDLE, Host, INSTALL_TIMEOUT, UpgradeError, VERIFY_TIMEOUT,
@@ -990,7 +991,9 @@ impl Drop for Staging {
 /// Make sure `root` can hold private staging directories: create it (mode
 /// `0700`) when missing, then refuse it unless it is a real directory — not a
 /// symlink — owned by the current user and not writable by group or others.
-/// Anything else lets another user prepare or replace what is staged in it.
+/// Anything else lets another user prepare or replace what is staged in it. On
+/// Windows it is made private to the user each time, and refused when it cannot
+/// be.
 pub fn prepare_staging_root(root: &Path) -> Result<(), UpgradeError> {
     let unsafe_root = |why: &str| UpgradeError::StagingUnsafe {
         root: root.display().to_string(),
@@ -1022,6 +1025,13 @@ pub fn prepare_staging_root(root: &Path) -> Result<(), UpgradeError> {
         if meta.mode() & 0o022 != 0 {
             return Err(unsafe_root("other users can write to it"));
         }
+    }
+    // Windows has no owner and mode to read back as simply, so the folder is
+    // given the owner-only permissions instead, which fails for a folder of
+    // another user's.
+    #[cfg(windows)]
+    if let Err(e) = crate::platform::fsperm::ensure_owner_only_dir(root) {
+        return Err(unsafe_root(&format!("it cannot be made private: {e}")));
     }
     Ok(())
 }
@@ -1079,6 +1089,12 @@ pub(crate) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
+    // Opens the link itself, whose content is never what was checked.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     options.open(path)
 }
 
@@ -1104,6 +1120,10 @@ fn set_mode(_file: &std::fs::File, _mode: u32) -> std::io::Result<()> {
 /// and the answer is `Ok(false)` instead of `Ok(true)`, the rename installed
 /// but not known to be on disk ([`Outcome::Replaced`]'s `synced`).
 ///
+/// On Windows a running `target` cannot be renamed over, so it is set aside
+/// first and put back if the new file cannot take its place
+/// ([`replace_running`]).
+///
 /// The replaced binary's mode is not preserved: the new file is always
 /// written `0o755`, whatever `target`'s mode was.
 pub fn atomic_replace(
@@ -1119,7 +1139,14 @@ pub fn atomic_replace(
     let name = target
         .file_name()
         .map_or_else(|| CLI_BINARY.into(), |n| n.to_string_lossy().into_owned());
-    let temp = dir.join(format!(".{name}.upgrade-{}", std::process::id()));
+    let temp = dir.join(replace_running::temp_name(
+        &name,
+        std::process::id(),
+        cfg!(windows),
+    ));
+    if cfg!(windows) {
+        replace_running::sweep(target);
+    }
     let _ = std::fs::remove_file(&temp);
     let result = (|| {
         write_new_file(&temp, bytes, 0o755)?;
@@ -1130,8 +1157,7 @@ pub fn atomic_replace(
         if host.cancelled() {
             return Err(UpgradeError::Cancelled);
         }
-        std::fs::rename(&temp, target)?;
-        Ok(())
+        replace_running::place(&temp, target)
     })();
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temp);
@@ -1645,7 +1671,7 @@ mod tests {
 
     /// [`fake_mac`] whose `hdiutil detach` succeeds only as the listed kinds:
     /// `plain` without `-force`, `force` with it.
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     fn fake_mac_detaching(spctl_ok: bool, plain: bool, force: bool) -> FakeHost {
         let mut host = fake_mac("TEAM123", spctl_ok);
@@ -1664,7 +1690,7 @@ mod tests {
         })
     }
 
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn execute_023_an_image_that_will_not_detach_is_named_in_the_outcome() {
@@ -1731,7 +1757,7 @@ mod tests {
         assert!(outcome.upgraded());
     }
 
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn execute_024_a_failed_swap_that_leaves_the_image_attached_says_so() {
@@ -2239,7 +2265,7 @@ mod tests {
 
     /// A `brew upgrade` plan for the stable formula from 0.46.0 to 0.47.0,
     /// with `brew` at `/opt/homebrew/bin/brew`.
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     fn brew_plan() -> UpgradePlan {
         let mut found = copy_at(
@@ -2264,7 +2290,7 @@ mod tests {
 
     /// Run `plan` on a machine whose upgraded `dot-agent-deck` answers
     /// `--version` with `reported` (or not at all).
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     fn brew_upgrade_reporting(reported: Option<&str>) -> Result<Outcome, UpgradeError> {
         let mut host = FakeHost::new()
@@ -2285,7 +2311,7 @@ mod tests {
         runtime.block_on(execute(&host, &brew_plan(), &source, Path::new("/stage")))
     }
 
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn execute_022_a_brew_upgrade_is_upgraded_only_once_it_reports_the_offered_version() {
@@ -2322,7 +2348,7 @@ mod tests {
     /// machine whose local copy of the tap predates `to` (issue #1959): its
     /// `brew upgrade` installs `to` only once `brew update` has refreshed the
     /// tap, and `brew update` answers with what `update` returns.
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     fn brew_upgrade_from_a_stale_tap(
         formula: crate::self_upgrade::HomebrewFormula,
@@ -2397,7 +2423,7 @@ mod tests {
     /// refreshes the tap with `brew update` before `brew upgrade`, so it
     /// reaches the release instead of reporting that Homebrew does not offer
     /// it yet.
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn execute_038_a_brew_upgrade_refreshes_a_stale_tap_first() {
@@ -2432,7 +2458,7 @@ mod tests {
     /// cannot be fetched): the upgrade still runs `brew upgrade`, and when the
     /// copy did not move, the message names `brew update` and the refresh's
     /// error instead of telling the user to wait.
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn execute_039_a_failed_tap_refresh_still_upgrades_and_names_brew_update() {
@@ -2486,7 +2512,7 @@ mod tests {
     /// (or is cancelled, or its exit cannot be read), so it may still be
     /// running: the upgrade stops with that error and never starts `brew
     /// upgrade` beside it.
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn execute_040_an_unfinished_tap_refresh_stops_the_upgrade() {
@@ -2780,7 +2806,7 @@ mod tests {
         (dir, staged, target, verify::sha256_hex(bytes))
     }
 
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     /// What `pkexec` answers when its password prompt is dismissed: exit 126,
     /// before it runs anything.
@@ -2800,7 +2826,7 @@ mod tests {
         }
     }
 
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     fn privileged(
         host: &FakeHost,
@@ -2913,8 +2939,8 @@ mod tests {
         );
     }
 
-    // A Unix staging path the shown command can name: native Windows is
-    // unsupported (#164).
+    // A Unix staging path the shown `sudo` command can name; no Windows plan
+    // stages a file.
     #[cfg(unix)]
     #[test]
     fn execute_018_a_failed_prompt_hands_over_the_install_command() {
@@ -2955,8 +2981,8 @@ mod tests {
         );
     }
 
-    // A Unix staging path the shown command can name: native Windows is
-    // unsupported (#164).
+    // A Unix staging path the shown `sudo` command can name; no Windows plan
+    // stages a file.
     #[cfg(unix)]
     #[test]
     fn execute_019_a_failed_prompt_is_recognised_whatever_the_pkexec_path() {
@@ -2998,8 +3024,8 @@ mod tests {
     /// neither version, and gives the install command again. A failure
     /// `pkexec` reports for the prompt itself (exit 126 or 127) is still the
     /// dismissed-prompt result.
-    // A Unix staging path the shown command can name: native Windows is
-    // unsupported (#164).
+    // A Unix staging path the shown `sudo` command can name; no Windows plan
+    // stages a file.
     #[cfg(unix)]
     #[test]
     fn execute_026_a_failed_install_that_changed_the_target_is_not_a_dismissed_prompt() {
@@ -3057,8 +3083,8 @@ mod tests {
     /// says to wait and then check the version, the binary's `--version` or
     /// `dpkg -s` for the package. The staged file is kept for the install
     /// still reading it.
-    // A Unix staging path the shown command can name: native Windows is
-    // unsupported (#164).
+    // A Unix staging path the shown `sudo` command can name; no Windows plan
+    // stages a file.
     #[cfg(unix)]
     #[test]
     fn execute_027_a_timed_out_install_that_could_not_be_stopped_offers_no_command() {
@@ -3126,8 +3152,8 @@ mod tests {
     /// the result says which happened rather than that it ran out of time;
     /// nothing is checked and no install command is offered. A cancelled
     /// install that was stopped is no longer running.
-    // A Unix staging path the shown command can name: native Windows is
-    // unsupported (#164).
+    // A Unix staging path the shown `sudo` command can name; no Windows plan
+    // stages a file.
     #[cfg(unix)]
     #[test]
     fn execute_033_an_install_that_may_still_be_running_says_why() {
@@ -3181,8 +3207,8 @@ mod tests {
     /// The target may be partly written, so it is hashed and the result says
     /// what is there: the previous version (install command given), the
     /// verified new build (no command, check it), or nothing (command given).
-    // A Unix staging path the shown command can name: native Windows is
-    // unsupported (#164).
+    // A Unix staging path the shown `sudo` command can name; no Windows plan
+    // stages a file.
     #[cfg(unix)]
     #[test]
     fn execute_028_a_stopped_install_checks_the_target_hash() {
@@ -3352,7 +3378,7 @@ mod tests {
         assert_eq!(unfinished(&err).install, None);
     }
 
-    // Used only by Unix-gated tests: native Windows is unsupported (#164).
+    // Used only by Unix-gated tests.
     #[cfg(unix)]
     /// [`fake_mac_detaching`] whose `hdiutil attach` fails: having mounted
     /// the image (the mount point filled) when `mounts`, and by timing out
@@ -3388,7 +3414,7 @@ mod tests {
     /// detached anyway, plain and then forced; when that fails too, the error
     /// says the image is still attached and how to detach it. An attach that
     /// mounted nothing detaches nothing.
-    // Unix paths the fake host answers for: native Windows is unsupported (#164).
+    // Unix paths the fake host answers for, joined with this host's separator.
     #[cfg(unix)]
     #[test]
     fn execute_030_an_attach_that_mounted_and_then_failed_is_detached() {
@@ -3463,7 +3489,7 @@ mod tests {
     /// is built for it; the user is told to list the attached images
     /// instead. A path with an apostrophe and a space is quoted as one shell
     /// word.
-    // Unix paths, and non-UTF-8 ones: native Windows is unsupported (#164).
+    // Unix paths, and non-UTF-8 ones.
     #[cfg(unix)]
     #[test]
     fn execute_031_a_detach_command_names_only_a_path_it_can_show_faithfully() {

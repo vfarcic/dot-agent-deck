@@ -71,6 +71,24 @@ pub fn home_dir_with_tmp_fallback() -> PathBuf {
     }
 }
 
+/// `path` without the `\\?\` prefix Windows' [`std::fs::canonicalize`] puts on
+/// every path, when what follows is a drive or a UNC share: the spelling a user
+/// knows, and one this module accepts in an agent's hook command, which a
+/// verbatim path is not. Any other path comes back as it is. Text only, so it
+/// is tested on every host.
+pub fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.into();
+    };
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}").into();
+    }
+    match rest.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => rest.into(),
+        _ => path.into(),
+    }
+}
+
 /// Glue the remainder of a `~`-prefixed path onto the home directory, using the
 /// host's own path separator.
 ///
@@ -5282,6 +5300,19 @@ mod tests {
                 "{durable} is not a cargo build artifact — a substring check would \
                  misclassify it"
             );
+        }
+    }
+
+    #[test]
+    fn without_verbatim_prefix_gives_drives_and_shares_their_usual_spelling() {
+        for (path, expected) in [
+            (r"\\?\C:\Users\u\deck.exe", r"C:\Users\u\deck.exe"),
+            (r"\\?\UNC\server\share\deck.exe", r"\\server\share\deck.exe"),
+            (r"\\?\Volume{1-2}\deck.exe", r"\\?\Volume{1-2}\deck.exe"),
+            (r"C:\deck.exe", r"C:\deck.exe"),
+            ("/usr/bin/deck", "/usr/bin/deck"),
+        ] {
+            assert_eq!(without_verbatim_prefix(path), expected);
         }
     }
 

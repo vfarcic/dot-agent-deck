@@ -3494,6 +3494,7 @@ fn launch_project_dir() -> std::path::PathBuf {
 #[tokio::main]
 async fn run_dashboard() -> ExitCode {
     init_logging_from_env();
+    dot_agent_deck::self_upgrade::replace_running::sweep_running();
     run_tui_session().await
 }
 
@@ -5354,6 +5355,7 @@ async fn run_daemon_serve_cli(
     // inherits the launching TUI's directory and the two agree on the file by
     // construction.
     dot_agent_deck::features::init_and_watch(&launch_project_dir());
+    dot_agent_deck::self_upgrade::replace_running::sweep_running();
     // PRD #1666 part 3 (Q35-13): the e2e editor-probe assumption is read once,
     // here, before any endpoint is served; a list it refuses is logged now
     // and assumes nothing for this daemon's life. A production build reads no
