@@ -51791,7 +51791,7 @@ mod tests {
     }
 
     /// Scenario: On a deck whose default is Substrate, the New agent form shows Run in with Substrate chosen. Moving the Mode row to schedule with the arrow keys, or clicking the dispatcher chip, replaces Run in with "Runs on this machine: this kind of agent does not run in Substrate.", and Enter starts the authoring agent with Local named; back on No mode, Run in returns with Substrate still chosen.
-    #[spec::spec("substrate/placement/014")]
+    #[spec("substrate/placement/014")]
     #[test]
     fn placement_014_a_mode_that_runs_here_says_so_on_a_substrate_deck() {
         let substrate = Some((
@@ -51882,7 +51882,7 @@ mod tests {
     }
 
     /// Scenario: After the Set up Substrate guide's Finish the form has Substrate chosen, and the deck's options cannot be read again. Choosing schedule shows "Runs on this machine…" in place of Run in and its start names Local; the schedule form opened from the Schedules manager on a deck that offers Substrate says the same.
-    #[spec::spec("substrate/placement/015")]
+    #[spec("substrate/placement/015")]
     #[test]
     fn placement_015_a_mode_that_runs_here_says_so_after_finish() {
         let mut form = NewPaneFormState::new(
@@ -52020,7 +52020,7 @@ mod tests {
     }
 
     /// Scenario: Finish the Set up Substrate guide; the deck's next read answers, but no longer offers Substrate. Run in keeps Substrate asked for and says the deck does not offer it; Enter starts nothing; ◀ chooses Local, and Enter then starts the agent here, naming Local. (Review round 2, R2-4.)
-    #[spec::spec("substrate/placement/016")]
+    #[spec("substrate/placement/016")]
     #[test]
     fn placement_016_a_refresh_without_substrate_after_finish_does_not_start_here() {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
@@ -52064,7 +52064,7 @@ mod tests {
     }
 
     /// Scenario: On a deck whose options were read, open the Set up Substrate guide and leave it without Finish; the read that follows fails. Enter on the form starts nothing and says the deck's placement could not be read, and asks again; once the deck answers, Enter starts the agent where Run in shows. (Review round 2, R2-1.)
-    #[spec::spec("substrate/placement/017")]
+    #[spec("substrate/placement/017")]
     #[test]
     fn placement_017_a_failed_read_after_leaving_the_guide_starts_nothing() {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
@@ -52117,7 +52117,7 @@ mod tests {
     }
 
     /// Scenario: Finish the guide (read B goes out) while an earlier read A is still out, then open the guide again and leave it (read C). A answers last with no Substrate and B with Substrate; only C's answer counts, and until it comes Run in shows Substrate asked for and nothing starts. C confirms Substrate and the start names Substrate. (Review round 2, R2-2 and R2-3.)
-    #[spec::spec("substrate/placement/018")]
+    #[spec("substrate/placement/018")]
     #[test]
     fn placement_018_only_the_newest_read_settles_a_finish() {
         let mut form = NewPaneFormState::new(
