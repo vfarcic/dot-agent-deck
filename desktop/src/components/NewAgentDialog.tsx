@@ -308,8 +308,6 @@ export const START_OPTIONS_PENDING = "Nothing was started: this daemon is still 
 export const MODE_RUNS_LOCALLY = "Runs on this machine: this kind of agent does not run in Substrate.";
 /** Finding 1: the deck answered after the guide's Finish, but does not offer Substrate. */
 export const PLACEMENT_NOT_OFFERED = "The deck does not offer Substrate yet after the guide: its Substrate settings may not be complete or not connect.";
-/** Finding 1: Run in asked for while the deck's options are being read again after the guide. */
-export const RUN_IN_PENDING = "The deck is still saying where new agents run after the Substrate guide, so Run in was not changed. Say it again in a moment.";
 /** The sentence was about the Command field (PR #1451 round 4, audit A1): a start is asked for on its own. */
 const START_SAID_A_COMMAND = "Nothing was started: a sentence that sets the command does not also start the agent — say “start it” on its own.";
 
@@ -1327,7 +1325,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   /**
    * A Run in choice, by its chip or by voice. On a row that shows Substrate
    * asked for and not confirmed, Substrate reads the deck's options again and
-   * Local is the person's explicit choice to start this agent on this machine.
+   * Local is the person's explicit choice to start this agent on this machine —
+   * also while the read after the guide's Finish is still out, as in the TUI
+   * (e2efix round 4, R3-2). Start still withholds the unconfirmed Substrate.
    */
   const chooseRunIn = (place: RunIn) => {
     if (placement.row === "asked" && place === "substrate") {
@@ -1340,7 +1340,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const voiceRunIn = (place: RunIn) => (dispatch: VoiceDispatchTarget): string | undefined => {
     const refused = formMovedOn(dispatch);
     if (refused !== undefined) return refused;
-    if (placement.row === "asked" && optionsRead === "pending") return RUN_IN_PENDING;
     if (placement.row !== "choice" && placement.row !== "asked") return RUN_IN_NOT_OFFERED;
     chooseRunIn(place);
     return undefined;
@@ -2447,7 +2446,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
                 className={`new-agent-chip${choice.id === "substrate" ? " is-active" : ""}`}
                 aria-pressed={choice.id === "substrate"}
                 data-testid={`new-agent-run-in-${choice.id}`}
-                disabled={formDisabled || optionsRead === "pending"}
+                disabled={formDisabled}
                 onClick={() => chooseRunIn(choice.id)}
               >
                 {choice.label}

@@ -12438,6 +12438,13 @@ struct FormOptions {
     /// PRD #2662 (e2efix audit F4): the newest options query failed or timed
     /// out, so where an agent from this form would run is not known.
     failed: bool,
+    /// PRD #2662 (e2efix round 4, R3-1): some options query for this form
+    /// has answered, so [`Self::offered`], [`Self::setup`] and
+    /// [`Self::default`] say what the deck offers. False from the form's first
+    /// query until an answer arrives (a failure is not one), so the first read
+    /// still out, or failed, is never taken for a deck offering no Substrate.
+    /// True when nothing was asked. The desktop's `hasOptions`.
+    known: bool,
 }
 
 impl Default for FormOptions {
@@ -12452,6 +12459,7 @@ impl Default for FormOptions {
             options_answered: true,
             note_answered: true,
             failed: false,
+            known: true,
         }
     }
 }
@@ -12551,17 +12559,32 @@ fn decide_placement(kind: FormKind, requested: Requested, o: &FormOptions) -> Pl
     let setup = o.setup_offered();
     let confirmed = o.options_answered && !o.failed && offered;
     match kind {
+        // A mode's agent runs on this machine whatever the deck offers. While
+        // nothing is known about the deck the form says so too: Substrate may
+        // be in play there (e2efix round 4, R3-1).
+        FormKind::Mode => PlacementView {
+            row: RunInRow::Hidden,
+            shown: RunsIn::Local,
+            mode_runs_locally: !o.known || offered || setup || requested == Requested::Substrate,
+            start: StartPlacement::Go(Some(RunsIn::Local)),
+        },
+        // Nothing is known about the deck yet: neither a plain agent nor an
+        // orchestration starts.
+        _ if !o.known => PlacementView {
+            row: RunInRow::Hidden,
+            shown: RunsIn::Local,
+            mode_runs_locally: false,
+            start: StartPlacement::Refused(if o.failed {
+                PLACEMENT_UNREAD
+            } else {
+                PLACEMENT_READING
+            }),
+        },
         FormKind::Orchestration => PlacementView {
             row: RunInRow::Hidden,
             shown: RunsIn::Local,
             mode_runs_locally: false,
             start: StartPlacement::Go(None),
-        },
-        FormKind::Mode => PlacementView {
-            row: RunInRow::Hidden,
-            shown: RunsIn::Local,
-            mode_runs_locally: offered || setup || requested == Requested::Substrate,
-            start: StartPlacement::Go(Some(RunsIn::Local)),
         },
         FormKind::Plain => {
             let row = if requested == Requested::Substrate && !confirmed {
@@ -12631,6 +12654,10 @@ impl OptionsSlots {
     /// A new query: its generation, with both answers marked out.
     fn begin(&self) -> u64 {
         let mut o = lock_form_options(&self.options);
+        if o.generation == 0 {
+            // The form's first query: nothing is known about the deck yet.
+            o.known = false;
+        }
         o.generation += 1;
         o.options_answered = false;
         o.note_answered = false;
@@ -12672,6 +12699,7 @@ impl OptionsSlots {
         o.setup = setup_answer && !answer;
         o.offered = answer;
         o.options_answered = true;
+        o.known = true;
         if !answer {
             o.note_answered = true;
         }
@@ -12867,6 +12895,11 @@ fn build_new_pane_request_with(
         } else {
             form.command.clone()
         };
+        let runs_in = match form.placement_in(options).start {
+            StartPlacement::Go(runs_in) => runs_in,
+            // Never sent by the doors; built with the placement the form shows.
+            StartPlacement::Refused(_) => Some(crate::daemon_protocol::RunsIn::Local),
+        };
         let seed = match builtin {
             // PRD #220: a seeded single agent that knows the
             // `dot-agent-deck dispatch <name>` verb.
@@ -12887,9 +12920,10 @@ fn build_new_pane_request_with(
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
-            // PRD #2662 (e2efix round 3, A1): an authoring agent runs on this
-            // machine, as the form says where Run in would be.
-            runs_in: Some(crate::daemon_protocol::RunsIn::Local),
+            // PRD #2662 (e2efix round 3, A1; round 4): where
+            // [`decide_placement`] puts a mode's agent — on this machine, as
+            // the form says where Run in would be.
+            runs_in,
         };
     }
     let orchestration_config = form.selected_orchestration().cloned();
@@ -51948,75 +51982,306 @@ mod tests {
             for requested in [Requested::Default, Requested::Local, Requested::Substrate] {
                 for (offered, setup, default) in offers {
                     for (answered, failed) in reads {
-                        cases += 1;
-                        let o = FormOptions {
-                            offered,
-                            setup,
-                            default,
-                            options_answered: answered,
-                            failed,
-                            ..FormOptions::default()
-                        };
-                        let view = decide_placement(kind, requested, &o);
-                        let case = format!("{kind:?} {requested:?} {o:?} -> {view:?}");
-                        let in_play = offered || setup || requested == Requested::Substrate;
-                        match view.start {
-                            StartPlacement::Go(None) => {
-                                assert_eq!(kind, FormKind::Orchestration, "{case}")
-                            }
-                            StartPlacement::Go(Some(RunsIn::Local)) => {
-                                // A mode's agent runs here whatever was asked,
-                                // and says so; a plain agent's request is kept.
-                                if kind == FormKind::Plain {
-                                    assert_ne!(requested, Requested::Substrate, "{case}");
+                        for known in [true, false] {
+                            cases += 1;
+                            let o = FormOptions {
+                                offered,
+                                setup,
+                                default,
+                                options_answered: answered,
+                                failed,
+                                known,
+                                ..FormOptions::default()
+                            };
+                            let view = decide_placement(kind, requested, &o);
+                            let case = format!("{kind:?} {requested:?} {o:?} -> {view:?}");
+                            let in_play = offered || setup || requested == Requested::Substrate;
+                            if !known {
+                                // Nothing is known about the deck (e2efix round 4,
+                                // R3-1): a mode's agent starts here and the form
+                                // says so; nothing else starts.
+                                if kind == FormKind::Mode {
+                                    assert_eq!(
+                                        view.start,
+                                        StartPlacement::Go(Some(RunsIn::Local)),
+                                        "{case}"
+                                    );
+                                    assert!(view.mode_runs_locally, "{case}");
+                                } else {
+                                    assert!(
+                                        matches!(view.start, StartPlacement::Refused(_)),
+                                        "{case}"
+                                    );
                                 }
-                                let shows_local = match kind {
-                                    FormKind::Plain => {
-                                        (matches!(view.row, RunInRow::Choice | RunInRow::Setup)
-                                            && view.shown == RunsIn::Local)
-                                            || (view.row == RunInRow::Hidden && !in_play)
+                                continue;
+                            }
+                            match view.start {
+                                StartPlacement::Go(None) => {
+                                    assert_eq!(kind, FormKind::Orchestration, "{case}")
+                                }
+                                StartPlacement::Go(Some(RunsIn::Local)) => {
+                                    // A mode's agent runs here whatever was asked,
+                                    // and says so; a plain agent's request is kept.
+                                    if kind == FormKind::Plain {
+                                        assert_ne!(requested, Requested::Substrate, "{case}");
                                     }
-                                    FormKind::Mode => view.mode_runs_locally || !in_play,
-                                    FormKind::Orchestration => false,
-                                };
-                                assert!(shows_local, "{case}");
+                                    let shows_local = match kind {
+                                        FormKind::Plain => {
+                                            (matches!(view.row, RunInRow::Choice | RunInRow::Setup)
+                                                && view.shown == RunsIn::Local)
+                                                || (view.row == RunInRow::Hidden && !in_play)
+                                        }
+                                        FormKind::Mode => view.mode_runs_locally || !in_play,
+                                        FormKind::Orchestration => false,
+                                    };
+                                    assert!(shows_local, "{case}");
+                                }
+                                StartPlacement::Go(Some(RunsIn::Substrate)) => {
+                                    assert_eq!(kind, FormKind::Plain, "{case}");
+                                    assert_eq!(view.row, RunInRow::Choice, "{case}");
+                                    assert_eq!(view.shown, RunsIn::Substrate, "{case}");
+                                    assert!(answered && !failed && offered, "{case}");
+                                }
+                                StartPlacement::Refused(_) => {
+                                    assert_eq!(kind, FormKind::Plain, "{case}");
+                                    assert_ne!(requested, Requested::Local, "{case}");
+                                    assert!(
+                                        !answered
+                                            || failed
+                                            || (requested == Requested::Substrate && !offered),
+                                        "{case}"
+                                    );
+                                }
                             }
-                            StartPlacement::Go(Some(RunsIn::Substrate)) => {
-                                assert_eq!(kind, FormKind::Plain, "{case}");
-                                assert_eq!(view.row, RunInRow::Choice, "{case}");
-                                assert_eq!(view.shown, RunsIn::Substrate, "{case}");
-                                assert!(answered && !failed && offered, "{case}");
-                            }
-                            StartPlacement::Refused(_) => {
-                                assert_eq!(kind, FormKind::Plain, "{case}");
-                                assert_ne!(requested, Requested::Local, "{case}");
+                            if kind == FormKind::Plain && requested == Requested::Substrate {
                                 assert!(
-                                    !answered
-                                        || failed
-                                        || (requested == Requested::Substrate && !offered),
+                                    matches!(view.row, RunInRow::Choice | RunInRow::Asked)
+                                        && view.shown == RunsIn::Substrate,
+                                    "a Substrate request is always shown: {case}"
+                                );
+                            }
+                            if kind == FormKind::Plain
+                                && requested == Requested::Default
+                                && !answered
+                            {
+                                assert_eq!(
+                                    view.start,
+                                    StartPlacement::Refused(PLACEMENT_READING),
                                     "{case}"
                                 );
                             }
-                        }
-                        if kind == FormKind::Plain && requested == Requested::Substrate {
-                            assert!(
-                                matches!(view.row, RunInRow::Choice | RunInRow::Asked)
-                                    && view.shown == RunsIn::Substrate,
-                                "a Substrate request is always shown: {case}"
-                            );
-                        }
-                        if kind == FormKind::Plain && requested == Requested::Default && !answered {
-                            assert_eq!(
-                                view.start,
-                                StartPlacement::Refused(PLACEMENT_READING),
-                                "{case}"
-                            );
                         }
                     }
                 }
             }
         }
-        assert_eq!(cases, 3 * 3 * 5 * 3);
+        assert_eq!(cases, 3 * 3 * 5 * 3 * 2);
+    }
+
+    /// PRD #2662 (e2efix round 4), CLAUDE.md rule 22: the TUI's
+    /// [`decide_placement`] and the desktop app's `decidePlacement` are one
+    /// table. `desktop/src/lib/newAgentPlacement.table.json` holds every input
+    /// the desktop's table test enumerates (which checks it against
+    /// `decidePlacement`) and the decision for it; here every row goes through
+    /// `decide_placement` and must come out the same: row, chip shown, the
+    /// "Runs on this machine" line, and the start or the refusal.
+    #[test]
+    fn decide_placement_agrees_with_the_desktop_table() {
+        use crate::daemon_protocol::RunsIn;
+        let table: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/desktop/src/lib/newAgentPlacement.table.json"
+        )))
+        .expect("the shared placement table parses");
+        let run_in = |v: &serde_json::Value| match v.as_str() {
+            Some("local") => Some(RunsIn::Local),
+            Some("substrate") => Some(RunsIn::Substrate),
+            None => None,
+            other => panic!("not a placement: {other:?}"),
+        };
+        let mut inputs = std::collections::BTreeSet::new();
+        for row in &table {
+            let field = |name: &str| {
+                row[name]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: {row}"))
+            };
+            let kind = match field("kind") {
+                "plain" => FormKind::Plain,
+                "mode" => FormKind::Mode,
+                "orchestration" => FormKind::Orchestration,
+                other => panic!("{other}"),
+            };
+            let requested = match field("requested") {
+                "default" => Requested::Default,
+                "local" => Requested::Local,
+                "substrate" => Requested::Substrate,
+                other => panic!("{other}"),
+            };
+            let (options_answered, failed) = match field("read") {
+                "pending" => (false, false),
+                "answered" => (true, false),
+                "failed" => (true, true),
+                other => panic!("{other}"),
+            };
+            let (offered, setup) = match field("offer") {
+                "offered" => (true, false),
+                "setup" => (false, true),
+                "none" => (false, false),
+                other => panic!("{other}"),
+            };
+            let known = row["hasOptions"].as_bool().expect("hasOptions");
+            let o = FormOptions {
+                offered,
+                setup,
+                default: run_in(&row["defaultRunsIn"]),
+                options_answered,
+                failed,
+                known,
+                ..FormOptions::default()
+            };
+            let view = decide_placement(kind, requested, &o);
+            let row_name = match view.row {
+                RunInRow::Hidden => "hidden",
+                RunInRow::Choice => "choice",
+                RunInRow::Setup => "setup",
+                RunInRow::Asked => "asked",
+            };
+            let start = match view.start {
+                StartPlacement::Go(None) => "none".to_string(),
+                StartPlacement::Go(Some(RunsIn::Local)) => "local".to_string(),
+                StartPlacement::Go(Some(RunsIn::Substrate)) => "substrate".to_string(),
+                StartPlacement::Refused(why) => format!(
+                    "refused:{}",
+                    match why {
+                        PLACEMENT_READING => "options-pending",
+                        PLACEMENT_UNREAD => "options-unread",
+                        SUBSTRATE_CHECKING => "substrate-pending",
+                        SUBSTRATE_UNCONFIRMED => "substrate-unverified",
+                        SUBSTRATE_NOT_OFFERED => "substrate-not-offered",
+                        other => panic!("an unknown refusal: {other}"),
+                    }
+                ),
+            };
+            let tui = serde_json::json!({
+                "row": row_name,
+                "shown": match view.shown { RunsIn::Local => "local", RunsIn::Substrate => "substrate" },
+                "modeRunsLocally": view.mode_runs_locally,
+                "start": start,
+            });
+            let desktop = serde_json::json!({
+                "row": row["row"],
+                "shown": row["shown"],
+                "modeRunsLocally": row["modeRunsLocally"],
+                "start": row["start"],
+            });
+            assert_eq!(tui, desktop, "the clients disagree on {row}");
+            inputs.insert(format!(
+                "{kind:?} {requested:?} {options_answered} {failed} {offered} {setup} {:?} {known}",
+                o.default
+            ));
+        }
+        // Every input the TUI's own table test enumerates, each once.
+        assert_eq!(table.len(), 3 * 3 * 3 * 2 * 5);
+        assert_eq!(inputs.len(), table.len());
+    }
+
+    /// Scenario: Open the schedule form from the Schedules manager, and the New agent form with schedule chosen, while the deck's first read of its options is still out, and again after that read failed. Each time the form says "Runs on this machine…" where Run in would be, and both Enter and the Submit button start the authoring agent naming Local.
+    #[spec("substrate/placement/019")]
+    #[test]
+    fn placement_019_a_mode_on_an_unread_deck_says_it_runs_here() {
+        let schedule_form = |locked: bool| {
+            if locked {
+                NewPaneFormState::new_schedule_locked(
+                    PathBuf::from("/tmp/project"),
+                    "claude".into(),
+                    None,
+                )
+            } else {
+                // The ordinary form with `schedule` chosen on its Mode row.
+                let mut form = NewPaneFormState::new(
+                    PathBuf::from("/tmp/project"),
+                    "name".into(),
+                    "claude".into(),
+                    vec![],
+                );
+                form.select_next_mode();
+                assert_eq!(form.selected_builtin(), Some(BuiltinOption::Schedule));
+                form
+            }
+        };
+        for (locked, fails) in [(true, false), (true, true), (false, false), (false, true)] {
+            let fails = (locked, fails);
+            let form = schedule_form(fails.0);
+            let slots = OptionsSlots::of(&form);
+            let first = slots.begin();
+            if fails.1 {
+                assert!(!slots.answer(first, None));
+            }
+            form.drawn.store(true, std::sync::atomic::Ordering::Release);
+            let shown = new_agent_form_at_80x24(&form).0;
+            assert!(
+                shown.contains("Runs on this machine: this kind of agent does"),
+                "(locked, failed)={fails:?}: {shown}"
+            );
+            assert!(
+                !shown.contains("Run in:"),
+                "(locked, failed)={fails:?}: {shown}"
+            );
+
+            // Enter on the last field.
+            let mut ui = default_ui();
+            ui.mode = UiMode::NewPaneForm;
+            let mut enter_form = schedule_form(fails.0);
+            enter_form.options = Arc::clone(&form.options);
+            enter_form
+                .drawn
+                .store(true, std::sync::atomic::Ordering::Release);
+            enter_form.focused = FormField::Command;
+            ui.new_pane_form = Some(enter_form);
+            match handle_new_pane_form_key(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                &mut ui,
+            ) {
+                Action::SpawnPane(req) => {
+                    assert!(req.authoring_kind.is_some(), "(locked, failed)={fails:?}");
+                    assert_eq!(
+                        req.runs_in,
+                        Some(crate::daemon_protocol::RunsIn::Local),
+                        "(locked, failed)={fails:?}"
+                    );
+                }
+                other => panic!("(locked, failed)={fails:?}: expected SpawnPane, got {other:?}"),
+            }
+
+            // The [Submit] button.
+            let mut ui = default_ui();
+            ui.mode = UiMode::NewPaneForm;
+            ui.new_pane_form = Some(form);
+            let pc = Arc::new(CapturingPaneController::new());
+            let mut tm = TabManager::new(pc.clone());
+            let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+            let _ = dispatch_action(
+                Action::FormSubmit,
+                &mut ui,
+                pc.as_ref(),
+                &state,
+                &mut tm,
+                &AppState::default(),
+                &[],
+                None,
+                Rect::new(0, 0, 200, 50),
+            );
+            assert!(
+                ui.new_pane_form.is_none(),
+                "(locked, failed)={fails:?}: the form started"
+            );
+            assert_eq!(
+                *pc.spawn_runs_in.lock().unwrap(),
+                vec![Some(crate::daemon_protocol::RunsIn::Local)],
+                "(locked, failed)={fails:?}"
+            );
+        }
     }
 
     /// Scenario: Finish the Set up Substrate guide; the deck's next read answers, but no longer offers Substrate. Run in keeps Substrate asked for and says the deck does not offer it; Enter starts nothing; ◀ chooses Local, and Enter then starts the agent here, naming Local. (Review round 2, R2-4.)
@@ -52134,6 +52399,11 @@ mod tests {
             Some(crate::daemon_protocol::RunsIn::Local),
             false,
         ));
+        // The form's first read: the deck offers Set up Substrate…, which
+        // is how the guide is reached (e2efix round 4: before any answer the
+        // deck is unread, not a deck to set up).
+        let first = slots.begin();
+        assert!(!slots.answer(first, not_set_up));
         let a = slots.begin();
         // Finish: Substrate asked for, read B.
         form.choose_runs_in(crate::daemon_protocol::RunsIn::Substrate);
@@ -52176,14 +52446,20 @@ mod tests {
         let older = slots.begin();
         let newer_slots = OptionsSlots::of(&form);
         let (began_tx, began_rx) = std::sync::mpsc::channel();
+        let (beginning_tx, beginning_rx) = std::sync::mpsc::channel();
         let mut superseding = None;
         let published = slots.answer_with(older, Some((false, false, None, false)), || {
             // A newer read begins on the UI thread while this answer is
             // between its check and its publication.
             superseding = Some(std::thread::spawn(move || {
+                beginning_tx.send(()).unwrap();
                 let generation = newer_slots.begin();
                 began_tx.send(generation).unwrap();
             }));
+            // The other thread is running and about to call `begin` (e2efix
+            // audit 3): the window below is its chance to get in, rather
+            // than time it may spend unscheduled.
+            beginning_rx.recv().unwrap();
             assert!(
                 began_rx
                     .recv_timeout(std::time::Duration::from_millis(200))
@@ -54223,6 +54499,9 @@ mod tests {
         // the PTY dims a role pane was actually spawned/restored at, not just
         // that a pane was created.
         spawn_dims: std::sync::Mutex<Vec<(u16, u16)>>,
+        // PRD #2662 (e2efix round 4): the `runs_in` of every spawn, in call
+        // order.
+        spawn_runs_in: std::sync::Mutex<Vec<Option<crate::daemon_protocol::RunsIn>>>,
     }
 
     impl CapturingPaneController {
@@ -54232,6 +54511,7 @@ mod tests {
                 memberships: std::sync::Mutex::new(Vec::new()),
                 agent_generation: std::sync::Mutex::new("original".to_string()),
                 spawn_dims: std::sync::Mutex::new(Vec::new()),
+                spawn_runs_in: std::sync::Mutex::new(Vec::new()),
             }
         }
 
@@ -54267,6 +54547,7 @@ mod tests {
                 .unwrap()
                 .push(opts.tab_membership.clone());
             self.spawn_dims.lock().unwrap().push((opts.rows, opts.cols));
+            self.spawn_runs_in.lock().unwrap().push(opts.runs_in);
             let mut n = self.next.lock().unwrap();
             let id = format!("pane-{n}");
             *n += 1;

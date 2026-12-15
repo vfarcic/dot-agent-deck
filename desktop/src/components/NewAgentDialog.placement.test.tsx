@@ -435,3 +435,81 @@ describe("New agent: every guide close and every read (e2efix review round 2)", 
     expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "substrate" }));
   });
 });
+
+/*
+ * e2efix review round 3, R3-2: after the guide's Finish, while the deck's
+ * options are read again, the person may still choose Local — by a click, the
+ * keyboard or voice — as in the TUI. Start still withholds the unconfirmed
+ * Substrate.
+ */
+describe("New agent: choosing Local while the read after Finish is out (e2efix review round 3)", () => {
+  async function finishWithTheReadOut() {
+    const again = deferred();
+    const options = vi.fn(async (): Promise<NewAgentOptions> => structuredClone(NOT_SET_UP));
+    const runtime = runtimeWith(options);
+    const voice: NewAgentVoiceChannel = { current: undefined };
+    await openForm(runtime, voice);
+    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
+    options.mockImplementationOnce(() => again.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    expect(await screen.findByTestId("new-agent-placement-check")).toHaveTextContent("Checking");
+    expect(screen.getByTestId("new-agent-start")).toBeDisabled();
+    return { again, options, runtime, voice };
+  }
+
+  async function startsHere(runtime: ReturnType<typeof runtimeWith>, again: ReturnType<typeof deferred>) {
+    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(screen.getByTestId("new-agent-start")).toBeEnabled());
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", runsIn: "local" }));
+    // The read answering afterwards changes nothing that was started.
+    await act(async () => { again.resolve(structuredClone(OFFERED)); });
+    expect(runtime.runAction).toHaveBeenCalledTimes(1);
+  }
+
+  /** Scenario: Finish the guide while the deck's options, read again, are slow. Clicking Local on Run in chooses it, and Start starts the agent on this machine naming Local while the read is still out. */
+  it("lets a click choose Local", async () => {
+    const { again, runtime } = await finishWithTheReadOut();
+    fireEvent.click(screen.getByTestId("new-agent-run-in-local"));
+    await startsHere(runtime, again);
+  });
+
+  /** Scenario: the same, with the keyboard: the Local chip takes focus while the read is out, and activating it chooses Local; Start then starts the agent naming Local. */
+  it("lets the keyboard choose Local", async () => {
+    const { again, runtime } = await finishWithTheReadOut();
+    const local = screen.getByTestId("new-agent-run-in-local");
+    expect(local).toBeEnabled();
+    local.focus();
+    expect(document.activeElement).toBe(local);
+    // A focused button's Enter or Space is its click; jsdom does not synthesise it.
+    fireEvent.click(document.activeElement as HTMLElement);
+    await startsHere(runtime, again);
+  });
+
+  /** Scenario: the same, by voice: "run it in Substrate" asks the deck again and changes nothing else, and "run it locally" chooses Local; a spoken start then starts the agent naming Local. */
+  it("lets voice choose Local", async () => {
+    const { again, options, runtime, voice } = await finishWithTheReadOut();
+    const spoken = { ...TARGET, declaredForm: { deckId: LOCAL, path: "/home/dev/leaf" } };
+    const reads = options.mock.calls.length;
+    options.mockImplementationOnce(() => again.promise);
+    let answer: string | undefined = "unset";
+    act(() => { answer = voice.current?.runNewAgentInSubstrate(spoken); });
+    expect(answer).toBeUndefined();
+    await waitFor(() => expect(options.mock.calls.length).toBe(reads + 1));
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("new-agent-start")).toBeDisabled();
+
+    answer = "unset";
+    act(() => { answer = voice.current?.runNewAgentLocally(spoken); });
+    expect(answer).toBeUndefined();
+    expect(screen.getByTestId("new-agent-run-in-local")).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(screen.getByTestId("new-agent-start")).toBeEnabled());
+    act(() => { answer = voice.current?.startNewAgent(TARGET); });
+    expect(answer).toBeUndefined();
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", runsIn: "local" }));
+    await act(async () => { again.resolve(structuredClone(OFFERED)); });
+    expect(runtime.runAction).toHaveBeenCalledTimes(1);
+  });
+});

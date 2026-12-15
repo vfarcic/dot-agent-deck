@@ -59,14 +59,17 @@ export type PlacementDecision = {
 export function decidePlacement(kind: PlacementFormKind, requested: RequestedPlacement, availability: PlacementAvailability): PlacementDecision {
   const { read, hasOptions, offer, defaultRunsIn } = availability;
   const hidden = { row: "hidden" as const, shown: "local" as const };
+  if (kind === "mode") {
+    // A mode's agent runs on this machine whatever the deck offers. While
+    // nothing is known about the deck, the form says so too: Substrate may be
+    // in play there (e2efix round 4, R3-1).
+    return { ...hidden, modeRunsLocally: !hasOptions || offer !== "none" || requested === "substrate", start: { ok: true, runsIn: "local" } };
+  }
   if (!hasOptions) {
-    // Nothing is known about the deck yet: nothing starts, whatever kind.
+    // Nothing is known about the deck yet: neither a plain agent nor an orchestration starts.
     return { ...hidden, modeRunsLocally: false, start: { ok: false, why: read === "failed" ? "options-unread" : "options-pending" } };
   }
   if (kind === "orchestration") return { ...hidden, modeRunsLocally: false, start: { ok: true } };
-  if (kind === "mode") {
-    return { ...hidden, modeRunsLocally: offer !== "none" || requested === "substrate", start: { ok: true, runsIn: "local" } };
-  }
   const confirmed = read === "answered" && offer === "offered";
   const row: RunInRow = requested === "substrate" && !confirmed ? "asked" : offer === "offered" ? "choice" : offer === "setup" ? "setup" : "hidden";
   const shown: RunIn = row === "asked" ? "substrate" : row === "choice" ? (requested === "default" ? defaultRunsIn ?? "local" : requested) : "local";

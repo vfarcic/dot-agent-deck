@@ -21526,6 +21526,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** answers applied from another thread (`a_read_superseded_while_its_answer_publishes_leaves_the_newer_read_out` covers that interleaving).
 - **Platform coverage:** mac+linux.
 
+##### substrate/placement/019 — A mode on a deck not read yet says it runs here.
+- **Layer:** L1 (`src/ui.rs`, the New agent form's render, its Enter key and its Submit button).
+- **Agent:** none.
+- **Asserts:** the schedule form opened from the Schedules manager, and the New agent form with `schedule` chosen, while the deck's first options read is still out, and after that read failed, shows the `MODE_RUNS_LOCALLY` line in place of Run in, and both Enter and Submit start the authoring agent naming Local. Both clients' placement tables are compared row for row by `decide_placement_agrees_with_the_desktop_table` and `newAgentPlacement.test.ts`.
+- **Does not assert:** a real daemon, or the desktop's mode chips before its first read (they come from that read).
+- **Platform coverage:** mac+linux.
+
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
