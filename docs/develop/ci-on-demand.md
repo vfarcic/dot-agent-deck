@@ -12,7 +12,7 @@ So pick the sweep by what you are missing, not by habit:
 
 | your situation | the sweep | GitHub job-minutes |
 | --- | --- | --- |
-| you need `build-macos`, and the pull request's own Linux and Windows run is soon enough | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_windows=false` | `changes` and `build-macos` with the two jobs it aggregates only |
+| you need `build-macos`, and the pull request's own Linux and Windows run is soon enough | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_windows=false` | `changes` and `build-macos` only |
 | you need `build-windows` alone, e.g. iterating on a Windows-only failure | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false` | `changes` and `build-windows` only |
 | you want the Linux jobs and `build-windows` before opening the pull request, and your gates ran `cargo test-fast` on macOS (below) | `gh workflow run ci.yml --ref <branch> -f build_macos=false` | the Linux jobs and `build-windows` |
 | you want both before opening the pull request | `gh workflow run ci.yml --ref <branch>`, the whole matrix | everything, as before #2090 |
@@ -25,11 +25,54 @@ So pick the sweep by what you are missing, not by habit:
 
 **On `main`, not on pull requests.** On a pull request it was the slowest required check (5 to 18 minutes) for a 3% rate of macOS-only failures (545 runs, 2026-10-06 to 10-21). A macOS-only defect therefore surfaces on `main`: whoever merged watches that run and owns a red (the `merge-pr` skill), `notify-main-red` sends a Telegram message, and `tag-release.yml` refuses to release a `main` whose run is not green. **A `build-macos` red can also be GitHub not giving a job a runner**: on 2026-11-16 the hosted macOS arm64 pool ran short and four runs had `build-macos-*` jobs cancelled after 15 minutes in the queue with "The job was not acquired by Runner of type hosted even after multiple attempts". `rerun-unacquired.yml` reruns a `main` push or dispatched run whose only failures are such jobs (and the aggregates over them), once, and `notify-main-red` holds its alert for that first attempt only; `scripts/ci-unacquired-runners.sh` decides, and any other failure leaves the run red for a person.
 
+### Why `build-macos` is one job
+
+Issue #2098 split `build-macos` into a clippy job and two test partitions, so a run asked for three macOS runners and compiled the whole workspace twice. Since issue #2848 it is one job that runs clippy and then the whole fast tier. Measured on 2026-12-15:
+
+| | three jobs (before) | one job (after) |
+| --- | --- | --- |
+| macOS runners a run asks for | 3 | 1 |
+| macOS runner-minutes a run | 55.8, median | 36.6 and 38.0 |
+| of which compiling the tests | about 17–18 min, in each partition | 17.5 and 18.0 min, once |
+| of which running the tests | 7–8 min in each partition | 15.5 and 16.7 min |
+| wall time from request to the last job's end | 35.7 min median, 50.2 p90 | 41.8 and 48.2 min |
+
+"Before" is the 29 of `main`'s last 38 readable push runs whose first attempt passed every macOS job; "after" is the dispatched runs [`49626243449`](https://github.com/vfarcic/dot-agent-deck/actions/runs/49626243449) and [`49626225808`](https://github.com/vfarcic/dot-agent-deck/actions/runs/49626225808), which restored `main`'s existing dependency cache. Clippy's own dependencies were not in that cache, which cost each about half a minute that a cache saved by this job avoids. Their wall times include 5 and 10 minutes of queue, partly behind this issue's own measurement runs.
+
+**The trade: fewer runners and runner-minutes, for a longer wait when runners are plentiful.** One job is about 11 minutes longer than the median partition was (25.6 minutes), because it runs both halves of the tests and clippy. What it buys is the queue: GitHub gave up on 8 of 147 macOS jobs ("The job was not acquired by Runner of type hosted even after multiple attempts"), and with three jobs a run that hit 7 of the 38 runs. Each of those waited 15 minutes or more and then needed a rerun. If queues become short and `main`'s wall time matters more than runner time, splitting the tests again is the lever, at the price of a second compile.
+
+**What sets the compile's length is one `rustc`, and no cache key changes that.** The dependency cache already hit exactly (780 MB, in about 25 s); what compiles is the workspace, which nearly every merge changes. Of an 11.5-minute test build measured per crate, 7.4 minutes were the main crate's unit-test build: 486 s of CPU in 444 s of wall time, so close to single-threaded, with a peak of 8.4 GB on a runner that has 7 GB of memory and three cores. `sccache` does not cache a test binary's compile, and [`build-gate.md`](build-gate.md#sccache) has what it did here.
+
+**Two kinds of machine answer to `macos-latest`, so compare settings inside one job.** Across 16 of `main`'s runs the test build took either about 4 minutes (5 of 32 partitions) or 14.5 to 27 minutes, with the tests about twice as fast on the first kind, and nothing in the job's log says which one it got. Two runs on two machines can therefore differ by more than any setting does. These were measured as noted:
+
+| setting | main crate's unit-test compile | how measured |
+| --- | --- | --- |
+| line tables, the setting before | 633 and 513 s, peak 8.3 GB | one job, one machine, alternating |
+| no debug info (adopted) | 369 and 382 s, peak 7.9 GB | the same job |
+| 256 codegen units | peak 8.1 GB | a separate run, so no time to compare |
+
+Without debug info a `RUST_BACKTRACE=1` backtrace has no `file:line`; a panic's own location stays.
+
+**Not a shared nextest archive, which is how lane 1 runs on Linux.** Archiving is cheap (10–19 s, about 900 MB), but the shards can ask for a runner only after the build job ends, so it would queue twice in a row and need three runners again, for a wall time no better than one job's estimated from the numbers above.
+
+### The `__eh_frame` note on the unit-test binary
+
+Apple's linker prints `__eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table` for a binary whose `__eh_frame` passes 16 MB (issue #2847). On 2026-12-15 that was one binary, the main crate's unit-test binary:
+
+| binary (arm64) | `__eh_frame` |
+| --- | --- |
+| main crate, unit tests | 21.8 MB |
+| desktop crate, unit tests | 11.7 MB |
+| `dot-agent-deck`, dev profile | 10.9 MB |
+| `dot-agent-deck` v0.52.2 as released | 3.2 MB (v0.45.0: 1.3 MB) |
+
+**It is accepted, and the lint is off for that binary only**, by a `cfg_attr` at the top of `src/lib.rs`. The cost is slower unwinding in tests that panic, and it is small against a 15-minute tier: the `agent_pty::unwind_tests` took 0.11–0.16 s each on macOS against about 0.03 s on Linux, an upper bound because the other unit tests run about 1.4 times slower there too. The build settings tried do not shrink the section: 256 codegen units, with and without debug info, both left it at 21.9 MB. Splitting the main crate would shrink it, and the compile above with it; that is a refactor of its own. Any other binary that reaches the limit still prints the note, the released one included.
+
 ### The dispatch's three inputs
 
 `ci.yml`'s `workflow_dispatch` takes three boolean inputs, all defaulting to `true`, so a dispatch with no `-f` runs every job:
 
-- `build_macos=false` skips `build-macos` and the two jobs it aggregates, `build-macos-clippy` and the two partitions of `build-macos-tests` (issue #2098), the only macOS jobs.
+- `build_macos=false` skips `build-macos`, the only macOS job ([one job](#why-build-macos-is-one-job) since issue #2848).
 - `build_windows=false` skips `build-windows`, the only Windows job that builds and tests (issue #2827). `windows-cross-check` is a Linux job and follows `linux_jobs`.
 - `linux_jobs=false` skips every Linux job but `changes`, `cross-version` and `windows-cross-check` included, by setting the `changes` job's `linux_jobs` output to `false`, which each of those jobs' `if:` reads. What runs is `changes` and, unless you turn them off too, `build-macos` and `build-windows`. So `-f linux_jobs=false -f build_windows=false` is `build-macos` alone, and `-f linux_jobs=false -f build_macos=false` is `build-windows` alone.
 
@@ -60,7 +103,7 @@ That block is not a sketch: it was run end to end against this repository on 202
 
 ## What a dispatch actually runs
 
-With all three inputs at their defaults, every job in `ci.yml` but one: `changes`, `desktop-web`, `desktop-browser`, `desktop-driver`, `fmt`, `clippy`, `build-release`, `test`, `release-lib`, `build`, `e2e-build`, the five `e2e` shards, `e2e-deterministic`, `cross-version`, `windows-cross-check`, `build-windows`, `build-macos-clippy`, the two `build-macos-tests` partitions, `build-macos` (their aggregate), `security`, `nix` and `devbox`. The exception, `notify-main-red`, is gated on `github.event_name == 'push' && github.ref == 'refs/heads/main'` and is silent here by design.
+With all three inputs at their defaults, every job in `ci.yml` but one: `changes`, `desktop-web`, `desktop-browser`, `desktop-driver`, `fmt`, `clippy`, `build-release`, `test`, `release-lib`, `build`, `e2e-build`, the five `e2e` shards, `e2e-deterministic`, `cross-version`, `windows-cross-check`, `build-windows`, `build-macos`, `security`, `nix` and `devbox`. The exception, `notify-main-red`, is gated on `github.event_name == 'push' && github.ref == 'refs/heads/main'` and is silent here by design.
 
 That list is read off a real dispatch rather than off the file: run [`35025264144`](https://github.com/vfarcic/dot-agent-deck/actions/runs/35025264144), a `workflow_dispatch` on this repository on 2026-09-15, ran exactly the eleven that existed then and reported `notify-main-red` as `skipped`, finishing green in 8.8 minutes; issue #953 added `desktop-driver`, and run [`36231844544`](https://github.com/vfarcic/dot-agent-deck/actions/runs/36231844544), a dispatch of that issue's branch on 2026-09-26, ran the twelve that existed then and skipped `notify-main-red`, green in 14.1 minutes; issue #1507 added `cross-version`, and run [`37141989587`](https://github.com/vfarcic/dot-agent-deck/actions/runs/37141989587), a dispatch of that issue's branch on 2026-10-03, listed the thirteen that existed then while `notify-main-red` was still unresolved. The split of `build` into `fmt`, `clippy`, `build-release` and `test`, and of `e2e-deterministic` into `e2e-build` and five `e2e` shards, both kept as aggregators under their old names, came after that and has not been read off a dispatch here. Note the shape of that last part before reading a job list yourself — a completed run reports **fourteen** jobs, the fourteenth `skipped`, while a run still in progress lists only the thirteen, because a skipped job appears only once its condition has resolved. So filter rather than counting:
 

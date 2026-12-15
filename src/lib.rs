@@ -1,9 +1,9 @@
 // Issue #2847: this crate's unit-test binary has a 21.8 MB `__eh_frame` on
 // macOS, past the 16 MB Apple's compact unwind table can index, so `ld` notes
-// that unwinding may be slower. Accepted: it costs about 0.1 s in each test
-// that panics. The lint cannot name one linker message, so this covers the one
-// binary it is true of: the shipped binary (3.2 MB in v0.52.2) and every other
-// test binary still report the note if they reach the limit. Measurements and
+// that unwinding may be slower. Accepted: the unwind tests take at most about
+// 0.1 s longer each. The lint cannot name one linker message, so this covers
+// the one binary over the limit: the shipped binary (3.2 MB in v0.52.2) and the
+// other test binaries still report the note if they reach it. Measurements and
 // alternatives: docs/develop/ci-on-demand.md.
 #![cfg_attr(all(test, target_os = "macos"), allow(linker_messages))]
 
