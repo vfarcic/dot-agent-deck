@@ -1,0 +1,32 @@
+---
+source: tests/render_upgrade_dialog.rs
+expression: text
+---
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+  ┌ Upgrade to v0.47.0 ──────────────────────────────────────────────────────────────────────────────────────────────┐  
+  │                                                                                                                  │  
+  │ dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0)                                                 │  
+  │ Installed with Scoop (C:\ProgramData\scoop\apps\dot-agent-deck\current\dot-agent-deck.exe). Scoop does not       │  
+  │ update an app while it is running, so it is not upgraded from here. Quit the TUI, then stop the daemon, which    │  
+  │ also stops its agents:                                                                                           │  
+  │   dot-agent-deck daemon stop                                                                                     │  
+  │ Then upgrade it in a terminal opened with Run as administrator:                                                  │  
+  │   scoop update --global dot-agent-deck                                                                           │  
+  │ If Scoop says the latest version is already installed, run `scoop update` to refresh its buckets, then try       │  
+  │ again.                                                                                                           │  
+  │                                                                                                                  │  
+  │ > Close                                                                                                          │  
+  │                                                                                                                  │  
+  │ Enter or Esc closes                                                                                              │  
+  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -10222,10 +10222,10 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the other notify-only installs (source builds, system packages), which share the same path through `UpgradePlan::is_actionable`.
 - **Platform coverage:** mac+linux+windows.
 
-##### upgrade/upgrade-dialog/003 — A show-command plan (Homebrew without `brew`) shows the command and offers only Close.
+##### upgrade/upgrade-dialog/003 — Show-command plans (Homebrew without `brew` and Scoop) show readable instructions and offer only Close.
 - **Layer:** L1 (dialog state machine + `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; `> Close` and no Cancel; Escape closes.
+- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `dot-agent-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
 - **Does not assert:** copying the command (the TUI has no copy button; the terminal's own selection copies it).
 - **Platform coverage:** mac+linux+windows.
 
