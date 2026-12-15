@@ -56,8 +56,8 @@ Issue #2664 shortened the published page's account of a `config.toml` the deck c
 
 A third trim made room under the `llms-full.txt` cap for PRD #2662's pages. It took these points off [Environment Variables](../configuration-environment.md); they still describe the behaviour.
 
-- A duration variable given in milliseconds is accepted with a warning.
+- A millisecond variable whose value does not parse is ignored with a warning, and its default is used; a valid value is taken without one.
 - Where the per-pane agent socket's name would be too long for a socket, the agent socket is a short one in the user's per-user folder instead, or beside the deck's socket when that socket already lives there ([agent-control-plane.md](agent-control-plane.md) section 4).
 - The deck tells a person's command from an agent's by which pane the connection comes from ([agent-control-plane.md](agent-control-plane.md) section 2).
-- The stop question covers `daemon stop` from the current `dot-agent-deck`; only an older binary's `daemon stop --force`, or a `kill`, goes around it.
+- The stop question covers `daemon stop` from the current `dot-agent-deck` on a connection the deck identifies as coming from an agent's pane. An older binary's `daemon stop --force` and a `kill` go around it, and the connections the deck serves as the user (listed under [Set by the deck](../configuration-environment.md#set-by-the-deck)) are not asked.
 - A spoken answer is refused when the question on screen changed in the pause before the words, while they were said, or while the deck worked out what was said, even when the same question opens again because an agent asked again. With two decks asking, answering the first by voice brings up the second's question, and an immediate answer to it is refused once. A question that pops up while voice is already listening, with none on screen before it, is answered normally, and a change of question holds back only the two spoken answers, not other spoken commands.

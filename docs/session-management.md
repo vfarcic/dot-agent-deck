@@ -70,7 +70,7 @@ Background: 2 commands, 1 subagent · 3h 12m
 
 The time is the oldest one's; it shows counts only when the time is unknown. The line goes when the last one ends, and is hidden during a turn. In the desktop app it is in the agent's pane; in the TUI, on the card under `Dir:`.
 
-- **Waiting** shows when a command or subagent started in the turn that just ended still runs. It turns **Idle** when the last of them ends, or when the agent ends another turn. So a dev server reads **Waiting** until it exits or you send the agent any prompt, and an agent that started three subagents and said it will report when they finish reads **Waiting** until the third one ends.
+- **Waiting** shows when a command or subagent started in the turn that just ended still runs. It turns **Idle** when the last of them ends, or when the agent ends another turn (not one it starts itself to report finished background work). So a dev server reads **Waiting** until it exits or you send the agent any prompt, and an agent that started three subagents and said it will report when they finish reads **Waiting** until the third one ends.
 - **Idle** with the line shows when everything still running was started in an earlier turn.
 
 While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command or subagent, ask the agent or stop it in the pane.

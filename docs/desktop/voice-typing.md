@@ -89,11 +89,12 @@ Nothing is sent, and the row says why, when the question was answered or changed
 | Codex | On 0.160.x: command approvals (**Yes, proceed**, "don't ask again", **No**) and Plan-mode questions and forms, one answer each. | Newer minor or major; **None of the above**; over nine options or over eight questions; the folder-trust question. |
 | OpenCode | Permission prompts (**Allow once**, **Allow always**, **Reject**), question menus and forms, including several answers and **Type your own answer**. On OpenCode 2, forms in `opencode`. | Over 16 options or over eight questions. On OpenCode 2: forms in `opencode mini`, and forms with conditional, hidden or prefilled fields. |
 | Pi | Dialogs other Pi extensions show: a list, a yes-or-no, a text box. | Over 16 choices; other dialogs such as an editor. |
-| Devin | Permission prompts: **Allow once** and deny. | Other permission options. |
+| Devin | Permission prompts: **Allow once** and deny (untested). | Other permission options. |
 | Antigravity | On 1.5.x, where the pane's command is `agy`: running a command (**Yes, run command**, both "always allow" options, **No, cancel**) and writing a file (**Yes, allow creation**, **No, deny creation**). | Prompts of an `agy` started from a shell in a pane; newer minor or major; "always allow" for commands with quotes or symbols such as `&&`, `|`, `$`; "yes" for multi-line or very long commands; **Amend**; other tools; start-up screens. |
 
 - **Claude Code older than 2.1.136**: answer in the pane. After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon), then restart Claude Code.
 - **Codex** questions need the deck's hooks installed and trusted ([Codex events not showing](../troubleshooting-agents.md#codex-events-not-showing)); run `dot-agent-deck hooks install --agent codex` or restart the daemon, then restart running Codex sessions.
+- **Pi** was checked with Pi 0.87.1; a later release may need answering in the pane.
 - **Newer agent versions**: on a later minor or major than listed, these questions are answered by keyboard until a deck update verifies them. When the deck cannot tell the version, check the pane before the countdown ends.
 
 ## When typing or answering does not work
