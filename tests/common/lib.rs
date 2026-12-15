@@ -4809,9 +4809,11 @@ pub fn install_credential_redaction() {
         if let Some(key) = openai_api_key() {
             ambient.push(key);
         }
-        // The long-lived Claude token, from the variable or from its file:
-        // either is a credential a deck may be handed.
-        if let Some(token) = claude_oauth_token() {
+        // The long-lived Claude token, from the variable only (MD1 fix round
+        // 2, audit L2-1): its file is read by the explicit Claude import,
+        // which registers the token before it writes it anywhere, so a test
+        // that never imports Claude credentials never reads the file.
+        if let Some(token) = claude_oauth_token_from_env() {
             ambient.push(token);
         }
         if let Ok(key) = std::env::var("GEMINI_API_KEY")
@@ -6487,7 +6489,7 @@ pub const DEFAULT_CLAUDE_OAUTH_TOKEN_FILE: &str = ".config/dot-agent-deck/claude
 /// written into an artifact.
 pub fn claude_oauth_token() -> Option<String> {
     let trimmed = |value: String| Some(value.trim().to_string()).filter(|v| !v.is_empty());
-    if let Some(token) = std::env::var(CLAUDE_OAUTH_TOKEN_ENV).ok().and_then(trimmed) {
+    if let Some(token) = claude_oauth_token_from_env() {
         return Some(token);
     }
     // Not `host_home()`, which panics without a HOME: this is read inside the
@@ -6504,6 +6506,40 @@ pub fn claude_oauth_token() -> Option<String> {
         .then(|| std::fs::read_to_string(&file).ok())
         .flatten()
         .and_then(trimmed)
+}
+
+/// [`CLAUDE_OAUTH_TOKEN_ENV`], trimmed, when it is set and not blank; never
+/// the token file. What [`install_credential_redaction`] registers from the
+/// ambient environment (MD1 fix round 2, audit L2-1).
+pub fn claude_oauth_token_from_env() -> Option<String> {
+    std::env::var(CLAUDE_OAUTH_TOKEN_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// PRD #2662 MD1 fix round 2 (audit L2-1): keep the host's Claude
+/// subscription token out of a test that uses dummy credentials only (the
+/// KinD and Substrate script tests): [`CLAUDE_OAUTH_TOKEN_FILE_ENV`] is set to
+/// `/dev/null`, which is not a regular file, and [`CLAUDE_OAUTH_TOKEN_ENV`]
+/// is removed, so [`claude_oauth_token`] answers `None` in this process.
+/// Call it before the test starts a thread: nextest runs each test in its
+/// own process. Only the first call in a process changes the environment.
+pub fn dummy_credentials_only() {
+    static SCRUBBED: std::sync::Once = std::sync::Once::new();
+    SCRUBBED.call_once(|| {
+        // SAFETY: the first call comes before the test starts a thread, in a
+        // test nextest runs alone in its process, so nothing reads the
+        // environment concurrently.
+        unsafe {
+            std::env::set_var(CLAUDE_OAUTH_TOKEN_FILE_ENV, "/dev/null");
+            std::env::remove_var(CLAUDE_OAUTH_TOKEN_ENV);
+        }
+    });
+    assert!(
+        claude_oauth_token().is_none(),
+        "a dummy-credential test reaches no Claude token"
+    );
 }
 
 /// The access-only Claude Code credential document a test HOME gets from the

@@ -7305,6 +7305,39 @@ fn with_token_env<T>(
     result
 }
 
+/// Scenario: Point the token-file override at a file holding a fabricated
+/// token, with the token's variable unset, before anything in the process has
+/// installed the redaction seam, then install it. The seam registers nothing
+/// from the file, so output keeps the fabricated text, while the file is still
+/// there for an explicit Claude import to read; after
+/// `dummy_credentials_only` no token is found at all (MD1 fix round 2, audit
+/// L2-1).
+#[cfg(unix)]
+#[test]
+fn the_redaction_seam_never_reads_the_claude_token_file() {
+    // Not `harness_tempdir`: allocating one installs the seam, which is what
+    // this test needs to install itself, after the environment is set.
+    let dir = tempfile::tempdir().expect("a scratch dir");
+    let file = dir.path().join("token");
+    std::fs::write(&file, FABRICATED_CLAUDE_LONG_LIVED_TOKEN).unwrap();
+    with_token_env(dir.path(), None, Some(&file), || {
+        assert_eq!(
+            claude_oauth_token().as_deref(),
+            Some(FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+            "the explicit getter still reads the file"
+        );
+        assert_eq!(claude_oauth_token_from_env(), None);
+        install_credential_redaction();
+        assert_eq!(
+            redact_credentials_for_output(FABRICATED_CLAUDE_LONG_LIVED_TOKEN),
+            FABRICATED_CLAUDE_LONG_LIVED_TOKEN,
+            "the seam read the token file"
+        );
+        dummy_credentials_only();
+        assert_eq!(claude_oauth_token(), None, "a dummy-only test finds none");
+    });
+}
+
 /// Scenario: Ask for the long-lived Claude token in a fabricated HOME. With
 /// nothing set it is absent; the default file under HOME is read and trimmed;
 /// a file the override names wins over the default; a symlink there is not

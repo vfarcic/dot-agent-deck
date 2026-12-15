@@ -247,6 +247,8 @@ struct Cluster {
 
 impl Cluster {
     fn new() -> Self {
+        // Audit L2-1: dummy credentials only; never the host's Claude token.
+        common::dummy_credentials_only();
         let dir = tempfile::Builder::new()
             .prefix("dad-kind-secret-")
             .tempdir_in(common::harness_temp_root())

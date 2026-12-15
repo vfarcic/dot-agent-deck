@@ -848,12 +848,14 @@ mod tests {
             refused.stderr.contains("repo/img\\u{202e}gnp"),
             "{refused:?}"
         );
-        let legacy = super::super::settings::parse("kubeconfig = \"/k/x\\u001b[2J\"\n").unwrap();
+        // MD1 fix round 2 (A2-1): a kubeconfig that is not valid is withheld
+        // now; a context, whose wrong value may be shown, is still escaped.
+        let legacy = super::super::settings::parse("context = \"k/x\\u001b[2J\"\n").unwrap();
         let view =
             super::super::settings::view(&legacy, std::path::Path::new("/x"), "unit", vec![]);
-        let saved = set_output("kubeconfig", "/k/x", false, Ok(GatedQuery::Answered(view)));
+        let saved = set_output("context", "k/x", false, Ok(GatedQuery::Answered(view)));
         assert!(!saved.stdout.contains('\u{1b}'), "{saved:?}");
-        assert!(saved.stdout.contains("/k/x\\u{1b}[2J"), "{saved:?}");
+        assert!(saved.stdout.contains("k/x\\u{1b}[2J"), "{saved:?}");
     }
 
     /// Scenario: `dot-agent-deck pane work <pane>` for an agent whose work was saved two minutes ago and whose last save failed, and for one with nothing saved yet. The first prints when and where it was saved, each ref with its commit, and why the last save failed; the second says nothing is saved yet.

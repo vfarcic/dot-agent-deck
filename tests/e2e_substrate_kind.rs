@@ -58,6 +58,8 @@ fn skip_kind(why: &str) {
 #[spec("substrate/kind/001")]
 #[test]
 fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
+    // Audit L2-1: dummy credentials only; never the host's Claude token.
+    common::dummy_credentials_only();
     // One 420-second budget across the waits, inside nextest's 480 seconds.
     // The fixture daemon lives 540 seconds, within the reaper's 900-second
     // ceiling and beyond nextest's termination window.
@@ -216,6 +218,8 @@ fn kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it() {
 #[spec("substrate/kind/003")]
 #[test]
 fn kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes() {
+    // Audit L2-1: dummy credentials only; never the host's Claude token.
+    common::dummy_credentials_only();
     use dot_agent_deck::daemon_client::AttachConnection;
     use dot_agent_deck::event::AgentType;
     use dot_agent_deck::inbox_hub::PostOrigin;
@@ -401,6 +405,8 @@ done"#;
 #[spec("substrate/kind/002")]
 #[test]
 fn kind_002_mixed_team_mail_badges_clear_and_actor_cleanup() {
+    // Audit L2-1: dummy credentials only; never the host's Claude token.
+    common::dummy_credentials_only();
     let Some(cluster) = kind_cluster() else {
         return skip_kind("no KinD Substrate cluster is configured");
     };
@@ -656,6 +662,8 @@ fn stub_log(cluster: &KindCluster, nonce: &str) -> Vec<serde_json::Value> {
 #[spec("substrate/kind/004")]
 #[test]
 fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
+    // Audit L2-1: dummy credentials only; never the host's Claude token.
+    common::dummy_credentials_only();
     let deadline = Instant::now() + Duration::from_secs(420);
     let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
     let skip = |why: &str| {
@@ -1034,6 +1042,8 @@ fn kind_005_start(
 #[spec("substrate/kind/005")]
 #[test]
 fn kind_005_claude_code_signs_in_with_a_subscription_token() {
+    // Audit L2-1: dummy credentials only; never the host's Claude token.
+    common::dummy_credentials_only();
     let deadline = Instant::now() + Duration::from_secs(480);
     let remaining = |step: Duration| step.min(deadline.saturating_duration_since(Instant::now()));
     let Some(cluster) = kind_cluster() else {

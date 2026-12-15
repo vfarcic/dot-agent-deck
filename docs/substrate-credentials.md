@@ -63,7 +63,7 @@ The settings name Secrets; none holds a key, so every client shows them as plain
 
    In the desktop app, set the same keys in **Settings → Substrate**; in the TUI, press `,` and edit them in **Substrate connection**.
 
-A key pasted into a setting is refused, so a key cannot end up in the deck's settings file by mistake.
+A key or token with a known prefix (`sk-`, `ghp_`) is never saved or used as a setting's value.
 
 ## Give a role an environment variable
 
