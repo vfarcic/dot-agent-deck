@@ -625,15 +625,13 @@ fn leave_guide(ui: &mut UiState, passed: bool) {
                 return;
             };
             new_agent.setup_chosen = false;
+            // PRD #2662 (e2efix round 3): Finish records the person's choice,
+            // Substrate; whatever closed the guide, the deck's options are
+            // read again, a new read that drops any older one. Until that read
+            // confirms Substrate, the form shows it asked for and starts
+            // nothing (`decide_placement`).
             if passed {
-                new_agent
-                    .run_in_offered
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                new_agent
-                    .run_in_setup
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
-                new_agent.runs_in = crate::daemon_protocol::RunsIn::Substrate;
-                new_agent.runs_in_touched = true;
+                new_agent.choose_runs_in(crate::daemon_protocol::RunsIn::Substrate);
             }
             new_agent.focused = FormField::RunIn;
             if let Some(new_agent) = ui.new_pane_form.as_ref() {

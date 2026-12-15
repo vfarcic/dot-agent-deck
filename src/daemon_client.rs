@@ -120,6 +120,21 @@ pub enum ClientError {
     StartMayHaveSpawned(String),
 }
 
+/// PRD #2662 (e2efix round 3): the `runs_in` a New agent form start that
+/// runs on the deck's machine sends a daemon whose capabilities are
+/// `capabilities`. A daemon that advertises
+/// [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`] reads the field, so the
+/// form's decision is sent as `"local"` and is visible on the wire; an older
+/// daemon predates the field and is sent none, as before. Either way the agent
+/// runs on the deck's machine: an omitted `runs_in` means the same there.
+fn form_local_placement(
+    capabilities: &DaemonCapabilities,
+) -> Option<crate::daemon_protocol::RunsIn> {
+    capabilities
+        .supports(crate::daemon_protocol::CAP_SUBSTRATE_AGENTS)
+        .then_some(crate::daemon_protocol::RunsIn::Local)
+}
+
 /// The `start-agent` request for `opts`, `kind` and `remember_command`.
 fn start_agent_request(
     opts: StartAgentOptions,
@@ -2771,12 +2786,17 @@ impl DaemonClient {
     /// ([`crate::authoring_seeds::AuthoringKind::known_to_every_daemon`]); a
     /// later kind fails an older daemon's decode of the whole frame, so callers
     /// pass only those (the TUI's form offers no other).
+    ///
+    /// PRD #2662 (e2efix round 3): the agent runs on the deck's machine, and
+    /// the start says so with `runs_in = "local"` to a daemon that reads it
+    /// ([`form_local_placement`]).
     pub async fn start_client_seeded_form_agent(
         &self,
         opts: StartAgentOptions,
         kind: Option<crate::authoring_seeds::AuthoringKind>,
     ) -> Result<FormStart, ClientError> {
-        let keeper = LastCommandKeeper::from_capabilities(&self.capabilities().await?);
+        let capabilities = self.capabilities().await?;
+        let keeper = LastCommandKeeper::from_capabilities(&capabilities);
         let (agent_id, incarnation) = self
             .send_start_agent_learning(
                 opts,
@@ -2784,7 +2804,7 @@ impl DaemonClient {
                     authoring_kind: None,
                     client_seeded_kind: kind,
                     from_snapshot: false,
-                    runs_in: None,
+                    runs_in: form_local_placement(&capabilities),
                 },
                 keeper == LastCommandKeeper::Daemon,
             )
@@ -2798,7 +2818,9 @@ impl DaemonClient {
 
     /// PRD #2662 M2 — [`Self::start_form_agent`] for a New agent form start
     /// that names where the agent runs. [`RunsIn::Local`] is
-    /// [`Self::start_form_agent`] exactly, and sends no `runs_in`.
+    /// [`Self::start_form_agent`] exactly: `runs_in = "local"` to a daemon
+    /// that runs agents in Substrate, nothing to one that does not
+    /// ([`form_local_placement`]).
     /// [`RunsIn::Substrate`] is sent only on a connection whose own `Hello`
     /// advertised [`crate::daemon_protocol::CAP_SUBSTRATE_AGENTS`] and
     /// [`crate::daemon_protocol::CAP_HELLO_FOLLOW_ON`], as that `Hello`'s
@@ -2914,7 +2936,10 @@ impl DaemonClient {
         let (agent_id, incarnation) = self
             .send_start_agent_learning(
                 opts,
-                StartKind::daemon_seeded(kind),
+                StartKind {
+                    runs_in: form_local_placement(&capabilities),
+                    ..StartKind::daemon_seeded(kind)
+                },
                 keeper == LastCommandKeeper::Daemon,
             )
             .await?;

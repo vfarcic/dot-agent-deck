@@ -1970,7 +1970,7 @@ export type DeckAction =
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; runsIn?: "substrate" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; runsIn?: "local" | "substrate" }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)

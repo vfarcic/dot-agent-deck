@@ -12,8 +12,9 @@ import { approvedProjectTrust } from "../test/projectTrust";
 import { createFixtureSnapshot } from "../data/fixture";
 import type { ConnectionView, DeckDirectoryListing, DeckSnapshot, NewAgentOptions } from "../types";
 import { fixtureSubstrateApi } from "../lib/substrate";
+import { openSubstrateSetupFromShell } from "../lib/substrateSetup";
 import type { NewAgentVoiceChannel } from "../lib/voiceActions";
-import { NewAgentDialog, PLACEMENT_NOT_OFFERED, START_OPTIONS_UNREAD, START_PLACEMENT_PENDING, START_PLACEMENT_UNVERIFIED, type NewAgentRuntime } from "./NewAgentDialog";
+import { MODE_RUNS_LOCALLY, NewAgentDialog, PLACEMENT_NOT_OFFERED, START_OPTIONS_PENDING, START_OPTIONS_UNREAD, START_PLACEMENT_PENDING, START_PLACEMENT_UNVERIFIED, type NewAgentRuntime } from "./NewAgentDialog";
 import type { SubstrateSetupOutcome } from "./SubstrateSetupGuide";
 
 vi.mock("./SubstrateSetupGuide", () => ({
@@ -150,7 +151,7 @@ describe("New agent: the placement read again after the Set up Substrate guide (
     expect(screen.queryByTestId("new-agent-placement-check")).toBeNull();
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith(expect.not.objectContaining({ runsIn: expect.anything() }));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" }));
   });
 
   /** Scenario: Leave the guide (read A goes out), open it again and Finish it (read B goes out). A answers last-but-one with no Substrate, then B is still out: Start stays disabled and A's answer changes nothing; B then confirms Substrate and the agent starts there. The same with A answering after B: A's older answer does not overwrite B's. */
@@ -240,6 +241,197 @@ describe("New agent: the placement read again after the Set up Substrate guide (
     await waitFor(() => expect(screen.getByTestId("new-agent-start")).toBeEnabled());
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith(expect.not.objectContaining({ runsIn: expect.anything() }));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" }));
+  });
+});
+
+/*
+ * e2efix round 3, A1: a mode whose agent runs only on this machine
+ * (`schedule`, `dispatcher`, `add a deck`), chosen on a deck where Substrate
+ * is in play, says so where Run in would be, and its start names Local.
+ */
+describe("New agent: a mode that runs only on this machine, on a deck where Substrate is in play (e2efix round 3, A1)", () => {
+  const AUTHORING: NewAgentOptions = { ...OFFERED, authoringKinds: ["schedule", "dispatcher"] };
+  const DECLARED = { ...TARGET, declaredForm: { deckId: LOCAL, path: "/home/dev/leaf" } };
+  const localOnly = () => screen.queryByTestId("new-agent-mode-runs-locally");
+
+  /** Scenario: on a deck whose default is Substrate, Run in shows Substrate chosen; clicking the schedule mode replaces Run in with "Runs on this machine…", and Start starts the schedule agent with Local named. Clicking No mode again brings Run in back with Substrate still chosen. */
+  it("says a schedule agent runs on this machine when schedule is clicked on a Substrate-default deck", async () => {
+    const runtime = runtimeWith(vi.fn(async () => structuredClone(AUTHORING)));
+    await openForm(runtime, { current: undefined });
+    expect(await screen.findByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+    expect(localOnly()).toBeNull();
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-schedule"));
+    expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
+    expect(localOnly()).toHaveTextContent(MODE_RUNS_LOCALLY);
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    expect(localOnly()).toBeNull();
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-schedule"));
+    fireEvent.click(screen.getByTestId("new-agent-start"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", authoringKind: "schedule", runsIn: "local" }));
+  });
+
+  /** Scenario: on the same deck, the arrow keys on the Mode row move to schedule and then dispatcher; each shows "Runs on this machine…" in place of Run in, and moving back to No mode shows Run in again. */
+  it("says so when the arrow keys reach a mode that runs here", async () => {
+    const runtime = runtimeWith(vi.fn(async () => structuredClone(AUTHORING)));
+    await openForm(runtime, { current: undefined });
+    await screen.findByTestId("new-agent-run-in-substrate");
+    const row = screen.getByTestId("new-agent-modes");
+
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    expect(screen.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "true");
+    expect(localOnly()).toHaveTextContent(MODE_RUNS_LOCALLY);
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    expect(screen.getByTestId("new-agent-mode-dispatcher")).toHaveAttribute("aria-pressed", "true");
+    expect(localOnly()).toHaveTextContent(MODE_RUNS_LOCALLY);
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    expect(localOnly()).toBeNull();
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  /** Scenario: on the same deck, saying "dispatcher mode" shows "Runs on this machine…" in place of Run in, and saying "start it" starts the dispatcher agent with Local named. */
+  it("says so when a mode that runs here is chosen by voice, and the spoken start names Local", async () => {
+    const runtime = runtimeWith(vi.fn(async () => structuredClone(AUTHORING)));
+    const voice: NewAgentVoiceChannel = { current: undefined };
+    await openForm(runtime, voice);
+    await screen.findByTestId("new-agent-run-in-substrate");
+
+    let answer: string | undefined = "unset";
+    act(() => { answer = voice.current?.chooseNewAgentMode({ ...DECLARED, modeId: "dispatcher" }); });
+    expect(answer).toBeUndefined();
+    expect(localOnly()).toHaveTextContent(MODE_RUNS_LOCALLY);
+    expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
+
+    act(() => { answer = voice.current?.startNewAgent(DECLARED); });
+    expect(answer).toBeUndefined();
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ authoringKind: "dispatcher", runsIn: "local" }));
+  });
+
+  /** Scenario: Finish the guide and the deck's options cannot be read again, so Run in shows Substrate asked for and nothing starts. Choosing schedule shows "Runs on this machine…" instead, and its start names Local; choosing No mode again brings back the refusal. */
+  it("says so after an unverified Finish, and No mode still refuses", async () => {
+    const options = vi.fn(async (): Promise<NewAgentOptions> => structuredClone({ ...NOT_SET_UP, authoringKinds: ["schedule"] }));
+    const runtime = runtimeWith(options);
+    await openForm(runtime, { current: undefined });
+    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
+    expect(localOnly()).toBeNull();
+    options.mockImplementationOnce(async () => { throw new Error("daemon returned error: busy"); });
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(screen.getByTestId("new-agent-placement-check")).toHaveTextContent(START_PLACEMENT_UNVERIFIED));
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-schedule"));
+    expect(screen.queryByTestId("new-agent-placement-check")).toBeNull();
+    expect(localOnly()).toHaveTextContent(MODE_RUNS_LOCALLY);
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    expect(screen.getByTestId("new-agent-placement-check")).toHaveTextContent(START_PLACEMENT_UNVERIFIED);
+    expect(screen.getByTestId("new-agent-start")).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-schedule"));
+    fireEvent.click(screen.getByTestId("new-agent-start"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ authoringKind: "schedule", runsIn: "local" }));
+  });
+
+  /** Scenario: on a deck that does not offer Substrate at all, choosing schedule shows no "Runs on this machine…" line: there is no Substrate placement to give up. */
+  it("says nothing on a deck where Substrate is not in play", async () => {
+    const runtime = runtimeWith(vi.fn(async () => structuredClone({ ...BASE, authoringKinds: ["schedule"] })));
+    await openForm(runtime, { current: undefined });
+    fireEvent.click(await screen.findByTestId("new-agent-mode-schedule"));
+    expect(localOnly()).toBeNull();
+  });
+});
+
+/*
+ * e2efix review round 2: the guide's closes and the reads after them, as one
+ * request generation and a requested placement kept apart from what the deck
+ * offers.
+ */
+describe("New agent: every guide close and every read (e2efix review round 2)", () => {
+  /** Scenario: Leave the guide (a Substrate default may have been saved), and the read after it fails. Start stays disabled, a submit and a spoken start start nothing, and Read again reads the options; once they answer with a Substrate default, Start starts the agent there. (R2-1) */
+  it("starts nothing after a Leave whose read fails, until Read again answers", async () => {
+    const options = vi.fn(async (): Promise<NewAgentOptions> => structuredClone(NOT_SET_UP));
+    const runtime = runtimeWith(options);
+    const voice: NewAgentVoiceChannel = { current: undefined };
+    await openForm(runtime, voice);
+    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
+    options.mockImplementationOnce(async () => { throw new Error("daemon returned error: busy"); });
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+
+    expect(await screen.findByTestId("new-agent-options-unread")).toHaveTextContent(START_OPTIONS_UNREAD);
+    expect(screen.getByTestId("new-agent-start")).toBeDisabled();
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    let answer: string | undefined;
+    act(() => { answer = voice.current?.startNewAgent(TARGET); });
+    expect(answer).toBe(START_OPTIONS_UNREAD);
+    expect(runtime.runAction).not.toHaveBeenCalled();
+
+    options.mockImplementationOnce(async () => structuredClone(OFFERED));
+    fireEvent.click(screen.getByTestId("new-agent-options-retry"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-start")).toBeEnabled());
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "substrate" })));
+  });
+
+  /** Scenario: Finish the guide while its read is out, open the guide again by voice ("set up Substrate") and Leave it. The newer read answers that the deck is not set up: Substrate stays asked for and nothing starts; the person chooses Local to start here. (R2-2) */
+  it("keeps Finish's Substrate request through a reopened guide's Leave", async () => {
+    const a = deferred();
+    const options = vi.fn(async (): Promise<NewAgentOptions> => structuredClone(NOT_SET_UP));
+    const runtime = runtimeWith(options);
+    const voice: NewAgentVoiceChannel = { current: undefined };
+    await openForm(runtime, voice);
+    fireEvent.click(await screen.findByRole("button", { name: /Set up Substrate…/ }));
+    options.mockImplementationOnce(() => a.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+    expect(await screen.findByTestId("new-agent-placement-check")).toHaveTextContent("Checking");
+
+    let opened: string | undefined = "unset";
+    act(() => { opened = openSubstrateSetupFromShell(() => "no host"); });
+    expect(opened).toBeUndefined();
+    fireEvent.click(await screen.findByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(screen.getByTestId("new-agent-placement-check")).toHaveTextContent(PLACEMENT_NOT_OFFERED));
+    await act(async () => { a.resolve(structuredClone(OFFERED)); });
+    expect(screen.getByTestId("new-agent-placement-check")).toHaveTextContent(PLACEMENT_NOT_OFFERED);
+    expect(screen.getByTestId("new-agent-start")).toBeDisabled();
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    expect(runtime.runAction).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("new-agent-run-in-local"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-start")).toBeEnabled());
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" })));
+  });
+
+  /** Scenario: the first read fails and Read again goes out slowly; the guide opens by voice and Finish's read confirms Substrate. The older Read again then answers that the deck is not set up: it changes nothing, and Start starts the agent in Substrate. (R2-3) */
+  it("lets an older Read again change nothing once Finish's read has confirmed Substrate", async () => {
+    const retry = deferred();
+    const options = vi.fn(async (): Promise<NewAgentOptions> => { throw new Error("daemon returned error: busy"); });
+    const runtime = runtimeWith(options);
+    const voice: NewAgentVoiceChannel = { current: undefined };
+    await openForm(runtime, voice);
+    await screen.findByTestId("new-agent-options-unread");
+    options.mockImplementationOnce(() => retry.promise);
+    fireEvent.click(screen.getByTestId("new-agent-options-retry"));
+    let answer: string | undefined;
+    act(() => { answer = voice.current?.startNewAgent(TARGET); });
+    expect(answer).toBe(START_OPTIONS_PENDING);
+
+    act(() => { openSubstrateSetupFromShell(() => "no host"); });
+    options.mockImplementationOnce(async () => structuredClone(OFFERED));
+    fireEvent.click(await screen.findByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(screen.getByTestId("new-agent-start")).toBeEnabled());
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+
+    await act(async () => { retry.resolve(structuredClone(NOT_SET_UP)); });
+    expect(screen.getByTestId("new-agent-run-in-substrate")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.submit(screen.getByTestId("new-agent-form"));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "substrate" }));
   });
 });

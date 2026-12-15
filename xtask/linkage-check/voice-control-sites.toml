@@ -647,12 +647,6 @@ reason = "New agent: the Run in row while Substrate, asked for by the Set up Sub
 
 [[site]]
 file = "desktop/src/components/NewAgentDialog.tsx"
-handler = "onClick"
-code = "readOptionsAgain"
-reason = "New agent: reads the chosen daemon's options again after they could not be read, which nothing may start without (PRD #2662 e2efix security audit F1). It changes nothing on the deck; voice reaches it by choosing the same daemon again with `choose_new_agent_deck`, which reads the options again when they could not be read."
-
-[[site]]
-file = "desktop/src/components/NewAgentDialog.tsx"
 handler = "onChange"
 code = "(event) => { nameTouched.current = true; setName(event.target.value); }"
 reason = "New agent: typing the name; voice names the agent with `name_new_agent`."

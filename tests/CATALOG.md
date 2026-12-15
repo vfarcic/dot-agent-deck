@@ -21491,6 +21491,41 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a placement refused by a real cluster after the old agent stopped (its actor is made by the new agent's start).
 - **Platform coverage:** mac+linux.
 
+##### substrate/placement/014 — A mode that runs only here says so in place of Run in on a Substrate-default deck.
+- **Layer:** L1 (`src/ui.rs`, the New agent form's key and click handlers and its render).
+- **Agent:** none.
+- **Asserts:** on a deck whose default is Substrate, choosing `schedule` with the arrow keys or `dispatcher` with a click replaces Run in with the daemon crate's `MODE_RUNS_LOCALLY` line, and the start (Enter, or the built request) names Local; on No mode Run in is back and the start names Substrate. The desktop's counterparts are in `desktop/src/components/NewAgentDialog.placement.test.tsx` (click, arrow keys, voice).
+- **Does not assert:** the wire (`form_local_placement` in `src/daemon_client.rs`), or a real daemon.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/015 — A mode that runs only here says so after the guide's Finish, and on the schedule form.
+- **Layer:** L1 (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** after Finish chose Substrate and the read that followed failed, choosing `schedule` shows the `MODE_RUNS_LOCALLY` line instead of Run in and the start names Local; the schedule form from the Schedules manager shows the same line on a deck that offers Substrate, and names Local.
+- **Does not assert:** a real guide or daemon.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/016 — A read without Substrate after the guide's Finish does not start the agent here.
+- **Layer:** L1 (`src/ui.rs`, the New agent form's key handler).
+- **Agent:** none.
+- **Asserts:** after Finish asked for Substrate and the next read answers without it, Run in keeps Substrate asked for and says the deck does not offer it, Enter starts nothing, and `◀` then Enter starts the agent naming Local.
+- **Does not assert:** a real guide or daemon; the desktop's counterpart is `NewAgentDialog.placement.test.tsx`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/017 — A failed read after leaving the guide starts nothing until the deck answers.
+- **Layer:** L1 (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** a read after the guide closes without Finish that fails leaves Enter refused with the unread-placement line; once the next read answers with a Substrate default, Enter starts the agent naming Substrate.
+- **Does not assert:** a real guide or daemon.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/018 — Only the newest read settles a Finish.
+- **Layer:** L1 (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** with an older read, Finish's read and a later read out together, only the latest answer changes the form; until it comes Run in shows Substrate asked for and nothing starts, and once it confirms Substrate the start names Substrate rather than the deck's Local default.
+- **Does not assert:** answers applied from another thread (`a_read_superseded_while_its_answer_publishes_leaves_the_newer_read_out` covers that interleaving).
+- **Platform coverage:** mac+linux.
+
 #### substrate/mail
 
 ##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.

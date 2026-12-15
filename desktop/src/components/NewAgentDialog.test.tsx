@@ -8,7 +8,7 @@ import { fixtureSubstrateApi } from "../lib/substrate";
 import { APPROVE_AND_START, approveShownReview, shownReviewToken, CHANGED_SINCE_APPROVAL, NO_REVIEW_OPEN, NOT_APPROVED_BEFORE, REVIEW_FIRST, TRUST_TEXT_CHANGED_NOTICE, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "../lib/projectTrust";
 import { VOICE_ACTIONS, type NewAgentVoiceChannel } from "../lib/voiceActions";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
-import { NewAgentDialog, RUN_IN_NOT_OFFERED, START_GUIDE_OPEN, START_PLACEMENT_PENDING, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
+import { NewAgentDialog, RUN_IN_NOT_OFFERED, START_GUIDE_OPEN, START_OPTIONS_PENDING, DECK_SEARCH_DEBOUNCE_MS, SEARCH_TRUNCATED, TRUNCATED_NO_SEARCH, TRUNCATED_SEARCHABLE, DRAFT_DIRECTORY_GONE, DRAFT_MODE_GONE, DRAFT_RESTORED, draftDeckGone, draftOtherDeck, type NewAgentRuntime } from "./NewAgentDialog";
 
 const LOCAL = "deck-000000000000aaaa";
 const REMOTE = "deck-000000000000bbbb";
@@ -1013,7 +1013,7 @@ describe("New agent dialog — form (PRD #1223 M4)", () => {
 
     fireEvent.click(screen.getByTestId("new-agent-start"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf" });
+    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf", runsIn: "local" });
   });
 
   /**
@@ -1039,7 +1039,7 @@ describe("New agent dialog — form (PRD #1223 M4)", () => {
     fireEvent.change(screen.getByTestId("new-agent-name"), { target: { value: "   " } });
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(blank.runAction).toHaveBeenCalledTimes(1));
-    expect(blank.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf" });
+    expect(blank.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", runsIn: "local" });
   });
 
   it("sends no command for a blank Command", async () => {
@@ -1051,7 +1051,7 @@ describe("New agent dialog — form (PRD #1223 M4)", () => {
     fireEvent.change(screen.getByTestId("new-agent-command"), { target: { value: "   " } });
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", displayName: "leaf" });
+    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", displayName: "leaf", runsIn: "local" });
   });
 
   /**
@@ -1445,7 +1445,7 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
     fireEvent.click(screen.getByTestId("new-agent-start"));
 
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf", authoringKind: "schedule" });
+    expect(runtime.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: LOCAL, cwd: "/home/dev/beta/leaf", command: "claude", displayName: "leaf", authoringKind: "schedule", runsIn: "local" });
     expect(screen.getByTestId("new-agent-command")).toHaveValue("");
   });
 
@@ -2740,7 +2740,7 @@ describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
     expect(screen.queryByTestId("new-agent-substrate-roles-notice")).toBeNull();
     expect(screen.queryByTestId("new-agent-run-in")).toBeNull();
     fireEvent.submit(screen.getByTestId("new-agent-form"));
-    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.not.objectContaining({ runsIn: expect.anything() })));
+    await waitFor(() => expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" })));
   });
 
   /** Scenario: On the same old deck choose an orchestration in Mode. The form swaps to the sentence that roles set to run in Substrate will run on the deck's own machine; choosing No mode again brings the plain sentence back. */
@@ -2825,7 +2825,7 @@ describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     let answer: string | undefined;
     act(() => { answer = voice.current?.startNewAgent({ deckId: "", agentId: "", from: "overview" }); });
-    expect(answer).toBe(START_PLACEMENT_PENDING);
+    expect(answer).toBe(START_OPTIONS_PENDING);
     expect(runtime.runAction).not.toHaveBeenCalled();
 
     await act(async () => { answerAgain?.({ ...structuredClone(DECK_OPTIONS), substrate: true, defaultRunsIn: "substrate" }); });
@@ -2845,7 +2845,7 @@ describe("Run in — where a plain agent runs (PRD #2662 M2)", () => {
     expect(screen.queryByRole("button", { name: /Set up Substrate/ })).toBeNull();
     fireEvent.submit(screen.getByTestId("new-agent-form"));
     await waitFor(() => expect(runtime.runAction).toHaveBeenCalledTimes(1));
-    expect(runtime.runAction).toHaveBeenCalledWith(expect.not.objectContaining({ runsIn: expect.anything() }));
+    expect(runtime.runAction).toHaveBeenCalledWith(expect.objectContaining({ runsIn: "local" }));
   });
 
   /** Scenario: on a deck that offers Substrate, the row reads Local then Substrate with Local chosen; choosing Substrate starts the agent there. */

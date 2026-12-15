@@ -135,7 +135,7 @@ Once a deck's Substrate settings are complete (run the connection check to make 
 - **Desktop app:** in **New agent**, press **Substrate** in the **Run in** row, then **Start**. By voice, say "run it in Substrate" (or "run it locally") while the form is open.
 - **TUI:** in the New agent form (`Ctrl+n`), `Tab` to the **Run in** row and press `Right` or `Left` to switch between **Local** and **Substrate**, then `Enter`.
 
-The **Run in** row shows only when the deck's daemon is current and runs on Linux or macOS, offering **Set up Substrate…** until the settings are complete, and only with **Mode** at **No mode**: an authoring mode always runs on the deck's machine, and an orchestration's roles run where its configuration says (next section). A scheduled agent's form has no **Run in** row.
+The **Run in** row shows only when the deck's daemon is current and runs on Linux or macOS, offering **Set up Substrate…** until the settings are complete, and only with **Mode** at **No mode**: an authoring mode always runs on the deck's machine, and an orchestration's roles run where its configuration says (next section). When you choose an authoring mode such as `schedule` or `dispatcher` on a deck that offers Substrate, the form says "Runs on this machine: this kind of agent does not run in Substrate." where **Run in** was, in both clients; a scheduled agent's form says the same. Choose **No mode** again to get **Run in** back with your choice kept.
 
 ## Run an orchestration role in Substrate
 

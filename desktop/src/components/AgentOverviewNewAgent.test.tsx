@@ -219,7 +219,7 @@ describe("the overview after a New agent start (PRD #1223 M5)", () => {
 
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ kind: "agent", deckId: FIXTURE_DAEMON_ID, agentId: "9", from: "overview" }));
     expect(dialog()).toBeNull();
-    expect(first.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: FIXTURE_DAEMON_ID, cwd: "/home/dev", command: "claude", displayName: "dev" });
+    expect(first.runAction).toHaveBeenCalledWith({ type: "start_agent", deckId: FIXTURE_DAEMON_ID, cwd: "/home/dev", command: "claude", displayName: "dev", runsIn: "local" });
   });
 
   /**

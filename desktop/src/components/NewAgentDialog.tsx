@@ -43,6 +43,7 @@ import { announceNewAgentStart } from "../lib/antigravityNotice";
 import { ADD_DECK_AGENT_NAME, ADD_DECK_KIND } from "./AddDeck";
 import { SubstrateSetupGuide, type SubstrateSetupOutcome } from "./SubstrateSetupGuide";
 import { registerSetupHost } from "../lib/substrateSetup";
+import { decidePlacement, effectivePlacement, type PlacementAvailability, type PlacementFormKind } from "../lib/newAgentPlacement";
 
 /**
  * What the dialog needs from the runtime. The two queries are REQUIRED here
@@ -297,15 +298,16 @@ export const START_PLACEMENT_UNVERIFIED = "Nothing was started: the deck has not
 export const START_OPTIONS_UNREAD = "Nothing was started: this daemon's options could not be read, so where it starts new agents is not known. Read them again first.";
 /** F1: the deck's options are still being read. */
 export const START_OPTIONS_PENDING = "Nothing was started: this daemon is still saying where it starts new agents. Try again in a moment.";
+/**
+ * e2efix round 3, A1: what the form says where Run in would be when a mode
+ * whose agent runs only on this machine (`schedule`, `dispatcher`, `add a
+ * deck`) is chosen on a deck where Substrate is offered, offered once set up,
+ * or asked for by the guide's Finish. The daemon crate's
+ * `MODE_RUNS_LOCALLY`, which the TUI shows; a Rust test reads both.
+ */
+export const MODE_RUNS_LOCALLY = "Runs on this machine: this kind of agent does not run in Substrate.";
 /** Finding 1: the deck answered after the guide's Finish, but does not offer Substrate. */
 export const PLACEMENT_NOT_OFFERED = "The deck does not offer Substrate yet after the guide: its Substrate settings may not be complete or not connect.";
-/**
- * The deck's options, read again after the Set up Substrate guide closed:
- * `pending` while the read is out (`wants`: the guide's Finish asked for
- * Substrate), `unverified` when Finish asked for Substrate and the deck has
- * not confirmed it (finding 1).
- */
-type PlacementCheck = { kind: "pending"; wants: boolean } | { kind: "unverified"; why: string };
 /** Finding 1: Run in asked for while the deck's options are being read again after the guide. */
 export const RUN_IN_PENDING = "The deck is still saying where new agents run after the Substrate guide, so Run in was not changed. Say it again in a moment.";
 /** The sentence was about the Command field (PR #1451 round 4, audit A1): a start is asked for on its own. */
@@ -454,6 +456,13 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [target, setTarget] = useState<{ path: string; displayPath: string }>();
   const [options, setOptions] = useState<NewAgentOptions>();
   const [optionsError, setOptionsError] = useState<string>();
+  /**
+   * e2efix round 3 — the deck's newest options read: out, answered or failed.
+   * Every read (the first, Read again, the one after the Set up Substrate
+   * guide, and a deck change) is one generation of `optionsSeq`, so only the
+   * newest answer changes the form, and its state is this.
+   */
+  const [optionsRead, setOptionsRead] = useState<"pending" | "answered" | "failed">("pending");
   const [modeChoice, setModeChoice] = useState<ModeId>(NO_MODE.id);
   /**
    * PRD #2662 M2 — the Run in row's choice; read only while the row is shown.
@@ -464,20 +473,6 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   /** PRD #2662 M5c — whether the Set up Substrate… guide is open over the form, for the deck chosen. */
   const [guideOpen, setGuideOpen] = useState(false);
   /**
-   * PRD #2662 M5c review (r4927408252) — the deck's options, read again when
-   * the guide closed, have not answered yet. Until they do, the form still
-   * shows where an agent ran before the guide, so nothing starts: the Start
-   * button is disabled and a submit or a spoken start is refused.
-   */
-  const [placementCheck, setPlacementCheck] = useState<PlacementCheck>();
-  const placementPending = placementCheck?.kind === "pending";
-  /**
-   * e2efix review round 1, finding 2: the newest read of the deck's options
-   * after the guide. Only that read's answer changes the form; a deck change
-   * moves it on, so an answer from the deck before is dropped too.
-   */
-  const placementGen = useRef(0);
-  /**
    * A Mode page voice turned to since the Mode row last changed, with the row
    * it was turned on. Every reset of the mode drops it, even one back to the
    * chip already in force.
@@ -486,8 +481,15 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const commandTouched = useRef(false);
-  /** Drops an options reply for a directory the user has since left. */
+  /**
+   * The newest options read of the deck chosen (e2efix round 3): every read
+   * takes the next number, and an answer whose number is not the newest
+   * changes nothing — a read for a deck since left, an earlier retry, or a
+   * read the guide's close has superseded.
+   */
   const optionsSeq = useRef(0);
+  /** The deck chosen, as a generation: `clearDeckDependents` moves it on. */
+  const deckGen = useRef(0);
   const [formError, setFormError] = useState<string>();
   /**
    * The roles a failed launch could not confirm are stopped (PRD #1223 audit
@@ -568,9 +570,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const clearDeckDependents = useCallback((keepEdits: boolean) => {
     listingSeq.current += 1;
     optionsSeq.current += 1;
+    deckGen.current += 1;
     orchestrationsSeq.current += 1;
-    placementGen.current += 1;
-    setPlacementCheck(undefined);
     projectMarks.current.clear();
     resumePending.current = undefined;
     pendingMode.current = undefined;
@@ -586,6 +587,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setTarget(undefined);
     setOptions(undefined);
     setOptionsError(undefined);
+    setOptionsRead("pending");
     setOrchestrations(undefined);
     setOrchestrationsError(undefined);
     setModeChoice(NO_MODE.id);
@@ -877,33 +879,42 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * default directory.
    */
   /**
-   * Security audit F1: the chosen deck's options, read again after a read
-   * failed. Until they answer nothing starts, since where the deck starts new
-   * agents is not known.
+   * e2efix round 3 — read the deck's options, as the newest read: the first
+   * read of a deck, Read again after a read failed (security audit F1), and
+   * the read after the Set up Substrate guide closes. Only the newest read's
+   * answer, or failure, changes the form; whether it is still the newest is
+   * what the promise answers.
    */
-  const readOptionsAgain = () => {
-    if (!deck) return;
-    const deckId = deck.deckId;
+  const askOptions = (deckId: string): Promise<{ answer?: NewAgentOptions; gone: boolean }> => {
     const seq = ++optionsSeq.current;
+    setOptionsRead("pending");
     setOptionsError(undefined);
-    void runtime.newAgentOptions(deckId).then(
+    return runtime.newAgentOptions(deckId).then(
       (answer) => {
-        if (seq !== optionsSeq.current || !mounted.current) return;
+        if (seq !== optionsSeq.current || !mounted.current) return { answer, gone: false };
         setOptions(answer);
+        setOptionsRead("answered");
         if (!commandTouched.current) {
           setCommand(answer.kind === "deck" ? seedCommand(answer.defaultCommand, answer.lastCommand) : seedCommand(undefined, answer.lastCommand));
         }
+        return { answer, gone: false };
       },
       (cause: unknown) => {
-        if (seq !== optionsSeq.current || !mounted.current) return;
         const message = messageOf(cause);
+        if (seq !== optionsSeq.current || !mounted.current) return { gone: false };
         if (isDeckGoneError(message)) {
           deckGone(message);
-          return;
+          return { gone: true };
         }
+        setOptionsRead("failed");
         setOptionsError(message);
+        return { gone: false };
       },
     );
+  };
+  /** Security audit F1: Read again, after the deck's options could not be read. */
+  const readOptionsAgain = () => {
+    if (deck) void askOptions(deck.deckId);
   };
   const chooseDeck = (choice: DeckChoice | undefined, resume?: Resume) => {
     if (!choice || choice.reason !== undefined || phase !== "idle") return;
@@ -912,7 +923,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     if (deck?.deckId === choice.deckId) {
       // The same daemon chosen again, by its row or by voice, reads its
       // options again when they could not be read (security audit F1).
-      if (options === undefined && optionsError !== undefined) readOptionsAgain();
+      if (optionsRead === "failed") readOptionsAgain();
       return;
     }
     clearDeckDependents(true);
@@ -920,27 +931,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     setDeckNotice(undefined);
     setListingState("loading");
     const deckId = choice.deckId;
-    const seq = ++optionsSeq.current;
     resumePending.current = resume;
+    const chosenAs = deckGen.current;
+    const read = askOptions(deckId);
     void (async () => {
-      let startAt: string | undefined;
-      try {
-        const answer = await runtime.newAgentOptions(deckId);
-        if (seq !== optionsSeq.current) return;
-        setOptions(answer);
-        if (answer.kind === "deck") startAt = answer.defaultDir;
-        if (!commandTouched.current) {
-          setCommand(answer.kind === "deck" ? seedCommand(answer.defaultCommand, answer.lastCommand) : seedCommand(undefined, answer.lastCommand));
-        }
-      } catch (cause) {
-        if (seq !== optionsSeq.current) return;
-        const message = messageOf(cause);
-        if (isDeckGoneError(message)) {
-          deckGone(message);
-          return;
-        }
-        setOptionsError(message);
-      }
+      const { answer, gone } = await read;
+      // A deck that left, or another deck chosen since: nothing more here.
+      if (gone || chosenAs !== deckGen.current || !mounted.current) return;
+      const startAt = answer?.kind === "deck" ? answer.defaultDir : undefined;
       if (resume) void resumeDraft(deckId, resume, startAt);
       else void loadListing(deckId, startAt, undefined, startAt !== undefined ? "home" : "report");
     })();
@@ -1314,63 +1312,27 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
      again, Substrate chosen after Finish) runs as it does for the button. */
   useEffect(() => (runtime.substrate ? registerSetupHost({ kind: "new-agent", open: openGuide, covered: () => overlayAbove(dialogRef.current) }) : undefined));
   /**
-   * PRD #2662 M5c — back from the guide: the deck's options are read again,
-   * since its settings may now offer Substrate, and after Finish the row
-   * chooses Substrate.
+   * PRD #2662 M5c, e2efix round 3 — back from the guide, however it closed
+   * (Finish, Leave, Escape, its backdrop, or a save without the check): the
+   * close only records what was asked and reads the deck's options again, as
+   * the newest read. Finish asks for Substrate; any other close leaves the
+   * request as it was, a Substrate one from an earlier Finish included. What
+   * Run in shows and whether Start starts come from `decidePlacement`.
    */
   const closeGuide = (outcome: SubstrateSetupOutcome) => {
     setGuideOpen(false);
-    // Substrate stays asked for after a Finish whose placement is not yet
-    // confirmed, whatever the guide's next close (finding 1).
-    readPlacementAgain(outcome === "finished" || placementCheck?.kind === "unverified");
+    if (outcome === "finished") setRunIn("substrate");
+    if (deck) void askOptions(deck.deckId);
   };
   /**
-   * Read the deck's options again after the guide. `wants`: the agent was
-   * asked for in Substrate (the guide's Finish), so until the deck confirms it
-   * offers Substrate nothing starts, and a read that fails or no longer offers
-   * it leaves the form refusing to start rather than starting locally
-   * (finding 1). Each read owns a generation; only the newest one, on the
-   * deck it was asked of, changes the form (finding 2).
-   */
-  const readPlacementAgain = (wants: boolean) => {
-    if (!deck) return;
-    const deckId = deck.deckId;
-    const gen = ++placementGen.current;
-    setPlacementCheck({ kind: "pending", wants });
-    void runtime.newAgentOptions(deckId).then(
-      (answer) => {
-        if (gen !== placementGen.current || !mounted.current) return;
-        setOptions(answer);
-        if (!wants) setPlacementCheck(undefined);
-        else if (answer.kind === "deck" && answer.substrate === true) {
-          setRunIn("substrate");
-          setPlacementCheck(undefined);
-        } else setPlacementCheck({ kind: "unverified", why: PLACEMENT_NOT_OFFERED });
-      },
-      (cause: unknown) => {
-        if (gen !== placementGen.current || !mounted.current) return;
-        const why = `The deck's options could not be read again after the Substrate guide: ${messageOf(cause)}`;
-        if (wants) setPlacementCheck({ kind: "unverified", why });
-        else {
-          // Nothing was asked of the placement: the form keeps the one it shows, and says why it did not change.
-          setPlacementCheck(undefined);
-          setFormError(why);
-        }
-      },
-    );
-  };
-  /**
-   * A Run in choice, by its chip or by voice. While Substrate is unconfirmed
-   * after the guide (finding 1), Substrate checks again and Local is the
-   * person's explicit choice to start this agent on this machine.
+   * A Run in choice, by its chip or by voice. On a row that shows Substrate
+   * asked for and not confirmed, Substrate reads the deck's options again and
+   * Local is the person's explicit choice to start this agent on this machine.
    */
   const chooseRunIn = (place: RunIn) => {
-    if (placementCheck?.kind === "unverified") {
-      if (place === "substrate") {
-        readPlacementAgain(true);
-        return;
-      }
-      setPlacementCheck(undefined);
+    if (placement.row === "asked" && place === "substrate") {
+      if (deck) void askOptions(deck.deckId);
+      return;
     }
     setRunIn(place);
   };
@@ -1378,8 +1340,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const voiceRunIn = (place: RunIn) => (dispatch: VoiceDispatchTarget): string | undefined => {
     const refused = formMovedOn(dispatch);
     if (refused !== undefined) return refused;
-    if (placementCheck?.kind === "pending" && placementCheck.wants) return RUN_IN_PENDING;
-    if (!runInShown && !placementUnverified) return RUN_IN_NOT_OFFERED;
+    if (placement.row === "asked" && optionsRead === "pending") return RUN_IN_PENDING;
+    if (placement.row !== "choice" && placement.row !== "asked") return RUN_IN_NOT_OFFERED;
     chooseRunIn(place);
     return undefined;
   };
@@ -1548,31 +1510,34 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   /** The chip in force — `No mode` whenever the chosen one is not (or no longer) offered. */
   const mode: ModeId = modes.some((candidate) => candidate.id === modeChoice) ? modeChoice : NO_MODE.id;
   /*
-    PRD #2662 M2 — the Run in row, as the TUI form shows it: only when the deck
-    offers Substrate (its daemon advertises it and its settings are complete)
-    and the Mode is No mode, since an authoring agent or an orchestration in
-    Substrate is a later milestone.
+    PRD #2662 M2/M5c, e2efix round 3 — where the agent runs, decided in one
+    place (`decidePlacement`, the TUI's `decide_placement`) from what the form
+    starts, what the person asked for (`runIn`) and the deck's newest options
+    read. Run in, the Start button, a submit and a spoken start all read it.
   */
-  const runInShown = options?.kind === "deck" && options.substrate === true && mode === NO_MODE.id;
+  const deckOffer: PlacementAvailability["offer"] =
+    options?.kind === "deck" && options.substrate === true ? "offered"
+      : options?.kind === "deck" && options.substrateSetup !== undefined && runtime.substrate !== undefined ? "setup"
+        : "none";
   /** PRD #2662 M5c — the deck's own default for Run in, which the row preselects. */
   const deckDefaultRunIn: RunIn | undefined = options?.kind === "deck" && options.substrate === true ? options.defaultRunsIn : undefined;
-  const runInChosen: RunIn = runIn ?? deckDefaultRunIn ?? "local";
-  /**
-   * PRD #2662 M5c — a deck that could run agents in Substrate once its
-   * settings are complete: the row then offers Local and **Set up
-   * Substrate…**, the guide that completes them.
-   */
-  const setupOffered = options?.kind === "deck" && options.substrate !== true && options.substrateSetup !== undefined && mode === NO_MODE.id && runtime.substrate !== undefined;
-  /**
-   * Finding 1: Substrate was asked for by the guide's Finish and is not
-   * confirmed, for a plain agent (a Mode's agents run on this machine). The
-   * Run in row then shows Substrate asked for, and nothing starts until it is
-   * confirmed or Local is chosen.
-   */
-  const placementUnverified = placementCheck?.kind === "unverified" && mode === NO_MODE.id ? placementCheck : undefined;
-  /** Finding 1: the row shows Substrate as asked for while the read after Finish is out. */
-  const placementAsked = placementUnverified !== undefined || (placementCheck?.kind === "pending" && placementCheck.wants && mode === NO_MODE.id);
-  const placedIn: RunIn = runInShown ? runInChosen : "local";
+  const placementKind: PlacementFormKind = mode === NO_MODE.id ? "plain" : AUTHORING_MODES.some((candidate) => candidate.kind === mode) ? "mode" : "orchestration";
+  const placement = decidePlacement(placementKind, runIn ?? "default", { read: optionsRead, hasOptions: options !== undefined, offer: deckOffer, defaultRunsIn: deckDefaultRunIn });
+  const placedIn: RunIn = effectivePlacement(placement);
+  /** Why Start does nothing now, in the dialog's words; undefined when it may start. */
+  const placementRefused: string | undefined = placement.start.ok ? undefined : {
+    "options-pending": START_OPTIONS_PENDING,
+    "options-unread": START_OPTIONS_UNREAD,
+    "substrate-pending": START_PLACEMENT_PENDING,
+    "substrate-unverified": START_PLACEMENT_UNVERIFIED,
+    "substrate-not-offered": START_PLACEMENT_UNVERIFIED,
+  }[placement.start.why];
+  /** What the row asking for Substrate says under it. */
+  const askedLine = placement.start.ok ? undefined
+    : placement.start.why === "substrate-pending" ? "Checking that the deck now runs agents in Substrate…"
+      : placement.start.why === "substrate-unverified" ? `The deck's options could not be read again: ${optionsError ?? ""} ${START_PLACEMENT_UNVERIFIED}`
+        : placement.start.why === "substrate-not-offered" ? `${PLACEMENT_NOT_OFFERED} ${START_PLACEMENT_UNVERIFIED}`
+          : undefined;
   /* PRD #2662 M5b — what the agent would not get of this directory, in the
      TUI form's words, asked once Substrate is chosen for it. */
   const noteDeck = placedIn === "substrate" ? deck?.deckId : undefined;
@@ -1719,7 +1684,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       selectMode(wanted as ModeId);
       return;
     }
-    const answered = (options !== undefined || optionsError !== undefined) && !orchestrationsPending;
+    const answered = optionsRead !== "pending" && !orchestrationsPending;
     if (!answered) return;
     pendingMode.current = undefined;
     setRestoreNotes((notes) => [...(notes ?? []), DRAFT_MODE_GONE]);
@@ -1833,7 +1798,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   };
 
   const submit = async () => {
-    if (!deck || !target || phase !== "idle" || guideOpen || placementPending || placementUnverified || options === undefined) return;
+    if (!deck || !target || phase !== "idle" || guideOpen || !placement.start.ok) return;
     if (selectedOrchestration) {
       await submitOrchestration(selectedOrchestration);
       return;
@@ -1855,7 +1820,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         ...(startCommand.trim() ? { command: startCommand } : {}),
         ...(agentName ? { displayName: agentName } : {}),
         ...(authoringKind ? { authoringKind } : {}),
-        ...(placedIn === "substrate" ? { runsIn: "substrate" as const } : {}),
+        // e2efix round 3: the placement this form decided, Local included.
+        ...(placement.start.runsIn ? { runsIn: placement.start.runsIn } : {}),
       });
       // PRD #211: a start the deck accepted counts towards the Antigravity
       // notice when it starts Antigravity — the crate decides that from the
@@ -1904,9 +1870,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const voiceStart = (dispatch: VoiceDispatchTarget): string | undefined => {
     if (phase !== "idle") return START_IN_FLIGHT;
     if (guideOpen) return START_GUIDE_OPEN;
-    if (placementPending) return START_PLACEMENT_PENDING;
-    if (placementUnverified) return START_PLACEMENT_UNVERIFIED;
-    if (deck && options === undefined) return optionsError !== undefined ? START_OPTIONS_UNREAD : START_OPTIONS_PENDING;
+    if (deck && placementRefused !== undefined) return placementRefused;
     if (trust.shown) return REVIEW_FIRST;
     if (dispatch.saysCommand) return START_SAID_A_COMMAND;
     if (!deck) return START_NEEDS_DECK;
@@ -2421,12 +2385,12 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       {orchestrationOffer.withheld && <p className="new-agent-hint" data-testid="new-agent-orchestrations-withheld">{displayText(orchestrationOffer.withheld, DISPLAY_LIMITS.message)}</p>}
       {orchestrationsError && <p className="new-agent-error" data-testid="new-agent-orchestrations-error">{displayText(orchestrationsError, DISPLAY_LIMITS.message)}</p>}
       {authoring.withheld && <p className="new-agent-hint" data-testid="new-agent-authoring-withheld">{authoring.withheld}</p>}
-      {optionsError && <p className="new-agent-error" data-testid="new-agent-options-error">{displayText(optionsError, DISPLAY_LIMITS.message)}</p>}
-      {/* Security audit F1: nothing starts until the options are read; this reads them again. */}
-      {optionsError && options === undefined && (
+      {optionsError && placement.row !== "asked" && <p className="new-agent-error" data-testid="new-agent-options-error">{displayText(optionsError, DISPLAY_LIMITS.message)}</p>}
+      {/* Security audit F1, e2efix round 3: a failed read holds every start that depends on it; this reads the options again, as choosing the same daemon by voice does. */}
+      {optionsRead === "failed" && placementRefused !== undefined && placement.row !== "asked" && (
         <p className="new-agent-error" role="alert" data-testid="new-agent-options-unread">
           {START_OPTIONS_UNREAD}{" "}
-          <button type="button" className="button secondary" data-testid="new-agent-options-retry" disabled={busy} onClick={readOptionsAgain}>Read again</button>
+          <button type="button" className="button secondary" data-testid="new-agent-options-retry" disabled={busy} onClick={() => VOICE_ACTIONS.chooseNewAgentDeck.run({ chooseNewAgentDeck: voiceChooseDeck, reportRefused: setFormError }, { deckId: deck?.deckId ?? "", agentId: "", from: "overview", preselectDeckId: deck?.deckId })}>Read again</button>
         </p>
       )}
       <label className="new-agent-field">
@@ -2472,7 +2436,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       </label>}
       {/* PRD #2662 M2 — the TUI form's Run in row, after Command, in its words. */}
       {/* Finding 1 — Substrate asked for by the guide's Finish, not yet confirmed: the row shows it asked for and says why nothing starts. */}
-      {placementAsked && (
+      {placement.row === "asked" && (
         <div className="new-agent-field">
           <span id={`${titleId}-run-in`}>Run in</span>
           <div className="new-agent-chips" role="group" aria-labelledby={`${titleId}-run-in`} data-testid="new-agent-run-in">
@@ -2483,19 +2447,19 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
                 className={`new-agent-chip${choice.id === "substrate" ? " is-active" : ""}`}
                 aria-pressed={choice.id === "substrate"}
                 data-testid={`new-agent-run-in-${choice.id}`}
-                disabled={formDisabled || placementPending}
+                disabled={formDisabled || optionsRead === "pending"}
                 onClick={() => chooseRunIn(choice.id)}
               >
                 {choice.label}
               </button>
             ))}
           </div>
-          <p className="new-agent-hint" role={placementUnverified ? "alert" : "status"} data-testid="new-agent-placement-check">
-            {placementUnverified ? `${placementUnverified.why} ${START_PLACEMENT_UNVERIFIED}` : "Checking that the deck now runs agents in Substrate…"}
+          <p className="new-agent-hint" role={optionsRead === "pending" ? "status" : "alert"} data-testid="new-agent-placement-check">
+            {askedLine}
           </p>
         </div>
       )}
-      {!placementAsked && runInShown && (
+      {placement.row === "choice" && (
         <div className="new-agent-field">
           <span id={`${titleId}-run-in`}>Run in</span>
           <div className="new-agent-chips" role="group" aria-labelledby={`${titleId}-run-in`} data-testid="new-agent-run-in">
@@ -2503,8 +2467,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
               <Fragment key={choice.id}>
                 <button
                   type="button"
-                  className={`new-agent-chip${choice.id === runInChosen ? " is-active" : ""}`}
-                  aria-pressed={choice.id === runInChosen}
+                  className={`new-agent-chip${choice.id === placement.shown ? " is-active" : ""}`}
+                  aria-pressed={choice.id === placement.shown}
                   data-testid={`new-agent-run-in-${choice.id}`}
                   disabled={formDisabled}
                   onClick={() => chooseRunIn(choice.id)}
@@ -2520,7 +2484,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         </div>
       )}
       {/* PRD #2662 M5c — a deck that can run agents in Substrate once it is set up. */}
-      {!placementAsked && setupOffered && (
+      {placement.row === "setup" && (
         <div className="new-agent-field">
           <span id={`${titleId}-run-in`}>Run in</span>
           <div className="new-agent-chips" role="group" aria-labelledby={`${titleId}-run-in`} data-testid="new-agent-run-in">
@@ -2538,6 +2502,10 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             </button>
           </div>
         </div>
+      )}
+      {/* e2efix round 3, A1 — a mode that runs only here, where Run in would be, in the TUI's words. */}
+      {placement.modeRunsLocally && (
+        <p className="new-agent-hint" role="status" data-testid="new-agent-mode-runs-locally">{MODE_RUNS_LOCALLY}</p>
       )}
       {/* PRD #2662 M5c — a deck whose daemon predates Substrate says so, in the daemon crate's words. */}
       {options && !selectedOrchestration && mode === NO_MODE.id && options.substrateNotice && (
@@ -2620,7 +2588,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           <button type="button" className="button secondary" data-testid="new-agent-discard" aria-label="Discard new agent" title={starting ? STARTING_CLOSE_BLOCKED : "Close and forget what was entered in this form"} disabled={starting} onClick={requestDiscard}>
             <Trash2 size={14} /> Discard
           </button>
-          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken || guideOpen || placementPending || placementUnverified !== undefined || options === undefined}>
+          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken || guideOpen || !placement.start.ok}>
             {phase === "idle" ? <><Plus size={14} /> {selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
           </button>
         </footer>

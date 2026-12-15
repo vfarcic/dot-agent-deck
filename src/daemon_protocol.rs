@@ -1569,6 +1569,15 @@ pub const SUBSTRATE_ROLES_RUN_LOCALLY: &str = "This deck's daemon is too old for
      roles set to run in Substrate will run on the deck's own machine. Upgrade the daemon to run \
      them in Substrate.";
 
+/// PRD #2662 (e2efix round 3, A1): what both clients' New agent says where
+/// **Run in** would be when a mode whose agent runs only on the deck's machine
+/// (`schedule`, `dispatcher`, `add a deck`, the TUI's schedule form) is chosen
+/// on a deck where Substrate is offered, offered once set up, or chosen by
+/// the setup guide's Finish. The desktop app's `MODE_RUNS_LOCALLY` is this
+/// sentence; a test reads both.
+pub const MODE_RUNS_LOCALLY: &str =
+    "Runs on this machine: this kind of agent does not run in Substrate.";
+
 /// PRD #2662 M2: where an agent runs, as `StartAgent.runs_in` names it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
