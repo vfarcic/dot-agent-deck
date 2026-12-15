@@ -109,7 +109,7 @@ An agent in Substrate reaches these hosts, and is blocked from every other:
 | `network.allow` | — | Hosts every agent on this deck may reach, comma-separated: `docs.example.com,*.example.org`. A `*.` covers one level of subdomain. No scheme, port or path. |
 | `network.defaults` | on | `off` drops the package registries from the list. |
 
-Changing either setting reaches the agents already running as well as new ones, so a site you take out is withdrawn from them too. A change that adds a site is refused, and nothing is saved, when a running agent has no room for it; one that only takes sites out is always saved. A change made by hand in the deck's settings file reaches running agents the next time an agent in Substrate starts or restarts.
+Changing either setting reaches the agents already running as well as new ones, so a site you take out is withdrawn from them too. A change that adds a site is refused, and nothing is saved, when a running agent has no room for it; one that only takes sites out is always saved.
 
 An agent's list holds at most 256 entries. An entry is one host, or one wildcard such as `*.example.org`, which covers many hosts but counts once. An agent whose list would be longer does not start, and the deck says how long the list is.
 
@@ -129,18 +129,18 @@ When an agent looks up a site it may not reach, its card says so: `Blocked: pypi
 
 Allow a site in either client, from the CLI or by voice:
 
-- **TUI:** select the agent's card and press `b` (the `blocked_hosts` key in [Keyboard Shortcuts](keyboard-shortcuts.md)). **Blocked hosts** lists each site, how many times it was blocked and when last. `Up` / `Down` (or `k` / `j`) choose a site, `a` is **Allow for this agent**, `d` is **Allow on this deck**, and `Escape` closes the list. The site you chose stays chosen when new ones arrive; if it leaves the list, choose one again.
+- **TUI:** select the agent's card and press `b` (the `blocked_hosts` key in [Keyboard Shortcuts](keyboard-shortcuts.md)). **Blocked hosts** lists each site, how many times it was blocked and when last. `Up` / `Down` (or `k` / `j`) choose a site, `a` is **Allow for this agent**, `d` is **Allow on this deck**, and `Escape` closes the list.
 - **Desktop app:** the agent's row on the dashboard shows the same line, in the Table and Cards views; click it to open the same list, choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
 - **Voice:** say "allow the blocked site", naming the agent when more than one agent on the dashboard has blocked sites, or when the dashboard's filter hides it ([Voice Control](desktop/voice.md)). With an agent's list open, it means that agent. When the agent has one blocked site it is allowed for that agent; with several, the list opens so you can choose, because site names are easy to mishear. When its card says `Network not updated` and no site is blocked, the list opens to say why. Allowing a site for the whole deck is a press of its button, not a voice command.
 - **CLI:** `dot-agent-deck substrate allow pypi.org --pane <pane id>` allows it for one agent, and `dot-agent-deck substrate allow pypi.org --deck` for the deck.
 
 **Allow for this agent** lets that agent reach the site from then on; agents started later do not get it. **Allow on this deck** adds the site to `network.allow`, so every agent on this deck in Substrate reaches it, the ones running now included. To allow a site for an orchestration role every time it starts, add it to the role's `network` (above); the list says so too.
 
-When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list, the CLI and voice say why, such as the agent's list being full at 256 entries or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not. Once the site is saved, agents started from then on reach it, and so do the running agents that were updated.
+When a site cannot be allowed for an agent, it stays blocked and that agent's list does not change: the list, the CLI and voice say why, such as the agent's list being full or the cluster refusing the change. **Allow on this deck** first checks that every running agent in Substrate has room for the site, and saves nothing when one has not.
 
-A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again the next time a site is allowed on the deck, when another agent starts, and when the agent restarts; to let that agent reach one site before then, use **Allow for this agent**.
+A running agent the cluster refuses after **Allow on this deck** keeps its list: the message names it, its card says `Network not updated` (after its blocked sites, if any), and its **Blocked hosts** list says why, in both clients. The deck tries that agent again later on its own; to let it reach one site before then, use **Allow for this agent**.
 
-A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it: a host removed from the list is no longer reachable, a host added is, and sites allowed for that agent or on the deck stay allowed. A site allowed on the deck that this agent missed, and that does not fit beside the role's `network` (an agent's list holds at most 256 entries), does not hold the restart up: the role restarts without it, and its card says `Network not updated` in both clients. Sites taken out of the deck's settings are withdrawn even then.
+A restarted orchestration role, a `clear = true` worker started over included, gets the `network` its newly approved `.dot-agent-deck.toml` gives it, and sites allowed for that agent or on the deck stay allowed. When a site allowed on the deck no longer fits in its list, the role restarts without it and its card says `Network not updated`.
 
 Allowing needs a daemon from this release. An older one refuses with "This deck's daemon cannot allow hosts", followed by how to restart it on the current version.
 

@@ -11,7 +11,7 @@ DOT Deck (`dot-agent-deck`) can connect a deck to an [Agent Substrate](https://g
 
 **If you customize the image**, keep the directories on its `PATH`, and the programs in them, non-writable by the agent's user (uid 1000): the deck runs programs from them as root in the sandbox.
 
-**Build a new image and set its digest each time you upgrade the deck**: an image built from another version of the deck can fail to start. An agent started from such an image goes from `Substrate · starting` to `Substrate · link lost` within about two minutes, and its pane's last line says why. An orchestration role also needs an image from this release or later to carry its commands to the deck: started from an older one, it goes to `Substrate · link lost` and its pane says to rebuild the agent image. The connection check does not look inside the image, so it does not catch either.
+**Build a new image and set its digest each time you upgrade the deck**: an agent or an orchestration role started from an image built from another version of the deck can fail to start. It goes from `Substrate · starting` to `Substrate · link lost`, and its pane's last line says why, such as to rebuild the agent image. The connection check does not look inside the image, so it does not catch this.
 
 A deck's settings belong to its daemon and are stored on the deck's machine, in `substrate.toml` beside the daemon's `config.toml` (`~/.config/dot-agent-deck/substrate.toml` on Linux). A deck on another machine is configured the same way from any client attached to it, and its settings are kept on that machine. No setting holds a secret: each is an address, a path on the deck's machine, or a name.
 
@@ -72,7 +72,7 @@ dot-agent-deck substrate test                     # the connection check
 
 Each takes `--json`. The exit codes are 0 for done (for `test`, every piece passed), 1 for a refused value, a piece that failed, or a daemon that stopped answering, 2 when the daemon is too old for Substrate settings, and 3 when no daemon is reachable.
 
-The Substrate settings are for a person: run from an agent's pane, `substrate show`, `set`, `test` and `setup` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes, such as a machine where the deck cannot tell which pane a connection comes from. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**) ([Set by the deck](configuration-environment.md#set-by-the-deck)). A shell started with **Run in: Substrate** runs in the cluster as an agent's pane, where they are refused too.
+The Substrate settings are for a person: run from an agent's pane, a shell started with **Run in: Substrate** included, `substrate show`, `set`, `test` and `setup` are refused, as the deck's other client commands are, with the limits [Set by the deck](configuration-environment.md#set-by-the-deck) describes. Use them from the TUI, the desktop app, a terminal outside the deck, or a plain shell pane you opened yourself on the deck's machine (**Run in: Local**).
 
 ## The settings
 
@@ -96,13 +96,13 @@ Every client shows where each value comes from: **set** (stored in the file), **
 | `default_runs_in` | no | `local` | Where this deck's **New agent** starts an agent unless you choose otherwise: `local` (the deck's machine) or `substrate`. Orchestration roles keep their own `runs_in`. |
 | `sleep_after` | no | `5m` | How long an idle agent waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep: `90s`, `5m`, `1h` and so on, at least `1m`, or `off` to keep agents awake (see [Sleeping agents](#sleeping-agents)). |
 
-`kubeconfig`, `context` and `token_file` show "decided when connecting" when unset, because the deck works them out when it connects.
+`kubeconfig`, `context` and `token_file` show "decided when connecting" when unset.
 
 ## The connection check
 
-The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent, but it can write to the cluster: unless `token_file` is set, it has the cluster issue a short-lived control API token for `ate-client`, and it creates a pod certificate request in `ate-system` for the router identity, then deletes it. If that delete fails, the Router identity line fails, names the request and gives the command that deletes it: run that command.
+The check runs on the deck's machine and reports each piece on its own line, in the same words in every client. It changes no setting and starts no agent, but it writes to the cluster: a short-lived token, and a certificate request it then deletes. If the Router identity line names a request it could not delete, run the command it gives.
 
-A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open. One sent with no answer is reported as not confirmed: it may have been saved, so check with `dot-agent-deck substrate show`, which the desktop app and the TUI do for you.
+A change that could not be sent is reported as not saved, and the desktop app and the TUI keep your edit open. One sent with no answer is reported as not confirmed: it may have been saved, so check with `dot-agent-deck substrate show`, as the desktop app and the TUI do.
 
 ```text
 [ok  ] Settings: Every required setting is set.
@@ -123,7 +123,7 @@ The deck cannot use Substrate yet: fix what failed above, then test again.
 | Control API | Substrate's control API answers over verified TLS with the deck's token | Check `control_api` and that Substrate is installed; the kubeconfig's user needs to read the cluster's certificate bundles and, without `token_file`, to mint the `ate-client` token. |
 | Atespace | the deck's atespace exists and the deck can create and manage agents in it | Ask the cluster's Substrate admin to create the atespace (`kubectl ate create atespace <name>`) and grant the deck's identity the editor role on it, or set `atespace` to one you can use. |
 | Router identity | the cluster issues the deck its router certificate | The kubeconfig's user needs to create, read and delete pod certificate requests in `ate-system`, and the Substrate install must allow clients outside the cluster. |
-| Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it. A pass proves the deck's identity and its route to the router, not that any agent is reachable. | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. Any other answer, such as a server error, fails this line and names what the router said. |
+| Router | the router accepts the deck's identity: it answers the check's test request the way Substrate's router does once it has accepted it. | Check `router` (the router's CONNECT-TLS listener) and that the deck's machine can reach it; the Substrate install must allow the deck's identity. |
 | Credentials | the deck's atespace may use Secrets in the namespace of each credential Secret you named. The line also says which agents each Secret serves, and is a `[note]` when none is named or the deck cannot read the cluster's grant. It fails on Subscription with no `claude_token_secret`. | Ask the cluster's admin to grant the atespace that namespace ([Put a key in the cluster](substrate-credentials.md#put-a-key-in-the-cluster)), or set `claude_token_secret`. |
 
 A failing piece names its own fix in the check's output, and that line is the one to follow. Two lines are always a `[note]`: Router identity's reach (below), and Snapshots, which says what a sleeping agent's snapshot holds ([who can read it](substrate-credentials.md#what-a-sleeping-agents-snapshot-holds-and-who-can-read-it)).
@@ -148,13 +148,13 @@ command = "claude"
 runs_in = "substrate"
 ```
 
-The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, and with `pane spawn` or `pane restart`. It works in the team as a local role does: it receives tasks through `delegate`, reports with `work-done`, gets mail and the doorbell as the next sections describe, and, when it is the orchestrator, delegates to the other roles wherever they run. It carries the same badge as any agent in Substrate (below), and keeps it when a fresh agent replaces it; the team's local roles carry none.
+The role then starts in Substrate whenever it starts: when you open the orchestration from either client, when it is dispatched, and with `pane spawn` or `pane restart`. It works in the team as a local role does: it receives tasks through `delegate`, reports with `work-done`, gets mail and the doorbell as below, and, when it is the orchestrator, delegates to the other roles wherever they run. It carries the same badge as any agent in Substrate (below), and keeps it when a fresh agent replaces it; the team's local roles carry none.
 
 **A restarted role keeps its sandbox.** When a `clear = true` worker gets a fresh agent for its next task, or you run `pane restart`, the new agent starts in the same sandbox, so files it wrote there are still there. So is anything else the previous agent left behind, in its work folder or its home folder, including any program it started that outlived it: a restart is not a clean start. For a clean one, stop the agent, which deletes its sandbox, and start the role again, for example with `pane spawn`.
 
 If the deck's Substrate settings are not complete, the role does not start and the deck says why, naming `runs_in`; it does not start on the deck's machine instead. Nor does it start when the orchestration's config cannot be read, or changed since you opened it: open it again. A daemon too old to run roles in Substrate is covered in [When the daemon is too old](#when-the-daemon-is-too-old). This also covers a `clear = true` role restarted by `delegate`: if Substrate cannot start it, `delegate` fails with that reason, the task is not delivered, and the role's current agent keeps running. Changing a role's `runs_in` to `"substrate"` asks for the orchestration's [approval](project-trust.md) again. [Running a role in Substrate](orchestration-config.md#running-a-role-in-substrate) has the key's reference.
 
-The agent's card and its pane carry a badge that says where it runs: in the TUI, on its dashboard card and its pane's border; in the desktop app, on its row in the dashboard's Table view, its card in the Cards view, and its pane. An orchestration role that has ended keeps its badge where it shows as `Exited`, on its card and its pane's border in the TUI and on its row, card and pane in the desktop app: `Substrate · link lost` when it ended because the deck lost its connection to the sandbox, plain `Substrate` when it ended any other way.
+The agent's card, its row in the desktop app's Table view and its pane carry a badge that says where it runs, in both clients. An orchestration role that has ended keeps its badge in those places while it shows as `Exited`: `Substrate · link lost` when it ended because the deck lost its connection to the sandbox, plain `Substrate` otherwise.
 
 | Badge | Means |
 | --- | --- |
@@ -163,17 +163,13 @@ The agent's card and its pane carry a badge that says where it runs: in the TUI,
 | `Substrate · reconnecting` | The deck lost its connection to the sandbox and is reconnecting. The agent keeps working; what you type waits and is delivered once, and its output arrives when the connection is back. If the deck was away long enough for the agent to write a lot, the pane says that part of the output was cut. |
 | `Substrate · asleep` | The agent is idle and asleep, freeing the cluster (see [Sleeping agents](#sleeping-agents)). Opening its pane, typing to it or sending it mail wakes it. |
 | `Substrate · waking` | The deck is waking the agent. What you type waits and is delivered once it is awake. |
-| `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own, after 30 seconds and then less often, down to once every five minutes. |
+| `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own. |
 | `Substrate · blocked` | The agent tried to reach a site it may not reach; its card says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
-| `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted, or because the sandbox never answered in the two minutes after it was created. The agent ends, the deck deletes the sandbox, and the pane's last line says why; an orchestration role's `Exited` card or row keeps this badge and shows that line. Start a new agent to carry on. |
+| `Substrate · link lost` | The deck cannot reach the agent again, for example because its sandbox restarted, or because the sandbox never answered after it was created. The agent ends, the deck deletes the sandbox, and the pane's last line says why; an orchestration role's `Exited` card or row keeps this badge and shows that line. Start a new agent to carry on. |
 
 **An agent's keys stay in the cluster, not on the deck, and it reaches only the sites it is allowed.** Put each key in a Kubernetes Secret and name it in the deck's settings; the agent gets a placeholder, and Substrate's gateway puts the real key on its requests. A site it may not reach shows on its card as `Blocked: <site>`, with the badge `Substrate · blocked`, and you can allow it from there. [Credentials and Network for Agents in Substrate](substrate-credentials.md) has the steps. Claude Code's card shows its status as a local agent's does.
 
-**Mail reaches an agent in Substrate as it reaches a local one.** Claude Code's waiter wakes the agent when mail arrives, `dot-agent-deck inbox fetch` returns it, and the deck records whether each message reached the agent. A message the agent received is not delivered again after the connection to the sandbox drops and comes back. If the deck cannot set up the waiter, `dot-agent-deck inbox wait` fails with an error that says why, and the mail waits for `dot-agent-deck inbox fetch`.
-
-A long message fetched with `dot-agent-deck inbox fetch` arrives whole. One too long for the waiter arrives shortened, with a line saying how much was left out; `dot-agent-deck inbox fetch` returns it whole.
-
-**The doorbell rings an agent in Substrate as it rings a local one.** An idle agent with no waiter running gets the doorbell, a one-line notice in its pane. While the connection to the sandbox is down or slow, the mail stays queued. Once you type in its pane, the deck stops ringing and the message waits for `dot-agent-deck inbox fetch` or your next prompt ([Message delivery](orchestration-delivery.md)).
+**Mail and the doorbell reach an agent in Substrate as they reach a local one** ([Message delivery](orchestration-delivery.md)). A message the agent received is not delivered again after the connection to the sandbox drops and comes back, and while the connection is down, mail waits. A message too long for Claude Code's waiter arrives shortened, saying how much was left out; `dot-agent-deck inbox fetch` returns it whole.
 
 ## Sleeping agents
 
@@ -186,9 +182,9 @@ The deck puts an agent to sleep once all of these have held for the `sleep_after
 - No mail or typed message is waiting for it, and none of its own `dot-agent-deck` commands is still running.
 - Nothing it started is still running: a command Claude Code started that is still going, such as a dev server or a test run, keeps it awake until that command ends.
 
-**What wakes it:** opening its pane, typing in it, mail or a delegated task sent to it, a deck schedule that sends it a prompt, and restarting its pane. Waking usually takes a few seconds; the card reads `Substrate · waking` meanwhile, and what you type or send is delivered once it is awake. Stopping an agent that works on your project, or closing its pane, wakes it first to save its work.
+**What wakes it:** opening its pane, typing in it, mail or a delegated task sent to it, a deck schedule that sends it a prompt, and restarting its pane. Waking usually takes a few seconds (`Substrate · waking`), and what you send meanwhile is delivered once it is awake. Stopping an agent that works on your project, or closing its pane, wakes it first to save its work.
 
-**Change the delay or turn it off** with the `sleep_after` setting, from the deck's Substrate settings in either client (desktop app: **Settings**, **Substrate**; by voice, say "let agents sleep after ten minutes" or "keep agents awake"; TUI: the Substrate settings form) or with `dot-agent-deck substrate set sleep_after 10m` (`off` to keep agents awake, empty to go back to five minutes). A new value applies within 15 seconds.
+**Change the delay or turn it off** with the `sleep_after` setting, from the deck's Substrate settings in either client (desktop app: **Settings**, **Substrate**; by voice, say "let agents sleep after ten minutes" or "keep agents awake"; TUI: the Substrate settings form) or with `dot-agent-deck substrate set sleep_after 10m` (`off` to keep agents awake, empty to go back to five minutes).
 
 A sleeping agent is kept as a snapshot in the cluster; what it holds and who can read it is in [Credentials and Network for Agents in Substrate](substrate-credentials.md#what-a-sleeping-agents-snapshot-holds-and-who-can-read-it).
 
@@ -200,7 +196,7 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
 - Stopping the agent, or closing its pane, deletes its sandbox, once its work on your project is saved ([Work on a Project in Agent Substrate](substrate-work.md)).
-- Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. The daemon waits a few seconds for the deletes; a sandbox it could not delete in that time, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster: list them with `kubectl ate get actors -a <atespace>` and delete them with `kubectl ate delete actor <name> -a <atespace>`.
+- Stopping or restarting the deck's daemon stops its Substrate agents and deletes their sandboxes, and they are not brought back when the daemon starts again, as a local agent's session is. A sandbox the daemon could not delete within a few seconds, or every sandbox of a daemon that was killed rather than stopped, stays in the cluster: list them with `kubectl ate get actors -a <atespace>` and delete them with `kubectl ate delete actor <name> -a <atespace>`.
 
 **What does not work in Substrate yet:**
 
@@ -213,7 +209,7 @@ Without `token_file`, the deck gets its control API token through the kubeconfig
 
 ## What the kubeconfig's exec plugin can do
 
-When the kubeconfig's user has an `exec` credential plugin, the deck's daemon runs that program to get a token, as `kubectl` does: a relative path is read from the kubeconfig's own folder, and a bare name is looked up on `PATH`. The program runs as you, with the daemon's environment and the variables the kubeconfig gives it, so choose a kubeconfig whose plugin you trust. When it fails, the check says it failed and with which exit code, and does not show what it printed; run it yourself to see why.
+When the kubeconfig's user has an `exec` credential plugin, the deck's daemon runs that program to get a token, as `kubectl` does. The program runs as you, with the daemon's environment and the variables the kubeconfig gives it, so choose a kubeconfig whose plugin you trust. When it fails, the check says it failed and with which exit code, and does not show what it printed; run it yourself to see why.
 
 ## What the router identity reaches
 

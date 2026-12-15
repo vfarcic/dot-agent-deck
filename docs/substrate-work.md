@@ -15,7 +15,7 @@ The agent starts in `/deck/work/<project>` in its sandbox: a checkout of the com
 
 The sandbox clones the project from its remote over HTTPS, so:
 
-- The remote has to be on a git host the agent can reach. The sandbox clones from the remote's host and path over HTTPS, whichever of these kinds its URL is: `https://`, `http://`, `git://`, or SSH (`git@github.com:owner/repo.git`, `ssh://git@github.com/owner/repo.git`, or the `git+ssh://` and `ssh+git://` spellings). Each of them is cloned as, for example, `https://github.com/owner/repo.git`. `github.com` is allowed by default; add another host to `git_hosts`.
+- The remote has to be on a git host the agent can reach: `github.com` is allowed by default; add another host to `git_hosts`. An `https://`, `http://`, `git://` or SSH remote (`git@github.com:owner/repo.git`, `ssh://git@github.com/owner/repo.git`) is cloned from its host and path over HTTPS, as `https://github.com/owner/repo.git`.
 - The port of an `https://` remote is kept. The port of any other kind is not, because it is not the HTTPS one: `ssh://git@git.example.com:2222/owner/repo.git` is cloned from `https://git.example.com/owner/repo.git`. When your host serves HTTPS on another port, change the remote's URL to the `https://` one that names that port (`git remote set-url`).
 - The sandbox gets the remote's host and path, and none of its user name, password, query or fragment, so a token written into one of those parts does not reach the agent. The path is sent as it is: do not put a token in the path of the remote's URL, because it reaches the agent. A private repository needs `git_token_secret` instead: see [Credentials and Network for Agents in Substrate](substrate-credentials.md).
 - When the project has several remotes, the sandbox clones from the first one on a host the agent may reach.
@@ -26,7 +26,7 @@ If the checkout fails, the agent does not start, and its pane shows git's reason
 
 ### The size limit
 
-The commits sent with a start, and the work that comes back in one save, can each take up to 256 MiB. A start past that is refused. When the agent's uncommitted changes do not fit, its commits are saved without them, and the card says so; when its commits alone do not fit, the card says the work is not saved. A save of more than a million git objects is refused as well, and so is one that does not arrive from the sandbox within 15 minutes, or that git takes more than five minutes to read into your repository once it has arrived; the card says which. Push the commits, or raise the size limit with the `checkout.max_bundle` setting:
+The commits sent with a start, and the work that comes back in one save, can each take up to 256 MiB. A start past that is refused. When the agent's uncommitted changes do not fit, its commits are saved without them, and the card says so; when its commits alone do not fit, the card says the work is not saved. A save is also refused past a million git objects, or when it takes too long to arrive or to read into your repository; the card says which. Push the commits, or raise the size limit with the `checkout.max_bundle` setting:
 
 ```bash
 dot-agent-deck substrate set checkout.max_bundle 512Mi
@@ -77,11 +77,11 @@ The agent can also push and open a pull request itself from its sandbox, when th
 
 ### Deleting saved work
 
-The deck keeps saved work when the agent stops, crashes or is closed. It removes two names by itself: `wip`, once the agent has committed or dropped those changes, and `replaced/<commit>`. That one holds the last commit of a branch whose name the agent gave to another branch, such as `a` once it has `a/b`, which git cannot keep beside it. The deck removes it in the same save when one of the branches that save brings back includes that commit; otherwise it stays until you delete it. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before.
+The deck keeps saved work when the agent stops, crashes or is closed. It removes two names by itself: `wip`, once the agent has committed or dropped those changes, and `replaced/<commit>`, which holds a branch's last commit when the agent gave its name to another branch (such as `a` once it has `a/b`), once a later save brings that commit back on a branch; otherwise it stays until you delete it. When the agent rewrites a branch, the name moves with it, and `git reflog <name>` lists what it held before.
 
-Each save has the limits above, but nothing limits how much your repository grows over many saves, and a save that fails can leave objects behind that no name holds. Delete the saved work you no longer need, as below, then run `git gc`. It does not free the space at once: git keeps what no name holds until it is older than `gc.pruneExpire` (two weeks by default), and what a reflog still lists until that entry expires (`gc.reflogExpireUnreachable`, 30 days by default), so space can take that long to come back.
+Each save has the limits above, but nothing limits how much your repository grows over many saves, and a save that fails can leave objects behind that no name holds. Delete the saved work you no longer need, as below, then run `git gc`. Space comes back only once git's own expiry passes (`gc.pruneExpire`, two weeks by default, and `gc.reflogExpireUnreachable`, 30 days).
 
-Keep those expiry settings well above a few minutes in a repository the deck saves into: a save writes its objects before the names that hold them, and a prune that expires them at once, `git gc --prune=now` or a `gc.pruneExpire` of `now`, can delete them in between. Prune at once only while nothing writes to the repository: no agent of any deck that saves into it, and no fetch, commit or other git command of yours.
+Keep those expiry settings well above a few minutes in a repository the deck saves into: a prune that expires objects at once, `git gc --prune=now` or a `gc.pruneExpire` of `now`, can delete a save in progress. Prune at once only while nothing writes to the repository: no agent of any deck that saves into it, and no fetch, commit or other git command of yours.
 
 A later agent in a pane with the same id gets a name of its own (`<pane>-2`). Delete one agent's work with:
 
