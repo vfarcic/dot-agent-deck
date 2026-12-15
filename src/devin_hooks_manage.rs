@@ -181,35 +181,14 @@ fn config_path(config_dir: &Path) -> PathBuf {
 /// auto-install so the deck never creates a Devin config directory on a machine
 /// without Devin.
 ///
-/// Only Unix names are probed, matching [`devin_config_dir`]'s Unix-only scope:
-/// off Unix there is no config dir to install into, so a Windows-shaped lookup
-/// would be dead weight. The executable bit is checked rather than mere
-/// existence, mirroring [`crate::codex_hooks_manage`]'s equivalent probe — a
-/// non-executable file named `devin` on `PATH` is not an agent we can launch.
+/// On Unix the executable bit is checked rather than mere existence — a
+/// non-executable file named `devin` on `PATH` is not an agent we can launch —
+/// and on Windows `devin.exe` or `devin.cmd` (any `PATHEXT` extension) counts;
+/// see [`crate::platform::exe_lookup`], which every agent's presence check
+/// shares. Off Unix [`devin_config_dir`] is still `None`, so a Windows Devin is
+/// reported installed while the startup install still has nowhere to write.
 pub(crate) fn devin_present_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join("devin");
-        // Any error is absence here, not a failed inspection: a `devin` that
-        // cannot be inspected cannot be run from this `PATH` entry either.
-        let Ok(meta) = std::fs::metadata(&candidate) else {
-            return false;
-        };
-        if !meta.is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            meta.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
-    })
+    crate::platform::exe_lookup::executable_on_path(std::env::var_os("PATH").as_deref(), "devin")
 }
 
 /// Whether a command string is a deck-authored Devin hook, by EXACT signature:

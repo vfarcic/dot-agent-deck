@@ -7665,6 +7665,9 @@ async fn run_hook_loop_with_limits(
     // Whether the cap is currently holding, so the warning below fires on the
     // transition into saturation rather than once per waiting connection.
     let mut at_cap = false;
+    // PRD #164 (finding a): the wait after a failed accept, the attach
+    // listener's backoff (issue #1794) in its never-give-up form.
+    let mut accept_backoff = crate::attach_recovery::AcceptBackoff::for_hooks();
     loop {
         tokio::select! {
             // PRD #93 M1.2: a notified shutdown wins over a fresh `accept` —
@@ -7686,6 +7689,7 @@ async fn run_hook_loop_with_limits(
             }
             accept_res = accept_hook_connection(&listener, &conn_limit, limits.max_connections, &mut at_cap) => match accept_res {
             Ok((permit, stream)) => {
+                accept_backoff.after_success();
                 // Issue #1664: taken here, in accept order, before the task
                 // that may run ahead of an earlier connection's is spawned.
                 let mut event_order_ticket = Some(event_order.admit());
@@ -10271,7 +10275,24 @@ async fn run_hook_loop_with_limits(
                 });
             }
             Err(e) => {
-                error!("Failed to accept connection: {e}");
+                // PRD #164 (finding a): wait before accepting again. Without
+                // the wait an accept that fails at once every time (a Windows
+                // pipe instance that could not be created, running out of
+                // descriptors) spun this loop on a core and filled the log.
+                // The listener has no supervisor: on Windows the next accept
+                // creates the missing instance again, so waiting is the
+                // recovery. A shutdown during the wait still wins.
+                let delay = accept_backoff.after_any_error(&e);
+                tokio::select! {
+                    _ = shutdown.notified() => {
+                        info!("Daemon hook loop exiting on shutdown signal");
+                        pty_registry
+                            .question_holds()
+                            .release_all(crate::question::ReleaseReason::Shutdown);
+                        return Ok(());
+                    }
+                    () = tokio::time::sleep(delay) => {}
+                }
             }
             } // end accept_res match
         } // end tokio::select!

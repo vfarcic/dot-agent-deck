@@ -92,28 +92,11 @@ fn hooks_path(config_dir: &Path) -> PathBuf {
 }
 
 /// Whether an executable `agy` is on `PATH`, which guards the automatic install
-/// so the deck never creates `~/.gemini` on a machine without Antigravity.
+/// so the deck never creates `~/.gemini` on a machine without Antigravity. On
+/// Windows `agy.exe` or `agy.cmd` (any `PATHEXT` extension) counts; see
+/// [`crate::platform::exe_lookup`].
 pub(crate) fn agy_present_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let Ok(meta) = std::fs::metadata(dir.join("agy")) else {
-            return false;
-        };
-        if !meta.is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            meta.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
-    })
+    crate::platform::exe_lookup::executable_on_path(std::env::var_os("PATH").as_deref(), "agy")
 }
 
 /// The executable a deck-authored command names, unquoted, or `None` when the

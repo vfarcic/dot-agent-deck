@@ -172,30 +172,101 @@ pub fn current_uid() -> u32 {
 ///
 /// Resolved once and cached: a process's token user SID cannot change.
 ///
-/// When the SID cannot be read there is no non-colliding source left, so this
-/// is a hard error (per the PRD: "a non-colliding fallback **or hard error**")
-/// rather than a silent collision. `DOT_AGENT_DECK_SOCKET` /
-/// `DOT_AGENT_DECK_ATTACH_SOCKET` are consulted *before* this function and
-/// bypass it entirely, so an explicit endpoint name is always available as an
-/// escape hatch.
+/// When the SID cannot be read, or is not usable as a name segment, there is
+/// no non-colliding source left, so this is an error (per the PRD: "a
+/// non-colliding fallback **or hard error**") rather than a silent collision.
+/// It used to be a panic; since PRD #164 it is an [`std::io::Error`], which
+/// the CLI's [`default_endpoints_preflight`] reports with its remedy before
+/// any command runs, and which the spawn lock returns as a failed acquisition.
+/// `DOT_AGENT_DECK_SOCKET` / `DOT_AGENT_DECK_ATTACH_SOCKET` are consulted
+/// *before* this function and bypass it entirely, so an explicit endpoint name
+/// is always available as an escape hatch for the endpoints.
 #[cfg(windows)]
-pub fn endpoint_user_suffix() -> String {
-    static SUFFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+pub fn endpoint_user_suffix() -> std::io::Result<String> {
+    static SUFFIX: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
     SUFFIX
-        .get_or_init(|| match current_user_sid() {
-            Ok(sid) if is_pipe_name_token(&sid) => sid,
-            Ok(sid) => panic!(
-                "current-user SID {sid:?} is not usable as a named-pipe segment; \
-                 refusing a colliding fallback — set DOT_AGENT_DECK_SOCKET and \
-                 DOT_AGENT_DECK_ATTACH_SOCKET to explicit per-user pipe names"
-            ),
-            Err(err) => panic!(
-                "cannot read the current user's SID for the per-user pipe name ({err}); \
-                 refusing a colliding fallback — set DOT_AGENT_DECK_SOCKET and \
-                 DOT_AGENT_DECK_ATTACH_SOCKET to explicit per-user pipe names"
-            ),
-        })
+        .get_or_init(|| user_token_from_sid(current_user_sid().map_err(|err| err.to_string())))
         .clone()
+        .map_err(std::io::Error::other)
+}
+
+/// What a user does when the per-user pipe names cannot be derived: name both
+/// endpoints explicitly, which bypasses [`endpoint_user_suffix`].
+#[cfg_attr(not(windows), allow(dead_code))]
+const PIPE_USER_REMEDY: &str = "set DOT_AGENT_DECK_SOCKET and DOT_AGENT_DECK_ATTACH_SOCKET \
+                                to explicit per-user pipe names";
+
+/// [`endpoint_user_suffix`]'s decision over the SID read (or why it could not
+/// be read): the SID itself when it is a safe name segment, otherwise an error
+/// that refuses a colliding fallback. Pure, so it is tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn user_token_from_sid(sid: Result<String, String>) -> Result<String, String> {
+    match sid {
+        Ok(sid) if is_pipe_name_token(&sid) => Ok(sid),
+        Ok(sid) => Err(format!(
+            "the current user's SID {sid:?} is not usable as a per-user name segment; \
+             refusing a colliding fallback"
+        )),
+        Err(err) => Err(format!(
+            "cannot read the current user's SID for the per-user names ({err}); \
+             refusing a colliding fallback"
+        )),
+    }
+}
+
+/// PRD #164 (pre-release robustness, finding b): whether this process can name
+/// the deck's default endpoints, checked by the CLI before any command runs so
+/// a failure reaches the user as an error with its remedy instead of a panic.
+///
+/// Unix always can. On Windows the default pipe names carry the current
+/// user's SID ([`endpoint_user_suffix`]); when both `DOT_AGENT_DECK_SOCKET` and
+/// `DOT_AGENT_DECK_ATTACH_SOCKET` are set, no default is resolved, so the SID
+/// is not needed for them. Once this has passed, the cached SID cannot fail
+/// later in the process, so [`resolve_socket_path`] and
+/// [`resolve_attach_socket_path`] stay infallible.
+pub fn default_endpoints_preflight() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        preflight_with(
+            std::env::var("DOT_AGENT_DECK_SOCKET").is_ok(),
+            std::env::var("DOT_AGENT_DECK_ATTACH_SOCKET").is_ok(),
+            || endpoint_user_suffix().map_err(|err| err.to_string()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// [`default_endpoints_preflight`]'s Windows decision with its inputs injected:
+/// whether each endpoint is overridden, and the user token's lookup.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn preflight_with(
+    hook_overridden: bool,
+    attach_overridden: bool,
+    user_token: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
+    if hook_overridden && attach_overridden {
+        return Ok(());
+    }
+    user_token()
+        .map(drop)
+        .map_err(|err| format!("{err} — {PIPE_USER_REMEDY}"))
+}
+
+/// The Windows default pipe name for `role` (`hook` or `attach`).
+///
+/// [`default_endpoints_preflight`] has already reported an unusable SID and
+/// stopped the CLI before any command resolves an endpoint, and the SID is
+/// cached, so the error arm is reached only by a caller that skipped the
+/// preflight. It still refuses rather than fall back to a shared name.
+#[cfg(windows)]
+fn default_pipe_name(role: &str) -> PathBuf {
+    match endpoint_user_suffix() {
+        Ok(user) => PathBuf::from(format!(r"\\.\pipe\dot-agent-deck-{user}-{role}")),
+        Err(err) => panic!("{err} — {PIPE_USER_REMEDY}"),
+    }
 }
 
 /// Whether `token` is safe to embed as the per-user segment of a
@@ -218,12 +289,13 @@ fn is_pipe_name_token(token: &str) -> bool {
 }
 
 /// The current user's SID in canonical string form, cached, **without**
-/// [`endpoint_user_suffix`]'s panic-on-failure (PRD #163 M4).
+/// [`endpoint_user_suffix`]'s name-segment check (PRD #163 M4).
 ///
-/// `endpoint_user_suffix` must panic when the SID is unreadable: it feeds a pipe
-/// *name*, and the only alternative there is a colliding fallback. The filesystem
-/// security backend has a better option — fail the individual operation closed —
-/// so it needs the same one cached value as a `Result`. Both go through this,
+/// `endpoint_user_suffix` refuses a SID that is not a safe name segment: it
+/// feeds a pipe *name*, and the only alternative there is a colliding fallback.
+/// The filesystem security backend needs the SID itself, and fails the
+/// individual operation closed when it is unreadable, so it reads the same one
+/// cached value as a `Result`. Both go through this,
 /// which is what keeps the pipe name, the pipe's DACL, the spawn mutex's DACL and
 /// the config-file DACLs from ever disagreeing about which user we are.
 ///
@@ -2583,13 +2655,7 @@ pub fn resolve_socket_path() -> ResolvedEndpoint {
     }
     #[cfg(windows)]
     {
-        ResolvedEndpoint::new(
-            PathBuf::from(format!(
-                r"\\.\pipe\dot-agent-deck-{}-hook",
-                endpoint_user_suffix()
-            )),
-            EndpointSource::PlatformDefault,
-        )
+        ResolvedEndpoint::new(default_pipe_name("hook"), EndpointSource::PlatformDefault)
     }
 }
 
@@ -2636,13 +2702,7 @@ pub fn resolve_attach_socket_path() -> ResolvedEndpoint {
     }
     #[cfg(windows)]
     {
-        ResolvedEndpoint::new(
-            PathBuf::from(format!(
-                r"\\.\pipe\dot-agent-deck-{}-attach",
-                endpoint_user_suffix()
-            )),
-            EndpointSource::PlatformDefault,
-        )
+        ResolvedEndpoint::new(default_pipe_name("attach"), EndpointSource::PlatformDefault)
     }
 }
 
@@ -3477,6 +3537,72 @@ mod tests {
                  same-named file first"
             );
         }
+    }
+
+    /// PRD #164 (finding b): an unreadable SID, or one that is not a safe name
+    /// segment, is an error that refuses a colliding fallback, not a panic and
+    /// never a shared name. Pure, so it runs on Linux CI as well as Windows.
+    #[test]
+    fn an_unreadable_or_unusable_sid_is_an_error_not_a_shared_name() {
+        let sid = "S-1-5-21-3623811015-3361044348-30300820-1013";
+        assert_eq!(user_token_from_sid(Ok(sid.to_owned())), Ok(sid.to_owned()));
+
+        let unreadable = user_token_from_sid(Err("access denied".to_owned()))
+            .expect_err("an unreadable SID has no non-colliding fallback");
+        assert!(unreadable.contains("access denied"), "{unreadable}");
+        assert!(unreadable.contains("refusing a colliding fallback"));
+
+        for unusable in ["", r"DOMAIN\alice", "first last"] {
+            let err = user_token_from_sid(Ok(unusable.to_owned()))
+                .expect_err("an unusable SID is refused, not used");
+            assert!(err.contains("refusing a colliding fallback"), "{err}");
+        }
+    }
+
+    /// PRD #164 (finding b): the CLI's preflight reports the SID error with
+    /// the existing remedy, and needs no SID once both endpoints are named
+    /// explicitly. One override leaves the other endpoint on its default name,
+    /// so the SID is still needed.
+    #[test]
+    fn the_endpoint_preflight_reports_the_remedy_unless_both_endpoints_are_named() {
+        let unreadable = || Err::<String, String>("cannot read the SID".to_owned());
+        let readable = || Ok::<String, String>("S-1-5-21-1-2-3-1001".to_owned());
+
+        for (hook, attach) in [(false, false), (true, false), (false, true)] {
+            let message = preflight_with(hook, attach, unreadable)
+                .expect_err("a default endpoint needs the SID");
+            assert!(message.contains("cannot read the SID"), "{message}");
+            assert!(
+                message.contains(
+                    "set DOT_AGENT_DECK_SOCKET and DOT_AGENT_DECK_ATTACH_SOCKET to explicit \
+                     per-user pipe names"
+                ),
+                "{message}"
+            );
+            assert_eq!(preflight_with(hook, attach, readable), Ok(()));
+        }
+        assert_eq!(
+            preflight_with(true, true, || -> Result<String, String> {
+                panic!("both endpoints are named; the SID is not read")
+            }),
+            Ok(())
+        );
+        #[cfg(not(windows))]
+        assert_eq!(default_endpoints_preflight(), Ok(()));
+    }
+
+    /// PRD #164 (finding b), the Windows half: the real token read returns the
+    /// user's SID as a `Result` and the preflight passes for an ordinary user.
+    #[cfg(windows)]
+    #[test]
+    fn a_readable_sid_names_the_default_endpoints() {
+        let user = endpoint_user_suffix().expect("the test user's SID is readable");
+        assert!(user.starts_with("S-1-"), "{user}");
+        assert_eq!(default_endpoints_preflight(), Ok(()));
+        assert_eq!(
+            default_pipe_name("hook"),
+            PathBuf::from(format!(r"\\.\pipe\dot-agent-deck-{user}-hook"))
+        );
     }
 
     /// The Windows per-user pipe segment must be a *non-colliding*, namespace-safe

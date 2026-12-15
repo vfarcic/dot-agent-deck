@@ -245,6 +245,9 @@ impl AsRawHandle for IpcStream {
 pub struct IpcListener {
     name: std::ffi::OsString,
     pending: Mutex<Option<NamedPipeServer>>,
+    /// Test seam: how many of the next replacement instances fail to be created.
+    #[cfg(test)]
+    fail_next_creates: AtomicU32,
 }
 
 impl IpcListener {
@@ -269,6 +272,8 @@ impl IpcListener {
         Ok(Self {
             name,
             pending: Mutex::new(Some(first)),
+            #[cfg(test)]
+            fail_next_creates: AtomicU32::new(0),
         })
     }
 
@@ -289,22 +294,55 @@ impl IpcListener {
     /// concurrent `accept` would find `None` and error. The daemon's serve loop
     /// calls `accept` sequentially (one accept, spawn handler, loop), so this
     /// holds; do not call it from multiple tasks concurrently.
+    ///
+    /// **A missing pending instance is created again here (PRD #164, finding
+    /// a).** When creating the replacement fails, or `connect` fails and takes
+    /// its instance with it, the slot is left empty; every later accept used
+    /// to fail on it at once, and the hook loop, which nothing rebinds, spun
+    /// on that error. Now the next accept creates the instance first, through
+    /// the same [`create_secured_instance`], and returns that creation's error
+    /// if it fails again, so its caller's backoff paces the retries. A client
+    /// that did connect is served even when its replacement could not be
+    /// created: the failure is logged and the next accept retries it.
     pub async fn accept(&self) -> io::Result<IpcStream> {
-        let server = self
+        let pending = self
             .pending
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .take()
-            .ok_or_else(|| io::Error::other("IPC listener has no pending pipe instance"))?;
+            .take();
+        let server = match pending {
+            Some(server) => server,
+            None => self.create_replacement()?,
+        };
 
         server.connect().await?;
 
         // Keep one instance pending so there is no window where a client sees
         // ERROR_FILE_NOT_FOUND between connections.
-        let next = create_secured_instance(&self.name, false)?;
-        *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = Some(next);
+        match self.create_replacement() {
+            Ok(next) => *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = Some(next),
+            Err(err) => tracing::warn!(
+                "could not create the next instance of the pipe {}: {err}; \
+                 the next accept creates it",
+                self.name.to_string_lossy()
+            ),
+        }
 
         Ok(IpcStream::Server(server))
+    }
+
+    /// A further (non-first) instance of this listener's pipe, with the same
+    /// owner-only descriptor as the first.
+    fn create_replacement(&self) -> io::Result<NamedPipeServer> {
+        #[cfg(test)]
+        if self
+            .fail_next_creates
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(io::Error::other("injected pipe-instance creation failure"));
+        }
+        create_secured_instance(&self.name, false)
     }
 }
 
@@ -700,6 +738,76 @@ fn duration_to_ms(timeout: Duration) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pipe name no other test or daemon uses.
+    fn unique_pipe() -> std::path::PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::path::PathBuf::from(format!(
+            r"\\.\pipe\dot-agent-deck-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    /// Accept one client on `listener`, connecting it from another task.
+    async fn accept_one(listener: &IpcListener, endpoint: &Path) -> io::Result<IpcStream> {
+        let endpoint = endpoint.to_path_buf();
+        let client = tokio::spawn(async move { IpcStream::connect(&endpoint).await });
+        let accepted = listener.accept().await;
+        let client = client.await.expect("the client task ran");
+        if accepted.is_ok() {
+            client.expect("the client connected");
+        }
+        accepted
+    }
+
+    /// PRD #164 (finding a): a replacement instance that cannot be created no
+    /// longer leaves the listener failing every later accept. The client that
+    /// connected is still served, and the next accept creates the instance.
+    #[tokio::test]
+    async fn a_failed_replacement_instance_is_created_again_on_the_next_accept() {
+        let endpoint = unique_pipe();
+        let listener = IpcListener::bind(&endpoint).expect("bind");
+        listener.fail_next_creates.store(1, Ordering::SeqCst);
+
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("the connected client is served although its replacement failed");
+        assert!(
+            listener.pending.lock().unwrap().is_none(),
+            "the failed replacement left no pending instance"
+        );
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("the next accept creates the missing instance and serves a client");
+        assert!(listener.pending.lock().unwrap().is_some());
+    }
+
+    /// PRD #164 (finding a): while the instance still cannot be created, an
+    /// accept fails at once with that creation's error, for the caller's
+    /// backoff to pace, and succeeds once creating it works again.
+    #[tokio::test]
+    async fn an_accept_reports_a_creation_that_fails_again_and_recovers_after() {
+        let endpoint = unique_pipe();
+        let listener = IpcListener::bind(&endpoint).expect("bind");
+        listener.fail_next_creates.store(1, Ordering::SeqCst);
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("first accept");
+
+        listener.fail_next_creates.store(2, Ordering::SeqCst);
+        for _ in 0..2 {
+            let err = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("a failed creation fails the accept at once")
+                .err()
+                .expect("no instance, no accept");
+            assert!(err.to_string().contains("injected"), "{err}");
+        }
+        accept_one(&listener, &endpoint)
+            .await
+            .expect("creating the instance works again, so does accepting");
+    }
 
     /// Millisecond conversion is pure data; the interesting cases are the two
     /// ends, where getting it wrong turns a deadline into "wait forever" (the

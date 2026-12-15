@@ -2256,6 +2256,18 @@ fn main() -> ExitCode {
     let cli = Cli::from_arg_matches(&cmd.get_matches())
         .expect("clap arg matches should be valid for Cli struct");
 
+    // PRD #164 (pre-release robustness, finding b): on Windows the default
+    // endpoint names carry the current user's SID. When it cannot be read or
+    // used, say so with the remedy and stop, before any command resolves an
+    // endpoint, instead of panicking wherever the first one does. A no-op on
+    // Unix. `docs` reads only the pages embedded in the binary.
+    if !matches!(cli.command, Some(Commands::Docs { .. }))
+        && let Err(message) = dot_agent_deck::platform::paths::default_endpoints_preflight()
+    {
+        eprintln!("error: {message}");
+        return ExitCode::FAILURE;
+    }
+
     match cli.command {
         None => run_dashboard(),
         Some(Commands::Hook { agent }) => {

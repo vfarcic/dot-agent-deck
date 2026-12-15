@@ -2429,35 +2429,14 @@ fn upsert_trust_record(state: &mut toml_edit::Table, key: &str, hash: &str) {
 // ONCE at startup, guarded on codex being present, so hook events reach the pane
 // through the inherited `DOT_AGENT_DECK_PANE_ID` regardless of launch method.
 
-/// Whether `codex` is discoverable as an executable regular file on the process
-/// `PATH` — the self-guard for [`auto_install_and_trust_at_startup`], mirroring
+/// Whether `codex` is discoverable as a program on the process `PATH` — the
+/// self-guard for [`auto_install_and_trust_at_startup`], mirroring
 /// `orchestrator_ext::pi_present_for_env`. A non-executable file named `codex`
 /// does not count (it could never run), so a machine without Codex is a cheap
-/// no-op.
+/// no-op. On Windows `codex.exe` or `codex.cmd` (any `PATHEXT` extension) is
+/// Codex; see [`crate::platform::exe_lookup`].
 pub(crate) fn codex_present_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join("codex");
-        // Any error is absence here, not a failed inspection: a `codex` that
-        // cannot be inspected cannot be run from this `PATH` entry either.
-        let Ok(meta) = std::fs::metadata(&candidate) else {
-            return false;
-        };
-        if !meta.is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            meta.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
-    })
+    crate::platform::exe_lookup::executable_on_path(std::env::var_os("PATH").as_deref(), "codex")
 }
 
 /// Startup entry (PRD #20 §4.2.1): install the deck's Codex hooks into the active

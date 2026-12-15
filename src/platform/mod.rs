@@ -21,6 +21,7 @@
 //! named-pipe build compiles.
 
 pub mod detach;
+pub mod exe_lookup;
 pub mod fsperm;
 pub mod ipc;
 pub mod lock;

@@ -74,18 +74,73 @@ pub fn is_transient_accept_error(e: &io::Error) -> bool {
 }
 
 /// The accept loop's retry state: how many accepts in a row have failed.
-#[derive(Debug, Default)]
+///
+/// Two listeners use it. The attach listener ([`Self::default`]) retries only
+/// transient errors ([`Self::after_error`]) and hands the rest to
+/// [`supervise`], which binds a fresh listener. The hook listener
+/// ([`Self::for_hooks`], PRD #164) has no supervisor and retries every error
+/// ([`Self::after_any_error`]): on Windows its listener creates the missing
+/// pipe instance again on the next accept, so waiting and accepting again is
+/// its recovery, and one that never succeeds costs one attempt a second
+/// instead of a spinning core.
+#[derive(Debug)]
 pub struct AcceptBackoff {
     failures: u32,
+    endpoint: &'static str,
 }
 
+impl Default for AcceptBackoff {
+    fn default() -> Self {
+        Self {
+            failures: 0,
+            endpoint: "attach",
+        }
+    }
+}
+
+/// A hook listener whose accepts have failed this many times in a row (about a
+/// minute at [`ACCEPT_RETRY_CAP`]) is reported as an error: agents' hooks are
+/// not reaching the deck until it recovers.
+pub const HOOK_ACCEPT_STUCK_AFTER: u32 = 60;
+
 impl AcceptBackoff {
+    /// The hook listener's retry state; see [`Self::after_any_error`].
+    pub fn for_hooks() -> Self {
+        Self {
+            failures: 0,
+            endpoint: "hook",
+        }
+    }
+
     /// How long to wait before accepting again after `e`, or `None` when `e`
     /// is not transient and the loop should end.
     pub fn after_error(&mut self, e: &io::Error) -> Option<Duration> {
         if !is_transient_accept_error(e) {
             return None;
         }
+        Some(self.next_delay(e))
+    }
+
+    /// How long to wait before accepting again after `e`, whatever it is: for
+    /// a listener that nothing rebinds, so accepting again is how it recovers.
+    /// A streak that reaches [`HOOK_ACCEPT_STUCK_AFTER`] is logged as an error
+    /// once, on top of [`Self::after_error`]'s periodic warning.
+    pub fn after_any_error(&mut self, e: &io::Error) -> Duration {
+        let delay = self.next_delay(e);
+        if self.failures == HOOK_ACCEPT_STUCK_AFTER {
+            error!(
+                failures = self.failures,
+                "the {} endpoint has failed every accept for about a minute: {e}; \
+                 agents' hooks (status, work-done, delegate) are not reaching the deck \
+                 until it recovers, and accepting is retried every {delay:?}",
+                self.endpoint
+            );
+        }
+        delay
+    }
+
+    /// Count one more failure and return the delay before the next accept.
+    fn next_delay(&mut self, e: &io::Error) -> Duration {
         self.failures = self.failures.saturating_add(1);
         let delay = ACCEPT_RETRY_FIRST
             .saturating_mul(1u32.checked_shl(self.failures - 1).unwrap_or(u32::MAX))
@@ -93,10 +148,10 @@ impl AcceptBackoff {
         if self.failures % ACCEPT_FAILURES_PER_LOG == 1 {
             warn!(
                 failures = self.failures,
-                "attach accept failed: {e}; accepting again in {delay:?}"
+                "{} accept failed: {e}; accepting again in {delay:?}", self.endpoint
             );
         }
-        Some(delay)
+        delay
     }
 
     /// An accept succeeded: end the streak.
@@ -104,7 +159,7 @@ impl AcceptBackoff {
         if self.failures > 0 {
             info!(
                 failures = self.failures,
-                "attach accept recovered after failing"
+                "{} accept recovered after failing", self.endpoint
             );
             self.failures = 0;
         }
@@ -1139,10 +1194,33 @@ mod tests {
         assert_eq!(backoff.after_error(&aborted), Some(ACCEPT_RETRY_FIRST));
     }
 
+    /// PRD #164 (finding a): the hook listener retries every accept error,
+    /// including one about the listener itself (a Windows pipe instance that
+    /// could not be created), with the same doubling, capped delay, so a
+    /// failure that persists costs one attempt a second instead of a spin.
+    #[test]
+    fn the_hook_listener_backs_off_on_every_error_and_never_gives_up() {
+        let mut backoff = AcceptBackoff::for_hooks();
+        let listener_error = io::Error::other("IPC listener has no pending pipe instance");
+        let delays: Vec<Duration> = (0..(HOOK_ACCEPT_STUCK_AFTER + 5))
+            .map(|_| backoff.after_any_error(&listener_error))
+            .collect();
+        assert_eq!(delays[0], ACCEPT_RETRY_FIRST);
+        assert_eq!(delays[1], ACCEPT_RETRY_FIRST * 2);
+        assert!(delays.windows(2).all(|w| w[0] <= w[1]));
+        assert!(delays.iter().all(|d| *d > Duration::ZERO));
+        assert_eq!(*delays.last().unwrap(), ACCEPT_RETRY_CAP);
+        backoff.after_success();
+        assert_eq!(backoff.after_any_error(&listener_error), ACCEPT_RETRY_FIRST);
+        // The attach listener still hands that error to its supervisor.
+        assert_eq!(AcceptBackoff::default().after_error(&listener_error), None);
+    }
+
     #[test]
     fn a_streak_of_any_length_never_waits_past_the_cap() {
         let mut backoff = AcceptBackoff {
             failures: u32::MAX - 1,
+            ..AcceptBackoff::default()
         };
         let aborted = io::Error::from(io::ErrorKind::ConnectionAborted);
         assert_eq!(backoff.after_error(&aborted), Some(ACCEPT_RETRY_CAP));
