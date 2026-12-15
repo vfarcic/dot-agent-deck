@@ -196,14 +196,11 @@ impl SubstrateDiscovery {
 /// control or direction character refuses it first, then an empty value or
 /// one of only spaces clears the setting (`None`: the daemon's own lookup,
 /// `KUBECONFIG` or `~/.kube/config`), and anything else is the path, refused
-/// with spaces at either end. Nothing here trims it.
+/// with spaces at either end. Nothing here trims it, and the refusal never
+/// repeats it (MD1 fix round 3, review R3-L1): the person's field shows what
+/// they typed.
 pub fn typed_kubeconfig(typed: &str) -> Result<Option<&str>, String> {
-    let refused = |why: String| {
-        format!(
-            "the kubeconfig {} is not read: {why}",
-            crate::untrusted_text::escape_control_and_bidi(typed)
-        )
-    };
+    let refused = |why: String| format!("the kubeconfig is not read: {why}");
     super::settings::hidden_characters_refused(typed).map_err(refused)?;
     if typed.trim().is_empty() {
         return Ok(None);
@@ -732,6 +729,7 @@ mod tests {
         for refused in [" /tmp/k ", "\t", "\n", "/tmp/k\n"] {
             let why = typed_kubeconfig(refused).unwrap_err();
             assert!(why.starts_with("the kubeconfig "), "{why}");
+            assert!(!why.contains("/tmp/k"), "never the typed value: {why}");
             assert!(
                 kubeconfig_files(Some(refused), &saved, None, Some(home)).is_err(),
                 "{refused:?}"

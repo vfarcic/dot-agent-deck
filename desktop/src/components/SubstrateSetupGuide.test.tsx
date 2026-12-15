@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fixtureSubstrateApi, type SubstrateApi } from "../lib/substrate";
+import { fixtureSubstrateApi, WITHHELD_VALUE, type SubstrateApi } from "../lib/substrate";
 import { chooseGuidePlacement, GUIDE_NOT_OPEN, guideSignInChooser, PLACEMENT_NOT_HEARD, placementOf, SIGN_IN_NOT_HEARD, SIGN_IN_OPENCODE_NOTE, signInOf, substrateGuideOpen, type ClaudeSignIn } from "../lib/substrateSetup";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { SubstrateSetupGuide } from "./SubstrateSetupGuide";
@@ -678,7 +678,7 @@ describe("Set up Substrate guide: the kubeconfig and its context are one choice 
     expect(setCluster.mock.calls).toEqual([[DECK, "", "dev-b"]]);
   });
 
-  /// Scenario: Paste a context name holding a line break into the context field. The guide does not put it in the field, where the line break would become a space and name another context, and says why (A6-3).
+  /// Scenario: Paste a context name holding a line break into the context field. The guide does not put it in the field, where the line break would become a space and name another context, and says why without repeating the paste (A6-3; MD1 fix round 3).
   it("substrate/setup/002: a pasted context with a line break is refused, not rewritten", async () => {
     const api = fixtureSubstrateApi();
     api.kubeContexts = vi.fn(() => answered({ files: ["/synthetic/A"], contexts: ["prod", "prod x"], problems: [] }));
@@ -686,8 +686,24 @@ describe("Set up Substrate guide: the kubeconfig and its context are one choice 
     await screen.findByRole("button", { name: "prod" });
     const pasted = fireEvent.paste(field("context"), { clipboardData: { getData: () => "prod\nx" } });
     expect(pasted).toBe(false);
-    expect(await screen.findByText(/The pasted context, prod\\nx, is not used/)).toBeVisible();
+    expect(await screen.findByText(/The pasted context is not used/)).toBeVisible();
+    expect(screen.queryByText(/prod\\nx/)).toBeNull();
     expect(field("context")).toHaveValue("");
+  });
+
+  /// Scenario: The deck withholds the saved token_file because it is not valid. The Cluster step's token_file field starts empty, not with the placeholder the deck shows for it (MD1 fix round 3, R3-L5).
+  it("substrate/setup/002: a withheld value is not put in its field", async () => {
+    const api = fixtureSubstrateApi();
+    const settings = api.settings.bind(api);
+    api.settings = async (deckId: string) => {
+      const reply = await settings(deckId);
+      if (reply.state !== "answered") return reply;
+      const entries = reply.answer.entries.map((e) => (e.key === "token_file" ? { ...e, value: WITHHELD_VALUE, source: "set" as const } : e));
+      return { state: "answered", answer: { ...reply.answer, entries } };
+    };
+    render(<SubstrateSetupGuide api={api} deckId={DECK} onClose={vi.fn()} />);
+    await waitFor(() => expect(field("token_file")).toBeVisible());
+    expect(field("token_file")).toHaveValue("");
   });
 
   /// Scenario: Type a tab into the empty token_file field and press Next. A tab is not blank: the guide sends it, and the deck refuses it, as it would a tab typed at the command line, rather than the guide dropping it (R6-4).
@@ -832,7 +848,7 @@ describe("the Set up Substrate guide's Claude Code sign-in (PRD #2662 MD1)", () 
     await nextUntil("Credentials");
     fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
     const field = await screen.findByRole("textbox", { name: "claude_token_secret" });
-    fireEvent.change(field, { target: { value: "sk-ant-oat01-fabricated-not-a-token" } });
+    fireEvent.change(field, { target: { value: `sk-ant-oat01-${"fabricated-not-a-token-".repeat(4)}` } });
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByTestId("substrate-setup-refusal")).toHaveTextContent(/^claude_token_secret: give the Secret that holds the key/);
     expect(stepTitle()).toBe("Credentials");
@@ -948,7 +964,7 @@ describe("the Set up Substrate guide's Claude Code sign-in (PRD #2662 MD1)", () 
     await nextUntil("Credentials");
     fireEvent.click(screen.getByRole("button", { name: "Subscription" }));
     const field = await screen.findByRole("textbox", { name: "claude_token_secret" });
-    fireEvent.change(field, { target: { value: "sk-ant-oat01-fabricated-not-a-token" } });
+    fireEvent.change(field, { target: { value: `sk-ant-oat01-${"fabricated-not-a-token-".repeat(4)}` } });
     fireEvent.click(screen.getByRole("button", { name: "API key" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeDisabled());
     fireEvent.click(screen.getByRole("button", { name: "Next" }));

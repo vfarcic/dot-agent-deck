@@ -63,7 +63,7 @@ The settings name Secrets; none holds a key, so every client shows them as plain
 
    In the desktop app, set the same keys in **Settings → Substrate**; in the TUI, press `,` and edit them in **Substrate connection**.
 
-A key or token with a known prefix (`sk-`, `ghp_`) is never saved or used as a setting's value.
+A key or token of a known kind (`sk-ant-`, `ghp_`) is refused as a setting's value.
 
 ## Give a role an environment variable
 

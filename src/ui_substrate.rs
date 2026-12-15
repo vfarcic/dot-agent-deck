@@ -988,6 +988,9 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                     .filter(|entry| entry.source == SettingSource::Set)
                     .and_then(|entry| entry.value.clone())
                     .filter(|value| crate::substrate::discovery::offerable(value))
+                    // MD1 fix round 3 (review R3-L5): a withheld value is
+                    // not the value; the person types a new one.
+                    .filter(|value| value != crate::substrate::settings::WITHHELD_VALUE)
                     .unwrap_or_default();
                 form.editing = Some(stored);
                 form.refusal = None;
@@ -1966,15 +1969,31 @@ mod tests {
         assert_eq!(ui.substrate.editing.as_deref(), Some(""));
         press(&mut ui, Press::Cancel);
         assert!(ui.substrate.editing.is_none());
+        let image = format!("img@sha256:{}", "0".repeat(64));
         let stored = SubstrateSettings {
-            image: Some("img:1".into()),
+            image: Some(image.clone()),
             ..SubstrateSettings::default()
         };
         let view = settings::view(&stored, std::path::Path::new("/x"), "unit", vec![]);
         ui.substrate = SubstrateForm::seeded(Some(&view), None, None, true);
         ui.substrate.selected = 6;
         press(&mut ui, Press::Edit);
-        assert_eq!(ui.substrate.editing.as_deref(), Some("img:1"));
+        assert_eq!(ui.substrate.editing.as_deref(), Some(image.as_str()));
+        // MD1 fix round 3 (R3-L5): a withheld value is not offered for
+        // editing; the edit starts empty.
+        let withheld = SubstrateSettings {
+            image: Some("img:1".into()),
+            ..SubstrateSettings::default()
+        };
+        let view = settings::view(&withheld, std::path::Path::new("/x"), "unit", vec![]);
+        assert_eq!(
+            view.entry("image").and_then(|e| e.value.as_deref()),
+            Some(settings::WITHHELD_VALUE)
+        );
+        ui.substrate = SubstrateForm::seeded(Some(&view), None, None, true);
+        ui.substrate.selected = 6;
+        press(&mut ui, Press::Edit);
+        assert_eq!(ui.substrate.editing.as_deref(), Some(""));
     }
 
     #[test]
@@ -2115,7 +2134,9 @@ mod tests {
             substrate: ready_form(),
             ..UiState::default()
         };
-        ui.substrate.editing = Some("img@sha256:1".into());
+        ui.substrate.editing = Some(
+            "img@sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
+        );
         ui.substrate.saving = true;
         ui.substrate.save_round = 1;
         let generation = ui.substrate.generation;
@@ -2133,7 +2154,10 @@ mod tests {
             ))
             .unwrap();
         drain(&mut ui);
-        assert_eq!(ui.substrate.editing.as_deref(), Some("img@sha256:1"));
+        assert_eq!(
+            ui.substrate.editing.as_deref(),
+            Some("img@sha256:1111111111111111111111111111111111111111111111111111111111111111")
+        );
         assert!(!ui.substrate.saving);
         assert_eq!(
             ui.substrate.refusal.as_deref(),
@@ -2166,7 +2190,9 @@ mod tests {
         };
         // Save 1 is unconfirmed; the form reads the settings again, tagged 1.
         ui.substrate.save_round = 2;
-        ui.substrate.editing = Some("img@sha256:2".into());
+        ui.substrate.editing = Some(
+            "img@sha256:2222222222222222222222222222222222222222222222222222222222222222".into(),
+        );
         ui.substrate.saving = true;
         // Save 2 is answered with the newer value.
         ui.substrate
@@ -2176,13 +2202,15 @@ mod tests {
                 Answer::Saved {
                     round: 2,
                     key: "image".into(),
-                    result: Ok(GatedQuery::Answered(stored("img@sha256:2"))),
+                    result: Ok(GatedQuery::Answered(stored("img@sha256:2222222222222222222222222222222222222222222222222222222222222222"))),
                 },
             ))
             .unwrap();
         // Then the reading asked for after save 1 arrives, read before it.
         for result in [
-            Ok(GatedQuery::Answered(stored("img@sha256:1"))),
+            Ok(GatedQuery::Answered(stored(
+                "img@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            ))),
             Err("the deck did not answer in time".to_string()),
         ] {
             ui.substrate
@@ -2195,7 +2223,7 @@ mod tests {
         let shown = ui.substrate.settings.as_ref().unwrap();
         assert_eq!(
             shown.entry("image").and_then(|e| e.value.as_deref()),
-            Some("img@sha256:2")
+            Some("img@sha256:2222222222222222222222222222222222222222222222222222222222222222")
         );
         assert_eq!(ui.substrate.saved.as_deref(), Some("Saved image."));
         // A reading asked for after save 2 is shown.
@@ -2205,7 +2233,7 @@ mod tests {
                 generation,
                 Answer::Loaded {
                     round: 2,
-                    result: Ok(GatedQuery::Answered(stored("img@sha256:3"))),
+                    result: Ok(GatedQuery::Answered(stored("img@sha256:3333333333333333333333333333333333333333333333333333333333333333"))),
                 },
             ))
             .unwrap();
@@ -2213,7 +2241,7 @@ mod tests {
         let shown = ui.substrate.settings.as_ref().unwrap();
         assert_eq!(
             shown.entry("image").and_then(|e| e.value.as_deref()),
-            Some("img@sha256:3")
+            Some("img@sha256:3333333333333333333333333333333333333333333333333333333333333333")
         );
     }
 
@@ -2226,7 +2254,9 @@ mod tests {
             substrate: ready_form(),
             ..UiState::default()
         };
-        ui.substrate.editing = Some("img@sha256:1".into());
+        ui.substrate.editing = Some(
+            "img@sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
+        );
         ui.substrate.saving = true;
         ui.substrate.save_round = 1;
         let generation = ui.substrate.generation;
@@ -2266,7 +2296,9 @@ mod tests {
             substrate: ready_form(),
             ..UiState::default()
         };
-        ui.substrate.editing = Some("img@sha256:1".into());
+        ui.substrate.editing = Some(
+            "img@sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
+        );
         ui.substrate.saving = true;
         ui.substrate.report = Some(tested(true));
         let generation = ui.substrate.generation;

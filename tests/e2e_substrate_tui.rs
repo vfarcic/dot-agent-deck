@@ -154,6 +154,14 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     let refusal = dot_agent_deck::substrate::settings::validate_value("size.memory", "lots")
         .expect_err("fixture is invalid");
     deck.wait_for_string(&refusal);
+    // MD1 fix round 3: the deck's reason never repeats the value, and the
+    // open edit still shows what was typed.
+    assert!(!refusal.contains("lots"), "{refusal}");
+    let grid = deck.snapshot_grid();
+    assert!(
+        grid.contains("lots"),
+        "the typed value stays in the edit:\n{grid}"
+    );
     let current = settings(&deck);
     let memory = current["entries"]
         .as_array()

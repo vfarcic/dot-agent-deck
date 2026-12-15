@@ -21988,7 +21988,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/009 — A token saved by hand in a credential setting is never repeated.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
 - **Agent:** none.
-- **Asserts:** for each of `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret` and `git_token_secret`, a fabricated token written into `substrate.toml` as it is, followed by a line break, holding a direction character, between spaces, or inside other words, is left unset when the file is read; it is absent from the settings view (as data and as JSON), the problems, the check's Settings piece, the setup state and a start's refusal; the view shows the fixed `WITHHELD_VALUE` for that key, the problems and the refusal say the one fixed sentence naming the key (`withheld_problem`), and the setup state names only the key (MD1 fix round 1, audit A1-1; review R2-L3).
+- **Asserts:** for each of `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret` and `git_token_secret`, a fabricated token written into `substrate.toml` as it is, followed by a line break, holding a direction character, between spaces, or inside other words, is left unset when the file is read; it is absent from the settings view (as data and as JSON), the problems, the check's Settings piece, the setup state and a start's refusal; the view shows the fixed `WITHHELD_VALUE` for that key, the problems and the refusal say one sentence naming the key and why its value is not valid, and the setup state names only the key (MD1 fix rounds 1 and 3, audit A1-1; review R2-L3).
 - **Does not assert:** the clients' rendering of that sentence, which they receive as text.
 - **Platform coverage:** mac+linux+windows.
 
@@ -21999,11 +21999,11 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the other settings' refusals, which `substrate/creds/011` covers.
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/011 — A setting's invalid value is withheld unless the setting is on the list that may show it.
+##### substrate/creds/011 — A setting's invalid value is never repeated, whatever the setting.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
 - **Agent:** none.
-- **Asserts:** every key of `ECHO_SAFE_KEYS` is a setting, and `token_file`, `kubeconfig`, `git_hosts`, `network.allow` and `claude_token_secret` are not on it, nor is a key this build does not know; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece, the setup state and a start's refusal, shown as `WITHHELD_VALUE`, and reported only by `withheld_problem`; typing it into any setting is refused without repeating it; a relative `token_file` or `kubeconfig`, an address in `git_hosts`, a URL in `network.allow` and a `kubeconfig` with a control character are withheld too, and their refusals do not repeat them; a wrong `size.cpu` is still shown; a withheld key set again is no longer withheld (MD1 fix round 2, audit A2-1; review R2-L1).
-- **Does not assert:** a token of a shape `looks_like_credential` does not know, in a setting whose wrong value may be shown.
+- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece, the setup state and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value, except a token inside a longer `context`, which is a valid context; typing it into any setting is refused without repeating it; a relative `token_file` or `kubeconfig`, an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag, a non-numeric port and an uppercase atespace are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld required setting is not also reported as not set; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
+- **Does not assert:** the clients' rendering, which receives the daemon's text (`substrate/creds/015` and the client tests cover what they show while editing).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/012 — A settings file the deck cannot read is reported by its line and setting, never by its text.
@@ -22016,8 +22016,29 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/013 — A token inside a Secret reference is refused, and no credential reference is made from it.
 - **Layer:** fast unit (`src/substrate/settings.rs`, `src/substrate/egress.rs`).
 - **Agent:** none.
-- **Asserts:** for `anthropic_key_secret`, `claude_token_secret` and `openai_key_secret`, a reference whose key is a fabricated token with a known prefix or a 34-character mix of cases and digits, whose namespace or Secret name is a lowercase token, or whose key is `sk-proj-abc` or `ghp_abc` is refused by the setter and the validator with "never the key itself" and without the token, makes no `secret_ref_parts` and no `credential_uri`, and when written into the file is unset and absent from every outward path; `git_token_secret` refuses a token as its namespace or Secret name, and a Secret named `sk-team`; ordinary references, a long lowercase key and a Secret named `skeleton` still pass (MD1 fix round 2, audit A2-3).
-- **Does not assert:** a lowercase random string without a known prefix, which a Secret's name may be.
+- **Asserts:** for `anthropic_key_secret`, `claude_token_secret` and `openai_key_secret`, a reference whose key is a fabricated token as long as a real one (an `sk-ant-` token, a `ghp_` token) or whose Secret name is a lowercase token is refused by the setter and the validator with "never the key itself" and without the token, makes no `secret_ref_parts` and no `credential_uri`, and when written into the file is unset and absent from every outward path; `git_token_secret` refuses a token as its Secret name; ordinary references, a long lowercase key, keys named `sk-proj-abc` or `ghp_abc`, a 34-character key mixing cases and digits, and a Secret named `sk-team` pass (MD1 fix rounds 2 and 3, audit A2-3; reviews R3-1, R3-2).
+- **Does not assert:** a token of a kind `CREDENTIAL_TOKENS` does not list, which the deck takes for a name.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/014 — Legitimate names that look a little like tokens are accepted and shown as stored.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** the reviewer's examples are each accepted by `validate_value`, the setter and the file, kept, free of problems and shown in the view as stored: Secret references with file-named and versioned keys (`CLAUDE_SUBSCRIPTION_TOKEN_v1.txt`, `ANTHROPIC_API_KEY_v2_us_east_1_prod`, `org.example.AnthropicApiKey.v1.prod` and others), namespaces and Secrets named `sk-…`, an image under `ghcr.io/sk-platform-engineering`, an EKS ARN context ending `sk-production-cluster-01`, the atespace `sk-agent-substrate-prod`, kubeconfig and token paths, addresses, git hosts and network entries beginning `sk-` (MD1 fix round 3, reviews R3-1, R3-2).
+- **Does not assert:** that such a name exists in a cluster.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/015 — A value the token check misses is still never repeated when its setting refuses it.
+- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
+- **Agent:** none.
+- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; a setting that accepts one (`context`) keeps and shows it as stored; `image`, the sizes, `network.defaults` and `default_runs_in` are among the settings that refuse them (MD1 fix round 3, audit A3-1).
+- **Does not assert:** that a provider would accept any of the probes as a credential.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/016 — The token check takes only whole tokens of known kinds, at real lengths.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly its shortest length is recognised alone, as a middle part of a reference and as the last part of a path; one character shorter is not, nor is it with a character before it, a suffix, a space and more, or an `@sha256:` after it in the same part; a long bare `sk-` name, `sk-production-cluster-01` and a long mixed-case string are not (MD1 fix round 3).
+- **Does not assert:** the exact lengths real providers issue today, which the constant's comment records.
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/net
